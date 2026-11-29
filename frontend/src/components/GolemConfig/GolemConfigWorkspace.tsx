@@ -1539,6 +1539,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       classification: 'unknown',
       apiFormat: change.apiFormat ?? 'openai-compat',
       credentialState: 'none',
+      credentialSource: 'none',
+      keyMigratable: false,
     }));
   const routableProviders = [...(body?.providers ?? []), ...stagedProviders];
 

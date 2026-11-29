@@ -14,6 +14,7 @@ export {
     ConsentChallenge,
     ContextReceipt,
     ConversationIdentity,
+    CredentialStoreProjection,
     DestinationGrantsResult,
     Diagnostic,
     GolemProfileListResult,

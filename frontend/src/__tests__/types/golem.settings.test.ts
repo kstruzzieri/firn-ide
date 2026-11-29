@@ -48,6 +48,8 @@ const validProjection = (): Record<string, unknown> => ({
       classification: 'remote',
       apiFormat: 'openai-compat',
       credentialState: 'available',
+      credentialSource: 'file',
+      keyMigratable: false,
     },
   ],
   diagnostics: [],

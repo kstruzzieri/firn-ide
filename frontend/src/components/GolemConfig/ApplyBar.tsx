@@ -67,6 +67,8 @@ export function changeChipLabel(change: Change): string {
       return `${change.name} · API key`;
     case 'provider-key-clear':
       return `${change.name} · API key cleared`;
+    case 'provider-key-migrate':
+      return `${change.name} · move API key`;
     // [C6] `removed` alone read as a provider removal: a provider and a model role
     // may carry the same name, and the two chips sat side by side saying the same
     // thing about different things.

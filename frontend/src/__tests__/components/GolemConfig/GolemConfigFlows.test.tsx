@@ -26,6 +26,7 @@ import type { CapabilityName, ModelProjection, ProviderProjection } from '../../
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   ApplyGolemSettings: jest.fn(),
   CreateGolemSettings: jest.fn(),
   ConfirmGolemSettingsApply: jest.fn(),
@@ -87,6 +88,8 @@ const hosted = (over: Partial<ProviderProjection> = {}): ProviderProjection => (
   classification: 'remote',
   apiFormat: 'openai-compat',
   credentialState: 'available',
+  credentialSource: 'file',
+  keyMigratable: false,
   ...over,
 });
 

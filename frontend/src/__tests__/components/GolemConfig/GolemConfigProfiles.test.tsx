@@ -12,6 +12,7 @@ import { confirmConfigClose } from '../../../components/GolemConfig/configCloseG
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   PrepareGolemDestinationGrants: jest.fn(),
   ListGolemProfiles: jest.fn(),
   LoadGolemProfile: jest.fn(),
@@ -90,6 +91,8 @@ const readyProjection = {
       classification: 'local',
       apiFormat: 'openai-compat',
       credentialState: 'none',
+      credentialSource: 'none',
+      keyMigratable: false,
     },
   ],
   diagnostics: [],
@@ -129,7 +132,12 @@ const profileLoadResult = (profileId: string, extraProvider?: string) => ({
     routes: readyProjection.routes,
     models: readyProjection.models,
     providers: [
-      ...readyProjection.providers.map((p) => ({ ...p, credentialState: 'none' })),
+      ...readyProjection.providers.map((p) => ({
+        ...p,
+        credentialState: 'none',
+        credentialSource: 'none',
+        keyMigratable: false,
+      })),
       ...(extraProvider === undefined
         ? []
         : [
@@ -139,6 +147,8 @@ const profileLoadResult = (profileId: string, extraProvider?: string) => ({
               classification: 'local',
               apiFormat: 'openai-compat',
               credentialState: 'none',
+              credentialSource: 'none',
+              keyMigratable: false,
             },
           ]),
     ],

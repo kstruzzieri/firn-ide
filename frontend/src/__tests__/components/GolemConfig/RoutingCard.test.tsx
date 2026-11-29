@@ -39,6 +39,8 @@ const provider: ProviderProjection = {
   classification: 'remote',
   apiFormat: 'openai-compat',
   credentialState: 'available',
+  credentialSource: 'file',
+  keyMigratable: false,
 };
 
 it('keeps an unstaged route edit mounted when Edit is clicked again', async () => {

@@ -17,6 +17,7 @@ import type { ProviderProjection } from '../../../types/golem';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
 }));
 import { ReloadGolemSettings } from '../../../wails/bindings';
 
@@ -30,6 +31,8 @@ const provider = (over: Partial<ProviderProjection> = {}): ProviderProjection =>
   classification: 'local',
   apiFormat: 'openai-compat',
   credentialState: 'none',
+  credentialSource: 'none',
+  keyMigratable: false,
   ...over,
 });
 
@@ -39,6 +42,7 @@ const hosted = provider({
   classification: 'remote',
   apiFormat: 'openai-compat',
   credentialState: 'available',
+  credentialSource: 'file',
 });
 
 function renderCard(over: Partial<ProvidersCardProps> = {}) {

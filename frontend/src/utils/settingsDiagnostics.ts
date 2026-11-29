@@ -49,6 +49,12 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   profile_source_unavailable: 'The selected profile could not be loaded.',
   consent_store_failed: 'Destination approval may have been saved; configuration was not applied.',
   config_save_failed: 'Configuration could not be saved.',
+  key_store_limit: 'This API key is longer than the credential store allows (2560 bytes).',
+  key_destination_changed:
+    'Credential store availability changed before Apply; review the key destination and try again.',
+  key_working_directory_refused:
+    "Keys can't be added to a models.json in Firn's working directory; set GO_LLM_CONFIG to its path instead.",
+  credential_store_failed: 'The credential store could not save or delete the API key.',
 };
 
 const SUBJECT_KIND_LABEL: Record<Exclude<DiagnosticSubjectKind, ''>, string> = {

@@ -12,6 +12,8 @@ const provider: ProviderProjection = {
   classification: 'local',
   apiFormat: 'openai-compat',
   credentialState: 'none',
+  credentialSource: 'none',
+  keyMigratable: false,
 };
 
 const cardProps = (over: Partial<ComponentProps<typeof ProvidersCard>> = {}) => ({

@@ -22,6 +22,7 @@ import {
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
 }));
 import { ReloadGolemSettings } from '../../../wails/bindings';
 
@@ -63,6 +64,8 @@ const providerRow = (over: Partial<ProviderProjection> = {}): ProviderProjection
   classification: 'remote',
   apiFormat: 'openai-compat',
   credentialState: 'available',
+  credentialSource: 'file',
+  keyMigratable: false,
   ...over,
 });
 

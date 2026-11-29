@@ -3,6 +3,7 @@ import path from 'path';
 import {
   CAPABILITY_NAMES,
   GolemContractError,
+  parseSettingsProjection,
   type CapabilityName,
   type ModelProjection,
   type ModelType,
@@ -20,6 +21,7 @@ import {
   governedUseCasesOf,
   TYPE_DERIVED_CAPABILITIES,
   isDraftDirty,
+  isKeyValue,
   KeyVault,
   meetsUseCaseFloor,
   parseCancelSettingsApplyResult,
@@ -28,6 +30,7 @@ import {
   parseGolemProfileListResult,
   parseGolemProfileLoadResult,
   parseGolemProfileSaveResult,
+  parseProfileDraftProjection,
   parseSaveGolemProfileAsRequest,
   parseSettingsApplyRequest,
   parseSettingsApplyResult,
@@ -201,13 +204,12 @@ describe('parseSettingsApplyRequest', () => {
 
   it.each([
     ['an empty value', ''],
-    ['an interpolation', '${OPENAI_API_KEY}'],
-    ['an embedded interpolation', 'prefix-${X}'],
     ['a value over 4096 bytes', 'k'.repeat(4097)],
   ])('rejects a key with %s', (_name, value) => {
     const request = minimalRequest();
     request.changes = [{ kind: 'provider-key-set', name: 'hosted' }];
     request.keys = { hosted: value };
+    request.keyDestination = 'file';
     expect(() => parseSettingsApplyRequest(request, 'apply')).toThrow(GolemContractError);
   });
 
@@ -218,11 +220,13 @@ describe('parseSettingsApplyRequest', () => {
 
     const strayKey = minimalRequest();
     strayKey.keys = { hosted: 'sk-literal-value' };
+    strayKey.keyDestination = 'store';
     expect(() => parseSettingsApplyRequest(strayKey, 'apply')).toThrow(GolemContractError);
 
     const paired = minimalRequest();
     paired.changes = [{ kind: 'provider-key-set', name: 'hosted' }];
     paired.keys = { hosted: 'sk-literal-value' };
+    paired.keyDestination = 'store';
     expect(() => parseSettingsApplyRequest(paired, 'apply')).not.toThrow();
   });
 
@@ -3159,5 +3163,332 @@ describe('a departure asks in the retarget, and a grown set needs a new acknowle
     const unrecorded: RouteChange = { ...join };
     delete unrecorded.confirmUnknownUseCases;
     expect(sentOf(stage([unrecorded])).get('summarize')?.confirmUnknown).toBe(true);
+  });
+});
+
+describe('#435 credential store wire contract and reducer', () => {
+  const rev = '0'.repeat(64);
+  const validProvider = {
+    name: 'hosted',
+    endpoint: 'https://api.example.com/v1',
+    classification: 'remote' as const,
+    apiFormat: 'openai-compat' as const,
+    credentialState: 'available' as const,
+    credentialSource: 'store' as const,
+    keyMigratable: false,
+  };
+  const validProjection = {
+    state: 'ready' as const,
+    sourceOrigin: 'user_config' as const,
+    revision: rev,
+    readOnly: false,
+    editable: true,
+    credentialStore: { backend: 'keychain' as const, state: 'available' as const },
+    routes: [],
+    models: [],
+    providers: [validProvider],
+    diagnostics: [],
+  };
+
+  it('parses credentialSource, keyMigratable and credentialStore; rejects a provider without credentialSource', () => {
+    const parsed = parseSettingsProjection(validProjection);
+    expect(parsed.credentialStore).toEqual({ backend: 'keychain', state: 'available' });
+    expect(parsed.providers[0].credentialSource).toBe('store');
+    expect(parsed.providers[0].keyMigratable).toBe(false);
+
+    const missingSource: Record<string, unknown> = { ...validProvider };
+    delete missingSource.credentialSource;
+    expect(() =>
+      parseSettingsProjection({ ...validProjection, providers: [missingSource] })
+    ).toThrow();
+  });
+
+  it('rejects a profile draft with credentialSource !== none, keyMigratable true, or a credentialStore key', () => {
+    const baseDraft = {
+      state: 'ready',
+      readOnly: false,
+      editable: true,
+      routes: [],
+      models: [],
+      providers: [
+        {
+          name: 'hosted',
+          endpoint: 'https://api.example.com/v1',
+          classification: 'remote',
+          apiFormat: 'openai-compat',
+          credentialState: 'none',
+          credentialSource: 'none',
+          keyMigratable: false,
+        },
+      ],
+      diagnostics: [],
+    };
+    expect(parseProfileDraftProjection(baseDraft).providers[0].credentialSource).toBe('none');
+    expect(() =>
+      parseProfileDraftProjection({
+        ...baseDraft,
+        providers: [{ ...baseDraft.providers[0], credentialSource: 'file' }],
+      })
+    ).toThrow();
+    expect(() =>
+      parseProfileDraftProjection({
+        ...baseDraft,
+        providers: [{ ...baseDraft.providers[0], keyMigratable: true }],
+      })
+    ).toThrow();
+    expect(() =>
+      parseProfileDraftProjection({
+        ...baseDraft,
+        credentialStore: { backend: 'keychain', state: 'available' },
+      })
+    ).toThrow();
+  });
+
+  it('parses credentialOutcome on applied, conflict and diagnostics; rejects it on busy and unknown values', () => {
+    const applied = parseSettingsApplyResult({
+      status: 'applied',
+      projection: validProjection,
+      credentialOutcome: 'applied',
+    });
+    expect(applied.status === 'applied' && applied.credentialOutcome).toBe('applied');
+
+    const conflict = parseSettingsApplyResult({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+    });
+    expect(conflict.status === 'conflict' && conflict.credentialOutcome).toBe('applied');
+
+    const diag = parseSettingsApplyResult({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'partial',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    expect(diag.status === 'diagnostics' && diag.credentialOutcome).toBe('partial');
+
+    expect(() =>
+      parseSettingsApplyResult({ status: 'busy', credentialOutcome: 'unchanged' })
+    ).toThrow();
+    expect(() =>
+      parseSettingsApplyResult({
+        status: 'applied',
+        projection: validProjection,
+        credentialOutcome: 'bogus',
+      })
+    ).toThrow();
+  });
+
+  it('accepts ${ENV} in isKeyValue / parseSettingsApplyRequest and enforces keyDestination', () => {
+    expect(isKeyValue('${OPENAI_API_KEY}')).toBe(true);
+    expect(isKeyValue('Bearer ${TOKEN}')).toBe(true);
+
+    const envReq = parseSettingsApplyRequest(
+      {
+        targetRevision: rev,
+        source: { kind: 'applied' },
+        changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+        keys: { hosted: '${OPENAI_API_KEY}' },
+      },
+      'apply'
+    );
+    expect(envReq.keyDestination).toBeUndefined();
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+          keys: { hosted: '${OPENAI_API_KEY}' },
+          keyDestination: 'store',
+        },
+        'apply'
+      )
+    ).toThrow();
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+          keys: { hosted: 'sk-literal' },
+        },
+        'apply'
+      )
+    ).toThrow();
+
+    const litReq = parseSettingsApplyRequest(
+      {
+        targetRevision: rev,
+        source: { kind: 'applied' },
+        changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+        keys: { hosted: 'sk-literal' },
+        keyDestination: 'store',
+      },
+      'apply'
+    );
+    expect(litReq.keyDestination).toBe('store');
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [{ kind: 'provider-key-migrate', name: 'hosted' }],
+          keys: {},
+          keyDestination: 'store',
+        },
+        'apply'
+      )
+    ).toThrow();
+  });
+
+  it('parses deleteStoredKey: true only on provider-remove and provider-key-migrate mutual exclusions', () => {
+    const rem = parseSettingsApplyRequest(
+      {
+        targetRevision: rev,
+        source: { kind: 'applied' },
+        changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+        keys: {},
+      },
+      'apply'
+    );
+    expect(rem.changes[0]).toEqual({
+      kind: 'provider-remove',
+      name: 'hosted',
+      deleteStoredKey: true,
+    });
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: false }],
+          keys: {},
+        },
+        'apply'
+      )
+    ).toThrow();
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: null }],
+          keys: {},
+        },
+        'apply'
+      )
+    ).toThrow();
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [
+            { kind: 'provider-remove', name: 'hosted' },
+            { kind: 'provider-key-migrate', name: 'hosted' },
+          ],
+          keys: {},
+        },
+        'apply'
+      )
+    ).toThrow();
+
+    expect(() =>
+      parseSettingsApplyRequest(
+        {
+          targetRevision: rev,
+          source: { kind: 'applied' },
+          changes: [
+            { kind: 'provider-update', name: 'hosted', endpoint: 'https://other.example.com/v1' },
+            { kind: 'provider-key-migrate', name: 'hosted' },
+          ],
+          keys: {},
+        },
+        'apply'
+      )
+    ).toThrow();
+  });
+
+  it('stageChange evicts vault on provider-key-migrate and projectDraft marks keyStaged', () => {
+    const vault = new KeyVault(new Map());
+    vault.set('hosted', 'sk-temp');
+    let draft = cleanDraft(rev);
+    draft = stageChange(draft, { kind: 'provider-key-set', name: 'hosted' }, vault);
+    draft = stageChange(draft, { kind: 'provider-key-migrate', name: 'hosted' }, vault);
+    expect(vault.has('hosted')).toBe(false);
+    expect(draft.changes).toEqual([{ kind: 'provider-key-migrate', name: 'hosted' }]);
+
+    const projected = projectDraft(validProjection, draft);
+    expect(projected.providerRows.get('hosted')?.keyStaged).toBe(true);
+  });
+
+  it('retainsKeys and settleDraft preserve vault on credential_store_failed outcomes only', () => {
+    for (const outcome of ['unchanged', 'partial', 'uncertain'] as const) {
+      const vault = new KeyVault(new Map());
+      vault.set('hosted', 'sk-keep');
+      const draft = stageChange(
+        cleanDraft(rev),
+        { kind: 'provider-key-set', name: 'hosted' },
+        vault
+      );
+      const event: DraftEvent = {
+        kind: 'result',
+        result: {
+          status: 'diagnostics',
+          consentOutcome: 'unchanged',
+          credentialOutcome: outcome,
+          diagnostics: [
+            {
+              code: 'credential_store_failed',
+              subjectKind: 'provider',
+              subjectName: 'hosted',
+              blocking: true,
+            },
+          ],
+        },
+      };
+      expect(retainsKeys(event)).toBe(true);
+      const settled = settleDraft(draft, event, vault);
+      expect(vault.has('hosted')).toBe(true);
+      expect(settled.changes).toEqual(draft.changes);
+    }
+
+    // Ordinary diagnostics still clears vault and key changes.
+    const vault2 = new KeyVault(new Map());
+    vault2.set('hosted', 'sk-drop');
+    const draft2 = stageChange(
+      cleanDraft(rev),
+      { kind: 'provider-key-set', name: 'hosted' },
+      vault2
+    );
+    const ordinary: DraftEvent = {
+      kind: 'result',
+      result: {
+        status: 'diagnostics',
+        consentOutcome: 'unchanged',
+        diagnostics: [
+          { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+        ],
+      },
+    };
+    expect(retainsKeys(ordinary)).toBe(false);
+    const settled2 = settleDraft(draft2, ordinary, vault2);
+    expect(vault2.has('hosted')).toBe(false);
+    expect(settled2.changes).toEqual([]);
   });
 });

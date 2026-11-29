@@ -16,6 +16,7 @@ import * as golemModel from '../../../components/GolemConfig/golemModel';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   ApplyGolemSettings: jest.fn(),
   CreateGolemSettings: jest.fn(),
   ConfirmGolemSettingsApply: jest.fn(),

@@ -7,6 +7,7 @@ import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   PrepareGolemDestinationGrants: jest.fn(),
   ListGolemProfiles: jest.fn(),
   LoadGolemProfile: jest.fn(),
@@ -54,6 +55,8 @@ const readyProjection = {
       classification: 'local',
       apiFormat: 'openai-compat',
       credentialState: 'none',
+      credentialSource: 'none',
+      keyMigratable: false,
     },
   ],
   diagnostics: [],
@@ -605,6 +608,8 @@ describe('GolemConfigWorkspace', () => {
           classification: 'unknown',
           apiFormat: 'openai-compat',
           credentialState: 'none',
+          credentialSource: 'none',
+          keyMigratable: false,
         },
       ],
     });

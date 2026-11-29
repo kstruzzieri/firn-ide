@@ -52,6 +52,9 @@ const CREDENTIAL: Record<
   none: { label: 'No key', tone: 'dim' },
   available: { label: 'Key present', tone: 'ok' },
   reference_unavailable: { label: 'Key reference unavailable', tone: 'bad' },
+  store_unavailable: { label: 'No key (no credential store)', tone: 'dim' },
+  store_locked: { label: 'Credential store locked', tone: 'warn' },
+  store_skipped: { label: 'No key (store not used for ./models.json)', tone: 'dim' },
 };
 
 /**
