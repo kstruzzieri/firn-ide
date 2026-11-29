@@ -1646,6 +1646,45 @@ func (s *Service) Settings() (SettingsProjection, error) {
 	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
+// RetryCredentials prompts the OS credential store for any store-eligible
+// provider rows currently locked (or not yet queried), without reloading
+// models.json or swapping the snapshot, and returns the merged projection.
+func (s *Service) RetryCredentials() (SettingsProjection, error) {
+	s.bindingGate.RLock()
+	if s.isClosing() {
+		s.bindingGate.RUnlock()
+		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
+	}
+	rows, agentAccount, skipStore := s.credentialRowsLocked()
+	s.bindingGate.RUnlock()
+
+	if !skipStore {
+		var retryRows []credentialRow
+		for _, r := range rows {
+			if !r.StoreEligible {
+				continue
+			}
+			entry, ok := s.creds.get(r.Account)
+			if !ok || entry.State == credLocked || entry.State == credUnavailable {
+				retryRows = append(retryRows, r)
+			}
+		}
+		if len(retryRows) > 0 {
+			s.refreshCredentials(retryRows, agentAccount, true)
+		} else {
+			s.refreshCredentials(nil, agentAccount, false)
+		}
+	}
+
+	s.bindingGate.RLock()
+	defer s.bindingGate.RUnlock()
+	if s.isClosing() {
+		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
+	}
+	sn := s.snapshotOrBuild()
+	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
+}
+
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
 // after expiring stale challenges every conversation must be exactly idle —
 // running AND canceling both count as busy. The rebuild is unconditional (a

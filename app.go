@@ -689,6 +689,20 @@ func (a *App) ReloadGolemSettings() (ai.SettingsReloadResult, error) {
 	return result, nil
 }
 
+// RetryGolemCredentials prompts the OS credential store for any locked
+// provider entries without reloading models.json or swapping the snapshot.
+// This is exposed to the frontend via Wails bindings.
+func (a *App) RetryGolemCredentials() (ai.SettingsProjection, error) {
+	if a.aiService == nil {
+		return ai.SettingsProjection{}, a.golemError(errGolemUnavailable)
+	}
+	projection, err := a.aiService.RetryCredentials()
+	if err != nil {
+		return ai.SettingsProjection{}, a.golemError(err)
+	}
+	return projection, nil
+}
+
 // ApplyGolemSettings is Call 1 of the §5.2 write handshake against the existing
 // configuration target. The request carries the staged changes and, for
 // provider-key operations, the literal key values; those are applied and

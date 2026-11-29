@@ -384,3 +384,73 @@ func TestCloseCancelsHungRefresh(t *testing.T) {
 		t.Fatal("Settings() did not return promptly after Close")
 	}
 }
+
+func TestRetryCredentialsPromptsForLockedRows(t *testing.T) {
+	sandboxAgentConfigEnv(t)
+	t.Chdir(t.TempDir())
+	path := writeAgentConfigBody(t, `{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "b": {"base_url": "https://b.example.com/v1", "api_format": "openai-compat"},
+    "c": {"base_url": "https://c.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	t.Setenv("GO_LLM_CONFIG", path)
+
+	svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), nil, "")
+	defer func() { _ = svc.Close(context.Background()) }()
+
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+	acctC, _ := credentialAccountForURL("c", "https://c.example.com/v1")
+
+	var gotAccounts []string
+	var sawPromptTimeout int
+	fake := newFakeCredentialStore()
+	fake.getFn = func(ctx context.Context, account string) (string, error) {
+		gotAccounts = append(gotAccounts, account)
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) > storeQuietTimeout {
+			sawPromptTimeout++
+		}
+		if account == acctA {
+			return "sk-a", nil
+		}
+		return "", ErrCredentialNotFound
+	}
+	svc.credStore = fake
+
+	// Prime snapshot and cache: a & b locked, c already found.
+	svc.bindingGate.RLock()
+	_ = svc.snapshotOrBuild()
+	svc.bindingGate.RUnlock()
+	svc.creds.setStoreState(storeLocked)
+	svc.creds.put(acctA, credEntry{State: credLocked}, acctA)
+	svc.creds.put(acctB, credEntry{State: credLocked}, acctA)
+	svc.creds.put(acctC, credEntry{State: credFound}, acctA)
+
+	proj, err := svc.RetryCredentials()
+	if err != nil {
+		t.Fatalf("RetryCredentials: %v", err)
+	}
+	if len(gotAccounts) != 2 || gotAccounts[0] != acctA || gotAccounts[1] != acctB {
+		t.Fatalf("prompted accounts = %v, want [%s %s]", gotAccounts, acctA, acctB)
+	}
+	if sawPromptTimeout != 2 {
+		t.Fatalf("sawPromptTimeout = %d, want 2", sawPromptTimeout)
+	}
+	byName := make(map[string]ProviderProjection, len(proj.Providers))
+	for _, p := range proj.Providers {
+		byName[p.Name] = p
+	}
+	if byName["a"].CredentialSource != "store" || byName["a"].CredentialState != "available" {
+		t.Errorf("provider a = %+v, want store/available", byName["a"])
+	}
+	if byName["b"].CredentialSource != "none" || byName["b"].CredentialState != "none" {
+		t.Errorf("provider b = %+v, want none/none", byName["b"])
+	}
+	if byName["c"].CredentialSource != "store" || byName["c"].CredentialState != "available" {
+		t.Errorf("provider c = %+v, want store/available", byName["c"])
+	}
+}
