@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -932,5 +933,103 @@ func TestLoadDefaultAgentConfigResolvesSymlinkKeepingLexical(t *testing.T) {
 	want := canonicalPath(t, real)
 	if loaded.SourcePath != want {
 		t.Fatalf("SourcePath = %q, want resolved %q", loaded.SourcePath, want)
+	}
+}
+
+func TestClassifyAuthoredKeys(t *testing.T) {
+	oversize := strings.Repeat("x", maxStoreKeyBytes+1)
+	raw := []byte(fmt.Sprintf(`{
+  "providers": {
+    "a": {},
+    "b": {"api_key": "sk-1"},
+    "c": {"api_key": "${K}"},
+    "d": {"api_key": "Bearer ${K}"},
+    "e": {"api_key": %q}
+  }
+}`, oversize))
+
+	got := classifyAuthoredKeys(raw)
+	if len(got) != 5 {
+		t.Fatalf("len(got) = %d, want 5: %+v", len(got), got)
+	}
+	if got["a"] != (authoredKey{Kind: authoredKeyNone}) {
+		t.Errorf("a = %+v, want none", got["a"])
+	}
+	if got["b"] != (authoredKey{Kind: authoredKeyFile, ExceedsStoreLimit: false}) {
+		t.Errorf("b = %+v, want file/!exceeds", got["b"])
+	}
+	if got["c"] != (authoredKey{Kind: authoredKeyEnv}) {
+		t.Errorf("c = %+v, want env", got["c"])
+	}
+	if got["d"] != (authoredKey{Kind: authoredKeyEnv}) {
+		t.Errorf("d = %+v, want env", got["d"])
+	}
+	if got["e"] != (authoredKey{Kind: authoredKeyFile, ExceedsStoreLimit: true}) {
+		t.Errorf("e = %+v, want file/exceeds", got["e"])
+	}
+}
+
+func TestClassifyAuthoredKeysWhitespaceIsFile(t *testing.T) {
+	got := classifyAuthoredKeys([]byte(`{"providers":{"w":{"api_key":"  "}}}`))
+	if got["w"] != (authoredKey{Kind: authoredKeyFile, ExceedsStoreLimit: false}) {
+		t.Fatalf("whitespace api_key = %+v, want file", got["w"])
+	}
+}
+
+func TestLoadAgentConfigRecordsAuthoredKeys(t *testing.T) {
+	sandboxAgentConfigEnv(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("FIRN_TEST_AUTHORED_KEY", "secret-val")
+
+	path := writeAgentConfigBody(t, `{
+  "providers": {
+    "b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat", "api_key": "sk-literal"},
+    "c": {"base_url": "https://api.example.com/v2", "api_format": "openai-compat", "api_key": "${FIRN_TEST_AUTHORED_KEY}"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	t.Setenv("GO_LLM_CONFIG", path)
+
+	loaded, err := loadDefaultAgentConfig()
+	if err != nil {
+		t.Fatalf("loadDefaultAgentConfig: %v", err)
+	}
+	if loaded.AuthoredKeys["b"] != (authoredKey{Kind: authoredKeyFile}) {
+		t.Errorf("AuthoredKeys[b] = %+v, want file", loaded.AuthoredKeys["b"])
+	}
+	if loaded.AuthoredKeys["c"] != (authoredKey{Kind: authoredKeyEnv}) {
+		t.Errorf("AuthoredKeys[c] = %+v, want env", loaded.AuthoredKeys["c"])
+	}
+}
+
+func TestLoadAgentConfigUnreadableFileStaysConfigInvalid(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 does not deny reads on windows or as root")
+	}
+	sandboxAgentConfigEnv(t)
+	t.Chdir(t.TempDir())
+
+	path := writeAgentConfigBody(t, `{"providers":{}}`)
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("chmod 000: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	t.Setenv("GO_LLM_CONFIG", path)
+
+	loaded, err := loadDefaultAgentConfig()
+	if err == nil {
+		t.Fatal("expected load error for unreadable file")
+	}
+	proj := buildSettingsProjection(loaded, err)
+	found := false
+	for _, d := range proj.Diagnostics {
+		if d.Code == codeConfigInvalid {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected %q diagnostic, got %+v", codeConfigInvalid, proj.Diagnostics)
 	}
 }
