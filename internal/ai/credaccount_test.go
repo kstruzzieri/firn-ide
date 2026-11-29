@@ -1,0 +1,120 @@
+package ai
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func TestCredentialAccountVectors(t *testing.T) {
+	cases := []struct {
+		provider  string
+		raw       string
+		canonical string
+		account   string
+	}{
+		{
+			provider:  "Team:West",
+			raw:       "https://API.Example.COM:443/v1/",
+			canonical: "https://api.example.com/v1",
+			account:   "team-west-9aa8162a6bec783fad081717996b1eac4ce28b6b40f8d20e3c193d460a5930d5",
+		},
+		{
+			provider:  "openai",
+			raw:       "https://api.openai.com/",
+			canonical: "https://api.openai.com",
+			account:   "openai-92c76abe3c5ac941f59821e716064e996cb926047ee1582956b61a99d361527e",
+		},
+		{
+			provider:  "OpenAI",
+			raw:       "https://api.openai.com/",
+			canonical: "https://api.openai.com",
+			account:   "openai-7ffb5cd6105796bbe18d76488342006e0eef439818a313f44edf3634b78b2836",
+		},
+		{
+			provider:  "local-ollama",
+			raw:       "http://127.0.0.1:11434/",
+			canonical: "http://127.0.0.1:11434",
+			account:   "local-ollama-71d270aa35c1479306e46e3835bd91ec9829457c8fd449a33af4d9394e5efcde",
+		},
+		{
+			provider:  "ipv6-edge",
+			raw:       "https://[2001:0db8::1]:443/v1/",
+			canonical: "https://[2001:db8::1]/v1",
+			account:   "ipv6-edge-31ba3f647cdfe765f9b5916b81b924cbf438cd2f692635c2af29e02fef183e9f",
+		},
+		{
+			provider:  ":::",
+			raw:       "https://api.example.com/v1",
+			canonical: "https://api.example.com/v1",
+			account:   "provider-e04bf264cb547451581b3cbe7babc3c4ee0afca0ffd0fd3e0ae7835f0d25eba7",
+		},
+		{
+			provider:  "Azure-OpenAI-Production-EastUS-2",
+			raw:       "https://eastus.example.com/openai/",
+			canonical: "https://eastus.example.com/openai",
+			account:   "azure-openai-production-b0d3cdfb8dd0b27868cd6f9086fd54fe4a21692fbbf4fd6d572e35b5f0885f2c",
+		},
+		{
+			provider:  "Zürich-LLM",
+			raw:       "https://llm.example.ch/v1",
+			canonical: "https://llm.example.ch/v1",
+			account:   "z-rich-llm-275c9c32a31d51129cac1673a5aec0fe7263042dd7fd2003ea5d1e0a5c953495",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.provider, func(t *testing.T) {
+			canonical, _, err := NormalizeEndpoint(tc.raw)
+			if err != nil {
+				t.Fatalf("NormalizeEndpoint(%q) unexpected error: %v", tc.raw, err)
+			}
+			if canonical != tc.canonical {
+				t.Fatalf("NormalizeEndpoint(%q) = %q, want %q", tc.raw, canonical, tc.canonical)
+			}
+			if got := credentialAccount(tc.provider, canonical); got != tc.account {
+				t.Fatalf("credentialAccount(%q, %q) = %q, want %q", tc.provider, canonical, got, tc.account)
+			}
+			got, ok := credentialAccountForURL(tc.provider, tc.raw)
+			if !ok {
+				t.Fatalf("credentialAccountForURL(%q, %q) ok = false, want true", tc.provider, tc.raw)
+			}
+			if got != tc.account {
+				t.Fatalf("credentialAccountForURL(%q, %q) = %q, want %q", tc.provider, tc.raw, got, tc.account)
+			}
+		})
+	}
+}
+
+func TestCredentialSlugRules(t *testing.T) {
+	validSlug := regexp.MustCompile(`^[a-z0-9-]{1,24}$`)
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "provider"},
+		{"---", "provider"},
+		{"A__B", "a-b"},
+		{"-x-", "x"},
+		{strings.Repeat("a", 30), strings.Repeat("a", 24)},
+		{"12345678901234567890123-rest", "12345678901234567890123"},
+		{"Zürich-LLM", "z-rich-llm"},
+	}
+
+	for _, tc := range cases {
+		got := credentialSlug(tc.in)
+		if got != tc.want {
+			t.Errorf("credentialSlug(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if !validSlug.MatchString(got) {
+			t.Errorf("credentialSlug(%q) = %q does not match %s", tc.in, got, validSlug.String())
+		}
+	}
+}
+
+func TestCredentialAccountForURLRejectsUnnormalizable(t *testing.T) {
+	got, ok := credentialAccountForURL("p", "https://user@host/")
+	if ok || got != "" {
+		t.Fatalf("credentialAccountForURL(p, https://user@host/) = (%q, %v), want (\"\", false)", got, ok)
+	}
+}
