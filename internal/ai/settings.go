@@ -152,6 +152,13 @@ var firnUseCaseFloors = map[string]provider.Capability{
 // useCaseAgent is the one use case Firn's own run path resolves.
 const useCaseAgent = "agent"
 
+// CredentialStoreProjection describes the host OS credential store backend and
+// its last-probed availability state.
+type CredentialStoreProjection struct {
+	Backend string `json:"backend"` // keychain | credential_manager | secret_service | none
+	State   string `json:"state"`   // available | unavailable | locked
+}
+
 // SettingsProjection is the Wails-facing read-only view of the effective Golem
 // configuration. It never carries filesystem paths, raw JSON, API keys,
 // environment variable names, or raw go-llm error text. Revision is present
@@ -159,15 +166,16 @@ const useCaseAgent = "agent"
 // fact, Editable is the Firn identity-safety fact — they can diverge (a
 // duplicate-only document is ReadOnly but still Editable).
 type SettingsProjection struct {
-	State        string               `json:"state"`        // missing | invalid | limited | ready
-	SourceOrigin string               `json:"sourceOrigin"` // none | env | working_directory | user_config | legacy
-	Revision     string               `json:"revision,omitempty"`
-	ReadOnly     bool                 `json:"readOnly"`
-	Editable     bool                 `json:"editable"`
-	Routes       []RouteProjection    `json:"routes"`
-	Models       []ModelProjection    `json:"models"`
-	Providers    []ProviderProjection `json:"providers"`
-	Diagnostics  []Diagnostic         `json:"diagnostics"`
+	State           string                     `json:"state"`        // missing | invalid | limited | ready
+	SourceOrigin    string                     `json:"sourceOrigin"` // none | env | working_directory | user_config | legacy
+	Revision        string                     `json:"revision,omitempty"`
+	ReadOnly        bool                       `json:"readOnly"`
+	Editable        bool                       `json:"editable"`
+	CredentialStore *CredentialStoreProjection `json:"credentialStore,omitempty"`
+	Routes          []RouteProjection          `json:"routes"`
+	Models          []ModelProjection          `json:"models"`
+	Providers       []ProviderProjection       `json:"providers"`
+	Diagnostics     []Diagnostic               `json:"diagnostics"`
 }
 
 // CapabilityFacts pairs a model's resolved capabilities with the full
@@ -250,6 +258,10 @@ type ModelProjection struct {
 // the next caller reads.
 func (p SettingsProjection) clone() SettingsProjection {
 	out := p
+	if p.CredentialStore != nil {
+		cs := *p.CredentialStore
+		out.CredentialStore = &cs
+	}
 	out.Routes = slices.Clone(p.Routes)
 	out.Providers = slices.Clone(p.Providers)
 	out.Diagnostics = slices.Clone(p.Diagnostics)
@@ -275,11 +287,13 @@ func (p SettingsProjection) clone() SettingsProjection {
 // this projection with a dangling reference); it is retained because the
 // spec closes the enum.
 type ProviderProjection struct {
-	Name            string `json:"name"`
-	Endpoint        string `json:"endpoint"`
-	Classification  string `json:"classification"` // local | remote | unknown
-	APIFormat       string `json:"apiFormat"`
-	CredentialState string `json:"credentialState"` // none | available | reference_unavailable
+	Name             string `json:"name"`
+	Endpoint         string `json:"endpoint"`
+	Classification   string `json:"classification"`   // local | remote | unknown
+	APIFormat        string `json:"apiFormat"`
+	CredentialState  string `json:"credentialState"`  // none | available | reference_unavailable | store_unavailable | store_locked | store_skipped
+	CredentialSource string `json:"credentialSource"` // none | store | file | env
+	KeyMigratable    bool   `json:"keyMigratable"`
 }
 
 // Diagnostic is one allowlisted configuration finding. SubjectName is a
@@ -626,9 +640,23 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 	agentProvider := selectedAgentProvider(cfg)
 	for _, name := range providerNames {
 		pc := cfg.Providers[name]
-		row := ProviderProjection{Name: name, APIFormat: pc.APIFormat, CredentialState: "none"}
-		if pc.APIKey != "" {
+		row := ProviderProjection{
+			Name:             name,
+			APIFormat:        pc.APIFormat,
+			CredentialState:  "none",
+			CredentialSource: "none",
+		}
+		ak, hasAuthored := loaded.AuthoredKeys[name]
+		switch {
+		case hasAuthored && ak.Kind == authoredKeyEnv:
 			row.CredentialState = "available"
+			row.CredentialSource = "env"
+		case hasAuthored && ak.Kind == authoredKeyFile:
+			row.CredentialState = "available"
+			row.CredentialSource = "file"
+		case !hasAuthored && pc.APIKey != "":
+			row.CredentialState = "available"
+			row.CredentialSource = "file"
 		}
 		endpoint, local, err := NormalizeEndpoint(pc.BaseURL)
 		switch {

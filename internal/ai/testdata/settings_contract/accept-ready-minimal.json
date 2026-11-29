@@ -15,14 +15,36 @@
         "modelName": "wire-model",
         "provider": "hosted",
         "type": "dense",
-        "effectiveCapabilities": ["chat", "stream", "tool_call"],
+        "effectiveCapabilities": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
         "thinkMode": "",
         "capabilityFacts": {
-          "caps": ["chat", "stream", "tool_call"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["chat", "stream", "tool_call"],
-        "routedUseCases": ["agent"],
+        "exposedCapabilities": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
+        "routedUseCases": [
+          "agent"
+        ],
         "hasThinkTags": false,
         "hasSlots": false,
         "removable": false
@@ -34,7 +56,9 @@
         "endpoint": "http://localhost:11434",
         "classification": "local",
         "apiFormat": "ollama",
-        "credentialState": "none"
+        "credentialState": "none",
+        "credentialSource": "none",
+        "keyMigratable": false
       }
     ],
     "diagnostics": [],

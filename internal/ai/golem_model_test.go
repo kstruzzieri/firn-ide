@@ -45,6 +45,7 @@ func newGolemModelServiceEmitting(t *testing.T, path string, emit func(string, a
 	t.Setenv("GO_LLM_CONFIG", path)
 	svc := NewService(context.Background(), filesystem.NewOS(),
 		filepath.Join(t.TempDir(), "consent", "grants.json"), emit, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

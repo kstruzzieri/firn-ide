@@ -136,6 +136,8 @@ type loadedSnapshot struct {
 	lexicalPath   string          // backend-only; Phase 3 apply verification
 	canonicalPath string          // backend-only; per-binding protection input
 	epoch         uint64          // configEpoch; monotonic per process
+	credRows      []credentialRow // per-provider store metadata; no store key bytes
+	agentAccount  string          // store account for the active openai-compat agent, if store-eligible
 }
 
 // Service is the consent-gated asynchronous run lifecycle for Golem chat.
@@ -150,8 +152,12 @@ type Service struct {
 	consent  *ConsentStore
 	sessions *MemorySessionStore
 
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
+	baseCtx     context.Context
+	baseCancel  context.CancelFunc
+	storeCtx    context.Context
+	storeCancel context.CancelFunc
+	credStore   CredentialStore
+	creds       *credentialCache
 
 	lifecycleMu   sync.Mutex
 	closing       bool
@@ -211,6 +217,7 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		emit = func(string, any) {}
 	}
 	baseCtx, baseCancel := context.WithCancel(ctx)
+	storeCtx, storeCancel := context.WithCancel(ctx)
 	newRunner := func(ctx context.Context, root string, target providerTarget,
 		guard agenttools.ScopeGuard, sessions sessionStore) (Runner, error) {
 		return NewGolemRunner(ctx, root, target, guard, sessions, userAgent)
@@ -222,6 +229,10 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		sessions:       NewMemorySessionStore(), // the one store every runner shares
 		baseCtx:        baseCtx,
 		baseCancel:     baseCancel,
+		storeCtx:       storeCtx,
+		storeCancel:    storeCancel,
+		credStore:      newPlatformCredentialStore(),
+		creds:          newCredentialCache(),
 		active:         make(map[string]*activeRun),
 		conversations:  make(map[string]*conversationRecord),
 		closeDone:      make(chan struct{}),
@@ -294,12 +305,24 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 		epoch:         s.configEpoch,
 	}
 	if err == nil {
+		sn.credRows = buildCredentialRows(loaded)
 		target, terr := ResolveAgentTarget(loaded.Config)
 		if terr != nil {
 			sn.targetErr = terr
 		} else {
 			sn.target = &target
+			if target.apiFormat == "openai-compat" {
+				for _, row := range sn.credRows {
+					if row.Provider == target.destination.Provider && row.StoreEligible {
+						sn.agentAccount = row.Account
+						break
+					}
+				}
+			}
 		}
+	}
+	if s.creds != nil {
+		s.creds.scrubOtherKeys(sn.agentAccount)
 	}
 	return sn
 }
@@ -1503,11 +1526,24 @@ func (s *Service) ReloadPolicy(absChangedPath string) bool {
 // same gate, so this adds no new stall class.
 func (s *Service) Settings() (SettingsProjection, error) {
 	s.bindingGate.RLock()
+	if s.isClosing() {
+		s.bindingGate.RUnlock()
+		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
+	}
+	rows, agentAccount, skipStore := s.credentialRowsLocked()
+	s.bindingGate.RUnlock()
+
+	if !skipStore {
+		s.refreshCredentials(rows, agentAccount, false)
+	}
+
+	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
 	if s.isClosing() {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
-	return s.snapshotOrBuild().projection.clone(), nil
+	sn := s.snapshotOrBuild()
+	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
@@ -1534,7 +1570,8 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		return SettingsReloadResult{}, s.publicErr("settings-reload", fmt.Errorf("%w: reload rejected", errServiceClosing))
 	}
 	if s.conversationsBusy() {
-		cur := s.snapshotOrBuild().projection.clone()
+		sn := s.snapshotOrBuild()
+		cur := mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend())
 		s.bindingGate.Unlock()
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
 	}
@@ -1544,11 +1581,20 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	sn := s.snapshot
 	s.snapshotMu.Unlock()
 
+	rows := slices.Clone(sn.credRows)
+	agentAccount := sn.agentAccount
+	skipStore := sn.projection.SourceOrigin == "working_directory"
+
 	s.retireCachedRunners("settings-reload")
 	s.bindingGate.Unlock()
 
+	if !skipStore {
+		s.refreshCredentials(rows, agentAccount, false)
+	}
+
 	s.emit(EventGolemStatusChanged, nil)
-	return SettingsReloadResult{Busy: false, Projection: sn.projection.clone()}, nil
+	proj := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
+	return SettingsReloadResult{Busy: false, Projection: proj}, nil
 }
 
 // conversationsBusy reports whether the idle barrier must refuse: after
@@ -2048,6 +2094,7 @@ func (s *Service) Close(ctx context.Context) error {
 			cancels = append(cancels, ar.cancel)
 		}
 		s.lifecycleMu.Unlock()
+		s.storeCancel()
 		go s.shutdown(cancels)
 	})
 	select {

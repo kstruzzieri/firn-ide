@@ -1,5 +1,9 @@
 {
   "analysis": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -124,8 +128,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -149,6 +155,10 @@
     "state": "ready"
   },
   "chat-short": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -234,8 +244,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -255,6 +267,10 @@
     "state": "ready"
   },
   "departure": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -385,8 +401,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -410,6 +428,10 @@
     "state": "ready"
   },
   "departure-fallback": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -548,8 +570,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -569,6 +593,10 @@
     "state": "ready"
   },
   "fallback": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -709,8 +737,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -734,6 +764,10 @@
     "state": "ready"
   },
   "fork-short": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -826,8 +860,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -851,6 +887,10 @@
     "state": "ready"
   },
   "hybrid-cc": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -1527,15 +1567,19 @@
       {
         "apiFormat": "openai-compat",
         "classification": "remote",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "https://api.commandcode.ai/provider",
+        "keyMigratable": false,
         "name": "commandcode"
       },
       {
         "apiFormat": "openai-compat",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://127.0.0.1:8090",
+        "keyMigratable": false,
         "name": "llamacpp"
       }
     ],
@@ -1575,6 +1619,10 @@
     "state": "ready"
   },
   "reassert": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -1666,8 +1714,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],
@@ -1687,6 +1737,10 @@
     "state": "ready"
   },
   "shared-join": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -1811,8 +1865,10 @@
       {
         "apiFormat": "ollama",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
+        "keyMigratable": false,
         "name": "ollama"
       }
     ],

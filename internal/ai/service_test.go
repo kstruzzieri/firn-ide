@@ -391,6 +391,7 @@ type svcHarness struct {
 	svc         *Service
 	rec         *emitRecorder
 	factory     *fakeFactory
+	credStore   *fakeCredentialStore
 	consentPath string
 }
 
@@ -404,7 +405,9 @@ func newServiceHarness(t *testing.T, endpoint string) *svcHarness {
 	svc.loadConfig = fixtureConfigLoader(t, agentConfigJSON(endpoint))
 	f := &fakeFactory{}
 	svc.newRunner = f.factory()
-	h := &svcHarness{svc: svc, rec: rec, factory: f, consentPath: cpath}
+	cs := newFakeCredentialStore()
+	svc.credStore = cs
+	h := &svcHarness{svc: svc, rec: rec, factory: f, credStore: cs, consentPath: cpath}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

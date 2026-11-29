@@ -212,8 +212,8 @@ func validateProfileDraftProjection(d ProfileDraftProjection) error {
 		return fmt.Errorf("draft state %q", d.State)
 	}
 	for i, p := range d.Providers {
-		if p.CredentialState != "none" {
-			return fmt.Errorf("draft provider[%d] carries credential state %q", i, p.CredentialState)
+		if p.CredentialState != "none" || p.CredentialSource != "none" || p.KeyMigratable {
+			return fmt.Errorf("draft provider[%d] carries credential metadata (%q/%q/%v)", i, p.CredentialState, p.CredentialSource, p.KeyMigratable)
 		}
 	}
 	return validateSettingsProjection(SettingsProjection{
@@ -2657,9 +2657,10 @@ func wantFallbackDestinations() []ApplyDestination {
 }
 
 type applyHarness struct {
-	svc  *Service
-	rec  *emitRecorder
-	path string // the staged target ("" for a Create sandbox)
+	svc       *Service
+	rec       *emitRecorder
+	credStore *fakeCredentialStore
+	path      string // the staged target ("" for a Create sandbox)
 }
 
 // newApplyHarness stages body as the active target — body "" leaves the
@@ -2673,7 +2674,7 @@ func newApplyHarness(t *testing.T, body string) *applyHarness {
 // an empty one makes every Grant fail, which is the uncertain-outcome case.
 func newApplyHarnessWithConsent(t *testing.T, body, consentPath string) *applyHarness {
 	t.Helper()
-	h := &applyHarness{rec: &emitRecorder{}}
+	h := &applyHarness{rec: &emitRecorder{}, credStore: newFakeCredentialStore()}
 	if body == "" {
 		sandboxAgentConfigEnv(t)
 		t.Chdir(t.TempDir())
@@ -2681,6 +2682,7 @@ func newApplyHarnessWithConsent(t *testing.T, body, consentPath string) *applyHa
 		h.path = stageApplyTarget(t, body)
 	}
 	h.svc = NewService(context.Background(), filesystem.NewOS(), consentPath, h.rec.emit, "")
+	h.svc.credStore = h.credStore
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
