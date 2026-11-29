@@ -15,6 +15,7 @@
     ],
     "keys": {
       "hosted": "${OPENAI_API_KEY}"
-    }
+    },
+    "keyDestination": "store"
   }
 }

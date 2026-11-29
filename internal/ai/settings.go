@@ -87,8 +87,12 @@ const (
 	codeEligibilityUnknown       = "eligibility_unknown"
 	codeKeyValueInvalid          = "key_value_invalid"
 	codeProfileSourceUnavailable = "profile_source_unavailable"
-	codeConsentStoreFailed       = "consent_store_failed"
-	codeConfigSaveFailed         = "config_save_failed"
+	codeConsentStoreFailed         = "consent_store_failed"
+	codeConfigSaveFailed           = "config_save_failed"
+	codeKeyStoreLimit              = "key_store_limit"
+	codeKeyDestinationChanged      = "key_destination_changed"
+	codeKeyWorkingDirectoryRefused = "key_working_directory_refused"
+	codeCredentialStoreFailed      = "credential_store_failed"
 )
 
 // settingsDiagnosticCodes enumerates every code the builder can emit, in the
@@ -126,6 +130,10 @@ var settingsDiagnosticCodes = []string{
 	codeProfileSourceUnavailable,
 	codeConsentStoreFailed,
 	codeConfigSaveFailed,
+	codeKeyStoreLimit,
+	codeKeyDestinationChanged,
+	codeKeyWorkingDirectoryRefused,
+	codeCredentialStoreFailed,
 }
 
 // firnUseCaseFloors is THE Firn capability floor table: the minimum a model

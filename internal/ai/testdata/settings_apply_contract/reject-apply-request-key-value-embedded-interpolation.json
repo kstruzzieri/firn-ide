@@ -15,6 +15,7 @@
     ],
     "keys": {
       "hosted": "prefix-${OPENAI_API_KEY}-suffix"
-    }
+    },
+    "keyDestination": "file"
   }
 }

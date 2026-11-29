@@ -84,6 +84,9 @@ const (
 	applySourceApplied = "applied"
 	applySourceProfile = "profile"
 	applySourceBlank   = "blank"
+
+	keyDestinationStore = "store"
+	keyDestinationFile  = "file"
 )
 
 // Drop fields (§5.2b): the model-specific members a real retarget would lose.
@@ -281,6 +284,7 @@ type SettingsApplyRequest struct {
 	Source         ApplySource       `json:"source"`
 	Changes        []Change          `json:"changes"`
 	Keys           map[string]string `json:"keys"`
+	KeyDestination string            `json:"keyDestination,omitempty"`
 }
 
 func (r *SettingsApplyRequest) UnmarshalJSON(data []byte) error {
@@ -289,15 +293,20 @@ func (r *SettingsApplyRequest) UnmarshalJSON(data []byte) error {
 		Source         ApplySource       `json:"source"`
 		Changes        optionalChanges   `json:"changes"`
 		Keys           map[string]string `json:"keys"`
+		KeyDestination optionalString    `json:"keyDestination"`
 	}
 	if err := strictUnmarshal(data, &wire); err != nil {
 		return err
+	}
+	if wire.KeyDestination.Set && wire.KeyDestination.Value == "" {
+		return errApplyInvalidField
 	}
 	*r = SettingsApplyRequest{
 		TargetRevision: wire.TargetRevision.pointer(),
 		Source:         wire.Source,
 		Changes:        wire.Changes.slice(),
 		Keys:           wire.Keys,
+		KeyDestination: wire.KeyDestination.Value,
 	}
 	return nil
 }
@@ -786,12 +795,12 @@ func validRevision(value string) bool { return revisionPattern.MatchString(value
 
 func validProfileID(value string) bool { return profileIDPattern.MatchString(value) }
 
-// validKeyValue: 1..4096 UTF-8 bytes and literal-only. A value containing
-// "${" is refused backend-side even though go-llm would expand it — Firn
-// stages literals, and an environment reference here would be a credential
-// the user cannot see.
+// validKeyValue: 1..4096 UTF-8 bytes. Environment references (${NAME}) are
+// permitted and validated by go-llm's SetProviderAPIKey; literal values routed
+// to the OS credential store are additionally capped at maxStoreKeyBytes in
+// applyStagedChanges.
 func validKeyValue(value string) bool {
-	return value != "" && len(value) <= maxApplyKeyValueBytes && !strings.Contains(value, "${")
+	return value != "" && len(value) <= maxApplyKeyValueBytes
 }
 
 // canonicalCapabilityNames reports whether values are known capability names
@@ -894,6 +903,7 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	if req.Keys == nil || len(req.Keys) > maxProjectionEntries {
 		return errApplyBounds
 	}
+	hasLiteralKey := false
 	for name, value := range req.Keys {
 		if !validRequestIdentifier(name) {
 			return errApplyInvalidField
@@ -901,6 +911,16 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 		if !validKeyValue(value) {
 			return errApplyKeyValue
 		}
+		if !strings.Contains(value, "${") {
+			hasLiteralKey = true
+		}
+	}
+	if hasLiteralKey {
+		if req.KeyDestination != keyDestinationStore && req.KeyDestination != keyDestinationFile {
+			return errApplyInvalidField
+		}
+	} else if req.KeyDestination != "" {
+		return errApplyInvalidField
 	}
 
 	identities := map[string]bool{}
@@ -1150,17 +1170,39 @@ func createTargetPath() (string, error) {
 	return filepath.Join(dir, "go-llm", "models.json"), nil
 }
 
+type storeDecision struct {
+	State            string                 // probe result: available | unavailable | locked
+	WorkingDirectory bool                   // target.origin == originWorkingDirectory
+	Authored         map[string]authoredKey // the mutated document's authored kinds; nil = all none
+}
+
+type storeOp struct {
+	Kind     string // "set" | "delete"
+	Provider string
+	Account  string
+	Secret   string // set only
+}
+
+func keyDestinationFor(state string) string {
+	if state == storeUnavailable {
+		return keyDestinationFile
+	}
+	return keyDestinationStore
+}
+
 // preparedSettingsApply is one non-writing preparation outcome: the complete
 // mutated document plus the metadata the save and consent steps need. prior is
 // the freshly loaded active config as it was BEFORE the mutations (nil for
 // Create), so the caller can resolve the pre- and post-apply destinations.
 type preparedSettingsApply struct {
-	doc    *config.Document
-	target settingsWriteTarget
-	prior  *config.Config
+	doc      *config.Document
+	target   settingsWriteTarget
+	prior    *config.Config
+	storeOps []storeOp
+	rows     []credentialRow
 }
 
-func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode) (*preparedSettingsApply, *SettingsApplyResult) {
+func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult) {
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
@@ -1175,9 +1217,30 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 		}
 		return nil, blockingDiagnostics(Diagnostic{Code: code})
 	}
-	target, active, result := loadApplyTarget(mode, req.TargetRevision)
+	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision)
 	if result != nil {
 		return nil, result
+	}
+	decision := storeDecision{
+		State:            storeState,
+		WorkingDirectory: target.origin == originWorkingDirectory,
+	}
+	if req.Source.Kind == applySourceApplied {
+		decision.Authored = loaded.AuthoredKeys
+	}
+	if decision.WorkingDirectory {
+		for _, change := range req.Changes {
+			if change.Kind == changeKindProviderKeySet {
+				return nil, blockingDiagnostics(Diagnostic{
+					Code:        codeKeyWorkingDirectoryRefused,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
+		}
+	}
+	if req.KeyDestination != "" && req.KeyDestination != keyDestinationFor(decision.State) {
+		return nil, blockingDiagnostics(Diagnostic{Code: codeKeyDestinationChanged})
 	}
 	var prior *config.Config
 	if active != nil {
@@ -1187,17 +1250,24 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	if result != nil {
 		return nil, result
 	}
-	gates, result := deriveApplyGates(ctx, req, active, doc, consumed)
+	gates, result := deriveApplyGates(ctx, req, active, doc, consumed, decision)
 	if result != nil {
 		return nil, result
 	}
-	if result := applyStagedChanges(doc, req, consumed, gates); result != nil {
+	var ops []storeOp
+	if result := applyStagedChanges(doc, req, consumed, gates, decision, &ops); result != nil {
 		return nil, result
 	}
 	if result := checkPreparedDocument(doc, req, gates); result != nil {
 		return nil, result
 	}
-	return &preparedSettingsApply{doc: doc, target: target, prior: prior}, nil
+	return &preparedSettingsApply{
+		doc:      doc,
+		target:   target,
+		prior:    prior,
+		storeOps: ops,
+		rows:     buildCredentialRows(loaded),
+	}, nil
 }
 
 // loadApplyTarget freshly loads the active target and compares the caller's
@@ -1211,7 +1281,7 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 // newly unreadable -> config_invalid; it is newly read-only or carries an
 // identifier Firn cannot write -> limited. Only the conflict raised on a target
 // that DID reload safely may carry a projection.
-func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget, *config.Document, *SettingsApplyResult) {
+func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget, *config.Document, loadedAgentConfig, *SettingsApplyResult) {
 	doc, loaded, err := loadAgentConfigDocument()
 	if mode == applyModeCreate {
 		// Create is offered only for config_missing. A target that appeared —
@@ -1225,45 +1295,45 @@ func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget,
 			// target identity to bind consent to.
 			path, perr := createTargetPath()
 			if perr != nil {
-				return settingsWriteTarget{}, nil, blockingDiagnostics(Diagnostic{Code: codeConfigSaveFailed})
+				return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeConfigSaveFailed})
 			}
-			return settingsWriteTarget{path: path, origin: originNone}, nil, nil
+			return settingsWriteTarget{path: path, origin: originNone}, nil, loaded, nil
 		}
 		if err != nil {
-			return settingsWriteTarget{}, nil, conflictTarget(nil)
+			return settingsWriteTarget{}, nil, loaded, conflictTarget(nil)
 		}
 		projection := buildSettingsProjection(loaded, nil)
-		return settingsWriteTarget{}, nil, conflictTarget(&projection)
+		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
 	if err != nil {
 		// Gone or moved. Existence is the honest test, not the sentinel: a set
 		// $GO_LLM_CONFIG naming a deleted file fails discovery as "invalid",
 		// because the override always decides the source.
 		if errors.Is(err, ErrAgentConfigMissing) || !targetPathExists(loaded.LexicalPath) {
-			return settingsWriteTarget{}, nil, conflictTarget(nil)
+			return settingsWriteTarget{}, nil, loaded, conflictTarget(nil)
 		}
 		// Newly invalid: the draft was built on a document that no longer
 		// parses or validates. Not a conflict — there is nothing to reconcile
 		// against until the file is repaired externally.
 		if errors.Is(err, errWorkingDirectoryKeyReference) {
-			return settingsWriteTarget{}, nil, blockingDiagnostics(Diagnostic{Code: codeKeyReferenceRefused})
+			return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeKeyReferenceRefused})
 		}
-		return settingsWriteTarget{}, nil, blockingDiagnostics(Diagnostic{Code: codeConfigInvalid})
+		return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeConfigInvalid})
 	}
 	projection := buildSettingsProjection(loaded, nil)
 	if wantRevision == nil || *wantRevision != loaded.Revision {
-		return settingsWriteTarget{}, nil, conflictTarget(&projection)
+		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
 	// Both write gates, recomputed on the document as it is right now: go-llm's
 	// own ReadOnly and Firn's identity-safety editable, which together are what
 	// "state is not ready" means. A cached snapshot is never consulted, so a UI
 	// that was bypassed cannot smuggle a stale gate through.
 	if projection.State != "ready" {
-		return settingsWriteTarget{}, nil, limitedResult(projection.Diagnostics)
+		return settingsWriteTarget{}, nil, loaded, limitedResult(projection.Diagnostics)
 	}
 	return settingsWriteTarget{
 		path: loaded.SourcePath, origin: loaded.Origin, revision: loaded.Revision,
-	}, doc, nil
+	}, doc, loaded, nil
 }
 
 // targetPathExists reports whether the discovered source is still there at all.
@@ -1529,7 +1599,7 @@ func sameSelectorFields(a, b Change) bool {
 // unbind and guarded role removal -> provider removal.
 // ---------------------------------------------------------------------------
 
-func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed map[string]bool, gates *applyGates) *SettingsApplyResult {
+func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed map[string]bool, gates *applyGates, store storeDecision, ops *[]storeOp) *SettingsApplyResult {
 	base := doc.Config() // pre-mutation view: classification only
 	plans, result := planRouteChanges(base, req.Changes, consumed, gates)
 	if result != nil {
@@ -1563,13 +1633,63 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 	}
 	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeySet) {
 		// The 1:1 keys bijection is a validated request invariant.
-		if err := doc.SetProviderAPIKey(change.Name, req.Keys[change.Name]); err != nil {
+		val := req.Keys[change.Name]
+		if strings.Contains(val, "${") || keyDestinationFor(store.State) == keyDestinationFile {
+			if err := doc.SetProviderAPIKey(change.Name, val); err != nil {
+				return actionDiagnostics(err)
+			}
+			continue
+		}
+		if len(val) > maxStoreKeyBytes {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeKeyStoreLimit,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		spec, err := doc.AuthoredProvider(change.Name)
+		if err != nil {
 			return actionDiagnostics(err)
+		}
+		acct, ok := credentialAccountForURL(change.Name, spec.BaseURL)
+		if !ok {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeProviderEndpointInvalid,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
+			return actionDiagnostics(err)
+		}
+		if ops != nil {
+			*ops = append(*ops, storeOp{
+				Kind:     "set",
+				Provider: change.Name,
+				Account:  acct,
+				Secret:   val,
+			})
 		}
 	}
 	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeyClear) {
 		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
 			return actionDiagnostics(err)
+		}
+		authored := store.Authored[change.Name]
+		if authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
+			continue
+		}
+		if store.WorkingDirectory {
+			continue
+		}
+		if priorProv, ok := base.Providers[change.Name]; ok {
+			if acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL); ok && ops != nil {
+				*ops = append(*ops, storeOp{
+					Kind:     "delete",
+					Provider: change.Name,
+					Account:  acct,
+				})
+			}
 		}
 	}
 	if result := applyRoutePlans(doc, plans, gates); result != nil {
@@ -2253,12 +2373,14 @@ func canonicalApplyDigest(req SettingsApplyRequest, mode applyMode, targetDigest
 		Source         ApplySource           `json:"source"`
 		Changes        []Change              `json:"changes"`
 		KeyNames       []string              `json:"keyNames"`
+		KeyDestination string                `json:"keyDestination,omitempty"`
 		TargetDigest   string                `json:"targetDigest"`
 		Pre            []ProviderDestination `json:"pre"`
 		Post           []ProviderDestination `json:"post"`
 	}{
 		Operation: int(mode), TargetRevision: derefString(req.TargetRevision), Source: req.Source,
-		Changes: changes, KeyNames: keyNames, TargetDigest: targetDigest, Pre: pre, Post: post,
+		Changes: changes, KeyNames: keyNames, KeyDestination: req.KeyDestination,
+		TargetDigest: targetDigest, Pre: pre, Post: post,
 	})
 	if err != nil {
 		// Unreachable: every member above is a plain JSON value. Fail closed

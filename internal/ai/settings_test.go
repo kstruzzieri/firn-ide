@@ -1829,6 +1829,8 @@ func TestSettingsDiagnosticCodesContractOrder(t *testing.T) {
 		"provider_in_use", "eligibility_ineligible", "eligibility_unknown",
 		"key_value_invalid", "profile_source_unavailable",
 		"consent_store_failed", "config_save_failed",
+		"key_store_limit", "key_destination_changed",
+		"key_working_directory_refused", "credential_store_failed",
 	}
 	if fmt.Sprint(settingsDiagnosticCodes) != fmt.Sprint(want) {
 		t.Fatalf("diagnostic codes = %v, want %v", settingsDiagnosticCodes, want)

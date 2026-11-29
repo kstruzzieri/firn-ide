@@ -1949,7 +1949,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result := prepareSettingsApply(s.baseCtx, req, mode)
+	prepared, result := prepareSettingsApply(s.baseCtx, req, mode, storeUnavailable)
 	if result != nil {
 		return *result, nil
 	}

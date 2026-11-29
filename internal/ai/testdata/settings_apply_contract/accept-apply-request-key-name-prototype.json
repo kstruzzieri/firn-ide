@@ -15,6 +15,7 @@
     ],
     "keys": {
       "__proto__": "sk-literal-value"
-    }
+    },
+    "keyDestination": "store"
   }
 }

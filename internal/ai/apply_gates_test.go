@@ -469,7 +469,7 @@ func TestApplyGatesFixture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gates, result := deriveApplyGates(context.Background(), request, doc, doc, nil)
+			gates, result := deriveApplyGates(context.Background(), request, doc, doc, nil, storeDecision{State: storeUnavailable})
 			if result != nil {
 				t.Fatalf("deriveApplyGates = %+v", result)
 			}
@@ -503,7 +503,8 @@ func checkExposedAfter(t *testing.T, request SettingsApplyRequest, doc *config.D
 	if result != nil {
 		t.Fatalf("scratchSourceDocument = %+v", result)
 	}
-	if result := applyStagedChanges(scratch, request, nil, &applyGates{dry: true, wrote: map[modelSelector]bool{}}); result != nil {
+	var dryOps []storeOp
+	if result := applyStagedChanges(scratch, request, nil, &applyGates{dry: true, wrote: map[modelSelector]bool{}}, storeDecision{State: storeUnavailable}, &dryOps); result != nil {
 		t.Fatalf("dry run = %+v", result)
 	}
 	after := scratch.Config()
