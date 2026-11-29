@@ -152,6 +152,10 @@ var ErrRunFailed = errors.New("golem run failed")
 // allowlist case is ordered ahead of the ErrRunFailed catch.
 var ErrAssistantOutputLimit = errors.New("golem assistant output limit exceeded")
 
+// ErrAgentCredentialLocked is returned when the active remote agent's
+// credential store is locked or unavailable due to user denial/timeout.
+var ErrAgentCredentialLocked = errors.New("golem: agent API key is in a locked credential store")
+
 // SanitizeError projects any error onto the fixed public allowlist using only
 // errors.Is against package sentinels. There is no pass-through fallback: an
 // unrecognized error collapses to the generic catch-all. Raw error text —
@@ -165,6 +169,8 @@ func SanitizeError(err error) PublicError {
 		return PublicError{Code: "config_key_reference_refused", Message: "Golem configuration in Firn's working directory cannot use ${NAME} API-key references. Set GO_LLM_CONFIG to its path to allow them."}
 	case errors.Is(err, ErrAgentConfigInvalid):
 		return PublicError{Code: "config_invalid", Message: "Golem configuration is invalid."}
+	case errors.Is(err, ErrAgentCredentialLocked):
+		return PublicError{Code: "credential_store_locked", Message: "Golem could not read the API key from the credential store. Unlock it and try again."}
 	case errors.Is(err, ErrConsentUnavailable):
 		return PublicError{Code: "consent_unavailable", Message: "Remote consent storage is unavailable; open Golem configuration for repair steps."}
 	case errors.Is(err, ErrRequestRejected):

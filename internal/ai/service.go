@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,7 @@ type runnerRecord struct {
 	runner       Runner
 	toolRoot     string
 	rootIdentity fs.FileInfo
+	keyDigest    [32]byte
 	closeOnce    sync.Once
 	closeErr     error
 }
@@ -410,6 +412,9 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	if err != nil {
 		return StagedScope{}, err
 	}
+	if !s.isClosing() {
+		s.ensureAgentCredential()
+	}
 	guard, boundRoot, target, loadedSource, warningsChanged, err := s.stagedPolicy(configPath)
 	// A successful stagedPolicy counted this generation. Every exit before the
 	// scope is issued, a panic in the status emit included, gives the count
@@ -582,7 +587,7 @@ func (s *Service) stagedPolicy(configPath string) (guard agenttools.ScopeGuard, 
 	// Every snapshot swap holds the binding gate's write side, so the snapshot
 	// read here is the one resolveTargetLocked resolves.
 	loadedSource = s.snapshotOrBuild().canonicalPath
-	if target, _, err = s.resolveTargetLocked(b.policy); err != nil {
+	if target, _, err = s.resolveSendTargetLocked(b.policy); err != nil {
 		return nil, "", nil, "", warningsChanged, err
 	}
 	// The generation holds the idle barrier from here; StagedScope's Release,
@@ -775,6 +780,96 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 		return nil, 0, sn.targetErr
 	}
 	return sn.target, sn.epoch, nil
+}
+
+// ensureAgentCredential populates the credential cache for the active
+// store-eligible openai-compat agent when needed, using a prompting lookup.
+// Must be called with NO Service lock held.
+func (s *Service) ensureAgentCredential() {
+	if s.isClosing() {
+		return
+	}
+	s.bindingGate.RLock()
+	if s.isClosing() {
+		s.bindingGate.RUnlock()
+		return
+	}
+	sn := s.snapshotOrBuild()
+	account := sn.agentAccount
+	var row credentialRow
+	foundRow := false
+	if account != "" {
+		for _, r := range sn.credRows {
+			if r.Account == account && r.StoreEligible {
+				row = r
+				foundRow = true
+				break
+			}
+		}
+	}
+	s.bindingGate.RUnlock()
+
+	if !foundRow {
+		return
+	}
+	if entry, ok := s.creds.get(account); ok {
+		switch entry.State {
+		case credFound:
+			if entry.Key != "" {
+				return
+			}
+		case credNotFound, credUnavailable:
+			return
+		}
+	}
+	s.refreshCredentials([]credentialRow{row}, account, true)
+}
+
+// resolveSendTargetLocked resolves the agent target for an actual send (chat
+// or commit generation) and overlays a cached stored key onto a shallow copy
+// of the target, never mutating the shared snapshot target. Caller holds
+// bindingGate (R or W).
+func (s *Service) resolveSendTargetLocked(policy *ScopePolicy) (*providerTarget, uint64, error) {
+	target, epoch, err := s.resolveTargetLocked(policy)
+	if err != nil {
+		return nil, 0, err
+	}
+	sn := s.snapshotOrBuild()
+	if sn.agentAccount == "" {
+		return target, epoch, nil
+	}
+	var agentRow credentialRow
+	hasRow := false
+	for _, r := range sn.credRows {
+		if r.Account == sn.agentAccount && r.StoreEligible {
+			agentRow = r
+			hasRow = true
+			break
+		}
+	}
+	if !hasRow {
+		return target, epoch, nil
+	}
+	entry, ok := s.creds.get(sn.agentAccount)
+	if !ok {
+		return target, epoch, nil
+	}
+	switch entry.State {
+	case credFound:
+		if entry.Key != "" {
+			copyTarget := *target
+			copyTarget.apiKey = entry.Key
+			return &copyTarget, epoch, nil
+		}
+		return target, epoch, nil
+	case credLocked:
+		if !agentRow.Local {
+			return nil, 0, ErrAgentCredentialLocked
+		}
+		return target, epoch, nil
+	default:
+		return target, epoch, nil
+	}
 }
 
 // dropExpiredChallengeLocked invalidates a past-deadline challenge. The
@@ -1017,6 +1112,9 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 	}
 	receipt := ContextReceipt{Included: len(items)}
 
+	// Populate the agent's stored key (if store-eligible) outside every lock.
+	s.ensureAgentCredential()
+
 	// Step 5: bindingGate read is held from re-resolution through launch, so
 	// a later retirement sees `starting` as in flight and an earlier one
 	// makes this re-resolution fail.
@@ -1034,7 +1132,7 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 	conv.mu.Lock()
 	defer conv.mu.Unlock()
 	s.dropExpiredChallengeLocked(conv)
-	target, cfgEpoch, err := s.resolveTargetLocked(binding.policy)
+	target, cfgEpoch, err := s.resolveSendTargetLocked(binding.policy)
 	if err != nil {
 		return TurnAdmission{}, err
 	}
@@ -1135,9 +1233,11 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 
 	// Step 7.
 	rec := conv.runner
+	targetKeyDigest := sha256.Sum256([]byte(target.apiKey))
 	rootChanged := rec != nil && (rec.toolRoot != resolved.ToolRoot || !os.SameFile(rec.rootIdentity, rootInfo))
-	if rec != nil && (rootChanged || conv.runnerEpoch != resolved.RepoEpoch || conv.runnerConfigEpoch != cfgEpoch || conv.runnerStale) {
-		if !rootChanged {
+	keyChanged := rec != nil && rec.keyDigest != targetKeyDigest
+	if rec != nil && (rootChanged || keyChanged || conv.runnerEpoch != resolved.RepoEpoch || conv.runnerConfigEpoch != cfgEpoch || conv.runnerStale) {
+		if !rootChanged && !keyChanged {
 			// Retirement normally drops idle runners before admission.
 			log.Printf("ai: golem invariant violated: cached runner repo epoch %d != %d or config epoch %d != %d (stale=%v)",
 				conv.runnerEpoch, resolved.RepoEpoch, conv.runnerConfigEpoch, cfgEpoch, conv.runnerStale)
@@ -1171,7 +1271,7 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 		}
 		// Capture before construction: sampling only afterward can label tools
 		// that pinned the old directory with the replacement's identity.
-		newRec = &runnerRecord{runner: r, toolRoot: resolved.ToolRoot, rootIdentity: rootInfo}
+		newRec = &runnerRecord{runner: r, toolRoot: resolved.ToolRoot, rootIdentity: rootInfo, keyDigest: targetKeyDigest}
 		currentInfo, err := s.runnerRootInfo(resolved.ToolRoot)
 		if err != nil {
 			return TurnAdmission{}, err
