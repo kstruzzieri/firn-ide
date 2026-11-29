@@ -173,6 +173,11 @@ type Service struct {
 	// rises under bindingGate's read side, so a writer that reads zero knows
 	// none can start until it releases; it falls in the scope's Release.
 	generations atomic.Int64
+	// applying is true while writeSettings is executing its unlocked OS
+	// credential-store window. Set and cleared only while holding bindingGate's
+	// write side; read under bindingGate's read side in admit and stagedPolicy
+	// so no turn or generation can race with Apply's relock and retirement.
+	applying atomic.Bool
 	// challengeMu guards pendingApplies exclusively. It is a LEAF: Call 1
 	// installs while holding bindingGate, so the only nesting is
 	// bindingGate -> challengeMu, and CancelSettingsApply takes it ALONE
@@ -572,6 +577,9 @@ func (s *Service) stagedPolicy(configPath string) (guard agenttools.ScopeGuard, 
 	if s.isClosing() {
 		return nil, "", nil, "", false, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
 	}
+	if s.applying.Load() {
+		return nil, "", nil, "", false, errSettingsApplying
+	}
 	b := s.currentBinding()
 	if b == nil {
 		return nil, "", nil, "", false, fmt.Errorf("commit message generation needs the repository open in Firn: %w", errPolicyDetached)
@@ -786,7 +794,7 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 // store-eligible openai-compat agent when needed, using a prompting lookup.
 // Must be called with NO Service lock held.
 func (s *Service) ensureAgentCredential() {
-	if s.isClosing() {
+	if s.isClosing() || s.applying.Load() {
 		return
 	}
 	s.bindingGate.RLock()
@@ -1127,6 +1135,9 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 	binding := s.currentBinding()
 	if binding == nil || binding.identity.RepoEpoch != resolved.RepoEpoch {
 		return TurnAdmission{}, fmt.Errorf("%w: binding changed during admission", ErrRequestRejected)
+	}
+	if s.applying.Load() {
+		return TurnAdmission{}, errSettingsApplying
 	}
 	conv := s.conversationFor(req.Identity.ConversationID)
 	conv.mu.Lock()
@@ -1743,7 +1754,7 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 // StagedScope (#610). Caller holds the bindingGate WRITER, which is what makes
 // the answer stable for the operation that acts on it.
 func (s *Service) conversationsBusy() bool {
-	if s.generations.Load() > 0 {
+	if s.generations.Load() > 0 || s.applying.Load() {
 		return true
 	}
 	for _, conv := range s.conversationsSnapshot() {
@@ -1898,6 +1909,93 @@ func (s *Service) installSettingsChallenge(record *settingsChallengeRecord) stri
 // publication, and runner retirement, so no turn can be admitted against a
 // configuration that is mid-publication. Only a closing service fails the
 // call: every other outcome is a closed §5.6 domain result.
+func needsStoreProbe(req SettingsApplyRequest) bool {
+	if req.KeyDestination != "" {
+		return true
+	}
+	for _, c := range req.Changes {
+		if c.Kind == changeKindProviderKeySet {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) snapshotRowsIfLoaded() []credentialRow {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
+	if s.snapshot == nil {
+		return nil
+	}
+	return slices.Clone(s.snapshot.credRows)
+}
+
+func (s *Service) currentAgentAccount() string {
+	s.snapshotMu.Lock()
+	defer s.snapshotMu.Unlock()
+	if s.snapshot == nil {
+		return ""
+	}
+	return s.snapshot.agentAccount
+}
+
+func (s *Service) applyDoneStoreOpsToCache(done []storeOp, agentAccount string) {
+	for _, op := range done {
+		switch op.Kind {
+		case "set":
+			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret}, agentAccount)
+		case "delete":
+			s.creds.put(op.Account, credEntry{State: credNotFound}, agentAccount)
+		}
+	}
+	if len(done) > 0 {
+		s.creds.setStoreState(storeAvailable)
+	}
+}
+
+func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
+	for i := range ops {
+		op := ops[i]
+		switch op.Kind {
+		case "set":
+			setCtx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
+			err := s.credStore.Set(setCtx, op.Account, op.Secret)
+			cancel()
+			if err != nil {
+				if errors.Is(err, ErrCredentialStoreTimeout) {
+					return credentialOutcomeUncertain, done, &op
+				}
+				if len(done) == 0 {
+					return credentialOutcomeUnchanged, done, &op
+				}
+				return credentialOutcomePartial, done, &op
+			}
+			getCtx, gcancel := context.WithTimeout(s.storeCtx, storeQuietTimeout)
+			got, gerr := s.credStore.Get(getCtx, op.Account)
+			gcancel()
+			if gerr != nil || got != op.Secret {
+				return credentialOutcomeUncertain, done, &op
+			}
+			done = append(done, op)
+		case "delete":
+			delCtx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
+			err := s.credStore.Delete(delCtx, op.Account)
+			cancel()
+			if err != nil && !errors.Is(err, ErrCredentialNotFound) {
+				if errors.Is(err, ErrCredentialStoreTimeout) {
+					return credentialOutcomeUncertain, done, &op
+				}
+				if len(done) == 0 {
+					return credentialOutcomeUnchanged, done, &op
+				}
+				return credentialOutcomePartial, done, &op
+			}
+			done = append(done, op)
+		}
+	}
+	return credentialOutcomeApplied, done, nil
+}
+
 func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode applyMode) (SettingsApplyResult, error) {
 	const op = "settings-write"
 	s.lifecycleMu.Lock()
@@ -1918,8 +2016,26 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}()
 
+	// Probe the store outside bindingGate when the request needs a fresh
+	// destination/availability check, skipping working-directory configs.
+	storeState := s.creds.storeState()
+	if needsStoreProbe(req) {
+		_, origin, _ := discoverAgentConfigSource()
+		if origin != originWorkingDirectory {
+			probeCtx, cancel := context.WithTimeout(s.storeCtx, storeProbeTimeout)
+			storeState = s.credStore.Probe(probeCtx)
+			cancel()
+			s.creds.setStoreState(storeState)
+		}
+	}
+
 	s.bindingGate.Lock()
-	defer s.bindingGate.Unlock()
+	gateHeld := true
+	defer func() {
+		if gateHeld {
+			s.bindingGate.Unlock()
+		}
+	}()
 	if s.isClosing() {
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
@@ -1949,8 +2065,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result := prepareSettingsApply(s.baseCtx, req, mode, storeUnavailable)
+	prepared, result := prepareSettingsApply(s.baseCtx, req, mode, storeState)
 	if result != nil {
+		if result.Projection != nil {
+			merged := mergeConflictProjection(*result.Projection, s.snapshotRowsIfLoaded(), s.creds, s.credStore.Backend())
+			result.Projection = &merged
+		}
 		return *result, nil
 	}
 	// Both destination sets come from the freshly prepared documents, never
@@ -1992,7 +2112,110 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			outcome = consentRecorded
 		}
 	}
-	return s.publishSettingsWrite(prepared, mode, outcome, &after), nil
+
+	if len(prepared.storeOps) == 0 {
+		res := s.publishSettingsWrite(prepared, mode, outcome, &after)
+		if res.Status == "applied" {
+			sn := s.snapshotOrBuild()
+			rows := slices.Clone(sn.credRows)
+			agentAccount := sn.agentAccount
+			skipStore := sn.projection.SourceOrigin == "working_directory"
+			s.bindingGate.Unlock()
+			gateHeld = false
+
+			if !skipStore {
+				s.refreshCredentials(rows, agentAccount, false)
+			}
+
+			s.bindingGate.RLock()
+			if !s.isClosing() {
+				sn2 := s.snapshotOrBuild()
+				merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+				res.Projection = &merged
+			}
+			s.bindingGate.RUnlock()
+		} else if res.Projection != nil {
+			merged := mergeConflictProjection(*res.Projection, s.snapshotRowsIfLoaded(), s.creds, s.credStore.Backend())
+			res.Projection = &merged
+		}
+		return res, nil
+	}
+
+	// Pending store operations exist: run prepareCreateTarget before the
+	// unlocked store window so Create races never touch the store.
+	if mode == applyModeCreate {
+		if refusal := s.prepareCreateTarget(prepared.target.path); refusal != nil {
+			return *withConsentOutcome(refusal, outcome), nil
+		}
+	}
+
+	s.applying.Store(true)
+	s.bindingGate.Unlock()
+	gateHeld = false
+
+	credOutcome, doneOps, failedOp := s.runStoreOps(prepared.storeOps)
+
+	s.bindingGate.Lock()
+	gateHeld = true
+	s.applying.Store(false)
+
+	if s.isClosing() {
+		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
+	}
+
+	if failedOp != nil {
+		s.applyDoneStoreOpsToCache(doneOps, s.currentAgentAccount())
+		res := withConsentOutcome(
+			blockingDiagnostics(Diagnostic{
+				Code:        codeCredentialStoreFailed,
+				SubjectKind: "provider",
+				SubjectName: failedOp.Provider,
+			}),
+			outcome,
+		)
+		res.CredentialOutcome = credOutcome
+		return *res, nil
+	}
+
+	res := s.publishSettingsWrite(prepared, mode, outcome, &after)
+	res.CredentialOutcome = credOutcome
+	if res.Status == "applied" {
+		sn := s.snapshotOrBuild()
+		s.applyDoneStoreOpsToCache(doneOps, sn.agentAccount)
+		doneAccounts := make(map[string]bool, len(doneOps))
+		for _, op := range doneOps {
+			doneAccounts[op.Account] = true
+		}
+		var unsettled []credentialRow
+		for _, r := range sn.credRows {
+			if r.StoreEligible && !doneAccounts[r.Account] {
+				unsettled = append(unsettled, r)
+			}
+		}
+		skipStore := sn.projection.SourceOrigin == "working_directory"
+		agentAccount := sn.agentAccount
+		s.bindingGate.Unlock()
+		gateHeld = false
+
+		if !skipStore && len(unsettled) > 0 {
+			s.refreshCredentials(unsettled, agentAccount, false)
+		}
+
+		s.bindingGate.RLock()
+		if !s.isClosing() {
+			sn2 := s.snapshotOrBuild()
+			merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+			res.Projection = &merged
+		}
+		s.bindingGate.RUnlock()
+	} else {
+		s.applyDoneStoreOpsToCache(doneOps, s.currentAgentAccount())
+		if res.Projection != nil {
+			merged := mergeConflictProjection(*res.Projection, s.snapshotRowsIfLoaded(), s.creds, s.credStore.Backend())
+			res.Projection = &merged
+		}
+	}
+	return res, nil
 }
 
 // grantSettingsDestinations commits the challenge's whole batch with one

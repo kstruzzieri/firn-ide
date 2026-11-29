@@ -125,20 +125,21 @@ func validateApplyChallenge(c *ApplyChallenge) error {
 // break, not a harmless extra).
 func validateSettingsApplyResult(r SettingsApplyResult) error {
 	present := map[string]bool{
-		"projection":     r.Projection != nil,
-		"warning":        r.Warning != "",
-		"challenge":      r.Challenge != nil,
-		"drops":          r.Drops != nil,
-		"conflict":       r.Conflict != "",
-		"consentOutcome": r.ConsentOutcome != "",
-		"diagnostics":    r.Diagnostics != nil,
+		"projection":        r.Projection != nil,
+		"warning":           r.Warning != "",
+		"challenge":         r.Challenge != nil,
+		"drops":             r.Drops != nil,
+		"conflict":          r.Conflict != "",
+		"consentOutcome":    r.ConsentOutcome != "",
+		"credentialOutcome": r.CredentialOutcome != "",
+		"diagnostics":       r.Diagnostics != nil,
 	}
 	allowed := map[string][]string{
-		"applied":                    {"projection", "warning"},
+		"applied":                    {"projection", "warning", "credentialOutcome"},
 		"consent_required":           {"challenge"},
 		"drop_confirmation_required": {"drops"},
-		"conflict":                   {"conflict", "projection", "consentOutcome"},
-		"diagnostics":                {"diagnostics", "consentOutcome"},
+		"conflict":                   {"conflict", "projection", "consentOutcome", "credentialOutcome"},
+		"diagnostics":                {"diagnostics", "consentOutcome", "credentialOutcome"},
 		"busy":                       {},
 		"limited":                    {"diagnostics"},
 	}
@@ -149,6 +150,17 @@ func validateSettingsApplyResult(r SettingsApplyResult) error {
 	for name, isPresent := range present {
 		if isPresent && !contains(names, name) {
 			return fmt.Errorf("status %q carries %q", r.Status, name)
+		}
+	}
+	if r.CredentialOutcome != "" {
+		validCredOutcomes := map[string]bool{
+			credentialOutcomeUnchanged: true,
+			credentialOutcomeApplied:   true,
+			credentialOutcomePartial:   true,
+			credentialOutcomeUncertain: true,
+		}
+		if !validCredOutcomes[r.CredentialOutcome] {
+			return fmt.Errorf("credentialOutcome %q", r.CredentialOutcome)
 		}
 	}
 
@@ -382,6 +394,9 @@ func applyResultStructuralCheck(raw json.RawMessage) error {
 		return err
 	}
 	if err := nonEmptyOptionalString(root, "warning", "result"); err != nil {
+		return err
+	}
+	if err := nonEmptyOptionalString(root, "credentialOutcome", "result"); err != nil {
 		return err
 	}
 	if _, ok := root["diagnostics"]; ok {

@@ -87,6 +87,11 @@ const (
 
 	keyDestinationStore = "store"
 	keyDestinationFile  = "file"
+
+	credentialOutcomeUnchanged = "unchanged"
+	credentialOutcomeApplied   = "applied"
+	credentialOutcomePartial   = "partial"
+	credentialOutcomeUncertain = "uncertain"
 )
 
 // Drop fields (§5.2b): the model-specific members a real retarget would lose.
@@ -535,14 +540,15 @@ func (r *ConfirmSettingsApplyRequest) UnmarshalJSON(data []byte) error {
 
 // SettingsApplyResult is the closed apply/create/confirm outcome.
 type SettingsApplyResult struct {
-	Status         string              `json:"status"`
-	Projection     *SettingsProjection `json:"projection,omitempty"`
-	Warning        string              `json:"warning,omitempty"`
-	Challenge      *ApplyChallenge     `json:"challenge,omitempty"`
-	Drops          []ChangeDropSet     `json:"drops,omitempty"`
-	Conflict       string              `json:"conflict,omitempty"`
-	ConsentOutcome string              `json:"consentOutcome,omitempty"`
-	Diagnostics    []Diagnostic        `json:"diagnostics,omitempty"`
+	Status            string              `json:"status"`
+	Projection        *SettingsProjection `json:"projection,omitempty"`
+	Warning           string              `json:"warning,omitempty"`
+	Challenge         *ApplyChallenge     `json:"challenge,omitempty"`
+	Drops             []ChangeDropSet     `json:"drops,omitempty"`
+	Conflict          string              `json:"conflict,omitempty"`
+	ConsentOutcome    string              `json:"consentOutcome,omitempty"`
+	CredentialOutcome string              `json:"credentialOutcome,omitempty"`
+	Diagnostics       []Diagnostic        `json:"diagnostics,omitempty"`
 }
 
 // ApplyChallenge is the consent handshake. The token is opaque and single-use;

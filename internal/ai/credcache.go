@@ -199,6 +199,66 @@ func mergeCredentialProjection(p SettingsProjection, rows []credentialRow, c *cr
 	return p
 }
 
+// mergeConflictProjection overlays cached credential state onto a projection
+// built from a freshly reloaded conflict target without touching the OS store.
+func mergeConflictProjection(p SettingsProjection, snapshotRows []credentialRow, c *credentialCache, backend string) SettingsProjection {
+	exceedsByName := make(map[string]bool, len(snapshotRows))
+	for _, r := range snapshotRows {
+		exceedsByName[r.Provider] = r.ExceedsStoreLimit
+	}
+	st := ""
+	if c != nil {
+		st = c.storeState()
+	}
+	for i := range p.Providers {
+		prov := &p.Providers[i]
+		switch prov.CredentialSource {
+		case "file":
+			prov.KeyMigratable = !exceedsByName[prov.Name] &&
+				prov.Endpoint != "" &&
+				p.SourceOrigin != "working_directory" &&
+				st == storeAvailable
+		case "env":
+			prov.KeyMigratable = false
+		default:
+			prov.KeyMigratable = false
+			if p.SourceOrigin == "working_directory" {
+				prov.CredentialSource = "none"
+				prov.CredentialState = "store_skipped"
+				continue
+			}
+			if prov.Endpoint != "" && c != nil {
+				acct := credentialAccount(prov.Name, prov.Endpoint)
+				if entry, found := c.get(acct); found {
+					switch entry.State {
+					case credFound:
+						prov.CredentialSource = "store"
+						prov.CredentialState = "available"
+					case credUnavailable:
+						prov.CredentialSource = "none"
+						prov.CredentialState = "store_unavailable"
+					case credLocked:
+						prov.CredentialSource = "none"
+						prov.CredentialState = "store_locked"
+					default:
+						prov.CredentialSource = "none"
+						prov.CredentialState = "none"
+					}
+				}
+			}
+		}
+	}
+	if p.SourceOrigin != "working_directory" && st != "" {
+		p.CredentialStore = &CredentialStoreProjection{
+			Backend: backend,
+			State:   st,
+		}
+	} else {
+		p.CredentialStore = nil
+	}
+	return p
+}
+
 // credentialRowsLocked returns a copy of the active snapshot's credential rows,
 // the active agent's store account (if any), and whether the active config's
 // origin skips the credential store. Caller holds bindingGate (R or W).
