@@ -320,3 +320,84 @@ it('names its columns, Actions for assistive technology only (#318)', () => {
   render(<ProvidersCard {...cardProps()} />);
   expect(headerLabels()).toEqual([['Provider', 'Endpoint', 'Type', 'API key', '(Actions)']]);
 });
+
+describe('#435 credential source column and Move to store', () => {
+  it.each([
+    ['keychain' as const, 'Keychain'],
+    ['credential_manager' as const, 'Credential Manager'],
+    ['secret_service' as const, 'Secret Service'],
+  ])('shows %s as %s for a stored key', (backend, expectedLabel) => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [{ ...provider, credentialState: 'available', credentialSource: 'store' }],
+          credentialStore: { backend, state: 'available' },
+        })}
+      />
+    );
+    expect(screen.getByText(expectedLabel)).toBeVisible();
+  });
+
+  it('offers Move to Keychain only when keyMigratable and no endpoint update is staged, and stages provider-key-migrate', async () => {
+    const onStage = jest.fn();
+    const migratable: ProviderProjection = {
+      ...provider,
+      credentialState: 'available',
+      credentialSource: 'file',
+      keyMigratable: true,
+    };
+    const { rerender } = render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [migratable],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          onStage,
+        })}
+      />
+    );
+    const moveBtn = screen.getByRole('button', { name: /Move to Keychain/i });
+    expect(moveBtn).toBeEnabled();
+    await userEvent.click(moveBtn);
+    expect(onStage).toHaveBeenCalledWith(
+      [{ kind: 'provider-key-migrate', name: 'llama-swap' }],
+      []
+    );
+
+    // When an endpoint update is staged for the same provider, Move is not offered.
+    rerender(
+      <ProvidersCard
+        {...cardProps({
+          providers: [migratable],
+          changes: [
+            { kind: 'provider-update', name: 'llama-swap', endpoint: 'http://127.0.0.1:9393/v1' },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          onStage,
+        })}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Move to Keychain/i })).not.toBeInTheDocument();
+  });
+
+  it('shows a disabled Move action with oversize reason when file key exceeds 2560 bytes', () => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [
+            {
+              ...provider,
+              credentialState: 'available',
+              credentialSource: 'file',
+              keyMigratable: false,
+            },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          sourceOrigin: 'user_config',
+        })}
+      />
+    );
+    const moveBtn = screen.getByRole('button', { name: /Move to Keychain/i });
+    expect(moveBtn).toBeDisabled();
+    expect(screen.getByText('This key is longer than Keychain allows (2560 bytes).')).toBeVisible();
+  });
+});

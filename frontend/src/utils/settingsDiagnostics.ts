@@ -8,8 +8,32 @@
  * reader and to any later code that routes an error onto a row.
  */
 
-import type { DiagnosticSubjectKind, SettingsDiagnosticCode } from '../types/golem';
+import type {
+  CredentialStoreProjection,
+  DiagnosticSubjectKind,
+  SettingsDiagnosticCode,
+} from '../types/golem';
 import type { ProfileDiagnostic } from '../types/golemConfig';
+
+export function storeName(
+  backend?: CredentialStoreProjection['backend']
+): 'Keychain' | 'Credential Manager' | 'Secret Service' | 'the credential store' {
+  switch (backend) {
+    case 'keychain':
+      return 'Keychain';
+    case 'credential_manager':
+      return 'Credential Manager';
+    case 'secret_service':
+      return 'Secret Service';
+    default:
+      return 'the credential store';
+  }
+}
+
+export function capitalizeStoreName(backend?: CredentialStoreProjection['backend']): string {
+  const name = storeName(backend);
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
 
 /** Total map over the closed code set; the validator guarantees membership, so
  * no fallback branch exists to rot. Copy is verbatim from spec §5.6 — the

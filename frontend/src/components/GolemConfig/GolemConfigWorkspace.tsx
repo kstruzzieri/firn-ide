@@ -37,11 +37,13 @@ import {
   LoadGolemProfile,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RetryGolemCredentials,
   SaveGolemProfileAs,
 } from '../../wails/bindings';
 import type { ai } from '../../wails/bindings';
 import {
   boundedGolemMessage,
+  parseSettingsProjection,
   parseSettingsReloadResult,
   type ProviderProjection,
   type SettingsDiagnostic,
@@ -557,6 +559,22 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       return false;
     } finally {
       if (gen === generation.current) setInFlight(false);
+    }
+  }, [announce]);
+
+  const retryCredentials = useCallback(async () => {
+    if (!beginOperation()) return;
+    try {
+      const next = parseSettingsProjection(await RetryGolemCredentials());
+      setPhase((current) =>
+        current.kind === 'ready'
+          ? { ...current, projection: next }
+          : { kind: 'ready', projection: next, busyNotice: false }
+      );
+    } catch (err) {
+      announce(boundedGolemMessage(err));
+    } finally {
+      endOperation();
     }
   }, [announce]);
 
@@ -2297,6 +2315,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   vault={vault}
                   editable={canEdit}
                   sourceOrigin={projection.sourceOrigin}
+                  credentialStore={projection.credentialStore}
+                  onRetryCredentials={() => {
+                    void retryCredentials();
+                  }}
                   focusRequest={focusRequest}
                   onStage={stage}
                   onUnstagedChange={noteUnstaged}

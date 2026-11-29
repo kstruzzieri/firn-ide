@@ -973,4 +973,31 @@ describe('the key field’s wording (#322)', () => {
       /a commit can include this key/
     );
   });
+
+  it('remove of a store-backed provider shows the unchecked delete checkbox and stages deleteStoredKey: true when checked', async () => {
+    const storeProvider = provider({
+      name: 'hosted',
+      endpoint: 'https://api.example.com/v1',
+      classification: 'remote',
+      credentialState: 'available',
+      credentialSource: 'store',
+    });
+    const { onStage } = renderCard({
+      providers: [storeProvider],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: /Also delete the stored key from Keychain/i,
+    });
+    expect(checkbox).not.toBeChecked();
+    await userEvent.click(checkbox);
+    await userEvent.click(screen.getByRole('button', { name: 'Remove provider' }));
+
+    expect(onStage).toHaveBeenCalledWith(
+      [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+      ['provider-key:hosted']
+    );
+  });
 });

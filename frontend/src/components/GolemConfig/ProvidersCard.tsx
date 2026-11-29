@@ -13,6 +13,7 @@
 
 import { useEffect, useState } from 'react';
 import type {
+  CredentialStoreProjection,
   ProviderProjection,
   SettingsDiagnostic,
   SettingsSourceOrigin,
@@ -23,7 +24,12 @@ import {
   type KeyVault,
   type RowMarkers,
 } from '../../types/golemConfig';
-import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
+import {
+  capitalizeStoreName,
+  formatSettingsDiagnostic,
+  storeName,
+} from '../../utils/settingsDiagnostics';
+export { storeName, capitalizeStoreName };
 import type { EditorFocusRequest } from './ApplyBar';
 import { Cell, HeadRow, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
@@ -45,17 +51,32 @@ const CLASSIFICATION_LABEL: Record<ProviderProjection['classification'], string>
   unknown: 'Unknown',
 };
 
-const CREDENTIAL: Record<
-  ProviderProjection['credentialState'],
-  { label: string; tone: StatusTone }
-> = {
-  none: { label: 'No key', tone: 'dim' },
-  available: { label: 'Key present', tone: 'ok' },
-  reference_unavailable: { label: 'Key reference unavailable', tone: 'bad' },
-  store_unavailable: { label: 'No key (no credential store)', tone: 'dim' },
-  store_locked: { label: 'Credential store locked', tone: 'warn' },
-  store_skipped: { label: 'No key (store not used for ./models.json)', tone: 'dim' },
-};
+export function credentialLabel(
+  provider: ProviderProjection,
+  store?: CredentialStoreProjection
+): { label: string; tone: StatusTone } {
+  if (provider.credentialSource === 'store' && provider.credentialState === 'available') {
+    return { label: capitalizeStoreName(store?.backend), tone: 'ok' };
+  }
+  if (provider.credentialSource === 'file') {
+    return { label: 'File', tone: 'ok' };
+  }
+  if (provider.credentialSource === 'env') {
+    return { label: 'Environment', tone: 'ok' };
+  }
+  switch (provider.credentialState) {
+    case 'store_locked':
+      return { label: `${capitalizeStoreName(store?.backend)} locked`, tone: 'warn' };
+    case 'store_unavailable':
+      return { label: 'No key (no credential store)', tone: 'dim' };
+    case 'store_skipped':
+      return { label: 'No key (store not used for ./models.json)', tone: 'dim' };
+    case 'reference_unavailable':
+      return { label: 'Key reference unavailable', tone: 'bad' };
+    default:
+      return { label: 'No key', tone: 'dim' };
+  }
+}
 
 /**
  * The add editor's gate key. A provider name can never collide with it: NUL is
@@ -97,6 +118,10 @@ export interface ProvidersCardProps {
   editable: boolean;
   /** Where the loaded configuration came from: the key field warns for a working directory. */
   sourceOrigin: SettingsSourceOrigin;
+  /** Host OS credential store backend and last-probed state, if applicable. */
+  credentialStore?: CredentialStoreProjection;
+  /** Prompt the OS credential store for locked entries without discarding the draft. */
+  onRetryCredentials?: () => void;
   /** The Apply bar asking for one of this card's editors (§3.3 chips). */
   focusRequest?: EditorFocusRequest | null;
   onStage: (changes: Change[], drop: string[]) => void;
@@ -114,6 +139,8 @@ export function ProvidersCard({
   vault,
   editable,
   sourceOrigin,
+  credentialStore,
+  onRetryCredentials,
   focusRequest = null,
   onStage,
   onUnstagedChange,
@@ -289,7 +316,7 @@ export function ProvidersCard({
               // (`takenNames` refuses a collision), and the list half keeps an applied
               // strip apart from a staged add of the same name [K6].
               const identity = `${applied === null ? 'staged' : 'applied'}:${provider.name}`;
-              const credential = CREDENTIAL[provider.credentialState];
+              const credential = credentialLabel(provider, credentialStore);
               const markers = rows.get(provider.name);
               const expanded = open.has(provider.name);
               const notices = rowDiagnostics(provider.name);
@@ -351,7 +378,54 @@ export function ProvidersCard({
                     {markers?.keyStaged === true ? (
                       <StatusText tone="warn">Key staged</StatusText>
                     ) : (
-                      <StatusText tone={credential.tone}>{credential.label}</StatusText>
+                      <>
+                        <StatusText tone={credential.tone}>{credential.label}</StatusText>
+                        {provider.credentialState === 'store_locked' &&
+                          onRetryCredentials !== undefined && (
+                            <button
+                              type="button"
+                              className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                              onClick={onRetryCredentials}
+                            >
+                              Retry
+                            </button>
+                          )}
+                        {editable &&
+                          applied !== null &&
+                          update?.endpoint === undefined &&
+                          provider.keyMigratable && (
+                            <button
+                              type="button"
+                              className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                              onClick={() =>
+                                onStage([{ kind: 'provider-key-migrate', name: provider.name }], [])
+                              }
+                            >
+                              {`Move to ${storeName(credentialStore?.backend)}`}
+                            </button>
+                          )}
+                        {editable &&
+                          applied !== null &&
+                          update?.endpoint === undefined &&
+                          !provider.keyMigratable &&
+                          provider.credentialSource === 'file' &&
+                          provider.endpoint !== '' &&
+                          credentialStore?.state === 'available' &&
+                          sourceOrigin !== 'working_directory' && (
+                            <>
+                              <button
+                                type="button"
+                                className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                                disabled
+                              >
+                                {`Move to ${storeName(credentialStore.backend)}`}
+                              </button>
+                              <span className={styles.metaSub}>
+                                {`This key is longer than ${storeName(credentialStore.backend)} allows (2560 bytes).`}
+                              </span>
+                            </>
+                          )}
+                      </>
                     )}
                   </Cell>
                   <Cell className={styles.actionsCell}>
@@ -428,6 +502,7 @@ export function ProvidersCard({
                           inUse={usedProviders.includes(provider.name)}
                           vault={vault}
                           sourceOrigin={sourceOrigin}
+                          credentialStore={credentialStore}
                           rowKey={provider.name}
                           onStage={onStage}
                           onClose={() => close(provider.name, `${editorId}-edit`)}
@@ -468,6 +543,7 @@ export function ProvidersCard({
             inUse={false}
             vault={vault}
             sourceOrigin={sourceOrigin}
+            credentialStore={credentialStore}
             rowKey={ADD_ROW_KEY}
             // Staging hands the change to its own strip above, so the blank
             // form closes rather than lingering as a second copy of a provider

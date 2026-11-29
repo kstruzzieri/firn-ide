@@ -46,6 +46,7 @@ import {
   LoadGolemProfile,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RetryGolemCredentials,
 } from '../../../wails/bindings';
 
 const testRevision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -126,7 +127,7 @@ const loadedProfile = {
     editable: true,
     routes: [{ useCase: 'chat', role: 'chat-role' }],
     models: [model({ hasThinkTags: false })],
-    providers: [hosted({ credentialState: 'none' })],
+    providers: [hosted({ credentialState: 'none', credentialSource: 'none' })],
     diagnostics: [],
   },
 };
@@ -378,9 +379,7 @@ describe('Apply bar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
     expect(screen.queryByTestId('golem-config-draft')).not.toBeInTheDocument();
-    expect(
-      within(screen.getByTestId('provider-row-hosted')).getByText('Key present')
-    ).toBeVisible();
+    expect(within(screen.getByTestId('provider-row-hosted')).getByText('File')).toBeVisible();
   });
 
   it('refuses locally when the draft cannot form a valid request', async () => {
@@ -441,6 +440,7 @@ describe('terminal apply results', () => {
       source: { kind: 'applied' },
       changes: [{ kind: 'provider-key-set', name: 'hosted' }],
       keys: { hosted: KEY },
+      keyDestination: 'store',
     });
 
     expect(await screen.findByText('Configuration applied.', { selector: 'p' })).toBeVisible();
@@ -844,6 +844,7 @@ describe('nonterminal apply results', () => {
         source: { kind: 'applied' },
         changes: [{ kind: 'provider-key-set', name: 'hosted' }],
         keys: { hosted: KEY },
+        keyDestination: 'store',
       },
     });
     expect(await screen.findByText('Configuration applied.', { selector: 'p' })).toBeVisible();
@@ -2985,5 +2986,48 @@ describe('busy buttons keep keyboard focus (#550)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Cancel approval' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toHaveFocus());
+  });
+
+  it('Retry calls RetryGolemCredentials and renders the returned projection without discarding a dirty draft', async () => {
+    const lockedProjection = {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain' as const, state: 'locked' as const },
+      providers: [
+        hosted({
+          credentialState: 'store_locked',
+          credentialSource: 'none',
+          keyMigratable: false,
+        }),
+      ],
+    };
+    const unlockedProjection = {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain' as const, state: 'available' as const },
+      providers: [
+        hosted({
+          credentialState: 'available',
+          credentialSource: 'store',
+          keyMigratable: false,
+        }),
+      ],
+    };
+    (ReloadGolemSettings as jest.Mock).mockResolvedValueOnce({
+      busy: false,
+      projection: lockedProjection,
+    });
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(unlockedProjection);
+
+    render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByText('Keychain locked');
+
+    // Stage an edit so the draft is dirty before Retry.
+    await stageEndpoint();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
+    await screen.findByText('Keychain');
+    // Dirty draft survived Retry.
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
   });
 });

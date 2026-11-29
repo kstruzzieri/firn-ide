@@ -23,11 +23,12 @@ import {
   isBoundedString,
   isIdentifier,
   type APIFormat,
+  type CredentialStoreProjection,
   type ProviderProjection,
   type SettingsSourceOrigin,
 } from '../../types/golem';
 import { isKeyValue, type Change, type KeyVault } from '../../types/golemConfig';
-import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
+import { formatSettingsDiagnostic, storeName } from '../../utils/settingsDiagnostics';
 import styles from './GolemConfig.module.css';
 import { CUSTOM_PRESET_ID, PROVIDER_PRESETS, keyLine, listingLine } from './providerPresets';
 
@@ -97,13 +98,20 @@ export function providerChanges(
     else drop.push(`provider:${name}`);
   }
 
+  const endpointChanged = applied !== null && fields.endpoint !== applied.endpoint;
   if (fields.keyValue !== '') changes.push({ kind: 'provider-key-set', name });
   else if (fields.clearKey) changes.push({ kind: 'provider-key-clear', name });
   // An empty password field cannot mean "revert my key": it is empty after
   // every successful stage, so dropping the identity here would silently
   // delete both the staged key-set and its vault value on the next stage from
   // this editor. An unchecked Clear box, by contrast, IS the revert.
-  else if (applied !== null && stagedKey?.kind !== 'provider-key-set')
+  // A staged provider-key-migrate survives format-only edits, but is dropped
+  // when the endpoint changes so a migration never targets a different host.
+  else if (
+    applied !== null &&
+    stagedKey?.kind !== 'provider-key-set' &&
+    !(stagedKey?.kind === 'provider-key-migrate' && !endpointChanged)
+  )
     drop.push(`provider-key:${name}`);
 
   return { changes, drop };
@@ -181,6 +189,8 @@ export interface ProviderEditorProps {
   vault: KeyVault;
   /** Where the loaded configuration came from; Apply writes the key there. */
   sourceOrigin: SettingsSourceOrigin;
+  /** Host OS credential store backend and last-probed state, if applicable. */
+  credentialStore?: CredentialStoreProjection;
   rowKey: string;
   onStage: (changes: Change[], drop: string[]) => void;
   onClose: () => void;
@@ -196,11 +206,15 @@ export function ProviderEditor({
   inUse,
   vault,
   sourceOrigin,
+  credentialStore,
   rowKey,
   onStage,
   onClose,
   onUnstagedChange,
 }: ProviderEditorProps) {
+  const [deleteStoredKey, setDeleteStoredKey] = useState(
+    staged?.kind === 'provider-remove' && staged.deleteStoredKey === true
+  );
   const adding = provider === null;
   const stagedRemoval = staged?.kind === 'provider-remove';
   /**
@@ -336,7 +350,16 @@ export function ProviderEditor({
       setRefusal(PROVIDER_IN_USE);
       return;
     }
-    onStage([{ kind: 'provider-remove', name }], [`provider-key:${name}`]);
+    onStage(
+      [
+        {
+          kind: 'provider-remove',
+          name,
+          ...(deleteStoredKey ? { deleteStoredKey: true as const } : {}),
+        },
+      ],
+      [`provider-key:${name}`]
+    );
     onClose();
   };
 
@@ -562,6 +585,22 @@ export function ProviderEditor({
         </button>
         {/* v9 right-aligns the destructive action away from Done/Cancel. */}
         <span className={styles.grow} />
+        {!adding &&
+          provider !== null &&
+          provider.credentialSource === 'store' &&
+          sourceOrigin !== 'working_directory' &&
+          credentialStore?.state !== 'unavailable' && (
+            <label className={styles.checkbox}>
+              <input
+                className={styles.checkboxInput}
+                type="checkbox"
+                checked={deleteStoredKey}
+                onChange={(event) => setDeleteStoredKey(event.target.checked)}
+              />
+              <span className={styles.checkboxBox} aria-hidden="true" />
+              {`Also delete the stored key from ${storeName(credentialStore?.backend)}, which affects any configuration using this provider and endpoint`}
+            </label>
+          )}
         {!adding && (
           <button type="button" className={`${styles.button} ${styles.danger}`} onClick={remove}>
             Remove provider
