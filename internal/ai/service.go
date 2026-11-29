@@ -1914,7 +1914,9 @@ func needsStoreProbe(req SettingsApplyRequest) bool {
 		return true
 	}
 	for _, c := range req.Changes {
-		if c.Kind == changeKindProviderKeySet {
+		if c.Kind == changeKindProviderKeySet ||
+			c.Kind == changeKindProviderKeyMigrate ||
+			(c.Kind == changeKindProviderRemove && c.DeleteStoredKey) {
 			return true
 		}
 	}

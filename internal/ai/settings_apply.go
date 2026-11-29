@@ -51,16 +51,18 @@ const (
 	changeKindProviderAdd      = "provider-add"
 	changeKindProviderUpdate   = "provider-update"
 	changeKindProviderRemove   = "provider-remove"
-	changeKindProviderKeySet   = "provider-key-set"
-	changeKindProviderKeyClear = "provider-key-clear"
-	changeKindRoleRemove       = "role-remove"
+	changeKindProviderKeySet     = "provider-key-set"
+	changeKindProviderKeyClear   = "provider-key-clear"
+	changeKindProviderKeyMigrate = "provider-key-migrate"
+	changeKindRoleRemove         = "role-remove"
 )
 
 var changeKinds = map[string]bool{
 	changeKindRoute: true, changeKindRouteUnassign: true,
 	changeKindProviderAdd: true, changeKindProviderUpdate: true,
 	changeKindProviderRemove: true, changeKindProviderKeySet: true,
-	changeKindProviderKeyClear: true, changeKindRoleRemove: true,
+	changeKindProviderKeyClear: true, changeKindProviderKeyMigrate: true,
+	changeKindRoleRemove: true,
 }
 
 // Stable change-identity namespaces (spec §3.3). There are exactly four, and
@@ -396,6 +398,27 @@ func (f *ModelFacts) UnmarshalJSON(data []byte) error {
 // typed zero are still distinguishable); validateChange then enforces value
 // rules. The backend never sends a Change to the frontend, so there is no
 // matching MarshalJSON.
+type optionalTrue struct {
+	Value bool
+	Set   bool
+}
+
+func (o *optionalTrue) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return errApplyNullField
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err != nil {
+		return err
+	}
+	if !b {
+		return errApplyInvalidField
+	}
+	o.Value = true
+	o.Set = true
+	return nil
+}
+
 type Change struct {
 	Kind                   string           `json:"kind"`
 	UseCase                string           `json:"useCase,omitempty"`
@@ -403,6 +426,7 @@ type Change struct {
 	Name                   string           `json:"name,omitempty"`
 	Endpoint               *string          `json:"endpoint,omitempty"`
 	APIFormat              *string          `json:"apiFormat,omitempty"`
+	DeleteStoredKey        bool             `json:"deleteStoredKey,omitempty"`
 	ModelFacts             *ModelFacts      `json:"modelFacts,omitempty"`
 	CapabilityFacts        *CapabilityFacts `json:"capabilityFacts,omitempty"`
 	ExposedCaps            []string         `json:"exposedCaps,omitempty"`
@@ -458,7 +482,17 @@ func (c *Change) UnmarshalJSON(data []byte) error {
 		}
 		*c = Change{Kind: wire.Kind, Name: wire.Name,
 			Endpoint: wire.Endpoint.pointer(), APIFormat: wire.APIFormat.pointer()}
-	case changeKindProviderRemove, changeKindProviderKeySet, changeKindProviderKeyClear:
+	case changeKindProviderRemove:
+		var wire struct {
+			Kind            string       `json:"kind"`
+			Name            string       `json:"name"`
+			DeleteStoredKey optionalTrue `json:"deleteStoredKey"`
+		}
+		if err := strictUnmarshal(data, &wire); err != nil {
+			return err
+		}
+		*c = Change{Kind: wire.Kind, Name: wire.Name, DeleteStoredKey: wire.DeleteStoredKey.Value}
+	case changeKindProviderKeySet, changeKindProviderKeyClear, changeKindProviderKeyMigrate:
 		var wire struct {
 			Kind string `json:"kind"`
 			Name string `json:"name"`
@@ -933,6 +967,8 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	keySets := map[string]bool{}
 	removedProviders := map[string]bool{}
 	keyedProviders := map[string]bool{}
+	migratedProviders := map[string]bool{}
+	endpointUpdatedProviders := map[string]bool{}
 	for _, change := range req.Changes {
 		if err := validateChange(change); err != nil {
 			return err
@@ -943,6 +979,10 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 		}
 		identities[id] = true
 		switch change.Kind {
+		case changeKindProviderUpdate:
+			if change.Endpoint != nil {
+				endpointUpdatedProviders[change.Name] = true
+			}
 		case changeKindProviderRemove:
 			removedProviders[change.Name] = true
 		case changeKindProviderKeySet:
@@ -950,6 +990,9 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 			keyedProviders[change.Name] = true
 		case changeKindProviderKeyClear:
 			keyedProviders[change.Name] = true
+		case changeKindProviderKeyMigrate:
+			keyedProviders[change.Name] = true
+			migratedProviders[change.Name] = true
 		}
 	}
 	// Removing a provider and touching its key in the same Apply contradict:
@@ -957,6 +1000,13 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	for name := range removedProviders {
 		if keyedProviders[name] {
 			return errApplyDuplicateChange
+		}
+	}
+	// Moving a file key to the store cannot share an Apply with an endpoint
+	// change for that provider, so a migration never moves a key to another host.
+	for name := range migratedProviders {
+		if endpointUpdatedProviders[name] {
+			return errApplyInvalidField
 		}
 	}
 	// Exact 1:1 correspondence: every provider-key-set carries exactly one
@@ -1007,7 +1057,7 @@ func changeStableID(change Change) string {
 		return identityRoute + ":" + change.UseCase
 	case changeKindProviderAdd, changeKindProviderUpdate, changeKindProviderRemove:
 		return identityProvider + ":" + change.Name
-	case changeKindProviderKeySet, changeKindProviderKeyClear:
+	case changeKindProviderKeySet, changeKindProviderKeyClear, changeKindProviderKeyMigrate:
 		return identityProviderKey + ":" + change.Name
 	case changeKindRoleRemove:
 		return identityRole + ":" + change.Role
@@ -1017,6 +1067,9 @@ func changeStableID(change Change) string {
 }
 
 func validateChange(change Change) error {
+	if change.DeleteStoredKey && change.Kind != changeKindProviderRemove {
+		return errApplyInvalidField
+	}
 	switch change.Kind {
 	case changeKindRoute:
 		return validateRouteChange(change)
@@ -1046,7 +1099,7 @@ func validateChange(change Change) error {
 		if change.APIFormat != nil && !applyAPIFormats[*change.APIFormat] {
 			return errApplyInvalidField
 		}
-	case changeKindProviderRemove, changeKindProviderKeySet, changeKindProviderKeyClear:
+	case changeKindProviderRemove, changeKindProviderKeySet, changeKindProviderKeyClear, changeKindProviderKeyMigrate:
 		if !validRequestIdentifier(change.Name) {
 			return errApplyInvalidField
 		}
@@ -1236,7 +1289,9 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	}
 	if decision.WorkingDirectory {
 		for _, change := range req.Changes {
-			if change.Kind == changeKindProviderKeySet {
+			if change.Kind == changeKindProviderKeySet ||
+				change.Kind == changeKindProviderKeyMigrate ||
+				(change.Kind == changeKindProviderRemove && change.DeleteStoredKey) {
 				return nil, blockingDiagnostics(Diagnostic{
 					Code:        codeKeyWorkingDirectoryRefused,
 					SubjectKind: "provider",
@@ -1247,6 +1302,18 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	}
 	if req.KeyDestination != "" && req.KeyDestination != keyDestinationFor(decision.State) {
 		return nil, blockingDiagnostics(Diagnostic{Code: codeKeyDestinationChanged})
+	}
+	if keyDestinationFor(decision.State) != keyDestinationStore {
+		for _, change := range req.Changes {
+			if change.Kind == changeKindProviderKeyMigrate ||
+				(change.Kind == changeKindProviderRemove && change.DeleteStoredKey) {
+				return nil, blockingDiagnostics(Diagnostic{
+					Code:        codeKeyDestinationChanged,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
+		}
 	}
 	var prior *config.Config
 	if active != nil {
@@ -1698,6 +1765,50 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 			}
 		}
 	}
+	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeyMigrate) {
+		authored := store.Authored[change.Name]
+		if req.Source.Kind != applySourceApplied || authored.Kind != authoredKeyFile {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeInvalidArgument,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		if authored.ExceedsStoreLimit {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeKeyStoreLimit,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		priorProv, ok := base.Providers[change.Name]
+		if !ok {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeProviderNotFound,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
+		if !ok {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeProviderEndpointInvalid,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
+			return actionDiagnostics(err)
+		}
+		if ops != nil {
+			*ops = append(*ops, storeOp{
+				Kind:     "set",
+				Provider: change.Name,
+				Account:  acct,
+				Secret:   priorProv.APIKey,
+			})
+		}
+	}
 	if result := applyRoutePlans(doc, plans, gates); result != nil {
 		return result
 	}
@@ -1729,6 +1840,27 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderRemove) {
 		if err := doc.RemoveProvider(change.Name); err != nil {
 			return actionDiagnostics(err)
+		}
+		if change.DeleteStoredKey {
+			priorProv, ok := base.Providers[change.Name]
+			if !ok {
+				continue
+			}
+			acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
+			if !ok {
+				return blockingDiagnostics(Diagnostic{
+					Code:        codeProviderEndpointInvalid,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
+			if ops != nil {
+				*ops = append(*ops, storeOp{
+					Kind:     "delete",
+					Provider: change.Name,
+					Account:  acct,
+				})
+			}
 		}
 	}
 	return nil

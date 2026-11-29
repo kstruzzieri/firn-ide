@@ -3,9 +3,11 @@ package ai
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -589,5 +591,394 @@ func TestApplyingRefusalIsUnderReadLock(t *testing.T) {
 	}
 	if got := h.svc.generations.Load(); got != 0 {
 		t.Fatalf("generations = %d, want 0", got)
+	}
+}
+
+func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"},
+    "unused": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+
+	// Without deleteStoredKey -> no store ops.
+	prepPlain, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable)
+	if res != nil || len(prepPlain.storeOps) != 0 {
+		t.Fatalf("plain remove = (%+v, %+v), want ok and 0 ops", prepPlain, res)
+	}
+
+	// With DeleteStoredKey: true -> delete op for prior account.
+	prepDel, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable)
+	if res != nil {
+		t.Fatalf("remove with deleteStoredKey failed: %+v", res)
+	}
+	wantAcct, _ := credentialAccountForURL("unused", "https://api.example.com/v1")
+	if len(prepDel.storeOps) != 1 || prepDel.storeOps[0] != (storeOp{Kind: "delete", Provider: "unused", Account: wantAcct}) {
+		t.Fatalf("storeOps = %+v, want delete %s", prepDel.storeOps, wantAcct)
+	}
+}
+
+func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
+	rev := testSettingsRevision
+	// On provider-update -> errApplyInvalidField.
+	ep := "http://127.0.0.1:11434"
+	if err := validateChange(Change{Kind: changeKindProviderUpdate, Name: "a", Endpoint: &ep, DeleteStoredKey: true}); !errors.Is(err, errApplyInvalidField) {
+		t.Fatalf("deleteStoredKey on provider-update = %v, want errApplyInvalidField", err)
+	}
+
+	// Explicit false or null on provider-remove -> rejected on wire.
+	for _, rawVal := range []string{"false", "null"} {
+		raw := fmt.Sprintf(`{"kind":"provider-remove","name":"unused","deleteStoredKey":%s}`, rawVal)
+		var c Change
+		if err := json.Unmarshal([]byte(raw), &c); err == nil {
+			t.Fatalf("unmarshal provider-remove with deleteStoredKey=%s succeeded, want error", rawVal)
+		}
+	}
+
+	// Working directory -> codeKeyWorkingDirectoryRefused.
+	sandboxAgentConfigEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	if err := os.WriteFile(filepath.Join(work, "models.json"), []byte(`{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"},
+    "unused": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wdRev := stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &wdRev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+		t.Fatalf("deleteStoredKey in workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
+	}
+
+	// Store unavailable -> codeKeyDestinationChanged.
+	stageApplyTarget(t, `{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"},
+    "unused": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	envRev := stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &envRev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeUnavailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+		t.Fatalf("deleteStoredKey with store unavailable = %+v, want %q", res, codeKeyDestinationChanged)
+	}
+
+	// Unnormalizable prior endpoint -> codeProviderEndpointInvalid.
+	stageApplyTarget(t, `{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"},
+    "unused": {"base_url": "https://user@api.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	badRev := stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &badRev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
+		t.Fatalf("deleteStoredKey with unnormalizable endpoint = %+v, want %q", res, codeProviderEndpointInvalid)
+	}
+	_ = rev
+}
+
+func TestChallengeForPlainRemoveCannotConfirmDeleteStoredKey(t *testing.T) {
+	h := newApplyHarness(t, applyTargetConfigJSON)
+	req1 := h.request(t, remoteAgentRoute(), Change{Kind: changeKindProviderRemove, Name: "unused"})
+	res1, err := h.svc.ApplySettings(req1)
+	if err != nil {
+		t.Fatalf("Call 1: %v", err)
+	}
+	if res1.Status != "consent_required" || res1.Challenge == nil {
+		t.Fatalf("Call 1 = %+v, want consent_required", res1)
+	}
+
+	req2 := req1
+	req2.Changes = []Change{remoteAgentRoute(), {Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}}
+	res2, err := h.svc.ConfirmSettingsApply(ConfirmSettingsApplyRequest{
+		ChallengeToken: res1.Challenge.Token,
+		Request:        req2,
+	})
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if res2.Status != "conflict" || res2.Conflict != "challenge" {
+		t.Fatalf("Confirm = %+v, want conflict/challenge", res2)
+	}
+	_, _, _, delCalls := h.credStore.counts()
+	if delCalls != 0 {
+		t.Fatalf("delCalls = %d, want 0", delCalls)
+	}
+}
+
+func TestRenameLeavesStoredKeyAndNewNameHasNone(t *testing.T) {
+	h := newApplyHarness(t, `{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"},
+    "old-name": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	oldAcct, _ := credentialAccountForURL("old-name", "https://api.example.com/v1")
+	h.credStore.items[oldAcct] = "sk-old-kept"
+
+	ep := "https://api.example.com/v1"
+	fmtOAI := "openai-compat"
+	req := h.request(t,
+		Change{Kind: changeKindProviderRemove, Name: "old-name"},
+		Change{Kind: changeKindProviderAdd, Name: "new-name", Endpoint: &ep, APIFormat: &fmtOAI},
+	)
+	res, err := h.svc.ApplySettings(req)
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if res.Status != "applied" {
+		t.Fatalf("status = %q, want applied (%+v)", res.Status, res)
+	}
+	// Old stored key remains intact.
+	if got, ok := h.credStore.getItem(oldAcct); !ok || got != "sk-old-kept" {
+		t.Fatalf("old stored key = (%q, %v), want sk-old-kept", got, ok)
+	}
+	// New provider has no key.
+	for _, p := range res.Projection.Providers {
+		if p.Name == "new-name" && (p.CredentialSource != "none" || p.CredentialState != "none") {
+			t.Fatalf("new-name provider = %+v, want none/none", p)
+		}
+	}
+}
+
+func TestMigrateMovesFileLiteral(t *testing.T) {
+	h := newApplyHarness(t, `{
+  "providers": {
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat", "api_key": "sk-1"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	req := h.request(t, Change{Kind: changeKindProviderKeyMigrate, Name: "b"})
+	res, err := h.svc.ApplySettings(req)
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if err := validateSettingsApplyResult(res); err != nil {
+		t.Fatalf("invalid result: %v (%+v)", err, res)
+	}
+	if res.Status != "applied" || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("result = %+v, want applied / applied", res)
+	}
+	raw, _ := os.ReadFile(h.path)
+	if strings.Contains(string(raw), "api_key") || strings.Contains(string(raw), "sk-1") {
+		t.Fatalf("file still contains api_key after migrate:\n%s", raw)
+	}
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	if got, ok := h.credStore.getItem(acctB); !ok || got != "sk-1" {
+		t.Fatalf("fake store = (%q, %v), want sk-1", got, ok)
+	}
+	if res.Projection.Providers[0].CredentialSource != "store" || res.Projection.Providers[0].CredentialState != "available" || res.Projection.Providers[0].KeyMigratable {
+		t.Fatalf("provider b = %+v, want store/available/!migratable", res.Projection.Providers[0])
+	}
+}
+
+func TestMigrateRefusals(t *testing.T) {
+	t.Setenv("FIRN_TEST_MIGRATE_ENV", "sk-env")
+	oversize := strings.Repeat("k", maxStoreKeyBytes+1)
+
+	// 1. Over 2560 bytes -> codeKeyStoreLimit.
+	stageApplyTarget(t, fmt.Sprintf(`{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat", "api_key": %q}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`, oversize))
+	rev := stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyStoreLimit {
+		t.Fatalf("oversize migrate = %+v, want %q", res, codeKeyStoreLimit)
+	}
+
+	// 2. ${K} or keyless -> codeInvalidArgument.
+	stageApplyTarget(t, `{
+  "providers": {
+    "envp": {"base_url": "https://env.example.com/v1", "api_format": "openai-compat", "api_key": "${FIRN_TEST_MIGRATE_ENV}"},
+    "nonep": {"base_url": "https://none.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "envp", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev = stagedTargetRevision(t)
+	for _, name := range []string{"envp", "nonep"} {
+		if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+			TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+			Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: name}}, Keys: map[string]string{},
+		}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeInvalidArgument {
+			t.Fatalf("migrate %s = %+v, want %q", name, res, codeInvalidArgument)
+		}
+	}
+
+	// 3. Working directory -> codeKeyWorkingDirectoryRefused.
+	sandboxAgentConfigEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	if err := os.WriteFile(filepath.Join(work, "models.json"), []byte(`{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat", "api_key": "sk-1"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wdRev := stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &wdRev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+		t.Fatalf("workdir migrate = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
+	}
+
+	// 4. Unnormalizable endpoint -> codeProviderEndpointInvalid.
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://user@api.example.com/v1", "api_format": "openai-compat", "api_key": "sk-1"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev = stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
+		t.Fatalf("unnormalizable migrate = %+v, want %q", res, codeProviderEndpointInvalid)
+	}
+
+	// 5. Mutual exclusions at validation:
+	// with provider-update endpoint for b -> errApplyInvalidField
+	newEP := "https://other.example.com/v1"
+	if err := validateSettingsApplyRequest(SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{
+			{Kind: changeKindProviderUpdate, Name: "b", Endpoint: &newEP},
+			{Kind: changeKindProviderKeyMigrate, Name: "b"},
+		},
+		Keys: map[string]string{},
+	}, applyModeExisting); !errors.Is(err, errApplyInvalidField) {
+		t.Fatalf("migrate + endpoint update = %v, want errApplyInvalidField", err)
+	}
+	// with provider-remove for b -> errApplyDuplicateChange
+	if err := validateSettingsApplyRequest(SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{
+			{Kind: changeKindProviderRemove, Name: "b"},
+			{Kind: changeKindProviderKeyMigrate, Name: "b"},
+		},
+		Keys: map[string]string{},
+	}, applyModeExisting); !errors.Is(err, errApplyDuplicateChange) {
+		t.Fatalf("migrate + remove = %v, want errApplyDuplicateChange", err)
+	}
+	// migrate + key-set for b -> errApplyDuplicateChange
+	if err := validateSettingsApplyRequest(SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{
+			{Kind: changeKindProviderKeySet, Name: "b"},
+			{Kind: changeKindProviderKeyMigrate, Name: "b"},
+		},
+		Keys:           map[string]string{"b": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting); !errors.Is(err, errApplyDuplicateChange) {
+		t.Fatalf("migrate + key-set = %v, want errApplyDuplicateChange", err)
+	}
+
+	// 6. Store unavailable -> codeKeyDestinationChanged; store locked stays allowed.
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat", "api_key": "sk-1"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev = stagedTargetRevision(t)
+	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
+	}, applyModeExisting, storeUnavailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+		t.Fatalf("migrate store unavailable = %+v, want %q", res, codeKeyDestinationChanged)
+	}
+	if prep, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
+	}, applyModeExisting, storeLocked); res != nil || prep == nil || len(prep.storeOps) != 1 {
+		t.Fatalf("migrate store locked = (%+v, %+v), want prepared with 1 storeOp", prep, res)
+	}
+}
+
+func TestMigrateSaveConflictReportsApplied(t *testing.T) {
+	h := newApplyHarness(t, `{
+  "providers": {
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat", "api_key": "sk-migrate-conflict"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+
+	var once sync.Once
+	h.credStore.setFn = func(ctx context.Context, account, secret string) error {
+		h.credStore.mu.Lock()
+		h.credStore.items[account] = secret
+		h.credStore.mu.Unlock()
+		once.Do(func() {
+			_ = os.WriteFile(h.path, []byte(`{
+  "providers": {
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat", "api_key": "sk-migrate-conflict", "timeout": "45s"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`), 0o600)
+		})
+		return nil
+	}
+
+	req := h.request(t, Change{Kind: changeKindProviderKeyMigrate, Name: "b"})
+	res, err := h.svc.ApplySettings(req)
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if res.Status != "conflict" || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("result = %+v, want conflict / applied", res)
+	}
+	if got, ok := h.credStore.getItem(acctB); !ok || got != "sk-migrate-conflict" {
+		t.Fatalf("stored item not kept: (%q, %v)", got, ok)
+	}
+	raw, _ := os.ReadFile(h.path)
+	if !strings.Contains(string(raw), "sk-migrate-conflict") {
+		t.Fatalf("literal disappeared from file on save conflict:\n%s", raw)
 	}
 }
