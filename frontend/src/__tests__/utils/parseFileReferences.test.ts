@@ -87,12 +87,12 @@ describe('parseFileReferences', () => {
     ]);
   });
 
-  it('parses Python traceback frames from an ArcGIS .pyt toolbox', () => {
-    const references = parseFileReferences('  File "Buffers.pyt", line 7, in execute');
+  it('parses linter-style references to an ArcGIS .pyt toolbox', () => {
+    const references = parseFileReferences('Toolboxes/Buffers.pyt:3:10 - error: bad type');
 
-    expect(references.map((reference) => [reference.path, reference.line])).toEqual([
-      ['Buffers.pyt', 7],
-    ]);
+    expect(
+      references.map((reference) => [reference.path, reference.line, reference.column])
+    ).toEqual([['Toolboxes/Buffers.pyt', 3, 10]]);
   });
 
   it('parses multiple references in one line', () => {

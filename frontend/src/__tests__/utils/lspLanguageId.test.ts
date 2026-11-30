@@ -20,6 +20,14 @@ describe('lspLanguageId', () => {
     expect(lspFamilyForFile(filename)).toBe(family);
   });
 
+  it.each(['pyt', 'go', 'src/py'])(
+    'treats the extensionless name %s as unsupported',
+    (filename) => {
+      expect(languageIdForFile(filename)).toBe('');
+      expect(lspFamilyForFile(filename)).toBe('');
+    }
+  );
+
   it('returns empty strings for unsupported files', () => {
     expect(languageIdForFile('README.md')).toBe('');
     expect(lspFamilyForFile('README.md')).toBe('');

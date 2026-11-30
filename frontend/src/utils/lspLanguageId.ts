@@ -25,7 +25,9 @@ const extensionToLSPInfo: Record<string, LSPFileInfo> = {
 };
 
 function lspInfoForFile(filename: string): LSPFileInfo | undefined {
-  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  // A name with no dot has no extension (a file named `go` is not Go), as in Go's filepath.Ext.
+  const dot = filename.lastIndexOf('.');
+  const ext = dot < 0 ? '' : filename.slice(dot + 1).toLowerCase();
   return extensionToLSPInfo[ext];
 }
 
