@@ -88,7 +88,12 @@ import {
   type SettingsApplyRequest,
   type SettingsApplyResult,
 } from '../../types/golemConfig';
-import { formatProfileDiagnostic, formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
+import {
+  capitalizeStoreName,
+  formatProfileDiagnostic,
+  formatSettingsDiagnostic,
+  storeName,
+} from '../../utils/settingsDiagnostics';
 import { ApplyBar, type EditorFocusRequest } from './ApplyBar';
 import { SaveProfileButton, type AcquireRevisionOutcome } from './SaveProfileButton';
 import { registerConfigCloseHandler, type ConfigCloseIntent } from './configCloseGuard';
@@ -1069,6 +1074,38 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     return providerUsage(effectiveRoutes(base, projected.changes), base, projected.changes);
   }, [body, projected]);
 
+  const credentialOutcomeNotice = (result: SettingsApplyResult): string => {
+    const backend = phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined;
+    const sName = storeName(backend);
+    const sNameCap = capitalizeStoreName(backend);
+    if (result.status === 'conflict') {
+      if (result.credentialOutcome === 'applied') {
+        return `The key was saved in ${sName}, but models.json was not changed.`;
+      }
+      return '';
+    }
+    if (result.status === 'diagnostics') {
+      if (result.credentialOutcome === 'applied') {
+        return `The key was saved in ${sName}, but models.json was not changed.`;
+      }
+      if (result.credentialOutcome === 'partial') {
+        return `Some keys were saved in ${sName} before an error; models.json was not changed. Apply again to finish.`;
+      }
+      if (result.credentialOutcome === 'uncertain') {
+        return `${sNameCap} did not answer in time. The key may or may not be saved; open Settings again to check.`;
+      }
+      if (
+        result.credentialOutcome === 'unchanged' &&
+        result.diagnostics.some((d) => d.code === 'credential_store_failed')
+      ) {
+        return `${sNameCap} did not save the key. Nothing was changed; try Apply again.`;
+      }
+    }
+    return '';
+  };
+
+  const joinNotices = (...parts: string[]): string => parts.filter((p) => p !== '').join(' ');
+
   const receive = (result: SettingsApplyResult): void => {
     switch (result.status) {
       case 'applied':
@@ -1089,14 +1126,29 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       case 'conflict':
         settle(
           { kind: 'result', result },
-          { conflict: result.conflict, notice: consentCopy(result.consentOutcome) }
+          {
+            conflict: result.conflict,
+            notice: joinNotices(
+              credentialOutcomeNotice(result),
+              consentCopy(result.consentOutcome)
+            ),
+          }
         );
         return;
       case 'diagnostics':
         settle(
           { kind: 'result', result },
-          { diagnostics: result.diagnostics, notice: consentCopy(result.consentOutcome) }
+          {
+            diagnostics: result.diagnostics,
+            notice: joinNotices(
+              credentialOutcomeNotice(result),
+              consentCopy(result.consentOutcome)
+            ),
+          }
         );
+        if (result.diagnostics.some((d) => d.code === 'key_destination_changed')) {
+          void load();
+        }
         return;
       case 'busy':
         if (
@@ -1168,7 +1220,17 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     setApplyOrigin(origin);
     let request: SettingsApplyRequest;
     try {
-      request = buildApplyRequest({ routes: body.routes, models: body.models }, draft, vault, mode);
+      const keyDestination =
+        phase.kind === 'ready' && phase.projection.credentialStore?.state === 'unavailable'
+          ? 'file'
+          : 'store';
+      request = buildApplyRequest(
+        { routes: body.routes, models: body.models },
+        draft,
+        vault,
+        mode,
+        keyDestination
+      );
     } catch {
       // A drafting bug the transport refuses: a local refusal, never a call.
       setOutcome({ ...NO_OUTCOME, notice: BUILD_REFUSED });

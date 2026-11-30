@@ -22,6 +22,7 @@ import {
   NON_ASCII_RUNE,
   isBoundedString,
   isIdentifier,
+  utf8Length,
   type APIFormat,
   type CredentialStoreProjection,
   type ProviderProjection,
@@ -133,30 +134,51 @@ const endpointProblem = (value: string): string | undefined => {
   return undefined;
 };
 
-/**
- * Amendment 12: the vault stores whatever it is handed, so a value is checked
- * HERE, before it is handed over, and a refusal is shown at the input. `${` is
- * refused even though go-llm would expand it — a reference is an external
- * configuration concern, and staging one would write a credential the user
- * cannot see.
- */
-const keyProblem = (value: string): string | undefined => {
-  if (value === '') return undefined; // no key operation at all
-  if (value.includes('${'))
-    return `${KEY_INVALID} A \${…} reference stays an external configuration concern.`;
-  return isKeyValue(value) ? undefined : KEY_INVALID;
-};
+const MAX_STORE_KEY_BYTES = 2560;
+const ENV_REF_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function hasValidEnvRefs(value: string): boolean {
+  let cursor = 0;
+  while (cursor < value.length) {
+    const start = value.indexOf('${', cursor);
+    if (start === -1) return true;
+    const end = value.indexOf('}', start + 2);
+    if (end === -1) return false;
+    const name = value.slice(start + 2, end);
+    if (!ENV_REF_NAME.test(name)) return false;
+    cursor = end + 1;
+  }
+  return true;
+}
 
 /**
- * #322: go-llm stores a typed key verbatim as the provider's `api_key`
- * (`Document.SetProviderAPIKey`), and Apply writes that document to the source
- * file. Create only ever targets the user config directory, so the commit
- * warning belongs to a working-directory source alone.
+ * Amendment 12: the vault stores whatever it is handed, so a value is checked
+ * HERE, before it is handed over, and a refusal is shown at the input.
  */
-const KEY_HINT =
-  'Saved as plain text in the configuration file and never shown again. Nothing is written until you apply.';
-const KEY_COMMIT_WARNING =
-  'The configuration file is a models.json in the working directory, so a commit can include this key.';
+export const keyProblem = (
+  value: string,
+  opts: {
+    workingDirectory: boolean;
+    destination: 'store' | 'file';
+    storeBackend?: CredentialStoreProjection['backend'];
+  }
+): string | undefined => {
+  if (value === '') return undefined; // no key operation at all
+  const sName = storeName(opts.storeBackend);
+  if (opts.workingDirectory) {
+    return `Keys can't be added to a models.json found in the working directory. Point GO_LLM_CONFIG at it to store keys in ${sName}.`;
+  }
+  if (value.includes('${')) {
+    if (!hasValidEnvRefs(value)) {
+      return `${copy('key_reference_malformed')} Use \${NAME} with letters, digits, and underscores.`;
+    }
+    return isKeyValue(value) ? undefined : KEY_INVALID;
+  }
+  if (opts.destination === 'store' && utf8Length(value) > MAX_STORE_KEY_BYTES) {
+    return `This key is longer than ${sName} allows (${MAX_STORE_KEY_BYTES} bytes).`;
+  }
+  return isKeyValue(value) ? undefined : KEY_INVALID;
+};
 
 /** The fields a preset fills; each reads "from preset" until edited. */
 type PresetField = 'name' | 'endpoint' | 'apiFormat';
@@ -313,6 +335,16 @@ export function ProviderEditor({
   const name = provider?.name ?? fields.name;
   const keyLocked = stagedRemoval;
 
+  const keyInWorkingDirectory = sourceOrigin === 'working_directory';
+  const keyDestination: 'store' | 'file' =
+    credentialStore?.state === 'unavailable' ? 'file' : 'store';
+  const sName = storeName(credentialStore?.backend);
+  const isEnvRef = fields.keyValue.includes('${');
+  const endpointEditedOnStored =
+    provider !== null &&
+    provider.credentialSource === 'store' &&
+    fields.endpoint !== provider.endpoint;
+
   const submit = () => {
     // A name this editor already staged is not a collision with itself.
     const taken = takenNames.filter((other) => other !== committed.name);
@@ -331,7 +363,11 @@ export function ProviderEditor({
       ...(adding || fields.endpoint !== provider.endpoint
         ? { endpoint: endpointProblem(fields.endpoint) }
         : {}),
-      key: keyProblem(fields.keyValue),
+      key: keyProblem(fields.keyValue, {
+        workingDirectory: keyInWorkingDirectory,
+        destination: keyDestination,
+        storeBackend: credentialStore?.backend,
+      }),
     };
     setProblems(found);
     if (found.name !== undefined || found.endpoint !== undefined || found.key !== undefined) return;
@@ -366,7 +402,21 @@ export function ProviderEditor({
   /** An error joins a field's description while it stands. */
   const errorId = (field: keyof Problems) =>
     problems[field] !== undefined && `${id}-${field}-error`;
-  const keyInWorkingDirectory = sourceOrigin === 'working_directory';
+  const destinationCopy = keyInWorkingDirectory
+    ? `Keys can't be added to a models.json found in the working directory. Point GO_LLM_CONFIG at it to store keys in ${sName}.`
+    : credentialStore?.state === 'unavailable'
+      ? 'No credential store is available. This key will be written to models.json in plaintext.'
+      : credentialStore?.state === 'locked'
+        ? `Saved in ${sName}. Your system may ask you to unlock it.`
+        : `Saved in ${sName}, not in models.json.`;
+  const clearConfirmationCopy =
+    !adding && fields.clearKey && provider !== null
+      ? provider.credentialSource === 'store'
+        ? `This deletes the key from ${sName}. Any configuration using this provider and endpoint loses it.`
+        : provider.credentialSource === 'file' || provider.credentialSource === 'env'
+          ? `This removes the key from models.json. If ${sName} holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.`
+          : undefined
+      : undefined;
 
   // tabIndex is how an Apply-bar chip focuses the editor it names (§3.3).
   return (
@@ -484,6 +534,11 @@ export function ProviderEditor({
             An http:// or https:// URL. Firn checks the shape; Golem validates the rest when you
             apply.
           </span>
+          {endpointEditedOnStored && (
+            <span className={styles.fieldCaution}>
+              A stored key belongs to one endpoint. Add the key again for the new endpoint.
+            </span>
+          )}
           {problems.endpoint !== undefined && (
             <span className={styles.fieldError} id={`${id}-endpoint-error`}>
               {problems.endpoint}
@@ -526,18 +581,38 @@ export function ProviderEditor({
             aria-invalid={problems.key === undefined ? undefined : true}
             aria-describedby={ids(
               `${id}-key-hint`,
-              keyInWorkingDirectory && `${id}-key-warning`,
+              !keyInWorkingDirectory && keyDestination === 'store' && `${id}-key-cli`,
               errorId('key')
             )}
             value={fields.keyValue}
             onChange={(event) => patch({ keyValue: event.target.value })}
           />
-          <span className={styles.fieldHint} id={`${id}-key-hint`}>
-            {KEY_HINT}
+          <span
+            className={
+              keyInWorkingDirectory || credentialStore?.state === 'unavailable'
+                ? styles.fieldCaution
+                : styles.fieldHint
+            }
+            id={`${id}-key-hint`}
+          >
+            {destinationCopy}
           </span>
-          {keyInWorkingDirectory && (
-            <span className={styles.fieldCaution} id={`${id}-key-warning`}>
-              {KEY_COMMIT_WARNING}
+          {!keyInWorkingDirectory && keyDestination === 'store' && (
+            <span className={styles.fieldHint} id={`${id}-key-cli`}>
+              The golem command-line tool reads keys stored here once it supports the credential
+              store (go-llm#690); file and environment keys work there today.
+            </span>
+          )}
+          {!keyInWorkingDirectory && isEnvRef && (
+            <span className={styles.fieldHint}>
+              {
+                "A ${NAME} reference is read from Firn's environment. Opened from the Dock or Finder, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
+              }
+            </span>
+          )}
+          {!keyInWorkingDirectory && isEnvRef && provider?.credentialSource === 'store' && (
+            <span className={styles.fieldCaution}>
+              {`The reference takes precedence; the key stored in ${sName} is not deleted.`}
             </span>
           )}
           {problems.key !== undefined && (
@@ -557,6 +632,9 @@ export function ProviderEditor({
               <span className={styles.checkboxBox} aria-hidden="true" />
               Clear the stored API key
             </label>
+          )}
+          {clearConfirmationCopy !== undefined && (
+            <span className={styles.fieldCaution}>{clearConfirmationCopy}</span>
           )}
           {keyLocked && (
             <span className={styles.fieldHint}>

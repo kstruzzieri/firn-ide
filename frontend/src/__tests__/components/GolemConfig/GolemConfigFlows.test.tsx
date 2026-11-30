@@ -3030,4 +3030,156 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     // Dirty draft survived Retry.
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
   });
+
+  it('Apply sends keyDestination "store" for a literal and omits it for a ${K}-only request', async () => {
+    const keychainProjection = {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain', state: 'available' },
+    };
+    reload(keychainProjection);
+    applyReturns({
+      status: 'applied',
+      projection: { ...keychainProjection, revision: movedRevision },
+    });
+    await mountWorkspace();
+
+    // 1. Literal key sends keyDestination: 'store'.
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toEqual({
+      targetRevision: testRevision,
+      source: { kind: 'applied' },
+      changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+      keys: { hosted: KEY },
+      keyDestination: 'store',
+    });
+
+    // 2. ${K}-only request omits keyDestination.
+    await openProvider('hosted');
+    const keyInput = screen.getByLabelText('New API key');
+    await userEvent.click(keyInput);
+    await userEvent.paste('${OPENAI_API_KEY}');
+    await stage();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toEqual({
+      targetRevision: movedRevision,
+      source: { kind: 'applied' },
+      changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+      keys: { hosted: '${OPENAI_API_KEY}' },
+    });
+  });
+
+  it('keeps staged key after credential_store_failed and renders all credentialOutcome notices including capitalized fallback', async () => {
+    // credential_store_failed with unchanged keeps staged key in vault & draft.
+    reload({
+      ...readyProjection,
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    expect(
+      await screen.findByText(
+        'Keychain did not save the key. Nothing was changed; try Apply again.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+    // Staged key is retained -> Apply button stays enabled and resends the same key!
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
+
+    // partial notice
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'partial',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await clickApply();
+    expect(
+      await screen.findByText(
+        'Some keys were saved in Keychain before an error; models.json was not changed. Apply again to finish.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+
+    // applied-with-failed-save notice (conflict)
+    applyReturns({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+    });
+    await clickApply();
+    expect(
+      await screen.findByText('The key was saved in Keychain, but models.json was not changed.', {
+        selector: 'p',
+      })
+    ).toBeVisible();
+  });
+
+  it('capitalizes fallback store name in uncertain notice and reloads settings after key_destination_changed', async () => {
+    // Fallback backend (no credentialStore -> "the credential store" -> "The credential store ...")
+    reload(readyProjection);
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'uncertain',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    const reloadsBefore = (ReloadGolemSettings as jest.Mock).mock.calls.length;
+    await stageKey();
+    await clickApply();
+    expect(
+      await screen.findByText(
+        'The credential store did not answer in time. The key may or may not be saved; open Settings again to check.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+
+    // key_destination_changed triggers ReloadGolemSettings AFTER settle.
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: '',
+          subjectName: '',
+          blocking: true,
+        },
+      ],
+    });
+    await clickApply();
+    await waitFor(() => expect(ReloadGolemSettings).toHaveBeenCalledTimes(reloadsBefore + 1));
+  });
 });

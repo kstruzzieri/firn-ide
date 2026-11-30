@@ -281,36 +281,81 @@ describe('ProviderEditor', () => {
     expect(keys.get('llama-swap')).toBe('sk-live-value');
   });
 
-  it('refuses an environment reference at the input before the vault is touched', async () => {
-    const { onStage, keys } = renderCard();
+  it('accepts ${OPENAI_KEY} and "Bearer ${T}"; refuses ${OPENAI-KEY} and unclosed ${OPENAI_KEY}', async () => {
+    const { onStage, keys } = renderCard({
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
     await openEditor();
 
     const key = screen.getByLabelText('New API key');
-    // paste, not type: userEvent reads `{...}` as a key descriptor.
+    // Malformed name -> refused before vault is touched.
     await userEvent.click(key);
-    await userEvent.paste('sk-${OPENAI_KEY}');
+    await userEvent.paste('${OPENAI-KEY}');
     await stage();
-
     expect(key).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByText(/API keys must be non-empty literal values\./)).toBeInTheDocument();
-    expect(key).toHaveAccessibleDescription(/external configuration concern/);
+    expect(keys.size).toBe(0);
+    expect(onStage).not.toHaveBeenCalled();
+
+    // Unclosed ${ -> refused before vault is touched.
+    await userEvent.clear(key);
+    await userEvent.click(key);
+    await userEvent.paste('${OPENAI_KEY');
+    await stage();
+    expect(key).toHaveAttribute('aria-invalid', 'true');
+    expect(keys.size).toBe(0);
+
+    // Valid ${OPENAI_KEY} -> accepted.
+    await userEvent.clear(key);
+    await userEvent.click(key);
+    await userEvent.paste('${OPENAI_KEY}');
+    await stage();
+    expect(keys.get('llama-swap')).toBe('${OPENAI_KEY}');
+    expect(onStage).toHaveBeenCalledWith(
+      [{ kind: 'provider-key-set', name: 'llama-swap' }],
+      ['provider:llama-swap']
+    );
+
+    // Valid mixed Bearer ${T} -> accepted.
+    await userEvent.click(key);
+    await userEvent.paste('Bearer ${T}');
+    await stage();
+    expect(keys.get('llama-swap')).toBe('Bearer ${T}');
+  });
+
+  it('refuses a literal over 2560 bytes when destination is store, allows up to 4096 when file', async () => {
+    const { onStage, keys } = renderCard({
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor();
+
+    const key = screen.getByLabelText('New API key');
+    await userEvent.click(key);
+    await userEvent.paste('k'.repeat(2561));
+    await stage();
+    expect(key).toHaveAttribute('aria-invalid', 'true');
     expect(keys.size).toBe(0);
     expect(onStage).not.toHaveBeenCalled();
   });
 
-  it('refuses a key value over the transport bound before the vault is touched', async () => {
-    const { onStage, keys } = renderCard();
+  it('allows a 2561-byte literal when destination is file and refuses 4097 bytes', async () => {
+    const { onStage, keys } = renderCard({
+      credentialStore: { backend: 'secret_service', state: 'unavailable' },
+    });
     await openEditor();
 
     const key = screen.getByLabelText('New API key');
-    // paste, not type: 4097 keystrokes is pointless and slow.
     await userEvent.click(key);
     await userEvent.paste('k'.repeat(4097));
     await stage();
-
     expect(key).toHaveAttribute('aria-invalid', 'true');
     expect(keys.size).toBe(0);
     expect(onStage).not.toHaveBeenCalled();
+
+    await userEvent.clear(key);
+    await userEvent.click(key);
+    await userEvent.paste('k'.repeat(2561));
+    await stage();
+    expect(keys.get('llama-swap')).toBe('k'.repeat(2561));
   });
 
   it('leaves an empty key field as no key operation at all', async () => {
@@ -924,29 +969,40 @@ describe('the key field’s wording (#322)', () => {
       await openEditor();
 
       const key = screen.getByLabelText('New API key');
-      expect(key).toHaveAccessibleDescription(/saved as plain text in the configuration file/i);
+      expect(key).toHaveAccessibleDescription(
+        /Saved in the credential store, not in models\.json\./
+      );
       expect(key).not.toHaveAccessibleDescription(/commit/);
       expect(screen.queryByText(/literal value/)).not.toBeInTheDocument();
     }
   );
 
-  it('warns that a commit can include a working-directory models.json', async () => {
-    renderCard({ sourceOrigin: 'working_directory' });
+  it('refuses any key in a working-directory config with GO_LLM_CONFIG copy and removes KEY_COMMIT_WARNING', async () => {
+    const { onStage, keys } = renderCard({
+      sourceOrigin: 'working_directory',
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
     await openEditor();
 
-    const warning =
-      'The configuration file is a models.json in the working directory, so a commit can include this key.';
-    expect(screen.getByText(warning)).toBeVisible();
-    expect(screen.getByLabelText('New API key')).toHaveAccessibleDescription(
-      new RegExp(`plain text.*${warning.replace(/\./g, '\\.')}`)
-    );
+    const copy =
+      "Keys can't be added to a models.json found in the working directory. Point GO_LLM_CONFIG at it to store keys in Keychain.";
+    expect(screen.getByText(copy)).toBeVisible();
+    expect(screen.queryByText(/a commit can include this key/)).not.toBeInTheDocument();
+
+    const key = screen.getByLabelText('New API key');
+    await userEvent.click(key);
+    await userEvent.paste('sk-blocked');
+    await stage();
+    expect(key).toHaveAttribute('aria-invalid', 'true');
+    expect(keys.size).toBe(0);
+    expect(onStage).not.toHaveBeenCalled();
   });
 
-  it('carries the warning into the Add provider form', async () => {
+  it('carries the working-directory refusal copy into the Add provider form', async () => {
     renderCard({ providers: [], sourceOrigin: 'working_directory' });
     await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
     expect(screen.getByLabelText('New API key')).toHaveAccessibleDescription(
-      /a commit can include this key/
+      /Point GO_LLM_CONFIG at it/
     );
   });
 
@@ -970,8 +1026,102 @@ describe('the key field’s wording (#322)', () => {
     await openEditor();
 
     expect(screen.getByLabelText('New API key')).toHaveAccessibleDescription(
-      /a commit can include this key/
+      /Point GO_LLM_CONFIG at it/
     );
+  });
+
+  it('shows destination copy for available, locked, and unavailable plus golem CLI note when store', async () => {
+    const { unmount } = renderCard({
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor();
+    expect(screen.getByText('Saved in Keychain, not in models.json.')).toBeVisible();
+    expect(
+      screen.getByText(
+        'The golem command-line tool reads keys stored here once it supports the credential store (go-llm#690); file and environment keys work there today.'
+      )
+    ).toBeVisible();
+    unmount();
+
+    const r2 = renderCard({
+      credentialStore: { backend: 'secret_service', state: 'locked' },
+    });
+    await openEditor();
+    expect(
+      screen.getByText('Saved in Secret Service. Your system may ask you to unlock it.')
+    ).toBeVisible();
+    r2.unmount();
+
+    renderCard({
+      credentialStore: { backend: 'secret_service', state: 'unavailable' },
+    });
+    await openEditor();
+    expect(
+      screen.getByText(
+        'No credential store is available. This key will be written to models.json in plaintext.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/go-llm#690/)).not.toBeInTheDocument();
+  });
+
+  it('shows reference copy and store precedence copy for ${...}, plus endpoint-change and inline clear confirmation copies', async () => {
+    const storeProvider = provider({
+      name: 'hosted',
+      endpoint: 'https://api.example.com/v1',
+      classification: 'remote',
+      credentialState: 'available',
+      credentialSource: 'store',
+    });
+    const { unmount } = renderCard({
+      providers: [storeProvider],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+
+    // Type ${...} on a store-backed provider.
+    const key = screen.getByLabelText('New API key');
+    await userEvent.click(key);
+    await userEvent.paste('${OPENAI_API_KEY}');
+    expect(
+      screen.getByText(
+        "A ${NAME} reference is read from Firn's environment. Opened from the Dock or Finder, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText('The reference takes precedence; the key stored in Keychain is not deleted.')
+    ).toBeVisible();
+
+    // Edit endpoint on a store-backed provider.
+    const ep = screen.getByLabelText('Endpoint');
+    await userEvent.clear(ep);
+    await userEvent.type(ep, 'https://api2.example.com/v1');
+    expect(
+      screen.getByText(
+        'A stored key belongs to one endpoint. Add the key again for the new endpoint.'
+      )
+    ).toBeVisible();
+
+    // Check Clear on store-backed provider -> inline stored-key confirmation copy.
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    expect(
+      screen.getByText(
+        'This deletes the key from Keychain. Any configuration using this provider and endpoint loses it.'
+      )
+    ).toBeVisible();
+    unmount();
+
+    // Check Clear on file-backed provider -> inline file-key confirmation copy.
+    renderCard({
+      providers: [hosted],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    expect(
+      screen.getByText(
+        'This removes the key from models.json. If Keychain holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.'
+      )
+    ).toBeVisible();
   });
 
   it('remove of a store-backed provider shows the unchecked delete checkbox and stages deleteStoredKey: true when checked', async () => {
