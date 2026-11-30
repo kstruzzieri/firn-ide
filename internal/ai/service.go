@@ -257,6 +257,19 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 	return s
 }
 
+// SetCredentialStore replaces the credential store before settings or runs
+// touch it. Used by cross-package tests to keep runs deterministic without
+// writing to the host OS credential store.
+func (s *Service) SetCredentialStore(store CredentialStore) {
+	if store == nil {
+		return
+	}
+	s.bindingGate.Lock()
+	defer s.bindingGate.Unlock()
+	s.credStore = store
+	s.creds = newCredentialCache()
+}
+
 // publicErr host-logs the raw cause under the calling operation's label and
 // returns only its fixed public projection; no raw error text ever crosses the
 // Wails boundary. op distinguishes otherwise identically shaped log lines
