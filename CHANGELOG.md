@@ -111,7 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A file whose name has no dot, such as one named `go`, is no longer labeled
-  as that language in the status bar, and the editor and Structure
+  as that language in its editor tab's tooltip, and the editor and Structure
   panel no longer treat it as having language-server support. (#617)
 
 - Long output with box-drawing characters, accented letters, CJK text or
