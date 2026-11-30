@@ -13,6 +13,8 @@ describe('lspLanguageId', () => {
     ['APP.PY', 'python', 'python'],
     ['app.pyw', 'python', 'python'],
     ['types.pyi', 'python', 'python'],
+    ['Toolbox.pyt', 'python', 'python'],
+    ['TOOLBOX.PYT', 'python', 'python'],
   ])('maps %s to language=%s family=%s', (filename, languageId, family) => {
     expect(languageIdForFile(filename)).toBe(languageId);
     expect(lspFamilyForFile(filename)).toBe(family);

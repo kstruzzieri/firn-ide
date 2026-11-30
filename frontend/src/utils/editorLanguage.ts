@@ -17,6 +17,7 @@ export function getLanguageName(filename: string): string {
     py: 'Python',
     pyw: 'Python',
     pyi: 'Python',
+    pyt: 'Python',
     go: 'Go',
     css: 'CSS',
     scss: 'SCSS',

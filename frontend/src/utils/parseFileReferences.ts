@@ -46,6 +46,7 @@ const CODE_EXTENSIONS = [
   'php',
   'py',
   'pyi',
+  'pyt',
   'r',
   'rb',
   'rs',

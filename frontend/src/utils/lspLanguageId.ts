@@ -21,6 +21,7 @@ const extensionToLSPInfo: Record<string, LSPFileInfo> = {
   py: { languageId: 'python', family: 'python' },
   pyw: { languageId: 'python', family: 'python' },
   pyi: { languageId: 'python', family: 'python' },
+  pyt: { languageId: 'python', family: 'python' }, // ArcGIS Python toolbox
 };
 
 function lspInfoForFile(filename: string): LSPFileInfo | undefined {

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ArcGIS Python toolboxes (`.pyt` files) open as Python: they get Python
+  syntax highlighting, the Python language server's diagnostics, hover and
+  navigation, a "Python" label in the status bar, and their own toolbox icon in
+  the file tree. A `.pyt` line in a Python traceback in a run's output is now
+  a link that opens the file at that line. (#617)
+
 - Golem chat and generated commit messages now say which model they came from.
   A chat answer ends with one quiet line naming the model and provider, such
   as "qwen3-coder via ollama", on the conversation's first finished answer and

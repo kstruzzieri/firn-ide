@@ -87,6 +87,14 @@ describe('parseFileReferences', () => {
     ]);
   });
 
+  it('parses Python traceback frames from an ArcGIS .pyt toolbox', () => {
+    const references = parseFileReferences('  File "Buffers.pyt", line 7, in execute');
+
+    expect(references.map((reference) => [reference.path, reference.line])).toEqual([
+      ['Buffers.pyt', 7],
+    ]);
+  });
+
   it('parses multiple references in one line', () => {
     const references = parseFileReferences('src/a.ts:1:2 -> src/b.ts:3:4');
 

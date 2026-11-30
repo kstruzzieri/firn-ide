@@ -43,6 +43,13 @@ describe('FileIcon', () => {
       expect(screen.getByTestId('file-icon')).toHaveAttribute('data-type', 'python');
     });
 
+    it('renders the Python toolbox icon for ArcGIS .pyt files', () => {
+      render(<FileIcon name="Buffers.pyt" isDir={false} />);
+      const icon = screen.getByTestId('file-icon');
+      expect(icon).toHaveAttribute('data-type', 'python-toolbox');
+      expect(icon).toHaveAttribute('data-icon', 'python-toolbox');
+    });
+
     it('renders json icon for .json files', () => {
       render(<FileIcon name="package.json" isDir={false} />);
       expect(screen.getByTestId('file-icon')).toHaveAttribute('data-type', 'json');

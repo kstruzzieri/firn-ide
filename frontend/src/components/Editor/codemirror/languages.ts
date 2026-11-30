@@ -30,7 +30,7 @@ const languages = [
   }),
   LanguageDescription.of({
     name: 'Python',
-    extensions: ['py', 'pyw', 'pyi'],
+    extensions: ['py', 'pyw', 'pyi', 'pyt'],
     load: () => import('@codemirror/lang-python').then(({ python }) => python()),
   }),
   LanguageDescription.of({
