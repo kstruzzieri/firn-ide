@@ -53,29 +53,33 @@ const CODE_QUOTE: Record<string, string> = {
   Rust: '`',
 };
 
-// Unicode-aware: an apostrophe after `é` in prose is no more an opener than one after `e`.
-const WORD_CHAR = /[\p{L}\p{N}_]/u;
+// What may sit just outside a code span. A quote after anything else (a
+// letter in "doesn't", a `]` in `d["k"]`) never opens one; a quote before
+// anything else (`it's`, `["HOME"]`) never closes one. `\s` covers the U+00A0
+// pyright indents follow-on lines with; `]` is left out of the closers so a
+// subscript inside echoed code doesn't end its span.
+const BEFORE_OPEN = /[\s(]/;
+const AFTER_CLOSE = /[\s.,;:!?)]/;
 
 /**
- * Returns the [from, to) content ranges of quoted code in `text`. A quote opens
- * a span only when no word character precedes it, and closes one only when no
- * word character follows, so apostrophes ("doesn't", `it's` inside a type)
- * never pair up. Spans stay on one line; an unmatched quote stays prose.
+ * Returns the [from, to) content ranges of quoted code in `text`, pairing
+ * quotes by the boundaries above. Spans stay on one line; an unmatched quote
+ * stays prose.
  *
- * ponytail: boundary heuristic, not a grammar. A quote inside a quoted type that
- * is followed by a non-word char (pyright `Literal['a" b']`) ends the span early;
- * the text is still unchanged, only the coloring splits.
+ * ponytail: boundary heuristic, not a grammar. A delimiter inside a quoted type
+ * followed by a closer char (pyright `Literal['a" b']`) ends the span early; the
+ * text is unchanged and no prose is colored, only that literal's coloring splits.
  */
 function findCodeSpans(text: string, quote: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let open = text.indexOf(quote);
   while (open !== -1) {
     let close = -1;
-    if (!WORD_CHAR.test(text[open - 1] ?? '')) {
+    if (open === 0 || BEFORE_OPEN.test(text[open - 1])) {
       const lineEnd = text.indexOf('\n', open);
       for (let j = text.indexOf(quote, open + 1); j !== -1; j = text.indexOf(quote, j + 1)) {
         if (lineEnd !== -1 && j > lineEnd) break;
-        if (!WORD_CHAR.test(text[j + 1] ?? '')) {
+        if (j + 1 === text.length || AFTER_CLOSE.test(text[j + 1])) {
           close = j;
           break;
         }
@@ -123,9 +127,11 @@ function renderCodeMessage(
 
 /**
  * Converts LSP diagnostics into CodeMirror Diagnostic objects for the given document.
- * Clamps positions to valid document bounds. `message` stays the plain string
- * (the lint panel and screen readers read it); messages that quote code also
- * get a `renderMessage` that colors that code for the hover tooltip.
+ * Clamps positions to valid document bounds. `message` stays the plain string,
+ * and messages that quote code also get a `renderMessage` that marks that code.
+ * CodeMirror renders it in both the hover tooltip and its lint panel (Cmd+Shift+M);
+ * theme.ts colors the marked code in the tooltip only, so panel rows, including
+ * the system-highlighted selected row, keep their inherited text color.
  */
 export function lspToCMDiagnostics(
   lspDiagnostics: LSPDiagnostic[],

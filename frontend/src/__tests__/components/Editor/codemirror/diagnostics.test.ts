@@ -29,6 +29,11 @@ const TSC_TEMPLATE = "Type '\"no\"' is not assignable to type '`it's ${string}`'
 const TSC_PROPERTY = "Property 'nope' does not exist on type '{ a: number; }'.";
 const RUSTC_MISMATCH = 'mismatched types\nexpected `i32`, found `&str`';
 const RA_NATIVE = "expected i32, found &'static str";
+// Pyright echoes source text with its own quotes, so a code span can contain
+// the delimiter itself.
+const PYRIGHT_REVEAL = 'Type of "os.environ["HOME"]" is "str"';
+const PYRIGHT_INNER_DQ =
+  'Type "Literal[\'zz\']" is not assignable to declared type "Literal[\'a" b\']"';
 const GOPLS_CONVERT =
   'cannot use "not an int" (untyped string constant) as int value in variable declaration';
 
@@ -106,6 +111,19 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(toCM(message, PY).renderMessage).toBeUndefined();
   });
 
+  it('keeps a delimiter inside pyright-echoed code from coloring the prose after it', () => {
+    const host = render(toCM(PYRIGHT_REVEAL, PY));
+    expect(host.textContent).toBe(PYRIGHT_REVEAL);
+    expect(codeSpans(host)).toEqual(['os.environ["HOME"]', 'str']);
+  });
+
+  it('never colors prose when a quoted literal contains the delimiter', () => {
+    const host = render(toCM(PYRIGHT_INNER_DQ, PY));
+    expect(host.textContent).toBe(PYRIGHT_INNER_DQ);
+    // The literal splits early (heuristic ceiling); no prose may be colored.
+    expect(codeSpans(host)).toEqual(["Literal['zz']", "Literal['a"]);
+  });
+
   it('only colors the balanced spans when a stray quote is present', () => {
     const message = 'Expected "x" but "y';
     const host = render(toCM(message, PY));
@@ -178,6 +196,8 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
       [TSC_PROPERTY, TS],
       [RUSTC_MISMATCH, RS],
       [RA_NATIVE, RS],
+      [PYRIGHT_REVEAL, PY],
+      [PYRIGHT_INNER_DQ, PY],
       [GOPLS_CONVERT, GO],
     ];
     for (const [message, file] of cases) {

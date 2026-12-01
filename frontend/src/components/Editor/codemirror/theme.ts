@@ -1077,28 +1077,35 @@ export function buildChromeRules(palette: SyntaxPalette) {
     // --- Hover syntax highlighting ---
     // Hover code colors, shared by code quoted in diagnostic tooltips (#623).
     // Glacier-fixed like the tooltip surfaces they sit on, so contrast holds
-    // on every syntax theme.
-    '.firn-hover-code .firn-hover-keyword, .firn-diagnostic-code .firn-hover-keyword': {
-      color: colors.keyword,
-    },
-    '.firn-hover-code .firn-hover-function, .firn-diagnostic-code .firn-hover-function': {
-      color: colors.function,
-    },
-    '.firn-hover-code .firn-hover-variable, .firn-diagnostic-code .firn-hover-variable': {
-      color: '#6EC8FF',
-    },
-    '.firn-hover-code .firn-hover-constant, .firn-diagnostic-code .firn-hover-constant': {
-      color: '#FCD34D',
-    },
-    '.firn-hover-code .firn-hover-type, .firn-diagnostic-code .firn-hover-type': {
+    // on every syntax theme. Scoped to the tooltip: CodeMirror's lint panel
+    // renders the same marked code on its own (system-highlighted) rows.
+    '.firn-hover-code .firn-hover-keyword, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-keyword':
+      {
+        color: colors.keyword,
+      },
+    '.firn-hover-code .firn-hover-function, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-function':
+      {
+        color: colors.function,
+      },
+    '.firn-hover-code .firn-hover-variable, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-variable':
+      {
+        color: '#6EC8FF',
+      },
+    '.firn-hover-code .firn-hover-constant, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-constant':
+      {
+        color: '#FCD34D',
+      },
+    '.firn-hover-code .firn-hover-type, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-type': {
       color: colors.type,
     },
-    '.firn-hover-code .firn-hover-string, .firn-diagnostic-code .firn-hover-string': {
-      color: colors.string,
-    },
-    '.firn-hover-code .firn-hover-punctuation, .firn-diagnostic-code .firn-hover-punctuation': {
-      color: colors.punctuation,
-    },
+    '.firn-hover-code .firn-hover-string, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-string':
+      {
+        color: colors.string,
+      },
+    '.firn-hover-code .firn-hover-punctuation, .cm-tooltip-lint .firn-diagnostic-code .firn-hover-punctuation':
+      {
+        color: colors.punctuation,
+      },
 
     // --- Definition underline ---
     '.firn-definition-link': {

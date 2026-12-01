@@ -156,17 +156,27 @@ describe('#623 diagnostic tooltip code colors', () => {
       const rules = buildChromeRules(getSyntaxPalette(id));
       const surface = (rules['.cm-tooltip-lint'] as Record<string, string>).backgroundColor;
       for (const role of TOKEN_ROLES) {
-        const color = colorFor(rules, `.firn-diagnostic-code .firn-hover-${role}`);
+        const color = colorFor(rules, `.cm-tooltip-lint .firn-diagnostic-code .firn-hover-${role}`);
         expect(color).toMatch(/^#[0-9A-F]{6}$/i);
         expect(contrast(color!, surface)).toBeGreaterThanOrEqual(4.5);
       }
     }
   );
 
+  it('leaves diagnostic code uncolored outside the tooltip', () => {
+    // CodeMirror's lint panel renders the same message; its selected row uses
+    // the system Highlight colors, which fixed token colors would fight.
+    const rules = buildChromeRules(getSyntaxPalette('glacier'));
+    const unscoped = Object.keys(rules)
+      .flatMap((key) => key.split(',').map((part) => part.trim()))
+      .filter((part) => part.startsWith('.firn-diagnostic-code'));
+    expect(unscoped).toEqual([]);
+  });
+
   it('uses the same colors as hover code', () => {
     const rules = buildChromeRules(getSyntaxPalette('glacier'));
     for (const role of TOKEN_ROLES) {
-      expect(colorFor(rules, `.firn-diagnostic-code .firn-hover-${role}`)).toBe(
+      expect(colorFor(rules, `.cm-tooltip-lint .firn-diagnostic-code .firn-hover-${role}`)).toBe(
         colorFor(rules, `.firn-hover-code .firn-hover-${role}`)
       );
     }
