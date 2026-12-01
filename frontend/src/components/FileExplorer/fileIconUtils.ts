@@ -5,6 +5,7 @@ export type FileType =
   | 'react'
   | 'go'
   | 'python'
+  | 'python-toolbox'
   | 'json'
   | 'markdown'
   | 'css'
@@ -60,6 +61,7 @@ const EXTENSION_MAP: Record<string, FileType> = {
   go: 'go',
   py: 'python',
   pyi: 'python',
+  pyt: 'python-toolbox',
   json: 'json',
   md: 'markdown',
   mdx: 'markdown',
@@ -163,6 +165,7 @@ const FILE_TYPE_COLORS: Record<FileType, string> = {
   react: '#61DAFB',
   go: '#00ADD8',
   python: '#3776AB',
+  'python-toolbox': '#3776AB',
   json: '#F59E0B',
   markdown: '#8b9cae',
   css: '#1572B6',

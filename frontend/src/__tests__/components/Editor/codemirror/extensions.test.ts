@@ -15,6 +15,7 @@ import {
   applyEditorTheme,
   languageCompartment,
 } from '../../../../components/Editor/codemirror/extensions';
+import * as pythonHighlight from '../../../../components/Editor/codemirror/pythonHighlight';
 
 describe('editor theme wiring', () => {
   it('createEditorExtensions accepts a syntaxThemeId', () => {
@@ -52,5 +53,23 @@ describe('editor theme wiring', () => {
     });
     expect(() => applyEditorTheme(view, 'reef')).not.toThrow();
     view.destroy();
+  });
+});
+
+describe('Python highlight overlay', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['tool.py', true],
+    ['Buffers.pyt', true],
+    ['BUFFERS.PYT', true],
+    ['types.pyi', true],
+    ['a.ts', false],
+  ])('%s gets the overlay: %s', (filename, expected) => {
+    const overlay = jest.spyOn(pythonHighlight, 'pythonHighlightExtensions');
+
+    createEditorExtensions({ filename, filePath: `/${filename}` });
+
+    expect(overlay).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 });

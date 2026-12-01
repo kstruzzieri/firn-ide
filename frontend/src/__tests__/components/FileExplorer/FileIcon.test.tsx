@@ -43,6 +43,14 @@ describe('FileIcon', () => {
       expect(screen.getByTestId('file-icon')).toHaveAttribute('data-type', 'python');
     });
 
+    it('renders the Python toolbox icon for ArcGIS .pyt files', () => {
+      render(<FileIcon name="Buffers.pyt" isDir={false} />);
+      const icon = screen.getByTestId('file-icon');
+      expect(icon).toHaveAttribute('data-type', 'python-toolbox');
+      expect(icon).toHaveAttribute('data-icon', 'python-toolbox');
+      expect(icon.tagName.toLowerCase()).toBe('svg');
+    });
+
     it('renders json icon for .json files', () => {
       render(<FileIcon name="package.json" isDir={false} />);
       expect(screen.getByTestId('file-icon')).toHaveAttribute('data-type', 'json');
@@ -182,6 +190,10 @@ describe('FileIcon', () => {
 
     it('returns correct color for python', () => {
       expect(getFileIconColor('python')).toBe('#3776AB');
+    });
+
+    it('returns correct color for python-toolbox', () => {
+      expect(getFileIconColor('python-toolbox')).toBe('#3776AB');
     });
 
     it('returns correct color for json', () => {

@@ -35,6 +35,7 @@ describe('CodeMirror language registry', () => {
     ['file.py', 'Python'],
     ['file.pyw', 'Python'],
     ['file.pyi', 'Python'],
+    ['file.pyt', 'Python'],
     ['file.go', 'Go'],
     ['file.css', 'CSS'],
     ['file.scss', 'CSS'],

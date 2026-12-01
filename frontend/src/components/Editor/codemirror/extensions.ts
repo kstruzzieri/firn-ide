@@ -49,6 +49,7 @@ import { completionExtensions } from './completion';
 import { hoverExtensions } from './hover';
 import { definitionExtensions } from './definition';
 import { pythonHighlightExtensions } from './pythonHighlight';
+import { languageIdForFile } from '../../../utils/lspLanguageId';
 export { getLanguageName } from '../../../utils/editorLanguage';
 
 /**
@@ -228,8 +229,7 @@ export function createEditorExtensions(options: {
     onCursorChange,
   } = options;
 
-  const fileExt = filename.split('.').pop()?.toLowerCase();
-  const isPython = fileExt === 'py' || fileExt === 'pyw' || fileExt === 'pyi';
+  const isPython = languageIdForFile(filename) === 'python';
 
   const extensions: Extension[] = [
     // Theme

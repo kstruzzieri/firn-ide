@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ArcGIS Python toolboxes (`.pyt` files) open as Python: they get Python
+  syntax highlighting, the Python language server's diagnostics, hover and
+  navigation, a "Python" label in the status bar, and their own toolbox icon in
+  the file tree. References such as `Buffers.pyt:3:10` in a run's output,
+  as linters and type checkers print them, are links that open the file at
+  that spot. (#617)
+
 - Golem chat and generated commit messages now say which model they came from.
   A chat answer ends with one quiet line naming the model and provider, such
   as "qwen3-coder via ollama", on the conversation's first finished answer and
@@ -102,6 +109,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged. (#536, #602)
 
 ### Fixed
+
+- A file whose name has no dot, such as one named `go`, is no longer labeled
+  as that language in its editor tab's tooltip, and the editor and Structure
+  panel no longer treat it as having language-server support. (#617)
 
 - Long output with box-drawing characters, accented letters, CJK text or
   emoji no longer shows stray `�` marks in the integrated terminal or in a run
