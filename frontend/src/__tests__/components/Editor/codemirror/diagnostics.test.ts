@@ -54,6 +54,7 @@ const TSC_ESCAPED_INDEX =
   "Element implicitly has an 'any' type because expression of type '\"x\\\"y\"' can't be used to index type '{ a: number; }'.\n" +
   "  Property 'x\"y' does not exist on type '{ a: number; }'.";
 const TSC_APOSTROPHE_LITERAL = "Type '\"a' b '\"' is not assignable to type '\"ok\"'.";
+const TSC_KEY_THEN_LITERAL = "Type '{ 'a \"b': number; }' is not assignable to type '\"ok\"'.";
 const TSC_MULTILINE_TEMPLATE = "Type '\"no\"' is not assignable to type '`one\ntwo ${string}`'.";
 const GOPLS_CONVERT =
   'cannot use "not an int" (untyped string constant) as int value in variable declaration';
@@ -176,6 +177,12 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(codeSpans(host)).toEqual(['"a\' b \'"', '"ok"']);
   });
 
+  it("does not take the next type's opening double quote as a nested close", () => {
+    const host = render(toCM(TSC_KEY_THEN_LITERAL, TS));
+    expect(host.textContent).toBe(TSC_KEY_THEN_LITERAL);
+    expect(codeSpans(host)).toEqual(['"ok"']);
+  });
+
   it('honors an escaped quote inside a nested tsc string', () => {
     const host = render(toCM(TSC_ESCAPED_INDEX, TS));
     expect(host.textContent).toBe(TSC_ESCAPED_INDEX);
@@ -273,6 +280,7 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
       [TSC_QUOTED_KEY_SPACE, TS],
       [TSC_ESCAPED_INDEX, TS],
       [TSC_APOSTROPHE_LITERAL, TS],
+      [TSC_KEY_THEN_LITERAL, TS],
       [GOPLS_CONVERT, GO],
     ];
     for (const [message, file] of cases) {

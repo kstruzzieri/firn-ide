@@ -80,9 +80,10 @@ const closesAt = (text: string, i: number) =>
  * Index of the quote closing the span opened at `open`, or -1. Quotes inside a
  * nested string (pyright `Literal['a" b']`, tsc `'"a' b "'`) are skipped. A
  * nested string starts only at a token boundary, so the `"` in tsc's quoted key
- * `'a" b'` is content; only a template string may carry a newline; and a nested
- * "string" that runs past a close into the next span's open (`}' is not
- * assignable to type '{`) was never one, so the span is dropped.
+ * `'a" b'` is content. A line break ends the search unless it sits in a
+ * template string or right after a backslash. A nested "string" that runs past
+ * a close into what looks like the next span's open (`}' is not assignable to
+ * type '{`) was likely never one, so the span is dropped.
  */
 function findClose(text: string, open: number, { quote, nested }: CodeQuoting): number {
   let inString = '';
@@ -96,8 +97,11 @@ function findClose(text: string, open: number, { quote, nested }: CodeQuoting): 
       } else if (c === inString) {
         inString = '';
       } else if (c === quote) {
-        // `'"a' b '"'`: a quote just before the nested string's own close is content.
-        if (passedClose && BEFORE_OPEN.test(text[i - 1]) && text[i + 1] !== inString) return -1;
+        // `'"a' b '"'`: a quote right before the nested string's close, which the
+        // span's own close follows, is content rather than the next span opening.
+        const endsNested =
+          text[i + 1] === inString && text[i + 2] === quote && closesAt(text, i + 2);
+        if (passedClose && BEFORE_OPEN.test(text[i - 1]) && !endsNested) return -1;
         if (closesAt(text, i)) passedClose = true;
       }
     } else if (nested.includes(c) && !WORD_CHAR.test(text[i - 1])) {
@@ -115,11 +119,12 @@ function findClose(text: string, open: number, { quote, nested }: CodeQuoting): 
  * starts or ends with whitespace, so the quote after `b ` in tsc's `'a' b '`
  * opens nothing; an unmatched quote stays prose.
  *
- * ponytail: boundary heuristic, not a grammar. It handles the shapes servers
- * print for code. Text a user wrote that lands in a message (a property name,
- * path, lib name or note that holds the delimiter, such as tsc's `'a' b '` key)
- * can end a span early or color nearby words. The visible text never changes,
- * only its coloring; doing better needs structured type data that LSP
+ * ponytail: best-effort boundary heuristic, not a grammar. It handles the
+ * shapes servers print for code. Text from the user's code that a message
+ * repeats (a name, path, string value, lib name or note that holds the
+ * delimiter, such as tsc's `'a' b '` key) can end a span early, shrink it, or
+ * color nearby words. The visible text and the plain source/code suffix never
+ * change, only the coloring; doing better needs structured type data that LSP
  * diagnostics don't carry.
  */
 function findCodeSpans(text: string, quoting: CodeQuoting): Array<[number, number]> {
