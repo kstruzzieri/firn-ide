@@ -132,6 +132,13 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(codeSpans(host)).toEqual(['x', 'y']);
   });
 
+  it('ignores apostrophes after non-ASCII letters', () => {
+    const message = "The café's export 'y' is unused.";
+    const host = render(toCM(message, TS));
+    expect(host.textContent).toBe(message);
+    expect(codeSpans(host)).toEqual(['y']);
+  });
+
   it('colors rustc backtick spans and leaves bare rust-analyzer text plain', () => {
     const host = render(toCM(RUSTC_MISMATCH, RS, { source: 'rustc', code: 'E0308' }));
     expect(host.textContent).toBe(`${RUSTC_MISMATCH} [rustc E0308]`);

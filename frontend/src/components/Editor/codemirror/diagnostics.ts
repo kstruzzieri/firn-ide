@@ -53,7 +53,8 @@ const CODE_QUOTE: Record<string, string> = {
   Rust: '`',
 };
 
-const WORD_CHAR = /\w/;
+// Unicode-aware: an apostrophe after `é` in prose is no more an opener than one after `e`.
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
 /**
  * Returns the [from, to) content ranges of quoted code in `text`. A quote opens

@@ -48,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already in the configuration file still needs a hand edit to set its window,
   and the page says so. (#506)
 
+- Error and warning tooltips in the editor color the code a message quotes,
+  the way the hover tooltip colors code: the types in a Python message such as
+  `Type "Literal['not an int']" is not assignable to declared type "int"`, the
+  names in a TypeScript message, and the backticked code in a Rust message.
+  The rest of the sentence, and the server name and error code after it, stay
+  plain, and the text itself is unchanged. Go messages, which mark no code,
+  stay plain. (#623)
+
 ### Changed
 
 - Commit messages come only from the Golem model, the model Golem chat
