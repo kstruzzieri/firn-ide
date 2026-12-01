@@ -254,17 +254,20 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		// populated, and the frontend re-sends current content.
 		return nil
 	}
-	m.untrackPendingProvisionDoc(uri)
 
 	m.mu.Lock()
+	removeFromQueue(m.pendingProvisionDocs, uri)
 	// Replay documents a restart queued for this key, for example after the
 	// replacement failed to start and this open brought the server back. Only
 	// the restart queue, since the provisioning queue can hold documents whose
 	// own DidOpen is still in flight; and only while entry is the key's
 	// current server, since an entry a restart has detached means its
 	// replacement is not up yet and restartFamily will replay the queue.
+	// Remove this URI from the restart queue before draining so DidOpen does
+	// not ask the frontend to replay the document it is opening right now.
 	var replay []string
 	if m.servers[key] == entry {
+		removeFromQueue(m.restartQueuedDocs, uri)
 		replay = m.drainQueuedLocked(key, false)
 	}
 	ds, exists := entry.openDocs[uri]
@@ -341,7 +344,7 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
 	m.mu.Lock()
-	if m.untrackPendingProvisionDocLocked(uri) {
+	if m.untrackQueuedDocLocked(uri) {
 		// No server has the document. A restart-queued document still has the
 		// route its first DidOpen cached; drop it under the same lock, so a
 		// concurrent DidOpen cannot write a fresh route in between.
@@ -668,7 +671,10 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 	if entry != nil {
 		key := serverKey{family: family, workspace: projectRoot}
 		m.mu.Lock()
-		documents := m.drainQueuedLocked(key, true)
+		var documents []string
+		if m.servers[key] == entry {
+			documents = m.drainQueuedLocked(key, true)
+		}
 		m.mu.Unlock()
 		m.emitReconnect(key, documents)
 	}
@@ -873,28 +879,36 @@ func (m *Manager) trackPendingProvisionDoc(key serverKey, uri string) {
 	docs[uri] = true
 }
 
-func (m *Manager) untrackPendingProvisionDoc(uri string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.untrackPendingProvisionDocLocked(uri)
-}
-
-// untrackPendingProvisionDocLocked removes uri from both queues (provisioning
-// and restart) and reports whether it was queued. Callers hold m.mu.
-func (m *Manager) untrackPendingProvisionDocLocked(uri string) bool {
+func removeFromQueue(queues map[serverKey]map[string]bool, uri string) bool {
 	found := false
-	for _, queues := range []map[serverKey]map[string]bool{m.pendingProvisionDocs, m.restartQueuedDocs} {
-		for key, docs := range queues {
-			if docs[uri] {
-				delete(docs, uri)
-				if len(docs) == 0 {
-					delete(queues, key)
-				}
-				found = true
+	for key, docs := range queues {
+		if docs[uri] {
+			delete(docs, uri)
+			if len(docs) == 0 {
+				delete(queues, key)
 			}
+			found = true
 		}
 	}
 	return found
+}
+
+// untrackPendingProvisionDoc removes uri from pendingProvisionDocs only.
+// DidOpen only enqueues into pendingProvisionDocs and must not evict
+// restart-queued documents on an ensureServer failure or before checking
+// whether entry is still the key's active server.
+func (m *Manager) untrackPendingProvisionDoc(uri string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return removeFromQueue(m.pendingProvisionDocs, uri)
+}
+
+// untrackQueuedDocLocked removes uri from both queues (provisioning and
+// restart) and reports whether it was queued. Callers hold m.mu.
+func (m *Manager) untrackQueuedDocLocked(uri string) bool {
+	inProvision := removeFromQueue(m.pendingProvisionDocs, uri)
+	inRestart := removeFromQueue(m.restartQueuedDocs, uri)
+	return inProvision || inRestart
 }
 
 // drainQueuedLocked removes and returns the documents queued for key: always

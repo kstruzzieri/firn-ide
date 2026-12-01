@@ -92,6 +92,32 @@ describe('lspDocumentSync', () => {
     expect(mockDidChange).not.toHaveBeenCalled();
   });
 
+  it('flushes changes scheduled while waiting for an in-flight didOpen', async () => {
+    let resolveOpen: (() => void) | undefined;
+    mockDidOpen.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve;
+        })
+    );
+    const open = openLSPDocument('/test/workspace/main.py', 'python', 'x = 1');
+
+    const flush = flushLSPDocumentChange('/test/workspace/main.py');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    scheduleLSPDocumentChange('/test/workspace/main.py', 'x = 2');
+
+    resolveOpen?.();
+    await open;
+    await expect(flush).resolves.toBe(true);
+    expect(mockDidChange).toHaveBeenCalledTimes(1);
+    expect(mockDidChange).toHaveBeenCalledWith(
+      '/test/workspace/main.py',
+      2,
+      expect.arrayContaining([expect.objectContaining({ text: 'x = 2' })])
+    );
+  });
+
   it('cancels the scheduled debounce after an explicit flush', async () => {
     await openLSPDocument('/test/workspace/main.ts', 'typescript', 'const x = 1;');
 
