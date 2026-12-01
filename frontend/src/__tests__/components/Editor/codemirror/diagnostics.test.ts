@@ -40,6 +40,19 @@ const PYRIGHT_INNER_DQ =
 const TSC_INDEX =
   "Element implicitly has an 'any' type because expression of type '\"a' b \"' can't be used to index type '{ a: number; }'.\n" +
   "  Property 'a' b ' does not exist on type '{ a: number; }'.";
+// tsc keeps a property name's own single quotes, so a double quote inside it
+// is content, not a nested string.
+const TSC_QUOTED_KEY =
+  "Type '{ 'a\" b': number; }' is not assignable to type '{ 'a\" b': string; }'.\n" +
+  "  Types of property ''a\" b'' are incompatible.\n" +
+  "    Type 'number' is not assignable to type 'string'.";
+const TSC_QUOTED_KEY_SPACE =
+  "Type '{ 'a \"b': number; }' is not assignable to type '{ 'a \"b': string; }'.\n" +
+  "  Types of property ''a \"b'' are incompatible.\n" +
+  "    Type 'number' is not assignable to type 'string'.";
+const TSC_ESCAPED_INDEX =
+  "Element implicitly has an 'any' type because expression of type '\"x\\\"y\"' can't be used to index type '{ a: number; }'.\n" +
+  "  Property 'x\"y' does not exist on type '{ a: number; }'.";
 const TSC_MULTILINE_TEMPLATE = "Type '\"no\"' is not assignable to type '`one\ntwo ${string}`'.";
 const GOPLS_CONVERT =
   'cannot use "not an int" (untyped string constant) as int value in variable declaration';
@@ -143,6 +156,25 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(codeSpans(host)).toEqual(['any', '"a\' b "', '{ a: number; }', 'a', '{ a: number; }']);
   });
 
+  it('treats a double quote inside a quoted property name as content', () => {
+    const host = render(toCM(TSC_QUOTED_KEY, TS));
+    expect(host.textContent).toBe(TSC_QUOTED_KEY);
+    // The key's own quote ends each type early (ceiling), but no prose is code.
+    expect(codeSpans(host)).toEqual(['{ \'a" b', '{ \'a" b', "'a\" b'", 'number', 'string']);
+  });
+
+  it('drops a nested string that would run from one quoted type into the next', () => {
+    const host = render(toCM(TSC_QUOTED_KEY_SPACE, TS));
+    expect(host.textContent).toBe(TSC_QUOTED_KEY_SPACE);
+    expect(codeSpans(host)).toEqual(['number', 'string']);
+  });
+
+  it('honors an escaped quote inside a nested tsc string', () => {
+    const host = render(toCM(TSC_ESCAPED_INDEX, TS));
+    expect(host.textContent).toBe(TSC_ESCAPED_INDEX);
+    expect(codeSpans(host)).toEqual(['any', '"x\\"y"', '{ a: number; }', 'x"y', '{ a: number; }']);
+  });
+
   it('lets a nested template string carry its newline', () => {
     const host = render(toCM(TSC_MULTILINE_TEMPLATE, TS));
     expect(host.textContent).toBe(TSC_MULTILINE_TEMPLATE);
@@ -230,6 +262,9 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
       [PYRIGHT_INNER_DQ, PY],
       [TSC_INDEX, TS],
       [TSC_MULTILINE_TEMPLATE, TS],
+      [TSC_QUOTED_KEY, TS],
+      [TSC_QUOTED_KEY_SPACE, TS],
+      [TSC_ESCAPED_INDEX, TS],
       [GOPLS_CONVERT, GO],
     ];
     for (const [message, file] of cases) {

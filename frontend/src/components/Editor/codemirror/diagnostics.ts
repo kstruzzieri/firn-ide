@@ -71,22 +71,38 @@ const CODE_QUOTING: Record<string, CodeQuoting> = {
 const BEFORE_OPEN = /[\s(]/;
 const AFTER_CLOSE = /[\s.,;:!?)]/;
 const EDGE_SPACE = /^\s|\s$/;
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
-/** Index of the quote closing the span opened at `open`, or -1. Quotes inside a
- * nested string (pyright `Literal['a" b']`, tsc `'"a' b "'`) are skipped, and
- * only a nested string may carry a newline (a multi-line template type). */
+const closesAt = (text: string, i: number) =>
+  i + 1 === text.length || AFTER_CLOSE.test(text[i + 1]);
+
+/**
+ * Index of the quote closing the span opened at `open`, or -1. Quotes inside a
+ * nested string (pyright `Literal['a" b']`, tsc `'"a' b "'`) are skipped. A
+ * nested string starts only at a token boundary, so the `"` in tsc's quoted key
+ * `'a" b'` is content; only a template string may carry a newline; and a nested
+ * "string" that runs past a close into the next span's open (`}' is not
+ * assignable to type '{`) was never one, so the span is dropped.
+ */
 function findClose(text: string, open: number, { quote, nested }: CodeQuoting): number {
   let inString = '';
+  let passedClose = false;
   for (let i = open + 1; i < text.length; i++) {
     const c = text[i];
+    if (c === '\n' && inString !== '`') return -1;
     if (inString) {
-      if (c === '\\') i++;
-      else if (c === inString) inString = '';
-    } else if (c === '\n') {
-      return -1;
-    } else if (nested.includes(c)) {
+      if (c === '\\') {
+        i++;
+      } else if (c === inString) {
+        inString = '';
+      } else if (c === quote) {
+        if (passedClose && BEFORE_OPEN.test(text[i - 1])) return -1;
+        if (closesAt(text, i)) passedClose = true;
+      }
+    } else if (nested.includes(c) && !WORD_CHAR.test(text[i - 1])) {
       inString = c;
-    } else if (c === quote && (i + 1 === text.length || AFTER_CLOSE.test(text[i + 1]))) {
+      passedClose = false;
+    } else if (c === quote && closesAt(text, i)) {
       return i;
     }
   }
@@ -99,8 +115,9 @@ function findClose(text: string, open: number, { quote, nested }: CodeQuoting): 
  * opens nothing; an unmatched quote stays prose.
  *
  * ponytail: boundary heuristic, not a grammar. A bare delimiter followed by a
- * closer char inside code (tsc's `'a' b '` key) ends that span early; the text
- * is unchanged and no prose is colored, only that span's coloring splits.
+ * closer char inside code (tsc's `'a' b '` key, the `'` closing `{ 'a" b': ... }`'s
+ * key) ends that span early; the text is unchanged and no prose is colored,
+ * only that span's coloring splits.
  */
 function findCodeSpans(text: string, quoting: CodeQuoting): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
