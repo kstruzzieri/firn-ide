@@ -247,6 +247,9 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		return nil
 	}
 	m.untrackPendingProvisionDoc(uri)
+	// Replay any other documents still waiting for this server, such as those
+	// queued by a restart whose replacement failed to start.
+	m.emitPendingProvisionReconnect(key)
 
 	m.mu.Lock()
 	ds, exists := entry.openDocs[uri]
@@ -653,13 +656,14 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 //
 // The replacement server starts with no documents, and the frontend re-sends
 // didOpen only when told to. So the documents open on the old server are queued
-// as pending in the same critical section that removes it, and restartFamily's
-// lsp:reconnect replays them once the new server is up.
+// as pending in the same critical section that removes it, and lsp:reconnect
+// replays them once a server for the key is up: from restartFamily, or from the
+// next DidOpen if the replacement fails to start.
 func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	key := serverKey{family: family, workspace: projectRoot}
 	m.mu.Lock()
 	entry, running := m.servers[key]
-	if !running || entry.stopping {
+	if !running || entry.stopping || m.stopped {
 		m.mu.Unlock()
 		return
 	}
