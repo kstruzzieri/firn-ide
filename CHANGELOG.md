@@ -53,8 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Type "Literal['not an int']" is not assignable to declared type "int"`, the
   names in a TypeScript message, and the backticked code in a Rust message.
   The rest of the sentence, and the server name and error code after it, stay
-  plain, and the text itself is unchanged. Go messages, which mark no code,
-  stay plain. (#623)
+  plain, and the text itself is unchanged. Go messages stay plain. (#623)
 
 ### Changed
 

@@ -169,7 +169,8 @@ describe('#623 diagnostic tooltip code colors', () => {
     const rules = buildChromeRules(getSyntaxPalette('glacier'));
     const unscoped = Object.keys(rules)
       .flatMap((key) => key.split(',').map((part) => part.trim()))
-      .filter((part) => part.startsWith('.firn-diagnostic-code'));
+      .filter((part) => part.includes('firn-diagnostic-code'))
+      .filter((part) => !part.startsWith('.cm-tooltip-lint '));
     expect(unscoped).toEqual([]);
   });
 

@@ -24,7 +24,8 @@ const PYRIGHT_ASSIGN =
   'Type "Literal[\'not an int\']" is not assignable to declared type "int"\n' +
   '  "Literal[\'not an int\']" is not assignable to "int"';
 const PYRIGHT_ESCAPED_LITERAL =
-  "Type \"Literal['x']\" is not assignable to declared type \"Literal['it\\'s']\"";
+  "Type \"Literal['x']\" is not assignable to declared type \"Literal['it\\'s']\"\n" +
+  "\u00a0\u00a0\"Literal['x']\" is not assignable to type \"Literal['it\\'s']\"";
 const TSC_TEMPLATE = "Type '\"no\"' is not assignable to type '`it's ${string}`'.";
 const TSC_PROPERTY = "Property 'nope' does not exist on type '{ a: number; }'.";
 const RUSTC_MISMATCH = 'mismatched types\nexpected `i32`, found `&str`';
@@ -33,7 +34,13 @@ const RA_NATIVE = "expected i32, found &'static str";
 // the delimiter itself.
 const PYRIGHT_REVEAL = 'Type of "os.environ["HOME"]" is "str"';
 const PYRIGHT_INNER_DQ =
-  'Type "Literal[\'zz\']" is not assignable to declared type "Literal[\'a" b\']"';
+  'Type "Literal[\'zz\']" is not assignable to declared type "Literal[\'a" b\']"\n' +
+  '\u00a0\u00a0"Literal[\'zz\']" is not assignable to type "Literal[\'a" b\']"';
+// tsc quotes types that hold the delimiter, apostrophes and newlines.
+const TSC_INDEX =
+  "Element implicitly has an 'any' type because expression of type '\"a' b \"' can't be used to index type '{ a: number; }'.\n" +
+  "  Property 'a' b ' does not exist on type '{ a: number; }'.";
+const TSC_MULTILINE_TEMPLATE = "Type '\"no\"' is not assignable to type '`one\ntwo ${string}`'.";
 const GOPLS_CONVERT =
   'cannot use "not an int" (untyped string constant) as int value in variable declaration';
 
@@ -73,7 +80,7 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
       code: 'reportAssignmentType',
     });
 
-    // The plain message (Problems panel, screen readers) is unchanged.
+    // CodeMirror's plain message string is unchanged.
     expect(diagnostic.message).toBe(`${PYRIGHT_ASSIGN} [basedpyright reportAssignmentType]`);
 
     const host = render(diagnostic);
@@ -117,11 +124,29 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(codeSpans(host)).toEqual(['os.environ["HOME"]', 'str']);
   });
 
-  it('never colors prose when a quoted literal contains the delimiter', () => {
+  it('keeps a delimiter inside a nested Python string within the span', () => {
     const host = render(toCM(PYRIGHT_INNER_DQ, PY));
     expect(host.textContent).toBe(PYRIGHT_INNER_DQ);
-    // The literal splits early (heuristic ceiling); no prose may be colored.
-    expect(codeSpans(host)).toEqual(["Literal['zz']", "Literal['a"]);
+    expect(codeSpans(host)).toEqual([
+      "Literal['zz']",
+      "Literal['a\" b']",
+      "Literal['zz']",
+      "Literal['a\" b']",
+    ]);
+  });
+
+  it('never colors tsc prose around a quoted key that holds the delimiter', () => {
+    const host = render(toCM(TSC_INDEX, TS));
+    expect(host.textContent).toBe(TSC_INDEX);
+    // `'a' b '` is ambiguous: its first quote pair is taken as code, and the
+    // quote after `b ` opens nothing because a span never starts with a space.
+    expect(codeSpans(host)).toEqual(['any', '"a\' b "', '{ a: number; }', 'a', '{ a: number; }']);
+  });
+
+  it('lets a nested template string carry its newline', () => {
+    const host = render(toCM(TSC_MULTILINE_TEMPLATE, TS));
+    expect(host.textContent).toBe(TSC_MULTILINE_TEMPLATE);
+    expect(codeSpans(host)).toEqual(['"no"', '`one\ntwo ${string}`']);
   });
 
   it('only colors the balanced spans when a stray quote is present', () => {
@@ -134,7 +159,12 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
   it('keeps escaped quotes inside a pyright literal', () => {
     const host = render(toCM(PYRIGHT_ESCAPED_LITERAL, PY));
     expect(host.textContent).toBe(PYRIGHT_ESCAPED_LITERAL);
-    expect(codeSpans(host)).toEqual(["Literal['x']", "Literal['it\\'s']"]);
+    expect(codeSpans(host)).toEqual([
+      "Literal['x']",
+      "Literal['it\\'s']",
+      "Literal['x']",
+      "Literal['it\\'s']",
+    ]);
   });
 
   it('treats TypeScript single quotes as code, skipping apostrophes inside a type', () => {
@@ -177,7 +207,7 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     }
   );
 
-  it('leaves gopls messages plain, since Go quotes are string literals not delimiters', () => {
+  it('leaves gopls messages plain', () => {
     expect(toCM(GOPLS_CONVERT, GO).renderMessage).toBeUndefined();
   });
 
@@ -198,6 +228,8 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
       [RA_NATIVE, RS],
       [PYRIGHT_REVEAL, PY],
       [PYRIGHT_INNER_DQ, PY],
+      [TSC_INDEX, TS],
+      [TSC_MULTILINE_TEMPLATE, TS],
       [GOPLS_CONVERT, GO],
     ];
     for (const [message, file] of cases) {

@@ -38,19 +38,29 @@ function mapSeverity(lspSeverity?: number): 'error' | 'warning' | 'info' {
   }
 }
 
+/** How one language server marks code inside its messages. */
+interface CodeQuoting {
+  /** The quote the server wraps code in. */
+  quote: string;
+  /** The language's own string quotes, which can appear inside that code. */
+  nested: string;
+}
+
+const TSSERVER: CodeQuoting = { quote: "'", nested: '"`' };
+
 /**
- * The quote each language's server wraps around code in its messages, checked
- * against real output: pyright/basedpyright use double quotes, tsserver single
- * quotes, rustc backticks. gopls has no delimiter (its double quotes are Go
- * string literals inside bare code), so Go and unlisted languages stay plain.
+ * Per-language quoting, checked against real output: pyright/basedpyright wrap
+ * code in double quotes, tsserver in single quotes, rustc backticks. gopls has
+ * no consistent marker (most of its double quotes are Go string literals inside
+ * bare code), so Go and unlisted languages stay plain.
  */
-const CODE_QUOTE: Record<string, string> = {
-  Python: '"',
-  JavaScript: "'",
-  JSX: "'",
-  TypeScript: "'",
-  TSX: "'",
-  Rust: '`',
+const CODE_QUOTING: Record<string, CodeQuoting> = {
+  Python: { quote: '"', nested: "'" },
+  JavaScript: TSSERVER,
+  JSX: TSSERVER,
+  TypeScript: TSSERVER,
+  TSX: TSSERVER,
+  Rust: { quote: '`', nested: '' },
 };
 
 // What may sit just outside a code span. A quote after anything else (a
@@ -60,37 +70,50 @@ const CODE_QUOTE: Record<string, string> = {
 // subscript inside echoed code doesn't end its span.
 const BEFORE_OPEN = /[\s(]/;
 const AFTER_CLOSE = /[\s.,;:!?)]/;
+const EDGE_SPACE = /^\s|\s$/;
+
+/** Index of the quote closing the span opened at `open`, or -1. Quotes inside a
+ * nested string (pyright `Literal['a" b']`, tsc `'"a' b "'`) are skipped, and
+ * only a nested string may carry a newline (a multi-line template type). */
+function findClose(text: string, open: number, { quote, nested }: CodeQuoting): number {
+  let inString = '';
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === inString) inString = '';
+    } else if (c === '\n') {
+      return -1;
+    } else if (nested.includes(c)) {
+      inString = c;
+    } else if (c === quote && (i + 1 === text.length || AFTER_CLOSE.test(text[i + 1]))) {
+      return i;
+    }
+  }
+  return -1;
+}
 
 /**
- * Returns the [from, to) content ranges of quoted code in `text`, pairing
- * quotes by the boundaries above. Spans stay on one line; an unmatched quote
- * stays prose.
+ * Returns the [from, to) content ranges of quoted code in `text`. A span never
+ * starts or ends with whitespace, so the quote after `b ` in tsc's `'a' b '`
+ * opens nothing; an unmatched quote stays prose.
  *
- * ponytail: boundary heuristic, not a grammar. A delimiter inside a quoted type
- * followed by a closer char (pyright `Literal['a" b']`) ends the span early; the
- * text is unchanged and no prose is colored, only that literal's coloring splits.
+ * ponytail: boundary heuristic, not a grammar. A bare delimiter followed by a
+ * closer char inside code (tsc's `'a' b '` key) ends that span early; the text
+ * is unchanged and no prose is colored, only that span's coloring splits.
  */
-function findCodeSpans(text: string, quote: string): Array<[number, number]> {
+function findCodeSpans(text: string, quoting: CodeQuoting): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  let open = text.indexOf(quote);
+  let open = text.indexOf(quoting.quote);
   while (open !== -1) {
-    let close = -1;
-    if (open === 0 || BEFORE_OPEN.test(text[open - 1])) {
-      const lineEnd = text.indexOf('\n', open);
-      for (let j = text.indexOf(quote, open + 1); j !== -1; j = text.indexOf(quote, j + 1)) {
-        if (lineEnd !== -1 && j > lineEnd) break;
-        if (j + 1 === text.length || AFTER_CLOSE.test(text[j + 1])) {
-          close = j;
-          break;
-        }
-      }
+    const close =
+      open === 0 || BEFORE_OPEN.test(text[open - 1]) ? findClose(text, open, quoting) : -1;
+    if (close === -1 || EDGE_SPACE.test(text.slice(open + 1, close))) {
+      open = text.indexOf(quoting.quote, open + 1);
+      continue;
     }
-    if (close === -1) {
-      open = text.indexOf(quote, open + 1);
-    } else {
-      if (close > open + 1) spans.push([open + 1, close]);
-      open = text.indexOf(quote, close + 1);
-    }
+    if (close > open + 1) spans.push([open + 1, close]);
+    open = text.indexOf(quoting.quote, close + 1);
   }
   return spans;
 }
@@ -138,7 +161,7 @@ export function lspToCMDiagnostics(
   doc: { length: number; line: (n: number) => { from: number; to: number }; lines: number },
   filePath: string
 ): Diagnostic[] {
-  const quote = CODE_QUOTE[getLanguageDescription(filePath)?.name ?? ''];
+  const quoting = CODE_QUOTING[getLanguageDescription(filePath)?.name ?? ''];
   const result: Diagnostic[] = [];
 
   for (const diag of lspDiagnostics) {
@@ -157,7 +180,7 @@ export function lspToCMDiagnostics(
       .filter(Boolean)
       .join(' ');
     const suffix = label ? ` [${label}]` : '';
-    const spans = quote ? findCodeSpans(diag.message, quote) : [];
+    const spans = quoting ? findCodeSpans(diag.message, quoting) : [];
 
     result.push({
       from: Math.max(0, from),
