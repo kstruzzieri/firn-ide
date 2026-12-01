@@ -65,6 +65,33 @@ describe('lspDocumentSync', () => {
     );
   });
 
+  it('waits for an in-flight didOpen even when there is no change to send', async () => {
+    let resolveOpen: (() => void) | undefined;
+    mockDidOpen.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve;
+        })
+    );
+    const open = openLSPDocument('/test/workspace/main.py', 'python', 'x = 1');
+
+    let flushed = false;
+    const flush = flushLSPDocumentChange('/test/workspace/main.py').then(() => {
+      flushed = true;
+    });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+    expect(flushed).toBe(false);
+
+    resolveOpen?.();
+    await open;
+    await flush;
+
+    expect(flushed).toBe(true);
+    expect(mockDidChange).not.toHaveBeenCalled();
+  });
+
   it('cancels the scheduled debounce after an explicit flush', async () => {
     await openLSPDocument('/test/workspace/main.ts', 'typescript', 'const x = 1;');
 

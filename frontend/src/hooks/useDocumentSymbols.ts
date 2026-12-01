@@ -9,6 +9,7 @@
  *  - active file changes    → immediate fetch (with a loading state)
  *  - active file edited     → debounced re-fetch (keeps current symbols visible)
  *  - server becomes ready   → fetch
+ *  - lsp:reconnect replays the active file → immediate re-fetch
  *  - refresh() called       → immediate re-fetch
  *
  * Stale-response guard: every fetch captures a monotonic token; a response is
@@ -22,6 +23,8 @@ import { useLSPStore, findServerStatusForFile } from '../stores/lspStore';
 import { lspFamilyForFile } from '../utils/lspLanguageId';
 import { flushLSPDocumentChange } from '../utils/lspDocumentSync';
 import { LSPDocumentSymbol } from '../wails/bindings';
+import { EventsOn } from '../wails/runtime';
+import { filePathToURI } from '../utils/lspUri';
 import type { DocumentSymbolNode } from '../utils/documentSymbols';
 
 export const STRUCTURE_FETCH_DEBOUNCE_MS = 300;
@@ -122,6 +125,17 @@ export function useDocumentSymbols(): UseDocumentSymbolsResult {
     return () => clearTimeout(timer);
     // `content` is an intentional trigger: edits re-fetch (debounced).
   }, [gate, path, content, nonce]);
+
+  // A server restart emits ready before lsp:reconnect replays didOpen, so a
+  // fetch triggered by ready can reach the server before the document does and
+  // come back empty. Re-fetch once the active file is replayed.
+  useEffect(() => {
+    if (!path) return;
+    const uri = filePathToURI(path);
+    return EventsOn('lsp:reconnect', (payload: { documents?: string[] }) => {
+      if (payload?.documents?.includes(uri)) refresh();
+    });
+  }, [path, refresh]);
 
   // --- Derive the exposed status. ---
   if (gate !== 'fetch') {

@@ -247,9 +247,6 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		return nil
 	}
 	m.untrackPendingProvisionDoc(uri)
-	// Replay any other documents still waiting for this server, such as those
-	// queued by a restart whose replacement failed to start.
-	m.emitPendingProvisionReconnect(key)
 
 	m.mu.Lock()
 	ds, exists := entry.openDocs[uri]
@@ -325,6 +322,11 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
 	if m.untrackPendingProvisionDoc(uri) {
+		// No server has the document. A restart-queued document still has the
+		// route its first DidOpen cached; drop it with the queue entry.
+		m.mu.Lock()
+		delete(m.docKeys, uri)
+		m.mu.Unlock()
 		return nil
 	}
 
@@ -656,9 +658,11 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 //
 // The replacement server starts with no documents, and the frontend re-sends
 // didOpen only when told to. So the documents open on the old server are queued
-// as pending in the same critical section that removes it, and lsp:reconnect
-// replays them once a server for the key is up: from restartFamily, or from the
-// next DidOpen if the replacement fails to start.
+// as pending in the same critical section that removes it, and restartFamily's
+// lsp:reconnect replays them once the new server is up. If the replacement
+// fails to start they stay queued until a Retry (RetryProvision) runs
+// restartFamily again. DidOpen does not drain the queue: on a cold start it
+// would replay documents whose own DidOpen is still in flight.
 func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	key := serverKey{family: family, workspace: projectRoot}
 	m.mu.Lock()

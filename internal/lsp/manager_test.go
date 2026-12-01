@@ -2459,8 +2459,9 @@ func TestInterpreterOverrideRestart_reconnectsOpenDocuments(t *testing.T) {
 }
 
 // If the replacement server fails to start, the documents queued by the
-// restart must still be replayed when a later DidOpen starts the server.
-func TestInterpreterOverrideRestart_failedStartReplaysOnNextOpen(t *testing.T) {
+// restart stay queued until Retry runs restartFamily again, which replays the
+// ones still open. Closing a queued document drops it and its cached route.
+func TestInterpreterOverrideRestart_failedStartReplaysOnRetry(t *testing.T) {
 	if os.Getenv("FIRN_MOCK_LSP") == "1" {
 		t.Skip("running as mock server")
 	}
@@ -2470,20 +2471,27 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnNextOpen(t *testing.T) {
 	mgr, collector, workspace := newProvisionManager(t, prov)
 	key := serverKey{family: "python", workspace: workspace}
 
-	pyFile := filepath.Join(workspace, "buffers.py")
-	uri, err := FileToURI(pyFile)
+	kept := filepath.Join(workspace, "buffers.py")
+	closed := filepath.Join(workspace, "closed.py")
+	keptURI, err := FileToURI(kept)
+	if err != nil {
+		t.Fatalf("FileToURI: %v", err)
+	}
+	closedURI, err := FileToURI(closed)
 	if err != nil {
 		t.Fatalf("FileToURI: %v", err)
 	}
 	ctx := context.Background()
-	if err := mgr.DidOpen(ctx, pyFile, "python", 1, "import os"); err != nil {
+	if err := mgr.DidOpen(ctx, kept, "python", 1, "import os"); err != nil {
 		t.Fatalf("DidOpen: %v", err)
 	}
 	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
 		return len(reconnectDocsSince(collector, workspace, 0)) > 0
 	})
-	if err := mgr.DidOpen(ctx, pyFile, "python", 2, "import os"); err != nil {
-		t.Fatalf("DidOpen after provision: %v", err)
+	for _, path := range []string{kept, closed} {
+		if err := mgr.DidOpen(ctx, path, "python", 2, "import os"); err != nil {
+			t.Fatalf("DidOpen %s: %v", path, err)
+		}
 	}
 
 	// Point the managed server at a missing binary so the restart fails.
@@ -2500,23 +2508,30 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnNextOpen(t *testing.T) {
 	if mgr.serverRunning(key) {
 		t.Fatal("restart should have failed to start a server")
 	}
-	before := len(collector.eventsByName("lsp:reconnect"))
 
-	// The server comes back when another file opens; the queued document
-	// must be replayed then.
+	if err := mgr.DidClose(ctx, closed); err != nil {
+		t.Fatalf("DidClose: %v", err)
+	}
+	mgr.mu.Lock()
+	_, cached := mgr.docKeys[closedURI]
+	mgr.mu.Unlock()
+	if cached {
+		t.Error("closing a queued document left its docKeys entry")
+	}
+
+	before := len(collector.eventsByName("lsp:reconnect"))
 	prov.mu.Lock()
 	prov.installRes = mockServerResolution()
 	prov.mu.Unlock()
-	other := filepath.Join(workspace, "other.py")
-	if err := mgr.DidOpen(ctx, other, "python", 1, "x = 1"); err != nil {
-		t.Fatalf("DidOpen other: %v", err)
+	if err := mgr.RetryProvision("python", workspace); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
 	}
-	if !mgr.serverRunning(key) {
-		t.Fatal("DidOpen did not start the server")
-	}
+	waitFor(t, 5*time.Second, "retry reconnect", func() bool {
+		return len(reconnectDocsSince(collector, workspace, before)) > 0
+	})
 	docs := reconnectDocsSince(collector, workspace, before)
-	if len(docs) != 1 || docs[0] != uri {
-		t.Fatalf("reconnect documents = %v, want [%q]", docs, uri)
+	if len(docs) != 1 || docs[0] != keptURI {
+		t.Fatalf("reconnect documents = %v, want [%q]", docs, keptURI)
 	}
 }
 
