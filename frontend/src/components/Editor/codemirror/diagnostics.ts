@@ -96,7 +96,8 @@ function findClose(text: string, open: number, { quote, nested }: CodeQuoting): 
       } else if (c === inString) {
         inString = '';
       } else if (c === quote) {
-        if (passedClose && BEFORE_OPEN.test(text[i - 1])) return -1;
+        // `'"a' b '"'`: a quote just before the nested string's own close is content.
+        if (passedClose && BEFORE_OPEN.test(text[i - 1]) && text[i + 1] !== inString) return -1;
         if (closesAt(text, i)) passedClose = true;
       }
     } else if (nested.includes(c) && !WORD_CHAR.test(text[i - 1])) {
@@ -114,10 +115,12 @@ function findClose(text: string, open: number, { quote, nested }: CodeQuoting): 
  * starts or ends with whitespace, so the quote after `b ` in tsc's `'a' b '`
  * opens nothing; an unmatched quote stays prose.
  *
- * ponytail: boundary heuristic, not a grammar. A bare delimiter followed by a
- * closer char inside code (tsc's `'a' b '` key, the `'` closing `{ 'a" b': ... }`'s
- * key) ends that span early; the text is unchanged and no prose is colored,
- * only that span's coloring splits.
+ * ponytail: boundary heuristic, not a grammar. It handles the shapes servers
+ * print for code. Text a user wrote that lands in a message (a property name,
+ * path, lib name or note that holds the delimiter, such as tsc's `'a' b '` key)
+ * can end a span early or color nearby words. The visible text never changes,
+ * only its coloring; doing better needs structured type data that LSP
+ * diagnostics don't carry.
  */
 function findCodeSpans(text: string, quoting: CodeQuoting): Array<[number, number]> {
   const spans: Array<[number, number]> = [];

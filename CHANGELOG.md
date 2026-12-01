@@ -53,7 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Type "Literal['not an int']" is not assignable to declared type "int"`, the
   types and names in a TypeScript message, and the backticked types and names
   in a Rust message. The rest of the sentence, and the server name and error
-  code after it, stay plain, and the text itself is unchanged. Go messages
+  code after it, stay plain. A name or path in the message that itself holds a
+  quote can throw the coloring off, but the text never changes. Go messages
   stay plain. (#623)
 
 ### Changed
