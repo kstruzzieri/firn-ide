@@ -2365,6 +2365,99 @@ func TestClearInterpreterOverride_restoresDetectedEnvironment(t *testing.T) {
 	}
 }
 
+// reconnectDocsSince returns the documents of every python lsp:reconnect event
+// emitted after the first `skip` reconnect events.
+func reconnectDocsSince(ec *eventCollector, workspace string, skip int) []string {
+	var docs []string
+	for i, e := range ec.eventsByName("lsp:reconnect") {
+		if i < skip || len(e.data) == 0 {
+			continue
+		}
+		payload, ok := e.data[0].(map[string]any)
+		if !ok || payload["family"] != "python" || payload["workspace"] != workspace {
+			continue
+		}
+		got, _ := payload["documents"].([]string)
+		docs = append(docs, got...)
+	}
+	return docs
+}
+
+// An interpreter change restarts the python server, and the new server starts
+// with no documents. The frontend only re-sends didOpen when told to, so the
+// restart must emit lsp:reconnect naming the documents that were open (#622).
+func TestInterpreterOverrideRestart_reconnectsOpenDocuments(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key := serverKey{family: "python", workspace: workspace}
+
+	pyFile := filepath.Join(workspace, "buffers.py")
+	uri, err := FileToURI(pyFile)
+	if err != nil {
+		t.Fatalf("FileToURI: %v", err)
+	}
+	ctx := context.Background()
+	if err := mgr.DidOpen(ctx, pyFile, "python", 1, "import os"); err != nil {
+		t.Fatalf("DidOpen: %v", err)
+	}
+	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
+		return len(reconnectDocsSince(collector, workspace, 0)) > 0
+	})
+	// The frontend answers the provision reconnect by re-opening the document.
+	if err := mgr.DidOpen(ctx, pyFile, "python", 2, "import os"); err != nil {
+		t.Fatalf("DidOpen after provision: %v", err)
+	}
+
+	interp := filepath.Join(workspace, "python")
+	if err := os.WriteFile(interp, []byte("#!py"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	steps := []struct {
+		name string
+		run  func() error
+	}{
+		{"select interpreter", func() error { return mgr.SetInterpreterOverride(workspace, interp) }},
+		{"reset to auto", func() error { return mgr.ClearInterpreterOverride(workspace) }},
+	}
+	for _, step := range steps {
+		mgr.mu.Lock()
+		oldEntry := mgr.servers[key]
+		mgr.mu.Unlock()
+		before := len(collector.eventsByName("lsp:reconnect"))
+
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+
+		mgr.mu.Lock()
+		newEntry := mgr.servers[key]
+		mgr.mu.Unlock()
+		if newEntry == nil || newEntry == oldEntry {
+			t.Fatalf("%s: python server was not restarted", step.name)
+		}
+		docs := reconnectDocsSince(collector, workspace, before)
+		if len(docs) != 1 || docs[0] != uri {
+			t.Fatalf("%s: reconnect documents = %v, want [%q]", step.name, docs, uri)
+		}
+		// The frontend answers the reconnect by re-opening on the new server.
+		if err := mgr.DidOpen(ctx, pyFile, "python", 3, "import os"); err != nil {
+			t.Fatalf("%s: reconnect DidOpen: %v", step.name, err)
+		}
+		mgr.mu.Lock()
+		_, reopened := newEntry.openDocs[uri]
+		mgr.mu.Unlock()
+		if !reopened {
+			t.Fatalf("%s: document not open on the restarted server", step.name)
+		}
+	}
+}
+
 func TestDoctor_reportsOverrideAndCandidates(t *testing.T) {
 	m := NewManager(nil)
 	root := t.TempDir()

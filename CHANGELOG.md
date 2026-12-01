@@ -103,6 +103,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Picking a Python interpreter in the setup card, or clicking Reset to auto,
+  no longer leaves the files that were already open without hover, Go to
+  Definition, completion or a Structure outline. The change restarts the
+  Python language server, and the new server was never sent those files, so it
+  answered every request about them with nothing while their old error
+  underlines stayed on screen. (#622)
+
 - Long output with box-drawing characters, accented letters, CJK text or
   emoji no longer shows stray `�` marks in the integrated terminal or in a run
   profile's output. Full-screen programs such as Claude Code no longer leave

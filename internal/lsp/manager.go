@@ -95,9 +95,11 @@ type Manager struct {
 	// provisioning tracks families with an install in flight (single-flight).
 	provisioning map[string]bool
 
-	// pendingProvisionDocs tracks documents opened while a managed server is
-	// installing. Once the server starts, these URIs are sent via lsp:reconnect
-	// so the frontend replays didOpen with current buffer content.
+	// pendingProvisionDocs tracks documents waiting for a server to start:
+	// those opened while a managed server is installing, and those open on a
+	// server that restartRunningFamily is replacing. Once the server starts,
+	// these URIs are sent via lsp:reconnect so the frontend replays didOpen
+	// with current buffer content.
 	pendingProvisionDocs map[serverKey]map[string]bool
 
 	// ctx is the manager's lifetime context, cancelled by ShutdownAll so
@@ -648,16 +650,28 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 // the given family/root. Used after an interpreter-override change so the new
 // interpreter takes effect. When no server is running it is a safe no-op — a
 // future DidOpen starts the server with the override already applied.
+//
+// The replacement server starts with no documents, and the frontend re-sends
+// didOpen only when told to. So the documents open on the old server are queued
+// as pending in the same critical section that removes it, and restartFamily's
+// lsp:reconnect replays them once the new server is up.
 func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	key := serverKey{family: family, workspace: projectRoot}
 	m.mu.Lock()
-	_, running := m.servers[key]
-	m.mu.Unlock()
-	if !running {
+	entry, running := m.servers[key]
+	if !running || entry.stopping {
+		m.mu.Unlock()
 		return
 	}
+	for uri := range entry.openDocs {
+		m.trackPendingProvisionDocLocked(key, uri)
+	}
+	entry.stopping = true
+	delete(m.servers, key)
+	m.mu.Unlock()
+
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-	m.shutdownServer(shutCtx, key)
+	m.doShutdown(shutCtx, key, entry)
 	cancel()
 	m.restartFamily(family, projectRoot)
 }
@@ -808,6 +822,12 @@ func (m *Manager) serverRunning(key serverKey) bool {
 func (m *Manager) trackPendingProvisionDoc(key serverKey, uri string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.trackPendingProvisionDocLocked(key, uri)
+}
+
+// trackPendingProvisionDocLocked is trackPendingProvisionDoc for callers that
+// already hold m.mu.
+func (m *Manager) trackPendingProvisionDocLocked(key serverKey, uri string) {
 	if m.pendingProvisionDocs == nil {
 		m.pendingProvisionDocs = make(map[serverKey]map[string]bool)
 	}
