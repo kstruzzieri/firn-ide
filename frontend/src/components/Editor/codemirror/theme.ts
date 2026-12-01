@@ -1075,25 +1075,28 @@ export function buildChromeRules(palette: SyntaxPalette) {
     },
 
     // --- Hover syntax highlighting ---
-    '.firn-hover-code .firn-hover-keyword': {
+    // Hover code colors, shared by code quoted in diagnostic tooltips (#623).
+    // Glacier-fixed like the tooltip surfaces they sit on, so contrast holds
+    // on every syntax theme.
+    '.firn-hover-code .firn-hover-keyword, .firn-diagnostic-code .firn-hover-keyword': {
       color: colors.keyword,
     },
-    '.firn-hover-code .firn-hover-function': {
+    '.firn-hover-code .firn-hover-function, .firn-diagnostic-code .firn-hover-function': {
       color: colors.function,
     },
-    '.firn-hover-code .firn-hover-variable': {
+    '.firn-hover-code .firn-hover-variable, .firn-diagnostic-code .firn-hover-variable': {
       color: '#6EC8FF',
     },
-    '.firn-hover-code .firn-hover-constant': {
+    '.firn-hover-code .firn-hover-constant, .firn-diagnostic-code .firn-hover-constant': {
       color: '#FCD34D',
     },
-    '.firn-hover-code .firn-hover-type': {
+    '.firn-hover-code .firn-hover-type, .firn-diagnostic-code .firn-hover-type': {
       color: colors.type,
     },
-    '.firn-hover-code .firn-hover-string': {
+    '.firn-hover-code .firn-hover-string, .firn-diagnostic-code .firn-hover-string': {
       color: colors.string,
     },
-    '.firn-hover-code .firn-hover-punctuation': {
+    '.firn-hover-code .firn-hover-punctuation, .firn-diagnostic-code .firn-hover-punctuation': {
       color: colors.punctuation,
     },
 

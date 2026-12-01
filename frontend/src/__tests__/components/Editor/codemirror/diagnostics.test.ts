@@ -1,0 +1,172 @@
+import { EditorState } from '@codemirror/state';
+import type { Diagnostic } from '@codemirror/lint';
+import type { EditorView } from '@codemirror/view';
+import { lspToCMDiagnostics } from '../../../../components/Editor/codemirror/diagnostics';
+import { loadLanguageSupport } from '../../../../components/Editor/codemirror/languages';
+import type { LSPDiagnostic } from '../../../../stores/lspStore';
+
+const PY = '/proj/a.py';
+const TS = '/proj/a.ts';
+const RS = '/proj/src/main.rs';
+const GO = '/proj/a.go';
+// TSX is deliberately never loaded here: it stands in for a file whose
+// language module has not finished loading when the tooltip opens.
+const UNLOADED_TSX = '/proj/a.tsx';
+
+// Messages captured from the real servers (pyright 1.1 CLI, tsc --strict,
+// cargo check / rustc, gopls check) on deliberately broken files. Pyright
+// indents follow-on lines with U+00A0, which must survive untouched.
+const PYRIGHT_ASSIGN =
+  'Type "Literal[\'not an int\']" is not assignable to declared type "int"\n' +
+  '  "Literal[\'not an int\']" is not assignable to "int"';
+const PYRIGHT_ESCAPED_LITERAL =
+  "Type \"Literal['x']\" is not assignable to declared type \"Literal['it\\'s']\"";
+const TSC_TEMPLATE = "Type '\"no\"' is not assignable to type '`it's ${string}`'.";
+const TSC_PROPERTY = "Property 'nope' does not exist on type '{ a: number; }'.";
+const RUSTC_MISMATCH = 'mismatched types\nexpected `i32`, found `&str`';
+const RA_NATIVE = "expected i32, found &'static str";
+const GOPLS_CONVERT =
+  'cannot use "not an int" (untyped string constant) as int value in variable declaration';
+
+const doc = EditorState.create({ doc: 'x: int = "not an int"\n' }).doc;
+
+function toCM(message: string, filePath: string, extra: Partial<LSPDiagnostic> = {}): Diagnostic {
+  const lsp: LSPDiagnostic = {
+    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+    severity: 1,
+    message,
+    ...extra,
+  };
+  const [diagnostic] = lspToCMDiagnostics([lsp], doc, filePath);
+  return diagnostic;
+}
+
+function render(diagnostic: Diagnostic): HTMLElement {
+  const host = document.createElement('span');
+  host.appendChild(diagnostic.renderMessage!({} as EditorView));
+  return host;
+}
+
+function codeSpans(host: HTMLElement): string[] {
+  return Array.from(host.querySelectorAll('.firn-diagnostic-code')).map((el) => el.textContent!);
+}
+
+beforeAll(async () => {
+  for (const file of [PY, TS, RS, GO]) {
+    await expect(loadLanguageSupport(file)).resolves.not.toBeNull();
+  }
+});
+
+describe('lspToCMDiagnostics code highlighting (#623)', () => {
+  it('colors pyright double-quoted types as Python and keeps the suffix plain', () => {
+    const diagnostic = toCM(PYRIGHT_ASSIGN, PY, {
+      source: 'basedpyright',
+      code: 'reportAssignmentType',
+    });
+
+    // The plain message (Problems panel, screen readers) is unchanged.
+    expect(diagnostic.message).toBe(`${PYRIGHT_ASSIGN} [basedpyright reportAssignmentType]`);
+
+    const host = render(diagnostic);
+    expect(host.textContent).toBe(diagnostic.message);
+    expect(codeSpans(host)).toEqual([
+      "Literal['not an int']",
+      'int',
+      "Literal['not an int']",
+      'int',
+    ]);
+    // Quote delimiters stay outside the colored span, as plain prose.
+    expect(host.querySelector('.firn-diagnostic-code')!.previousSibling!.textContent).toBe(
+      'Type "'
+    );
+    // Real Python parse: the inner literal is a string token.
+    const strings = Array.from(host.querySelectorAll('.firn-diagnostic-code .firn-hover-string'));
+    expect(strings.map((el) => el.textContent)).toEqual(["'not an int'", "'not an int'"]);
+    expect(host.querySelector('.firn-diagnostic-code .firn-hover-variable')?.textContent).toBe(
+      'Literal'
+    );
+    // The source/code suffix is never parsed as code.
+    expect(host.lastChild!.nodeType).toBe(Node.TEXT_NODE);
+    expect(host.lastChild!.textContent).toContain('[basedpyright reportAssignmentType]');
+  });
+
+  it('leaves a message with no quoted code on the default plain renderer', () => {
+    const diagnostic = toCM('Expression value is unused', PY, { source: 'basedpyright' });
+    expect(diagnostic.renderMessage).toBeUndefined();
+    expect(diagnostic.message).toBe('Expression value is unused [basedpyright]');
+  });
+
+  it('treats an unbalanced quote as prose without throwing', () => {
+    const message = 'Expected expression "foo';
+    expect(() => toCM(message, PY)).not.toThrow();
+    expect(toCM(message, PY).renderMessage).toBeUndefined();
+  });
+
+  it('only colors the balanced spans when a stray quote is present', () => {
+    const message = 'Expected "x" but "y';
+    const host = render(toCM(message, PY));
+    expect(host.textContent).toBe(message);
+    expect(codeSpans(host)).toEqual(['x']);
+  });
+
+  it('keeps escaped quotes inside a pyright literal', () => {
+    const host = render(toCM(PYRIGHT_ESCAPED_LITERAL, PY));
+    expect(host.textContent).toBe(PYRIGHT_ESCAPED_LITERAL);
+    expect(codeSpans(host)).toEqual(["Literal['x']", "Literal['it\\'s']"]);
+  });
+
+  it('treats TypeScript single quotes as code, skipping apostrophes inside a type', () => {
+    const template = render(toCM(TSC_TEMPLATE, TS));
+    expect(template.textContent).toBe(TSC_TEMPLATE);
+    expect(codeSpans(template)).toEqual(['"no"', "`it's ${string}`"]);
+
+    const property = render(toCM(TSC_PROPERTY, TS));
+    expect(codeSpans(property)).toEqual(['nope', '{ a: number; }']);
+    expect(property.querySelector('.firn-hover-type, .firn-hover-variable')).not.toBeNull();
+  });
+
+  it('ignores apostrophes that sit inside words', () => {
+    const message = "Cannot find name 'x'. The module's export 'y' doesn't exist.";
+    const host = render(toCM(message, TS));
+    expect(host.textContent).toBe(message);
+    expect(codeSpans(host)).toEqual(['x', 'y']);
+  });
+
+  it('colors rustc backtick spans and leaves bare rust-analyzer text plain', () => {
+    const host = render(toCM(RUSTC_MISMATCH, RS, { source: 'rustc', code: 'E0308' }));
+    expect(host.textContent).toBe(`${RUSTC_MISMATCH} [rustc E0308]`);
+    expect(codeSpans(host)).toEqual(['i32', '&str']);
+
+    expect(toCM(RA_NATIVE, RS).renderMessage).toBeUndefined();
+  });
+
+  it('leaves gopls messages plain, since Go quotes are string literals not delimiters', () => {
+    expect(toCM(GOPLS_CONVERT, GO).renderMessage).toBeUndefined();
+  });
+
+  it('shows the text unchanged when the file language is not loaded', () => {
+    const message = "Type 'string' is not assignable to type 'number'.";
+    const host = render(toCM(message, UNLOADED_TSX));
+    expect(host.textContent).toBe(message);
+    expect(host.querySelector('[class*="firn-hover-"]')).toBeNull();
+  });
+
+  it('never alters the visible text of any captured server message', () => {
+    const cases: Array<[string, string]> = [
+      [PYRIGHT_ASSIGN, PY],
+      [PYRIGHT_ESCAPED_LITERAL, PY],
+      [TSC_TEMPLATE, TS],
+      [TSC_PROPERTY, TS],
+      [RUSTC_MISMATCH, RS],
+      [RA_NATIVE, RS],
+      [GOPLS_CONVERT, GO],
+    ];
+    for (const [message, file] of cases) {
+      const diagnostic = toCM(message, file);
+      const visible = diagnostic.renderMessage
+        ? render(diagnostic).textContent
+        : diagnostic.message;
+      expect(visible).toBe(message);
+    }
+  });
+});
