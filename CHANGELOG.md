@@ -131,6 +131,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as that language in its editor tab's tooltip, and the editor and Structure
   panel no longer treat it as having language-server support. (#617)
 
+- Opening or reopening a file while a language server is starting, restarting
+  after a crash or an interpreter change, or stopping after its last file
+  closed no longer loses the file, and no longer counts it twice unless it is
+  closed and reopened within milliseconds of the server coming back. Before,
+  the file could miss the new server, leaving it without hover, Go to
+  Definition, completion or a Structure outline, or stay registered after its
+  tab closed and keep the server running. The editor also no longer takes a
+  running server for a stopped one after a restart, which kept hover,
+  completion and the Structure outline off until the server's next status
+  change. (#626)
+
 - Long output with box-drawing characters, accented letters, CJK text or
   emoji no longer shows stray `�` marks in the integrated terminal or in a run
   profile's output. Full-screen programs such as Claude Code no longer leave
