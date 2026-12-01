@@ -61,10 +61,11 @@ const WORD_CHAR = /[\p{L}\p{N}_]/u;
  * a span only when no word character precedes it, and closes one only when no
  * word character follows, so apostrophes ("doesn't", `it's` inside a type)
  * never pair up. Spans stay on one line; an unmatched quote stays prose.
+ *
+ * ponytail: boundary heuristic, not a grammar. A quote inside a quoted type that
+ * is followed by a non-word char (pyright `Literal['a" b']`) ends the span early;
+ * the text is still unchanged, only the coloring splits.
  */
-// ponytail: boundary heuristic, not a grammar. A quote inside a quoted type that
-// is followed by a non-word char (pyright `Literal['a" b']`) ends the span early;
-// the text is still unchanged, only the coloring splits.
 function findCodeSpans(text: string, quote: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let open = text.indexOf(quote);

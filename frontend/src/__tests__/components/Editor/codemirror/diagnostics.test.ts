@@ -13,9 +13,13 @@ const GO = '/proj/a.go';
 // language module has not finished loading when the tooltip opens.
 const UNLOADED_TSX = '/proj/a.tsx';
 
-// Messages captured from the real servers (pyright 1.1 CLI, tsc --strict,
-// cargo check / rustc, gopls check) on deliberately broken files. Pyright
-// indents follow-on lines with U+00A0, which must survive untouched.
+// Messages captured on deliberately broken files with pyright 1.1.410 (CLI
+// JSON; the same text its language server publishes), tsc 6.0.2 --strict, and
+// gopls v0.22.0 `check`. The rustc fixture is rustc 1.96's E0308 message plus
+// its primary span label, joined with a newline the way rust-analyzer's
+// flycheck_to_proto.rs publishes it; RA_NATIVE is rust-analyzer 1.96's own
+// diagnostic text. Pyright indents follow-on lines with U+00A0, which must
+// survive untouched.
 const PYRIGHT_ASSIGN =
   'Type "Literal[\'not an int\']" is not assignable to declared type "int"\n' +
   '  "Literal[\'not an int\']" is not assignable to "int"';
@@ -146,6 +150,14 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
 
     expect(toCM(RA_NATIVE, RS).renderMessage).toBeUndefined();
   });
+
+  it.each(['/proj/a.js', '/proj/a.jsx', '/proj/a.ts', '/proj/a.tsx'])(
+    'finds single-quoted code in tsserver messages for %s',
+    (file) => {
+      expect(toCM("Cannot find name 'x'.", file).renderMessage).toBeDefined();
+      expect(toCM('Cannot find name "x".', file).renderMessage).toBeUndefined();
+    }
+  );
 
   it('leaves gopls messages plain, since Go quotes are string literals not delimiters', () => {
     expect(toCM(GOPLS_CONVERT, GO).renderMessage).toBeUndefined();
