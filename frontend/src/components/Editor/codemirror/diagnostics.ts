@@ -79,11 +79,12 @@ const closesAt = (text: string, i: number) =>
 /**
  * Index of the quote closing the span opened at `open`, or -1. Quotes inside a
  * nested string (pyright `Literal['a" b']`, tsc `'"a' b "'`) are skipped. A
- * nested string starts only at a token boundary, so the `"` in tsc's quoted key
- * `'a" b'` is content. A line break ends the search unless it sits in a
- * template string, or in a nested string right after a backslash. A nested "string" that runs past
- * a close into what looks like the next span's open (`}' is not assignable to
- * type '{`) was likely never one, so the span is dropped.
+ * nested quote opens a string only when the character before it is not a
+ * letter, digit or underscore, so the `"` in tsc's quoted key `'a" b'` is
+ * content. An LF ends the search unless it is inside a template string or
+ * escaped inside a nested string. A nested "string" that runs past a close
+ * into what looks like the next span's open (`}' is not assignable to type
+ * '{`) was likely never one, so the span is dropped.
  */
 function findClose(text: string, open: number, { quote, nested }: CodeQuoting): number {
   let inString = '';
