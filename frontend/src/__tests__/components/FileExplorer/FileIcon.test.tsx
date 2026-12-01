@@ -48,6 +48,7 @@ describe('FileIcon', () => {
       const icon = screen.getByTestId('file-icon');
       expect(icon).toHaveAttribute('data-type', 'python-toolbox');
       expect(icon).toHaveAttribute('data-icon', 'python-toolbox');
+      expect(icon.tagName.toLowerCase()).toBe('svg');
     });
 
     it('renders json icon for .json files', () => {
@@ -189,6 +190,10 @@ describe('FileIcon', () => {
 
     it('returns correct color for python', () => {
       expect(getFileIconColor('python')).toBe('#3776AB');
+    });
+
+    it('returns correct color for python-toolbox', () => {
+      expect(getFileIconColor('python-toolbox')).toBe('#3776AB');
     });
 
     it('returns correct color for json', () => {
