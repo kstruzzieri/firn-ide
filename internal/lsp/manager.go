@@ -95,16 +95,19 @@ type Manager struct {
 	// provisioning tracks families with an install in flight (single-flight).
 	provisioning map[string]bool
 
-	// pendingProvisionDocs tracks documents opened while a managed server is
-	// installing. Once the server starts, these URIs are sent via lsp:reconnect
-	// so the frontend replays didOpen with current buffer content.
+	// pendingProvisionDocs tracks documents whose DidOpen found no running
+	// server for their key: a managed server still installing, or one another
+	// call is starting. restartFamily sends these URIs via lsp:reconnect once
+	// the server starts so the frontend replays didOpen with current buffer
+	// content. Some of them may still have their own DidOpen in flight.
 	pendingProvisionDocs map[serverKey]map[string]bool
 
 	// restartQueuedDocs tracks documents that were open on a server
-	// restartRunningFamily replaced. Unlike pendingProvisionDocs, no DidOpen is
-	// in flight for them: the frontend re-sends didOpen only when
-	// lsp:reconnect names them. So whichever start of the key's server comes
-	// first replays them, restartFamily or a DidOpen.
+	// restartRunningFamily replaced. The frontend re-sends didOpen for them
+	// only when lsp:reconnect names them, so, short of the user closing and
+	// reopening one, nothing else opens them on the replacement. Whichever
+	// start of the key's server comes first replays them: restartFamily or a
+	// DidOpen.
 	restartQueuedDocs map[serverKey]map[string]bool
 
 	// ctx is the manager's lifetime context, cancelled by ShutdownAll so
