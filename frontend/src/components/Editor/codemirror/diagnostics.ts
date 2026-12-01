@@ -81,7 +81,7 @@ const closesAt = (text: string, i: number) =>
  * nested string (pyright `Literal['a" b']`, tsc `'"a' b "'`) are skipped. A
  * nested string starts only at a token boundary, so the `"` in tsc's quoted key
  * `'a" b'` is content. A line break ends the search unless it sits in a
- * template string or right after a backslash. A nested "string" that runs past
+ * template string, or in a nested string right after a backslash. A nested "string" that runs past
  * a close into what looks like the next span's open (`}' is not assignable to
  * type '{`) was likely never one, so the span is dropped.
  */
@@ -145,8 +145,9 @@ function findCodeSpans(text: string, quoting: CodeQuoting): Array<[number, numbe
 
 /**
  * Renders `message` with each code span colored by the file's own language
- * parser, the way the hover tooltip colors code. Prose, the quote delimiters
- * and `suffix` stay plain text; the visible text always equals message+suffix.
+ * parser, the way the hover tooltip colors code. Text outside the spans,
+ * including the quote delimiters, and `suffix` stay plain text; the visible
+ * text always equals message+suffix.
  */
 function renderCodeMessage(
   message: string,
