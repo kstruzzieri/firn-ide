@@ -95,12 +95,17 @@ type Manager struct {
 	// provisioning tracks families with an install in flight (single-flight).
 	provisioning map[string]bool
 
-	// pendingProvisionDocs tracks documents waiting for a server to start:
-	// those opened while a managed server is installing, and those open on a
-	// server that restartRunningFamily is replacing. Once the server starts,
-	// these URIs are sent via lsp:reconnect so the frontend replays didOpen
-	// with current buffer content.
+	// pendingProvisionDocs tracks documents opened while a managed server is
+	// installing. Once the server starts, these URIs are sent via lsp:reconnect
+	// so the frontend replays didOpen with current buffer content.
 	pendingProvisionDocs map[serverKey]map[string]bool
+
+	// restartQueuedDocs tracks documents that were open on a server
+	// restartRunningFamily replaced. Unlike pendingProvisionDocs, no DidOpen is
+	// in flight for them: the frontend re-sends didOpen only when
+	// lsp:reconnect names them. So whichever start of the key's server comes
+	// first replays them, restartFamily or a DidOpen.
+	restartQueuedDocs map[serverKey]map[string]bool
 
 	// ctx is the manager's lifetime context, cancelled by ShutdownAll so
 	// background installs stop when the workspace is torn down.
@@ -249,6 +254,16 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 	m.untrackPendingProvisionDoc(uri)
 
 	m.mu.Lock()
+	// Replay documents a restart queued for this key, for example after the
+	// replacement failed to start and this open brought the server back. Only
+	// the restart queue, since the provisioning queue can hold documents whose
+	// own DidOpen is still in flight; and only while entry is the key's
+	// current server, since an entry a restart has detached means its
+	// replacement is not up yet and restartFamily will replay the queue.
+	var replay []string
+	if m.servers[key] == entry {
+		replay = m.drainQueuedLocked(key, false)
+	}
 	ds, exists := entry.openDocs[uri]
 	if exists {
 		ds.refCount++
@@ -261,6 +276,7 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 	// without re-walking the filesystem on every keystroke.
 	m.docKeys[uri] = serverKey{family: family, workspace: workspace}
 	m.mu.Unlock()
+	m.emitReconnect(key, replay)
 
 	// Only send didOpen to the server on the first open
 	if !exists {
@@ -321,16 +337,15 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 	if err != nil {
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
-	if m.untrackPendingProvisionDoc(uri) {
+	m.mu.Lock()
+	if m.untrackPendingProvisionDocLocked(uri) {
 		// No server has the document. A restart-queued document still has the
-		// route its first DidOpen cached; drop it with the queue entry.
-		m.mu.Lock()
+		// route its first DidOpen cached; drop it under the same lock, so a
+		// concurrent DidOpen cannot write a fresh route in between.
 		delete(m.docKeys, uri)
 		m.mu.Unlock()
 		return nil
 	}
-
-	m.mu.Lock()
 	// Use the cached key from DidOpen rather than re-resolving the project
 	// root — the document's owning server is fixed at open time.
 	key, cached := m.docKeys[uri]
@@ -500,6 +515,7 @@ func (m *Manager) ShutdownAll(timeout time.Duration) {
 	m.stopped = true
 	cancel := m.cancel
 	m.pendingProvisionDocs = nil
+	m.restartQueuedDocs = nil
 	keys := make([]serverKey, 0, len(m.servers))
 	for key := range m.servers {
 		keys = append(keys, key)
@@ -647,7 +663,11 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 		return
 	}
 	if entry != nil {
-		m.emitPendingProvisionReconnect(serverKey{family: family, workspace: projectRoot})
+		key := serverKey{family: family, workspace: projectRoot}
+		m.mu.Lock()
+		documents := m.drainQueuedLocked(key, true)
+		m.mu.Unlock()
+		m.emitReconnect(key, documents)
 	}
 }
 
@@ -657,12 +677,11 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 // future DidOpen starts the server with the override already applied.
 //
 // The replacement server starts with no documents, and the frontend re-sends
-// didOpen only when told to. So the documents open on the old server are queued
-// as pending in the same critical section that removes it, and restartFamily's
-// lsp:reconnect replays them once the new server is up. If the replacement
-// fails to start they stay queued until a Retry (RetryProvision) runs
-// restartFamily again. DidOpen does not drain the queue: on a cold start it
-// would replay documents whose own DidOpen is still in flight.
+// didOpen only when told to. So the documents open on the old server go into
+// restartQueuedDocs in the same critical section that removes it, and
+// lsp:reconnect replays them once a server for the key is up: from
+// restartFamily, or, if the replacement fails to start, from the Retry or the
+// next DidOpen that brings it back.
 func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	key := serverKey{family: family, workspace: projectRoot}
 	m.mu.Lock()
@@ -671,8 +690,18 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 		m.mu.Unlock()
 		return
 	}
-	for uri := range entry.openDocs {
-		m.trackPendingProvisionDocLocked(key, uri)
+	if len(entry.openDocs) > 0 {
+		if m.restartQueuedDocs == nil {
+			m.restartQueuedDocs = make(map[serverKey]map[string]bool)
+		}
+		queued := m.restartQueuedDocs[key]
+		if queued == nil {
+			queued = make(map[string]bool)
+			m.restartQueuedDocs[key] = queued
+		}
+		for uri := range entry.openDocs {
+			queued[uri] = true
+		}
 	}
 	entry.stopping = true
 	delete(m.servers, key)
@@ -830,12 +859,6 @@ func (m *Manager) serverRunning(key serverKey) bool {
 func (m *Manager) trackPendingProvisionDoc(key serverKey, uri string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.trackPendingProvisionDocLocked(key, uri)
-}
-
-// trackPendingProvisionDocLocked is trackPendingProvisionDoc for callers that
-// already hold m.mu.
-func (m *Manager) trackPendingProvisionDocLocked(key serverKey, uri string) {
 	if m.pendingProvisionDocs == nil {
 		m.pendingProvisionDocs = make(map[serverKey]map[string]bool)
 	}
@@ -850,39 +873,60 @@ func (m *Manager) trackPendingProvisionDocLocked(key serverKey, uri string) {
 func (m *Manager) untrackPendingProvisionDoc(uri string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for key, docs := range m.pendingProvisionDocs {
-		if docs[uri] {
-			delete(docs, uri)
-			if len(docs) == 0 {
-				delete(m.pendingProvisionDocs, key)
-			}
-			return true
-		}
-	}
-	return false
+	return m.untrackPendingProvisionDocLocked(uri)
 }
 
-func (m *Manager) emitPendingProvisionReconnect(key serverKey) {
-	m.mu.Lock()
-	docsByURI := m.pendingProvisionDocs[key]
-	if len(docsByURI) == 0 {
-		m.mu.Unlock()
-		return
+// untrackPendingProvisionDocLocked removes uri from both queues (provisioning
+// and restart) and reports whether it was queued. Callers hold m.mu.
+func (m *Manager) untrackPendingProvisionDocLocked(uri string) bool {
+	found := false
+	for _, queues := range []map[serverKey]map[string]bool{m.pendingProvisionDocs, m.restartQueuedDocs} {
+		for key, docs := range queues {
+			if docs[uri] {
+				delete(docs, uri)
+				if len(docs) == 0 {
+					delete(queues, key)
+				}
+				found = true
+			}
+		}
 	}
-	documents := make([]string, 0, len(docsByURI))
-	for uri := range docsByURI {
+	return found
+}
+
+// drainQueuedLocked removes and returns the documents queued for key: always
+// the restart queue, and the provisioning queue too when withProvision is set,
+// which only restartFamily may do. Callers hold m.mu.
+func (m *Manager) drainQueuedLocked(key serverKey, withProvision bool) []string {
+	queued := make(map[string]bool)
+	for uri := range m.restartQueuedDocs[key] {
+		queued[uri] = true
+	}
+	delete(m.restartQueuedDocs, key)
+	if withProvision {
+		for uri := range m.pendingProvisionDocs[key] {
+			queued[uri] = true
+		}
+		delete(m.pendingProvisionDocs, key)
+	}
+	documents := make([]string, 0, len(queued))
+	for uri := range queued {
 		documents = append(documents, uri)
 	}
-	delete(m.pendingProvisionDocs, key)
-	m.mu.Unlock()
+	return documents
+}
 
-	if m.emitter != nil {
-		m.emitter("lsp:reconnect", map[string]any{
-			"family":    key.family,
-			"workspace": key.workspace,
-			"documents": documents,
-		})
+// emitReconnect emits lsp:reconnect so the frontend re-sends didOpen for
+// documents; it is a no-op when there are none. Called without m.mu held.
+func (m *Manager) emitReconnect(key serverKey, documents []string) {
+	if len(documents) == 0 || m.emitter == nil {
+		return
 	}
+	m.emitter("lsp:reconnect", map[string]any{
+		"family":    key.family,
+		"workspace": key.workspace,
+		"documents": documents,
+	})
 }
 
 // startServer launches a new language server process and initializes it.

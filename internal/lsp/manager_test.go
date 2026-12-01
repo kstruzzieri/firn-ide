@@ -2535,6 +2535,71 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnRetry(t *testing.T) {
 	}
 }
 
+// The setup card answers a failed start with "Reopen the file to retry". The
+// reopen starts the server, and the other tabs queued by the restart must be
+// replayed then, since no Retry will follow.
+func TestInterpreterOverrideRestart_failedStartReplaysOnReopen(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key := serverKey{family: "python", workspace: workspace}
+
+	reopened := filepath.Join(workspace, "a.py")
+	other := filepath.Join(workspace, "b.py")
+	otherURI, err := FileToURI(other)
+	if err != nil {
+		t.Fatalf("FileToURI: %v", err)
+	}
+	ctx := context.Background()
+	if err := mgr.DidOpen(ctx, reopened, "python", 1, "x = 1"); err != nil {
+		t.Fatalf("DidOpen: %v", err)
+	}
+	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
+		return len(reconnectDocsSince(collector, workspace, 0)) > 0
+	})
+	for _, path := range []string{reopened, other} {
+		if err := mgr.DidOpen(ctx, path, "python", 2, "x = 1"); err != nil {
+			t.Fatalf("DidOpen %s: %v", path, err)
+		}
+	}
+
+	prov.mu.Lock()
+	prov.installRes.Path = filepath.Join(workspace, "missing-server")
+	prov.mu.Unlock()
+	interp := filepath.Join(workspace, "python")
+	if err := os.WriteFile(interp, []byte("#!py"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	if mgr.serverRunning(key) {
+		t.Fatal("restart should have failed to start a server")
+	}
+
+	before := len(collector.eventsByName("lsp:reconnect"))
+	prov.mu.Lock()
+	prov.installRes = mockServerResolution()
+	prov.mu.Unlock()
+	if err := mgr.DidClose(ctx, reopened); err != nil {
+		t.Fatalf("DidClose: %v", err)
+	}
+	if err := mgr.DidOpen(ctx, reopened, "python", 3, "x = 1"); err != nil {
+		t.Fatalf("reopen DidOpen: %v", err)
+	}
+	if !mgr.serverRunning(key) {
+		t.Fatal("reopen did not start the server")
+	}
+	docs := reconnectDocsSince(collector, workspace, before)
+	if len(docs) != 1 || docs[0] != otherURI {
+		t.Fatalf("reconnect documents = %v, want [%q]", docs, otherURI)
+	}
+}
+
 func TestDoctor_reportsOverrideAndCandidates(t *testing.T) {
 	m := NewManager(nil)
 	root := t.TempDir()
