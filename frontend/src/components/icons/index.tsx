@@ -253,6 +253,22 @@ export function TextFileIcon(props: IconProps) {
   );
 }
 
+/** ArcGIS Python toolbox (.pyt): a toolbox in Python's blue and yellow. */
+export function PythonToolboxIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" {...props} data-icon="python-toolbox">
+      <path
+        d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"
+        stroke="#3776AB"
+        strokeWidth="2"
+      />
+      <path d="M2 9a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v3H2z" fill="#3776AB" />
+      <path d="M2 12h20v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" fill="#FFD43B" />
+      <rect x="10" y="10.5" width="4" height="3" rx="0.75" fill="#1e293b" />
+    </svg>
+  );
+}
+
 export function FirnGoGopherIcon(props: IconProps) {
   return (
     <svg viewBox="0 0 80 92" fill="none" {...props} data-icon="firn-go-gopher">

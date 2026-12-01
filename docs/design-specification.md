@@ -199,6 +199,7 @@ The entire IDE accent cascades from a single CSS custom property, making workspa
 | `.tsx` | react-typescript | `#3178C6` | React + TS combined |
 | `.py` | python | `#3776AB` | Python logo style |
 | `.pyi` | python-stub | `#3776AB` | Lighter/outlined |
+| `.pyt` | python-toolbox | `#3776AB` | ArcGIS Python toolbox: toolbox in Python blue and yellow |
 | `.go` | go | `#00ADD8` | Gopher-inspired |
 | `.rs` | rust | `#DEA584` | Rust gear logo |
 | `.rb` | ruby | `#CC342D` | Ruby gem |

@@ -114,6 +114,8 @@ func TestRegistry_LanguageIDMapping(t *testing.T) {
 		{".py", "python", "python"},
 		{".pyw", "python", "python"},
 		{".pyi", "python", "python"},
+		{".pyt", "python", "python"},
+		{".PYT", "python", "python"},
 		{".rs", "rust", "rust"},
 		{".txt", "", ""},
 	}

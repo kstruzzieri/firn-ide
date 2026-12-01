@@ -3,6 +3,7 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FirnGoGopherIcon,
+  PythonToolboxIcon,
   ImageIcon,
   TextFileIcon,
   ExecutableIcon,
@@ -54,6 +55,7 @@ const FILE_TYPE_ICONS: Record<FileType, React.ComponentType<any> | null> = {
   react: ReactOriginal,
   go: null,
   python: PythonOriginal,
+  'python-toolbox': null,
   json: JsonOriginal,
   markdown: MarkdownOriginal,
   css: Css3Original,
@@ -86,6 +88,7 @@ const DEVICON_FILTERS: Partial<Record<FileType, string>> = {
 const CUSTOM_ICONS: Partial<Record<FileType, React.ComponentType<React.SVGProps<SVGSVGElement>>>> =
   {
     go: FirnGoGopherIcon,
+    'python-toolbox': PythonToolboxIcon,
     image: ImageIcon,
     text: TextFileIcon,
     executable: ExecutableIcon,

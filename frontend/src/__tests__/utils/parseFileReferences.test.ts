@@ -87,6 +87,14 @@ describe('parseFileReferences', () => {
     ]);
   });
 
+  it('parses linter-style references to an ArcGIS .pyt toolbox', () => {
+    const references = parseFileReferences('Toolboxes/Buffers.pyt:3:10 - error: bad type');
+
+    expect(
+      references.map((reference) => [reference.path, reference.line, reference.column])
+    ).toEqual([['Toolboxes/Buffers.pyt', 3, 10]]);
+  });
+
   it('parses multiple references in one line', () => {
     const references = parseFileReferences('src/a.ts:1:2 -> src/b.ts:3:4');
 

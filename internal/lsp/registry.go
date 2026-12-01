@@ -96,6 +96,7 @@ var extensionMap = map[string]langInfo{
 	".py":  {"python", "python"},
 	".pyw": {"python", "python"},
 	".pyi": {"python", "python"},
+	".pyt": {"python", "python"}, // ArcGIS Python toolbox
 	".rs":  {"rust", "rust"},
 }
 
