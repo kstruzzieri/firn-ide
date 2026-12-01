@@ -120,7 +120,7 @@ function findClose(text: string, open: number, { quote, nested }: CodeQuoting): 
  * starts or ends with whitespace, so the quote after `b ` in tsc's `'a' b '`
  * opens nothing; an unmatched quote stays prose.
  *
- * ponytail: best-effort boundary heuristic, not a grammar. It handles the
+ * Caveat: best-effort boundary heuristic, not a grammar. It handles the
  * shapes servers print for code. Text from the user's code that a message
  * repeats (a name, path, string value, lib name or note that holds the
  * delimiter, such as tsc's `'a' b '` key) can end a span early, shrink it, or
