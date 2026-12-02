@@ -1150,6 +1150,34 @@ func TestFailedStoreOpForgetsOnlyUnknownResults(t *testing.T) {
 	}
 }
 
+// An item emptied by hand is no key, through every Get caller: the refresh
+// caches not_found, so the agent's turn needs no second read, and a Delete
+// whose read-back still finds the empty item reached its wanted state.
+func TestEmptyStoredItemIsNoKey(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	h.svc.credStore = h.credStore.slotted()
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	h.credStore.items[acctB] = ""
+	proj, err := h.svc.Settings()
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if len(proj.Providers) != 1 || proj.Providers[0].CredentialState != "none" {
+		t.Fatalf("providers = %+v, want b with no key", proj.Providers)
+	}
+	h.credStore.resetCounts()
+	h.svc.ensureAgentCredential()
+	if _, g, _, _ := h.credStore.counts(); g != 0 {
+		t.Fatalf("lookup made %d Gets, want 0: not_found is settled", g)
+	}
+
+	h.credStore.delFn = func(context.Context, string) error { return nil } // the item stays, still empty
+	res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}))
+	if err != nil || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("ApplySettings = (%+v, %v), want applied", res, err)
+	}
+}
+
 // A refused Clear must not leave a remote agent sending keyless. A refresh
 // cached the agent's account as unavailable while the store was gone; the store
 // came back locked, Apply's probe saw it, and the Delete was refused, so the

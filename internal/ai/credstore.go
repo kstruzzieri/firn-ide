@@ -103,8 +103,14 @@ func (k *keyringStore) Probe(ctx context.Context) string {
 	return k.probe(ctx)
 }
 
+// Get reports an item whose secret is empty (edited by hand) as not found: it
+// holds no key to send, and Set never writes one (validKeyValue refuses it).
 func (k *keyringStore) Get(ctx context.Context, account string) (string, error) {
-	return k.call(ctx, func() (string, error) { return k.get(account) })
+	val, err := k.call(ctx, func() (string, error) { return k.get(account) })
+	if err == nil && val == "" {
+		return "", ErrCredentialNotFound
+	}
+	return val, err
 }
 
 func (k *keyringStore) Set(ctx context.Context, account, secret string) error {

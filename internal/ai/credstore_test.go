@@ -206,6 +206,15 @@ func TestKeyringStoreClassifiesSetAndDeleteErrors(t *testing.T) {
 	}
 }
 
+// An item whose password was emptied by hand holds no usable key. The seam
+// reports it not found, so no caller caches a "found" with no bytes to send.
+func TestKeyringStoreEmptySecretIsNotFound(t *testing.T) {
+	store := newTestKeyringStore(keyringFuncs{get: func(string) (string, error) { return "", nil }})
+	if val, err := store.Get(context.Background(), "a"); !errors.Is(err, ErrCredentialNotFound) || val != "" {
+		t.Fatalf("Get = %q, %v; want \"\", ErrCredentialNotFound", val, err)
+	}
+}
+
 // A panic can come mid-call, after the operation reached the store, so its
 // result is unknown, never "nothing was done".
 func TestKeyringStorePanicIsTimeoutAndFreesSlot(t *testing.T) {
