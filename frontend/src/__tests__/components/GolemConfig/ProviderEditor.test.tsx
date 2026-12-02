@@ -147,15 +147,51 @@ describe('providerChanges', () => {
     });
   });
 
-  it('never drops a key-set already staged: the field is empty after every stage', () => {
+  it('keeps a key-set staged for the endpoint still shown: the field is empty after every stage', () => {
     const stagedKey = { kind: 'provider-key-set', name: 'llama-swap' } as const;
     expect(
-      providerChanges(provider(), { ...fields, endpoint: 'http://127.0.0.1:8080/v1' }, stagedKey)
+      providerChanges(provider(), { ...fields, apiFormat: 'ollama' }, stagedKey, fields.endpoint)
+    ).toEqual({
+      changes: [{ kind: 'provider-update', name: 'llama-swap', apiFormat: 'ollama' }],
+      drop: [],
+    });
+  });
+
+  it('drops a key-set staged for another endpoint, so the key never follows an endpoint edit', () => {
+    const stagedKey = { kind: 'provider-key-set', name: 'llama-swap' } as const;
+    expect(
+      providerChanges(
+        provider(),
+        { ...fields, endpoint: 'http://127.0.0.1:8080/v1' },
+        stagedKey,
+        fields.endpoint
+      )
     ).toEqual({
       changes: [
         { kind: 'provider-update', name: 'llama-swap', endpoint: 'http://127.0.0.1:8080/v1' },
       ],
-      drop: [],
+      drop: ['provider-key:llama-swap'],
+    });
+  });
+
+  it('drops the key-set staged with a new provider when its endpoint changes', () => {
+    expect(
+      providerChanges(
+        null,
+        { ...fields, name: 'fresh', endpoint: 'https://b.example.com/v1' },
+        { kind: 'provider-key-set', name: 'fresh' },
+        'https://a.example.com/v1'
+      )
+    ).toEqual({
+      changes: [
+        {
+          kind: 'provider-add',
+          name: 'fresh',
+          endpoint: 'https://b.example.com/v1',
+          apiFormat: 'openai-compat',
+        },
+      ],
+      drop: ['provider-key:fresh'],
     });
   });
 
@@ -617,9 +653,8 @@ describe('GolemConfigWorkspace provider editing', () => {
     expect(vault.has('llama-swap')).toBe(true);
 
     // The password field is empty again — which must not read as "revert it".
-    const endpoint = screen.getByLabelText('Endpoint');
-    await userEvent.clear(endpoint);
-    await userEvent.type(endpoint, 'http://127.0.0.1:8080/v1');
+    // (An endpoint edit does drop it: the key belongs to the endpoint it was typed for.)
+    await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
     await stage();
 
     expect(vault.has('llama-swap')).toBe(true);
@@ -1286,6 +1321,64 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     expect(key).toHaveAttribute('aria-invalid', 'true');
     expect(keys.size).toBe(0);
     expect(onStage).not.toHaveBeenCalled();
+  });
+
+  it('cautions that the text outside a ${NAME} reference is saved in plaintext', async () => {
+    renderCard({
+      providers: [hosted],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const caution = 'The text outside ${NAME} is saved in models.json in plaintext.';
+
+    const key = await typeKey('sk-abc${SUFFIX}');
+    expect(screen.getByText(caution)).toBeVisible();
+    expect(key).toHaveAccessibleDescription(
+      /The text outside \$\{NAME\} is saved in models\.json in plaintext\./
+    );
+
+    await userEvent.clear(key);
+    await typeKey('${A}${B}');
+    expect(screen.queryByText(caution)).toBeNull();
+    expect(key).not.toHaveAccessibleDescription(/The text outside/);
+  });
+
+  it('sends no stored-key delete once the checkbox is gone', async () => {
+    const { onStage } = renderCard({
+      providers: [stored],
+      changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+      credentialStore: { backend: 'keychain', state: 'unavailable' },
+    });
+    await openEditor('hosted');
+    expect(screen.queryByRole('checkbox', { name: /Also delete the stored key/ })).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove provider' }));
+    expect(onStage).toHaveBeenLastCalledWith(
+      [{ kind: 'provider-remove', name: 'hosted' }],
+      ['provider-key:hosted']
+    );
+  });
+
+  it('re-stages a staged removal as soon as its delete box changes', async () => {
+    const { onStage } = renderCard({
+      providers: [stored],
+      changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const box = screen.getByRole('checkbox', { name: /Also delete the stored key from Keychain/ });
+    expect(box).toBeChecked();
+
+    await userEvent.click(box);
+    expect(onStage).toHaveBeenLastCalledWith(
+      [{ kind: 'provider-remove', name: 'hosted' }],
+      ['provider-key:hosted']
+    );
+    await userEvent.click(box);
+    expect(onStage).toHaveBeenLastCalledWith(
+      [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+      ['provider-key:hosted']
+    );
   });
 
   it('records whether each literal was staged while the store was the destination shown', async () => {

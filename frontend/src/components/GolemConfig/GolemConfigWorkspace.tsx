@@ -33,6 +33,7 @@ import {
   ConfirmGolemDestinationGrants,
   ConfirmGolemSettingsApply,
   CreateGolemSettings,
+  GetGolemSettings,
   ListGolemProfiles,
   LoadGolemProfile,
   PrepareGolemDestinationGrants,
@@ -81,6 +82,7 @@ import {
   type Change,
   type ChangeDropSet,
   type ConsentPromptIntent,
+  type CredentialOutcome,
   type DestinationGrantsStatus,
   type DraftEvent,
   type GolemProfileSaveResult,
@@ -117,7 +119,7 @@ import {
 import { GOLEM_CHANGE_ID, GOLEM_ROW_KEY, GolemModelCard } from './GolemModelCard';
 import { GOLEM_USE_CASE } from './golemModel';
 import { endpointScope } from '../../utils/golemConsentScope';
-import { ProvidersCard } from './ProvidersCard';
+import { PROVIDERS_HEADING_ID, ProvidersCard } from './ProvidersCard';
 import { RoutingCard } from './RoutingCard';
 import { routeRowKey, routingOwnsDiagnostic } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
@@ -185,6 +187,8 @@ const REFRESH_BUSY =
 /** §5.2 fixed copy for the outcome-unknown recovery state. */
 const OUTCOME_UNKNOWN = 'The Apply result is unknown. Refresh before making more changes.';
 const BUILD_REFUSED = `${copy('invalid_argument')} Review the changes waiting for Apply, then try again.`;
+/** #435: the typed keys are dropped, so the refusal is a notice: shown and announced. */
+const KEY_DESTINATION_CHANGED = copy('key_destination_changed');
 
 const UNSTAGED_GATE =
   'Apply is unavailable while an editor has unstaged changes. Stage or cancel them first.';
@@ -340,6 +344,8 @@ interface WriteOutcome {
   /** Outcome-unknown recovery: every write is disabled (§4.6a). */
   unknown: boolean;
   notice: string;
+  /** #435: a credential Retry's line, shown after `notice` and taken back alone. */
+  retryNotice: string;
   diagnostics: SettingsDiagnostic[];
 }
 
@@ -351,6 +357,7 @@ const NO_OUTCOME: WriteOutcome = {
   busy: false,
   unknown: false,
   notice: '',
+  retryNotice: '',
   diagnostics: [],
 };
 
@@ -470,8 +477,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * that was pressed, dropping its focus and any open editor's unstaged input.
    */
   const [retrying, setRetrying] = useState(false);
-  /** The notice the last Retry showed, so a later one can take back only its own line. */
-  const retryNoticeRef = useRef('');
+  /** An Apply result may have removed the focused Apply bar (see its effect below). */
+  const [resultFocusPending, setResultFocusPending] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [focusRequest, setFocusRequest] = useState<EditorFocusRequest | null>(null);
   /**
@@ -581,20 +588,15 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   }, [announce]);
 
   /**
-   * The result is the outcome notice, as `cancelChallenge`'s failure is: the
-   * announcement retires once its notice leaves the screen, so an announce
-   * alone would say nothing. A Retry that unlocks everything needs no notice,
-   * and takes back the line an earlier Retry left.
+   * The result is a line beside the outcome notice: the announcement retires
+   * once its line leaves the screen, so an announce alone would say nothing.
+   * It never replaces an Apply notice (partial's "Apply again to finish"), and
+   * a Retry that unlocks everything takes back only the line a Retry left.
    */
   const showRetryNotice = useCallback(
     (notice: string): void => {
-      const previous = retryNoticeRef.current;
-      retryNoticeRef.current = notice;
-      // An empty result takes back only the line an earlier Retry left.
       setOutcome((current) =>
-        current.notice === notice || (notice === '' && current.notice !== previous)
-          ? current
-          : { ...current, notice }
+        current.retryNotice === notice ? current : { ...current, retryNotice: notice }
       );
       announce(notice);
     },
@@ -1120,18 +1122,19 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     const backend = phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined;
     const sName = storeName(backend);
     const sNameCap = capitalizeStoreName(backend);
+    // The store operations may have been saves, deletes, or both: the copy names neither.
     if (result.status === 'conflict') {
       if (result.credentialOutcome === 'applied') {
-        return `The key was saved in ${sName}, but models.json was not changed.`;
+        return `${sNameCap} was updated, but models.json was not changed.`;
       }
       return '';
     }
     if (result.status === 'diagnostics') {
       if (result.credentialOutcome === 'applied') {
-        return `The key was saved in ${sName}, but models.json was not changed.`;
+        return `${sNameCap} was updated, but models.json was not changed.`;
       }
       if (result.credentialOutcome === 'partial') {
-        return `Some keys were saved in ${sName} before an error; models.json was not changed. Apply again to finish.`;
+        return `Some changes were made in ${sName} before an error; models.json was not changed. Apply again to finish.`;
       }
       if (result.credentialOutcome === 'uncertain') {
         return `${sNameCap} did not answer in time. The key may or may not be saved; open Settings again to check.`;
@@ -1148,6 +1151,28 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   };
 
   const joinNotices = (...parts: string[]): string => parts.filter((p) => p !== '').join(' ');
+
+  /**
+   * #435: a result that wrote nothing may still have changed the store. Its
+   * column is repainted from the settings in effect — never the draft, and
+   * only while they are still the revision on screen.
+   */
+  const refreshCredentialColumns = async (): Promise<void> => {
+    const gen = generation.current;
+    try {
+      const next = parseSettingsProjection(await GetGolemSettings());
+      if (gen !== generation.current) return; // a reload or a later result owns the phase
+      setPhase((current) =>
+        current.kind === 'ready' && current.projection.revision === next.revision
+          ? { ...current, projection: next }
+          : current
+      );
+    } catch {
+      // The outcome notice already says the store may have changed; Refresh repaints it.
+    }
+  };
+  const storeMayHaveChanged = (outcome?: CredentialOutcome): boolean =>
+    outcome === 'applied' || outcome === 'partial' || outcome === 'uncertain';
 
   const receive = (result: SettingsApplyResult): void => {
     switch (result.status) {
@@ -1177,22 +1202,34 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
             ),
           }
         );
+        if (storeMayHaveChanged(result.credentialOutcome)) void refreshCredentialColumns();
         return;
-      case 'diagnostics':
+      case 'diagnostics': {
+        const destinationChanged = result.diagnostics.some(
+          (d) => d.code === 'key_destination_changed'
+        );
+        // The notice says the subjectless one; a provider's stays on its row.
+        const requestRefused = result.diagnostics.some(
+          (d) => d.code === 'key_destination_changed' && d.subjectName === ''
+        );
         settle(
           { kind: 'result', result },
           {
-            diagnostics: result.diagnostics,
+            diagnostics: result.diagnostics.filter(
+              (d) => d.code !== 'key_destination_changed' || d.subjectName !== ''
+            ),
             notice: joinNotices(
+              requestRefused ? KEY_DESTINATION_CHANGED : '',
               credentialOutcomeNotice(result),
               consentCopy(result.consentOutcome)
             ),
           }
         );
-        if (result.diagnostics.some((d) => d.code === 'key_destination_changed')) {
-          void load();
-        }
+        setResultFocusPending(applyOriginRef.current === 'page');
+        if (destinationChanged) void load();
+        if (storeMayHaveChanged(result.credentialOutcome)) void refreshCredentialColumns();
         return;
+      }
       case 'busy':
         if (
           outcomeRef.current.challenge !== null &&
@@ -1216,6 +1253,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           { kind: 'result', result },
           { diagnostics: result.diagnostics, notice: LIMITED_NOTICE }
         );
+        setResultFocusPending(applyOriginRef.current === 'page');
         return;
     }
   };
@@ -1510,6 +1548,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     grantNotice,
     phase.kind === 'ready' && phase.busyNotice ? REFRESH_BUSY : '',
     projection ? outcome.notice : '',
+    projection ? outcome.retryNotice : '',
   ];
   if (announcement.text !== '' && !visibleNotices.includes(announcement.text)) {
     setAnnouncement({ text: '' });
@@ -1540,6 +1579,19 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * Native `disabled` stays for what cannot be done at all.
    */
   const busy = inFlight || sourceLoading || sending || retrying;
+
+  /**
+   * A diagnostics or limited result drops the typed keys; when they were the
+   * whole draft the Apply bar goes, and the focus it held falls to <body>. Once
+   * the surface unlocks (a reload may follow), the Providers heading takes it —
+   * the card the dropped keys belong to. Never from where the user moved it.
+   */
+  useEffect(() => {
+    if (!resultFocusPending || locked) return;
+    setResultFocusPending(false);
+    if (document.activeElement === document.body)
+      (document.getElementById(PROVIDERS_HEADING_ID) ?? headingRef.current)?.focus();
+  }, [resultFocusPending, locked]);
 
   /**
    * [#550] An approval opened by a press makes that button impossible (natively
@@ -1940,7 +1992,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         </div>
       )}
 
-      {outcome.notice !== '' && <p className={styles.notice}>{outcome.notice}</p>}
+      {(outcome.notice !== '' || outcome.retryNotice !== '') && (
+        <p className={styles.notice}>{joinNotices(outcome.notice, outcome.retryNotice)}</p>
+      )}
 
       {outcome.busy && (
         <div className={styles.panelActions}>

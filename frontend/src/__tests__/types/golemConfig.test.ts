@@ -3438,36 +3438,30 @@ describe('#435 credential store wire contract and reducer', () => {
     expect(projected.providerRows.get('hosted')?.keyStaged).toBe(true);
   });
 
-  it('retainsKeys and settleDraft preserve vault on credential_store_failed outcomes only', () => {
-    for (const outcome of ['unchanged', 'partial', 'uncertain'] as const) {
-      const vault = new KeyVault(new Map());
-      vault.set('hosted', 'sk-keep', true);
-      const draft = stageChange(
-        cleanDraft(rev),
-        { kind: 'provider-key-set', name: 'hosted' },
-        vault
-      );
-      const event: DraftEvent = {
-        kind: 'result',
-        result: {
-          status: 'diagnostics',
-          consentOutcome: 'unchanged',
-          credentialOutcome: outcome,
-          diagnostics: [
-            {
-              code: 'credential_store_failed',
-              subjectKind: 'provider',
-              subjectName: 'hosted',
-              blocking: true,
-            },
-          ],
-        },
-      };
-      expect(retainsKeys(event)).toBe(true);
-      const settled = settleDraft(draft, event, vault);
-      expect(vault.has('hosted')).toBe(true);
-      expect(settled.changes).toEqual(draft.changes);
-    }
+  it('retainsKeys and settleDraft preserve the vault for diagnostics whose credentialOutcome is unchanged, partial or uncertain, whatever the diagnostic code', () => {
+    for (const code of ['credential_store_failed', 'config_save_failed'] as const)
+      for (const outcome of ['unchanged', 'partial', 'uncertain'] as const) {
+        const vault = new KeyVault(new Map());
+        vault.set('hosted', 'sk-keep', true);
+        const draft = stageChange(
+          cleanDraft(rev),
+          { kind: 'provider-key-set', name: 'hosted' },
+          vault
+        );
+        const event: DraftEvent = {
+          kind: 'result',
+          result: {
+            status: 'diagnostics',
+            consentOutcome: 'unchanged',
+            credentialOutcome: outcome,
+            diagnostics: [{ code, subjectKind: 'provider', subjectName: 'hosted', blocking: true }],
+          },
+        };
+        expect(retainsKeys(event)).toBe(true);
+        const settled = settleDraft(draft, event, vault);
+        expect(vault.has('hosted')).toBe(true);
+        expect(settled.changes).toEqual(draft.changes);
+      }
 
     // Ordinary diagnostics still clears vault and key changes.
     const vault2 = new KeyVault(new Map());

@@ -15,7 +15,7 @@
  * (userinfo, queries, resolvability, collisions against a document that moved).
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   API_FORMATS,
   MAX_ENDPOINT_BYTES,
@@ -83,7 +83,9 @@ export interface StagedProviderChanges {
 export function providerChanges(
   applied: ProviderProjection | null,
   fields: ProviderFields,
-  stagedKey?: Change
+  stagedKey?: Change,
+  /** The endpoint a staged key was typed for: the endpoint already in the draft. */
+  keyEndpoint?: string
 ): StagedProviderChanges {
   const name = applied?.name ?? fields.name;
   const changes: Change[] = [];
@@ -107,6 +109,14 @@ export function providerChanges(
   const endpointChanged = applied !== null && fields.endpoint !== applied.endpoint;
   if (fields.keyValue !== '') changes.push({ kind: 'provider-key-set', name });
   else if (fields.clearKey) changes.push({ kind: 'provider-key-clear', name });
+  // A staged key belongs to the endpoint it was typed for: an endpoint edit
+  // drops it (and its vault value), or Apply would store it for another host.
+  else if (
+    stagedKey?.kind === 'provider-key-set' &&
+    keyEndpoint !== undefined &&
+    fields.endpoint !== keyEndpoint
+  )
+    drop.push(`provider-key:${name}`);
   // An empty password field cannot mean "revert my key": it is empty after
   // every successful stage, so dropping the identity here would silently
   // delete both the staged key-set and its vault value on the next stage from
@@ -140,6 +150,8 @@ const endpointProblem = (value: string): string | undefined => {
 };
 
 const ENV_REF_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** One or more `${NAME}` references and nothing else: no literal text reaches models.json. */
+const ONLY_ENV_REFS = /^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\})+$/;
 
 function hasValidEnvRefs(value: string): boolean {
   let cursor = 0;
@@ -281,6 +293,12 @@ export function ProviderEditor({
   const [refusal, setRefusal] = useState('');
   /** #322: only a brand-new provider starts from a preset. */
   const [presetId, setPresetId] = useState(CUSTOM_PRESET_ID);
+  /**
+   * #435: the key now in the field was typed while the store was the
+   * destination shown. Recorded as it is typed, not at Done: a Retry can hide
+   * the store in between, and the user never saw the plaintext warning.
+   */
+  const typedUnderStore = useRef(false);
   const [fromPreset, setFromPreset] = useState<ReadonlySet<PresetField>>(new Set());
   const preset = PROVIDER_PRESETS.find((candidate) => candidate.id === presetId);
 
@@ -296,6 +314,7 @@ export function ProviderEditor({
   // Editing invalidates the last verdict rather than leaving a stale red field:
   // Stage re-checks everything anyway.
   const patch = (next: Partial<ProviderFields>) => {
+    if (next.keyValue === '') typedUnderStore.current = false;
     setFields((current) => ({ ...current, ...next }));
     setProblems({});
     setRefusal('');
@@ -342,8 +361,17 @@ export function ProviderEditor({
   const keyInWorkingDirectory = sourceOrigin === 'working_directory';
   const keyDestination: 'store' | 'file' =
     credentialStore?.state === 'unavailable' ? 'file' : 'store';
+  const storeShown = !keyInWorkingDirectory && keyDestination === 'store';
   const sName = storeName(credentialStore?.backend);
   const isEnvRef = fields.keyValue.includes('${');
+  /** `sk-${SUFFIX}`: a reference with literal text around it, which models.json holds as typed. */
+  const mixedEnvRef = !keyInWorkingDirectory && isEnvRef && !ONLY_ENV_REFS.test(fields.keyValue);
+  /** The Remove footer offers deleting the stored key; nothing hidden is ever sent. */
+  const offerStoredKeyDelete =
+    provider !== null &&
+    provider.credentialSource === 'store' &&
+    !keyInWorkingDirectory &&
+    credentialStore?.state !== 'unavailable';
   /**
    * A key held in the store, readable or not: a locked store projects its key
    * as source `none` + `store_locked`, and Apply still reaches it (after an
@@ -356,6 +384,11 @@ export function ProviderEditor({
   const endpointEditedOnStored = storedKey && endpointEdited;
   /** `providerChanges` drops a staged move when the endpoint changes; say so. */
   const moveCancelled = endpointEdited && stagedKey?.kind === 'provider-key-migrate';
+  /** `providerChanges` drops a staged key once its endpoint changes; say so. */
+  const stagedKeyDropped =
+    stagedKey?.kind === 'provider-key-set' &&
+    fields.keyValue === '' &&
+    fields.endpoint !== committed.endpoint;
   /**
    * A `${NAME}` reference is written to models.json wherever the store is, so
    * the store/file destination line (and the store's CLI note) would mislead;
@@ -391,32 +424,36 @@ export function ProviderEditor({
     setProblems(found);
     if (found.name !== undefined || found.endpoint !== undefined || found.key !== undefined) return;
 
-    const { changes, drop } = providerChanges(provider, fields, stagedKey);
+    const { changes, drop } = providerChanges(provider, fields, stagedKey, committed.endpoint);
     // Recorded per key, so Apply can tell whether the user saw the plaintext warning (#435).
     if (fields.keyValue !== '')
-      vault.set(name, fields.keyValue, !keyInWorkingDirectory && keyDestination === 'store');
+      vault.set(name, fields.keyValue, typedUnderStore.current || storeShown);
     onStage(changes, drop);
 
+    typedUnderStore.current = false;
     const next = { ...fields, keyValue: '' };
     setFields(next);
     setCommitted(next);
   };
+
+  const stageRemoval = (deleteKey: boolean) =>
+    onStage(
+      [
+        {
+          kind: 'provider-remove',
+          name,
+          ...(deleteKey && offerStoredKeyDelete ? { deleteStoredKey: true as const } : {}),
+        },
+      ],
+      [`provider-key:${name}`]
+    );
 
   const remove = () => {
     if (inUse) {
       setRefusal(PROVIDER_IN_USE);
       return;
     }
-    onStage(
-      [
-        {
-          kind: 'provider-remove',
-          name,
-          ...(deleteStoredKey ? { deleteStoredKey: true as const } : {}),
-        },
-      ],
-      [`provider-key:${name}`]
-    );
+    stageRemoval(deleteStoredKey);
     onClose();
   };
 
@@ -548,6 +585,7 @@ export function ProviderEditor({
               `${id}-endpoint-hint`,
               endpointEditedOnStored && `${id}-endpoint-caution`,
               moveCancelled && `${id}-endpoint-move`,
+              stagedKeyDropped && `${id}-endpoint-key`,
               errorId('endpoint')
             )}
             value={fields.endpoint}
@@ -565,6 +603,11 @@ export function ProviderEditor({
           {moveCancelled && (
             <span className={styles.fieldCaution} id={`${id}-endpoint-move`}>
               {`Changing the endpoint cancels the move to ${sName}.`}
+            </span>
+          )}
+          {stagedKeyDropped && (
+            <span className={styles.fieldCaution} id={`${id}-endpoint-key`}>
+              Changing the endpoint drops the key you typed. Type it again for the new endpoint.
             </span>
           )}
           {problems.endpoint !== undefined && (
@@ -611,11 +654,15 @@ export function ProviderEditor({
               showDestination && `${id}-key-hint`,
               showStoreNote && `${id}-key-cli`,
               !keyInWorkingDirectory && isEnvRef && `${id}-key-reference`,
+              mixedEnvRef && `${id}-key-mixed`,
               !keyInWorkingDirectory && isEnvRef && storedKey && `${id}-key-precedence`,
               errorId('key')
             )}
             value={fields.keyValue}
-            onChange={(event) => patch({ keyValue: event.target.value })}
+            onChange={(event) => {
+              if (storeShown) typedUnderStore.current = true;
+              patch({ keyValue: event.target.value });
+            }}
           />
           {showDestination && (
             <span
@@ -640,6 +687,11 @@ export function ProviderEditor({
               {
                 "A ${NAME} reference is read from Firn's environment. Opened from the Dock or Finder, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
               }
+            </span>
+          )}
+          {mixedEnvRef && (
+            <span className={styles.fieldCaution} id={`${id}-key-mixed`}>
+              {'The text outside ${NAME} is saved in models.json in plaintext.'}
             </span>
           )}
           {!keyInWorkingDirectory && isEnvRef && storedKey && (
@@ -700,22 +752,23 @@ export function ProviderEditor({
         </button>
         {/* v9 right-aligns the destructive action away from Done/Cancel. */}
         <span className={styles.grow} />
-        {!adding &&
-          provider !== null &&
-          provider.credentialSource === 'store' &&
-          sourceOrigin !== 'working_directory' &&
-          credentialStore?.state !== 'unavailable' && (
-            <label className={styles.checkbox}>
-              <input
-                className={styles.checkboxInput}
-                type="checkbox"
-                checked={deleteStoredKey}
-                onChange={(event) => setDeleteStoredKey(event.target.checked)}
-              />
-              <span className={styles.checkboxBox} aria-hidden="true" />
-              {`Also delete the stored key from ${storeName(credentialStore?.backend)}, which affects any configuration using this provider and endpoint`}
-            </label>
-          )}
+        {offerStoredKeyDelete && (
+          <label className={styles.checkbox}>
+            <input
+              className={styles.checkboxInput}
+              type="checkbox"
+              checked={deleteStoredKey}
+              onChange={(event) => {
+                setDeleteStoredKey(event.target.checked);
+                // A staged removal takes the new choice now: neither Done
+                // (nothing else changed) nor Cancel would send it.
+                if (stagedRemoval) stageRemoval(event.target.checked);
+              }}
+            />
+            <span className={styles.checkboxBox} aria-hidden="true" />
+            {`Also delete the stored key from ${sName}, which affects any configuration using this provider and endpoint`}
+          </label>
+        )}
         {!adding && (
           <button type="button" className={`${styles.button} ${styles.danger}`} onClick={remove}>
             Remove provider

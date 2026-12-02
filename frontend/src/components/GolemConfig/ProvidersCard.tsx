@@ -87,6 +87,9 @@ const ADD_EDITOR_ID = 'golem-provider-add';
 /** [F6] The control the add form was opened from, so closing it lands focus back there. */
 const ADD_TRIGGER_ID = 'golem-provider-add-button';
 
+/** The card heading: where focus lands when an Apply result removes the control that held it. */
+export const PROVIDERS_HEADING_ID = 'golem-config-providers';
+
 const appliedEditorID = (index: number): string => `golem-provider-editor-${index}`;
 const stagedEditorID = (index: number): string => `golem-provider-staged-editor-${index}`;
 
@@ -304,9 +307,9 @@ export function ProvidersCard({
   ];
 
   return (
-    <section className={styles.card} aria-labelledby="golem-config-providers">
+    <section className={styles.card} aria-labelledby={PROVIDERS_HEADING_ID}>
       <div className={styles.cardHead}>
-        <h3 id="golem-config-providers" className={styles.cardTitle}>
+        <h3 id={PROVIDERS_HEADING_ID} tabIndex={-1} className={styles.cardTitle}>
           Providers
         </h3>
         <span className={styles.hint}>where models run — add these first</span>
@@ -438,18 +441,25 @@ export function ProvidersCard({
                           <button
                             type="button"
                             className={`${styles.button} ${styles.small} ${styles.quiet}`}
-                            onClick={() =>
-                              onStage([{ kind: 'provider-key-migrate', name: provider.name }], [])
-                            }
+                            onClick={() => {
+                              onStage([{ kind: 'provider-key-migrate', name: provider.name }], []);
+                              // The cell becomes "Key staged", taking this button
+                              // and its focus with it; the row takes focus back.
+                              setPendingFocus({ elementId: `${editorId}-row`, ifLost: true });
+                            }}
                           >
                             {`Move to ${storeName(credentialStore?.backend)}`}
                             <span className={styles.srOnly}>{` provider ${provider.name}`}</span>
                           </button>
                         )}
+                        {/* keyMigratable is also false for an endpoint that cannot be
+                            normalized; that row's own diagnostic says why, and no
+                            length reason may claim otherwise. */}
                         {movable &&
                           !provider.keyMigratable &&
                           provider.credentialSource === 'file' &&
                           provider.endpoint !== '' &&
+                          !notices.some((notice) => notice.code.startsWith('provider_endpoint')) &&
                           credentialStore?.state === 'available' &&
                           sourceOrigin !== 'working_directory' && (
                             <>

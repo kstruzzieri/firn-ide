@@ -81,6 +81,14 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   credential_store_failed: 'The credential store could not save or delete the API key.',
 };
 
+/**
+ * A provider's key_destination_changed is a move or stored-key delete that the
+ * store's loss stopped; retyping a key cannot help there, unlike the
+ * request-wide refusal.
+ */
+const PROVIDER_KEY_DESTINATION_CHANGED =
+  'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Unstage the change, or Apply again once the store is back.';
+
 const SUBJECT_KIND_LABEL: Record<Exclude<DiagnosticSubjectKind, ''>, string> = {
   role: 'role',
   model: 'model',
@@ -106,7 +114,10 @@ export function formatSettingsDiagnostic(
   subjectName: string
 ): FormattedSettingsDiagnostic {
   return {
-    text: DIAGNOSTIC_TEXT[code],
+    text:
+      code === 'key_destination_changed' && subjectKind === 'provider'
+        ? PROVIDER_KEY_DESTINATION_CHANGED
+        : DIAGNOSTIC_TEXT[code],
     subject:
       subjectName === ''
         ? ''
