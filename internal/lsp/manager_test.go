@@ -2018,6 +2018,8 @@ type scriptedProv struct {
 	// before a final progress report, as the gopls installer publishes its
 	// cache before reporting 100%.
 	published func()
+	// hold, when set, keeps Install from finishing until it is closed.
+	hold <-chan struct{}
 }
 
 func (p *scriptedProv) Family() string { return p.family }
@@ -2034,6 +2036,9 @@ func (p *scriptedProv) Resolve() provision.Resolution {
 func (p *scriptedProv) Install(ctx context.Context, progress func(provision.Progress)) provision.Resolution {
 	if progress != nil {
 		progress(provision.Progress{Phase: "download", Pct: 50})
+	}
+	if p.hold != nil {
+		<-p.hold
 	}
 	p.mu.Lock()
 	p.calls++
@@ -2109,7 +2114,10 @@ func TestManager_provisionsOnMiss(t *testing.T) {
 	}
 	t.Setenv("FIRN_MOCK_LSP", "1")
 
-	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	// Hold the install until the open has returned, so the open is queued
+	// rather than finding the installed server already registered.
+	hold := make(chan struct{})
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), hold: hold}
 	mgr, collector, workspace := newProvisionManager(t, prov)
 
 	pyFile := filepath.Join(workspace, "main.py")
@@ -2119,6 +2127,7 @@ func TestManager_provisionsOnMiss(t *testing.T) {
 	if err := mgr.DidChange(pyFile, 2, []TextDocumentContentChangeEvent{{Text: "x = 2"}}); err != nil {
 		t.Fatalf("DidChange during provisioning must be a no-op, got: %v", err)
 	}
+	close(hold)
 	uri, err := FileToURI(pyFile)
 	if err != nil {
 		t.Fatalf("FileToURI: %v", err)
@@ -2413,7 +2422,9 @@ func TestInterpreterOverrideRestart_reconnectsOpenDocuments(t *testing.T) {
 	}
 	t.Setenv("FIRN_MOCK_LSP", "1")
 
-	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	// Start with the managed server installed, so the first open starts it
+	// and registers the file itself.
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
 	mgr, collector, workspace := newProvisionManager(t, prov)
 	key := serverKey{family: "python", workspace: workspace}
 
@@ -2425,13 +2436,6 @@ func TestInterpreterOverrideRestart_reconnectsOpenDocuments(t *testing.T) {
 	ctx := context.Background()
 	if err := mgr.DidOpen(ctx, pyFile, "python", 1, "import os"); err != nil {
 		t.Fatalf("DidOpen: %v", err)
-	}
-	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
-		return len(reconnectDocsSince(collector, workspace, 0)) > 0
-	})
-	// The frontend answers the provision reconnect by re-opening the document.
-	if err := mgr.DidOpen(ctx, pyFile, "python", 2, "import os"); err != nil {
-		t.Fatalf("DidOpen after provision: %v", err)
 	}
 
 	interp := filepath.Join(workspace, "python")
@@ -2488,7 +2492,9 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnRetry(t *testing.T) {
 	}
 	t.Setenv("FIRN_MOCK_LSP", "1")
 
-	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	// Start with the managed server installed, so the first open starts it
+	// and registers the file itself.
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
 	mgr, collector, workspace := newProvisionManager(t, prov)
 	key := serverKey{family: "python", workspace: workspace}
 
@@ -2503,12 +2509,6 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnRetry(t *testing.T) {
 		t.Fatalf("FileToURI: %v", err)
 	}
 	ctx := context.Background()
-	if err := mgr.DidOpen(ctx, kept, "python", 1, "import os"); err != nil {
-		t.Fatalf("DidOpen: %v", err)
-	}
-	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
-		return len(reconnectDocsSince(collector, workspace, 0)) > 0
-	})
 	for _, path := range []string{kept, closed} {
 		if err := mgr.DidOpen(ctx, path, "python", 2, "import os"); err != nil {
 			t.Fatalf("DidOpen %s: %v", path, err)
@@ -2565,7 +2565,9 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnReopen(t *testing.T) {
 	}
 	t.Setenv("FIRN_MOCK_LSP", "1")
 
-	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	// Start with the managed server installed, so the first open starts it
+	// and registers the file itself.
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
 	mgr, collector, workspace := newProvisionManager(t, prov)
 	key := serverKey{family: "python", workspace: workspace}
 
@@ -2576,12 +2578,6 @@ func TestInterpreterOverrideRestart_failedStartReplaysOnReopen(t *testing.T) {
 		t.Fatalf("FileToURI: %v", err)
 	}
 	ctx := context.Background()
-	if err := mgr.DidOpen(ctx, reopened, "python", 1, "x = 1"); err != nil {
-		t.Fatalf("DidOpen: %v", err)
-	}
-	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
-		return len(reconnectDocsSince(collector, workspace, 0)) > 0
-	})
 	for _, path := range []string{reopened, other} {
 		if err := mgr.DidOpen(ctx, path, "python", 2, "x = 1"); err != nil {
 			t.Fatalf("DidOpen %s: %v", path, err)
@@ -2629,7 +2625,9 @@ func TestInterpreterOverrideRestart_failedDidOpenPreservesRestartQueue(t *testin
 	}
 	t.Setenv("FIRN_MOCK_LSP", "1")
 
-	prov := &scriptedProv{family: "python", installRes: mockServerResolution()}
+	// Start with the managed server installed, so the first open starts it
+	// and registers the file itself.
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
 	mgr, collector, workspace := newProvisionManager(t, prov)
 
 	a := filepath.Join(workspace, "a.py")
@@ -2643,12 +2641,6 @@ func TestInterpreterOverrideRestart_failedDidOpenPreservesRestartQueue(t *testin
 		t.Fatalf("FileToURI: %v", err)
 	}
 	ctx := context.Background()
-	if err := mgr.DidOpen(ctx, a, "python", 1, "x = 1"); err != nil {
-		t.Fatalf("DidOpen: %v", err)
-	}
-	waitFor(t, 5*time.Second, "provision reconnect", func() bool {
-		return len(reconnectDocsSince(collector, workspace, 0)) > 0
-	})
 	for _, path := range []string{a, b} {
 		if err := mgr.DidOpen(ctx, path, "python", 2, "x = 1"); err != nil {
 			t.Fatalf("DidOpen %s: %v", path, err)
@@ -2817,9 +2809,22 @@ func TestOpenDuringReplacementStart_countsOnce(t *testing.T) {
 	// this open's own server start two seconds further behind, so the
 	// replacement registers first while this open is still in flight.
 	time.Sleep(200 * time.Millisecond)
+	if mgr.serverRunning(key) {
+		t.Skip("replacement registered before the open began; scheduler too slow to exercise the window")
+	}
 	t.Setenv("FIRN_MOCK_LSP_INITIALIZE_DELAY_MS", "3000")
 	f := openPy(t, mgr, workspace, "f.py", open)
-	awaitRestart(t, restarted)
+	// The open waited out its own three-second start, so the restart, which
+	// replays its queue right after the replacement registers, must have
+	// finished while the open was in flight.
+	select {
+	case err := <-restarted:
+		if err != nil {
+			t.Fatalf("SetInterpreterOverride: %v", err)
+		}
+	default:
+		t.Skip("the open finished before the restart replayed; scheduler too slow to exercise the window")
+	}
 	answerReconnects(t, mgr, collector, workspace, reconnectsBefore, open)
 
 	for name, uri := range map[string]string{"a.py": a, "f.py": f} {
@@ -3042,6 +3047,8 @@ func TestRemovedServerReady_doesNotLandLast(t *testing.T) {
 		mgr.restartFamily("python", workspace)
 	}()
 	waitFor(t, 5*time.Second, "Retry to register a server", func() bool { return mgr.serverRunning(key) })
+	// A file open on it, so the restart below replaces it.
+	openPy(t, mgr, workspace, "a.py", map[string]string{})
 
 	// While its ready is held, restart onto a missing binary: the old server
 	// stops and the replacement fails.
@@ -3212,6 +3219,112 @@ func TestLastCloseShutdown_sparesReplacement(t *testing.T) {
 	}
 }
 
+// A restart that runs after a last close emptied the server, but before that
+// close stops it, would start a replacement with no documents and none to
+// replay. The stale close spares the replacement, so it would run until the
+// workspace closes; the restart must not start it.
+func TestRestartOfEmptiedServer_doesNotLeaveEmptyReplacement(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, _, workspace, key := newRunningPythonManager(t)
+	open := map[string]string{}
+	a := openPy(t, mgr, workspace, "a.py", open)
+	interp := writeInterpreter(t, workspace)
+
+	// The locked half of DidClose for the last document: the server is now
+	// empty, and the close will stop it once it has sent didClose.
+	mgr.mu.Lock()
+	closed := mgr.servers[key]
+	delete(closed.openDocs, a)
+	delete(mgr.docKeys, a)
+	mgr.mu.Unlock()
+
+	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mgr.shutdownServerIfEmpty(ctx, key, closed)
+
+	if mgr.serverRunning(key) {
+		t.Fatal("an empty replacement is still running after the last file closed")
+	}
+}
+
+// A crash restart after every file was closed during the backoff would start
+// a server with nothing to serve, which no close would ever stop.
+func TestCrashRestartAfterAllFilesClosed_doesNotLeaveEmptyServer(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, _, workspace, key := newRunningPythonManager(t)
+	open := map[string]string{}
+	a := openPy(t, mgr, workspace, "a.py", open)
+	mgr.mu.Lock()
+	crashed := mgr.servers[key]
+	transport, ok := crashed.client.transport.(*StdioTransport)
+	mgr.mu.Unlock()
+	if !ok {
+		t.Fatalf("transport type = %T, want *StdioTransport", crashed.client.transport)
+	}
+	if err := transport.cmd.Process.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	waitFor(t, 5*time.Second, "monitor to detach the crashed server", func() bool {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		return mgr.servers[key] != crashed
+	})
+	if err := mgr.DidClose(context.Background(), open[a]); err != nil {
+		t.Fatalf("DidClose: %v", err)
+	}
+
+	// The monitor wakes after its one-second backoff. Watch well past it.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.serverRunning(key) {
+			t.Fatal("the crash restart started a server with no documents to serve")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Two closes of a document opened twice must take the last-reference decision
+// under the lock: read after it, both can see zero and send didClose twice,
+// and the read races the other close's decrement (go test -race reports it).
+func TestDidClose_concurrentClosesOfSharedDocument(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, _, workspace, key := newRunningPythonManager(t)
+	path := filepath.Join(workspace, "a.py")
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := mgr.DidOpen(ctx, path, "python", 1, "x = 1"); err != nil {
+			t.Fatalf("DidOpen: %v", err)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := mgr.DidClose(ctx, path); err != nil {
+				t.Errorf("DidClose: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	waitFor(t, 5*time.Second, "server to stop after the last close", func() bool { return !mgr.serverRunning(key) })
+}
+
 // A provisioning miss after ShutdownAll must not queue the document: the
 // teardown cleared the queue, and a later start under a revived manager would
 // replay a file from the old session.
@@ -3260,6 +3373,11 @@ func TestRestart_oldServerStatusDoesNotOverrideReplacementReady(t *testing.T) {
 	})
 	// While the old server stops, a new open starts the replacement.
 	openPy(t, mgr, workspace, "b.py", open)
+	select {
+	case <-restarted:
+		t.Skip("the old server stopped before the open started its replacement; scheduler too slow to exercise the window")
+	default:
+	}
 	awaitRestart(t, restarted)
 
 	if s, _ := latestPythonStatus(collector); s.State != "ready" {
@@ -3303,20 +3421,22 @@ func TestCrashRestart_reopenDuringBackoffCountsOnce(t *testing.T) {
 	if err := mgr.DidClose(context.Background(), open[f]); err != nil {
 		t.Fatalf("DidClose: %v", err)
 	}
+	// The monitor sleeps a second before restarting. If it has already
+	// replayed f.py, it drained the queue before the close, and answering that
+	// replay after the reopen is the close-and-reopen case this change leaves
+	// open, not this one. Checked before the reopen, so a replay the reopen
+	// itself wrongly sends still fails the test.
+	for _, uri := range reconnectDocsSince(collector, workspace, reconnectsBefore) {
+		if uri == f {
+			t.Skip("crash backoff ended before the close; scheduler too slow to exercise the window")
+		}
+	}
 	openPy(t, mgr, workspace, "f.py", open)
 	mgr.mu.Lock()
 	replacement := mgr.servers[key]
 	mgr.mu.Unlock()
 	if replacement == nil {
 		t.Fatal("reopen did not start a server")
-	}
-	// The monitor sleeps a second before restarting. If it already replayed
-	// f.py, it drained the queue before the close, and answering that replay
-	// now is the close-and-reopen case this change leaves open, not this one.
-	for _, uri := range reconnectDocsSince(collector, workspace, reconnectsBefore) {
-		if uri == f {
-			t.Skip("crash backoff ended before the close; scheduler too slow to exercise the window")
-		}
 	}
 	// The monitor's restart finds the replacement running and carries its
 	// crash count over; its lsp:reconnect, if any, is emitted just after, so

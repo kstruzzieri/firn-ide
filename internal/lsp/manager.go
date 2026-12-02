@@ -109,8 +109,10 @@ type Manager struct {
 	// frontend re-sends didOpen only when lsp:reconnect names a document, so
 	// the first start of the key's server that is still current when it
 	// drains replays them: restartFamily, the crash restart, or a DidOpen as
-	// it registers. A document whose DidOpen has yet to register it is never
-	// queued, since that DidOpen will; a replay as well would count it twice.
+	// it registers. DidOpen never queues its document before ensureServer, so
+	// a fresh open that will register itself is not also replayed; a document
+	// queued while another DidOpen for it is in flight (a replay, say) leaves
+	// the queue when that DidOpen registers it.
 	queuedDocs map[serverKey]map[string]bool
 
 	// statusMu orders lsp:status events; see emitStatusFor. Lock order:
@@ -403,15 +405,18 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 	}
 
 	ds.refCount--
-	if ds.refCount <= 0 {
+	lastRef := ds.refCount <= 0
+	if lastRef {
 		delete(entry.openDocs, uri)
 		delete(m.docKeys, uri)
 	}
 	shouldShutdown := len(entry.openDocs) == 0
 	m.mu.Unlock()
 
-	// Only send didClose to the server when the last reference is removed
-	if ds.refCount <= 0 {
+	// Only send didClose to the server when the last reference is removed.
+	// lastRef was decided under the lock: a concurrent close of the same
+	// document changes ds.refCount after this unlock.
+	if lastRef {
 		if err := entry.client.DidClose(uri); err != nil {
 			log.Printf("lsp: didClose failed for %s: %v", uri, err)
 		}
@@ -724,6 +729,10 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	for uri := range entry.openDocs {
 		m.queueDocLocked(key, uri)
 	}
+	// With no documents to replay (a last close emptied the server and has
+	// yet to stop it), a replacement would serve nothing, and that close
+	// stops only the server it found: the next DidOpen starts one instead.
+	replace := len(m.queuedDocs[key]) > 0
 	entry.stopping = true
 	delete(m.servers, key)
 	m.mu.Unlock()
@@ -731,7 +740,9 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	m.doShutdown(shutCtx, key, entry)
 	cancel()
-	m.restartFamily(family, projectRoot)
+	if replace {
+		m.restartFamily(family, projectRoot)
+	}
 }
 
 // overrideForRoot is the lookup wired into envConfigProvider.SetInterpreterOverrideFunc.
@@ -1120,6 +1131,13 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	if m.stopped || !pathContains(m.workspaceRoot, key.workspace) {
 		m.mu.Unlock()
 		log.Printf("lsp: skipping %s restart — manager stopped or workspace changed", key.family)
+		return
+	}
+	if m.servers[key] == nil && len(m.queuedDocs[key]) == 0 {
+		// Every file was closed during the backoff: a restarted server would
+		// serve nothing and no close would stop it. The next DidOpen starts one.
+		m.mu.Unlock()
+		log.Printf("lsp: skipping %s restart — no documents open", key.family)
 		return
 	}
 	m.mu.Unlock()

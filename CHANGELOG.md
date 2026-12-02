@@ -136,11 +136,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stopping after its last file closed could miss the new server, leaving it
   without hover, Go to Definition, completion or a Structure outline, or be
   counted twice and stay registered after its tab closed, keeping the server
-  running. Closing and reopening a file between a restarted server coming up
-  and the editor re-sending its open files can still count it twice. The
-  editor also no longer takes a running server for a stopped or still-starting
-  one after a restart or a managed install, which kept hover, completion and
-  the Structure outline off until the server's next status change. (#626)
+  running. An interpreter change or crash restart just after the last file
+  closed no longer leaves a server running with nothing open. Closing and
+  reopening a file between a restarted server coming up and the editor
+  re-sending its open files can still count it twice. The editor also no
+  longer takes a running server for a stopped or still-starting one after a
+  restart or a managed install, which kept hover, completion and the
+  Structure outline off until the server's next status change. (#626)
 
 - Long output with box-drawing characters, accented letters, CJK text or
   emoji no longer shows stray `�` marks in the integrated terminal or in a run
