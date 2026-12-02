@@ -1768,7 +1768,7 @@ func (a *App) LSPRetryProvision(family, projectRoot string) error {
 func (a *App) persistLSPInterpreter(workspacePath, interpreterPath string) error {
 	// One locked read-modify-write in the store: a Load followed by a Save here
 	// would overwrite a session save that landed between them (#401).
-	return a.workspaceStore.SetLSPInterpreter(workspacePath, interpreterPath)
+	return a.workspaceStore.SetLSPInterpreterOverride(workspacePath, ".", interpreterPath)
 }
 
 // --- Search bindings ---

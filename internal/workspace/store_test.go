@@ -546,8 +546,8 @@ func TestSessionSaveKeepsTheStoredLSPBlock(t *testing.T) {
 	mockFS := newMockFS()
 	seeded := testState("/ws", "ws")
 	seeded.LSP = LSPState{
-		InterpreterOverride: "/ws/.venv/bin/python",
-		ServerPathOverride:  map[string]string{"python": "/usr/local/bin/pyright"},
+		InterpreterOverrides: map[string]string{".": "/ws/.venv/bin/python"},
+		ServerPathOverride:   map[string]string{"python": "/usr/local/bin/pyright"},
 	}
 	data, err := json.Marshal(StateFile{Version: 1, State: seeded})
 	if err != nil {
@@ -568,20 +568,20 @@ func TestSessionSaveKeepsTheStoredLSPBlock(t *testing.T) {
 	if loaded.Editor.ActiveFilePath != "/ws/next.go" {
 		t.Errorf("ActiveFilePath = %q, want the saved session's /ws/next.go", loaded.Editor.ActiveFilePath)
 	}
-	if loaded.LSP.InterpreterOverride != "/ws/.venv/bin/python" {
-		t.Errorf("InterpreterOverride = %q, want %q", loaded.LSP.InterpreterOverride, "/ws/.venv/bin/python")
+	if loaded.LSP.InterpreterOverrides["."] != "/ws/.venv/bin/python" {
+		t.Errorf("InterpreterOverride = %q, want %q", loaded.LSP.InterpreterOverrides["."], "/ws/.venv/bin/python")
 	}
 	if loaded.LSP.ServerPathOverride["python"] != "/usr/local/bin/pyright" {
 		t.Errorf("ServerPathOverride[python] = %q, want %q", loaded.LSP.ServerPathOverride["python"], "/usr/local/bin/pyright")
 	}
 }
 
-// SetLSPInterpreter owns the lsp block. A session save that does carry one
+// SetLSPInterpreterOverride owns the lsp block. A session save that does carry one
 // (a stale copy from an earlier Load) must not overwrite a newer override.
 func TestSessionSaveCannotWriteTheLSPBlock(t *testing.T) {
 	store := NewStore(newMockFS(), testWorkspaceBaseDir)
-	if err := store.SetLSPInterpreter("/ws", "/ws/.venv/bin/python"); err != nil {
-		t.Fatalf("SetLSPInterpreter: %v", err)
+	if err := store.SetLSPInterpreterOverride("/ws", ".", "/ws/.venv/bin/python"); err != nil {
+		t.Fatalf("SetLSPInterpreterOverride: %v", err)
 	}
 	stale := testState("/ws", "ws")
 	stale.LSP.InterpreterOverride = "/usr/bin/python3"
@@ -592,8 +592,8 @@ func TestSessionSaveCannotWriteTheLSPBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if loaded.LSP.InterpreterOverride != "/ws/.venv/bin/python" {
-		t.Errorf("InterpreterOverride = %q, want SetLSPInterpreter's /ws/.venv/bin/python", loaded.LSP.InterpreterOverride)
+	if loaded.LSP.InterpreterOverrides["."] != "/ws/.venv/bin/python" {
+		t.Errorf("InterpreterOverride = %q, want SetLSPInterpreterOverride's /ws/.venv/bin/python", loaded.LSP.InterpreterOverrides["."])
 	}
 }
 
@@ -601,11 +601,11 @@ func TestSessionSaveCannotWriteTheLSPBlock(t *testing.T) {
 // one cannot bring it back.
 func TestSessionSaveCannotResurrectAClearedOverride(t *testing.T) {
 	store := NewStore(newMockFS(), testWorkspaceBaseDir)
-	if err := store.SetLSPInterpreter("/ws", "/ws/.venv/bin/python"); err != nil {
-		t.Fatalf("SetLSPInterpreter: %v", err)
+	if err := store.SetLSPInterpreterOverride("/ws", ".", "/ws/.venv/bin/python"); err != nil {
+		t.Fatalf("SetLSPInterpreterOverride: %v", err)
 	}
-	if err := store.SetLSPInterpreter("/ws", ""); err != nil {
-		t.Fatalf("SetLSPInterpreter clear: %v", err)
+	if err := store.SetLSPInterpreterOverride("/ws", ".", ""); err != nil {
+		t.Fatalf("SetLSPInterpreterOverride clear: %v", err)
 	}
 	stale := testState("/ws", "ws")
 	stale.LSP.InterpreterOverride = "/ws/.venv/bin/python"
@@ -616,8 +616,8 @@ func TestSessionSaveCannotResurrectAClearedOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if loaded.LSP.InterpreterOverride != "" {
-		t.Errorf("InterpreterOverride = %q, want the cleared override to stay empty", loaded.LSP.InterpreterOverride)
+	if loaded.LSP.InterpreterOverrides["."] != "" {
+		t.Errorf("InterpreterOverride = %q, want the cleared override to stay empty", loaded.LSP.InterpreterOverrides["."])
 	}
 }
 
@@ -655,7 +655,7 @@ func TestSessionSaveRefusesAFileThatBecameUnreadable(t *testing.T) {
 
 func TestState_absentLSP_isZeroValue(t *testing.T) {
 	var st State
-	if st.LSP.InterpreterOverride != "" || st.LSP.ServerPathOverride != nil {
+	if st.LSP.InterpreterOverride != "" || st.LSP.InterpreterOverrides != nil || st.LSP.ServerPathOverride != nil {
 		t.Error("zero State should have empty LSPState")
 	}
 }

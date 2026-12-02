@@ -29,8 +29,14 @@ type State struct {
 // ~/.firn/workspaces (never in the repo) because interpreter/server paths are
 // machine-specific.
 type LSPState struct {
-	InterpreterOverride string            `json:"interpreterOverride,omitempty"`
-	ServerPathOverride  map[string]string `json:"serverPathOverride,omitempty"` // family -> path (reserved)
+	// InterpreterOverride is the legacy single root choice. It is read-only:
+	// readLocked folds it into InterpreterOverrides["."] and saveLocked never
+	// writes it.
+	InterpreterOverride string `json:"interpreterOverride,omitempty"`
+	// InterpreterOverrides maps a project path relative to the opened folder
+	// ("." for the folder itself, slash-separated) to its interpreter path.
+	InterpreterOverrides map[string]string `json:"interpreterOverrides,omitempty"`
+	ServerPathOverride   map[string]string `json:"serverPathOverride,omitempty"` // family -> path (reserved)
 }
 
 // Layout captures panel sizes and collapsed states.
