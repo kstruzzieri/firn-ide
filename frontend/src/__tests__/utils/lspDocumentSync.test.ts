@@ -233,6 +233,20 @@ describe('lspDocumentSync', () => {
     );
   });
 
+  // The close gives back the document's reference; a failed final change must
+  // not keep it, or the backend counts a file the editor has closed.
+  it('sends didClose even when the final didChange fails', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    mockDidChange.mockRejectedValueOnce(new Error('server exited'));
+
+    await expect(closeLSPDocument(path, 'x = 2')).rejects.toThrow('server exited');
+
+    expect(mockDidChange).toHaveBeenCalledTimes(1);
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
+    expect(mockDidClose).toHaveBeenCalledWith(path);
+  });
+
   it('waits for an in-flight close before reopening the same path', async () => {
     let resolveClose: () => void = () => {};
     mockDidClose.mockReturnValueOnce(

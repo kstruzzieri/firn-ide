@@ -220,12 +220,20 @@ async function closeTrackedDocument(
   if (doc.sending) await doc.sending;
 
   const nextContent = lastContent ?? doc.pendingContent;
+  let changeFailure: { error: unknown } | undefined;
   if (nextContent !== undefined && nextContent !== doc.syncedContent) {
     const change = new lsp.TextDocumentContentChangeEvent({ text: nextContent });
-    await LSPDidChange(path, nextVersion(path), [change]);
+    try {
+      await LSPDidChange(path, nextVersion(path), [change]);
+    } catch (error) {
+      changeFailure = { error };
+    }
   }
 
+  // The close goes out even if the final change failed: it gives back the
+  // document's reference, and the caller still sees the change's failure.
   await LSPDidClose(path);
+  if (changeFailure) throw changeFailure.error;
 }
 
 // trackSending records sent as in flight for doc, so that doc's close, or a
