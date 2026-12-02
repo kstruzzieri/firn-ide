@@ -1869,6 +1869,176 @@ func TestApplyAfterCloseRequestWaitsOnNothing(t *testing.T) {
 	}
 }
 
+// Apply's own probe that finds the store drops an unavailable a turn read
+// while it ran, as a refresh's probe does: a refused Apply runs no refresh
+// afterwards, and the agent must not keep sending keyless.
+func TestApplyProbeFindingTheStoreDropsAnOverlappingUnavailable(t *testing.T) {
+	const body = `{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	h := newApplyHarness(t, body)
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	h.credStore.mu.Lock()
+	h.credStore.getFn = func(context.Context, string) (string, error) {
+		return "", ErrCredentialStoreUnavailable
+	}
+	h.credStore.probeFn = func(context.Context) string {
+		h.svc.ensureAgentCredential() // a turn's read while the probe connects
+		return storeAvailable
+	}
+	h.credStore.mu.Unlock()
+
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationFile // the form last saw no store
+	res, err := h.svc.ApplySettings(req)
+	if err != nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+		t.Fatalf("ApplySettings = (%+v, %v), want key_destination_changed", res, err)
+	}
+	if e, ok := h.svc.creds.get(acctA); ok && e.State == credUnavailable {
+		t.Fatalf("agent entry = %+v, want the unavailable dropped so the next send looks again", e)
+	}
+}
+
+// A store write can hold Apply's save off for as long as an unlock prompt
+// stays open. If discovery no longer finds the prepared file meanwhile (the
+// GO_LLM_CONFIG link now names another, or the file moved away), the save is
+// a target conflict, as an edit outside Firn would be: never a write to a
+// file that stopped being active, nor a save failure that asks to Apply again.
+func TestApplySaveAfterStoreWriteChecksTheTargetIsStillActive(t *testing.T) {
+	const keyed = `{
+  "providers": {
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat", "api_key": "sk-1"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	for _, tc := range []struct {
+		name    string
+		viaLink bool
+		change  func(t *testing.T, h *applyHarness, link string)
+	}{
+		{"link repointed", true, func(t *testing.T, h *applyHarness, link string) {
+			other := filepath.Join(filepath.Dir(link), "other.json")
+			if err := os.WriteFile(other, []byte(keyed), 0o600); err != nil {
+				t.Error(err)
+			}
+			if err := os.Remove(link); err != nil {
+				t.Error(err)
+			}
+			if err := os.Symlink(other, link); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"moved away", false, func(t *testing.T, h *applyHarness, _ string) {
+			if err := os.Rename(h.path, h.path+".moved"); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, keyed)
+			link := filepath.Join(t.TempDir(), "models.json")
+			if tc.viaLink {
+				if err := os.Symlink(h.path, link); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("GO_LLM_CONFIG", link)
+			}
+			before := h.targetBytes(t)
+			h.credStore.mu.Lock()
+			h.credStore.setFn = func(_ context.Context, account, secret string) error {
+				tc.change(t, h, link) // while the unlock prompt is open
+				h.credStore.mu.Lock()
+				h.credStore.items[account] = secret
+				h.credStore.mu.Unlock()
+				return nil
+			}
+			h.credStore.mu.Unlock()
+
+			res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyMigrate, Name: "b"}))
+			if err != nil || res.Status != "conflict" || res.Conflict != "target" || res.CredentialOutcome != credentialOutcomeApplied {
+				t.Fatalf("ApplySettings = (%+v, %v), want a target conflict with the key stored", res, err)
+			}
+			if tc.viaLink {
+				if after := h.targetBytes(t); !bytes.Equal(before, after) {
+					t.Fatalf("the file that stopped being active was written:\n%s", after)
+				}
+			}
+		})
+	}
+}
+
+// targetStillActive also compares the origin: the same file reached from
+// another discovery branch is read under that branch's rules (a working
+// directory config refuses key references), so it is not the prepared target.
+func TestTargetStillActiveComparesOrigin(t *testing.T) {
+	path := stageApplyTarget(t, keylessAgentBJSON)
+	resolved, err := canonicalizeConfigSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !targetStillActive(applyModeExisting, settingsWriteTarget{path: resolved, origin: originEnv}) {
+		t.Fatal("the prepared target is not active")
+	}
+	if targetStillActive(applyModeExisting, settingsWriteTarget{path: resolved, origin: originUserConfig}) {
+		t.Fatal("the same file under another origin counts as the prepared target")
+	}
+}
+
+// A target moved away between the recheck and the save is a conflict, never a
+// save failure that asks for Apply again.
+func TestReplaceTargetMovedAwayIsAConflict(t *testing.T) {
+	stageApplyTarget(t, keylessAgentBJSON)
+	doc, loaded, err := loadAgentConfigDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(loaded.SourcePath, loaded.SourcePath+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	err = replaceTarget(doc, settingsWriteTarget{path: loaded.SourcePath, origin: loaded.Origin, revision: loaded.Revision})
+	if _, refusal := saveOutcome(err); refusal == nil || refusal.Conflict != "target" {
+		t.Fatalf("replaceTarget on a moved target = %v -> %+v, want a target conflict", err, refusal)
+	}
+}
+
+// The same holds for Create: a file that appears where discovery looks first
+// while the unlock prompt is open would leave the new file shadowed, so the
+// Create is the target conflict it would have been before the store write.
+func TestCreateAfterStoreWriteChecksNothingAppeared(t *testing.T) {
+	h := newApplyHarness(t, "")
+	path := mustCreateTargetPath(t)
+	h.credStore.mu.Lock()
+	h.credStore.setFn = func(_ context.Context, account, secret string) error {
+		if err := os.WriteFile("models.json", []byte(`{}`), 0o600); err != nil { // cwd is the harness's temp dir
+			t.Error(err)
+		}
+		h.credStore.mu.Lock()
+		h.credStore.items[account] = secret
+		h.credStore.mu.Unlock()
+		return nil
+	}
+	h.credStore.mu.Unlock()
+	req := bootstrapRequest()
+	req.Changes = append(req.Changes, Change{Kind: changeKindProviderKeySet, Name: "ollama"})
+	req.Keys = map[string]string{"ollama": "sk-typed"}
+	req.KeyDestination = keyDestinationStore
+
+	res, err := h.svc.CreateSettings(req)
+	if err != nil || res.Status != "conflict" || res.Conflict != "target" || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("CreateSettings = (%+v, %v), want a target conflict with the key stored", res, err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the shadowed create target was written (Lstat err %v)", err)
+	}
+}
+
 // An Apply that needs the store while a close is pending is busy whether the
 // close came before its probe or during it. Deciding by the cached state
 // instead could write a key to models.json in plaintext that a fresh probe

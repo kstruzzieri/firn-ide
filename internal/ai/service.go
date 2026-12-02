@@ -2247,6 +2247,11 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		cancel()
 		if storeCtx.Err() == nil {
 			storeState = probed
+			if probed == storeAvailable || probed == storeLocked {
+				// Seen there by the time the probe returned: an unavailable
+				// read meanwhile is dropped too, as a refresh's probe does.
+				s.creds.reached(s.creds.begin(), probed)
+			}
 			if ticket != 0 {
 				s.creds.publishStoreState(ticket, ticket, storeState)
 			}
@@ -2392,18 +2397,18 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	gateHeld = true
 	s.applying.Store(false)
 
+	var unchanged []string
 	if failedOp != nil {
 		s.applyDoneStoreOpsToCache(doneOps)
 		// An operation whose result is unknown may still have changed the
 		// store (an uncertain Set can land later), so the next lookup reads
 		// its account again. One refused or never reached left the store as
-		// it was: its window is released, so the refresh answer it dropped
+		// it was: its window is undone, so the refresh answer it dropped
 		// lands after all instead of the entry outliving the store.
 		settled := make(map[string]bool, len(doneOps))
 		for _, op := range doneOps {
 			settled[op.Account] = true
 		}
-		var unchanged []string
 		for _, op := range prepared.storeOps {
 			switch {
 			case settled[op.Account]:
@@ -2413,8 +2418,8 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 				unchanged = append(unchanged, op.Account)
 			}
 		}
-		s.creds.releaseWindow(unchanged)
 	}
+	s.creds.settleWindow(storeOpAccounts(prepared.storeOps), unchanged)
 
 	if s.isClosing() {
 		// The app is shutting down: no UI is left to act on the store outcome.
@@ -2494,7 +2499,11 @@ func (s *Service) grantSettingsDestinations(grants []ReachableDestination, after
 // Replacement runners are created lazily on the next run.
 func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode applyMode, outcome string, after *[]string) SettingsApplyResult {
 	var err error
-	if mode == applyModeCreate {
+	if !targetStillActive(mode, prepared.target) {
+		// A store write can hold the save off for as long as an unlock prompt
+		// stays open: never write a file discovery no longer reads.
+		err = config.ErrRevisionConflict
+	} else if mode == applyModeCreate {
 		if refusal := s.prepareCreateTarget(prepared.target.path); refusal != nil {
 			return *withConsentOutcome(refusal, outcome)
 		}
@@ -2504,7 +2513,7 @@ func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode app
 		// would if the file moved while the store call ran.
 		err = verifyTargetRevision(prepared.target)
 	} else {
-		err = prepared.doc.SaveReplace(prepared.target.path, prepared.target.revision)
+		err = replaceTarget(prepared.doc, prepared.target)
 	}
 	warning, refusal := saveOutcome(err)
 	if refusal != nil {

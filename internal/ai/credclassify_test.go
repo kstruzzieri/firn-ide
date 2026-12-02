@@ -352,6 +352,8 @@ func TestClassifyBusDialErr(t *testing.T) {
 	}
 	cases := []dialCase{
 		{"no session bus address", "", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
+		// godbus reads "autolaunch:" as no address set.
+		{"autolaunch with no bus found", "autolaunch:", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
 		dial("address names no transport", "", storeUnavailable),
 		dial("socket path does not exist", missing, storeUnavailable),
 		dial("connection refused", "unix:path="+stale, storeLocked),

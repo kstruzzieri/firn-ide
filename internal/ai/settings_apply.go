@@ -1397,6 +1397,33 @@ func documentUnchanged(req SettingsApplyRequest, mode applyMode, store storeDeci
 	return true
 }
 
+// targetStillActive reports whether discovery still resolves to the prepared
+// target: the same origin and canonical file, or for Create still nothing.
+// Between preparation and the save the GO_LLM_CONFIG link may come to name
+// another file, the file may move away, or a file may appear where discovery
+// looks first; each is a target conflict, as an edit outside Firn would be.
+func targetStillActive(mode applyMode, target settingsWriteTarget) bool {
+	source, origin, err := discoverAgentConfigSource()
+	if mode == applyModeCreate {
+		return errors.Is(err, ErrAgentConfigMissing)
+	}
+	if err != nil || origin != target.origin {
+		return false
+	}
+	resolved, err := canonicalizeConfigSource(source)
+	return err == nil && resolved == target.path
+}
+
+// replaceTarget saves the document over the target. A target moved away since
+// targetStillActive looked is a conflict, as it is in verifyTargetRevision.
+func replaceTarget(doc *config.Document, target settingsWriteTarget) error {
+	err := doc.SaveReplace(target.path, target.revision)
+	if errors.Is(err, os.ErrNotExist) {
+		return config.ErrRevisionConflict
+	}
+	return err
+}
+
 // verifyTargetRevision checks that the target file still has the revision the
 // request was prepared from, as a save would, for a write with nothing to save.
 // A target moved away meanwhile is a conflict too.

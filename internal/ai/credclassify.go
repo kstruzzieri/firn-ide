@@ -132,7 +132,8 @@ func classifyWincredErr(err error) error {
 // tcp timeout), a failure after the connect (a nonce-tcp nonce file), any
 // failure among several addresses (godbus reports only the last one's), and
 // an address godbus cannot parse (a bare socket path) are locked, so a remote
-// send still tries the store instead of going out keyless.
+// send still tries the store instead of going out keyless. "autolaunch:" is
+// no address, as godbus reads it.
 func classifyBusDialErr(err error, address string) string {
 	if strings.Contains(address, ";") {
 		return storeLocked
@@ -143,7 +144,7 @@ func classifyBusDialErr(err error, address string) string {
 	}
 	var errno syscall.Errno
 	var netErr net.Error
-	if address != "" || errors.As(err, &errno) || errors.As(err, &netErr) {
+	if (address != "" && address != "autolaunch:") || errors.As(err, &errno) || errors.As(err, &netErr) {
 		return storeLocked
 	}
 	return storeUnavailable

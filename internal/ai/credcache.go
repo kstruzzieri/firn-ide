@@ -71,7 +71,8 @@ type credentialCache struct {
 	window     uint64                // the ticket of the most recent Apply store-window opening
 	windows    map[string]uint64     // per account, the ticket of the last window of an Apply that could change it
 	windowPrev map[string]uint64     // per account, windows' value before that window opened
-	held       map[string]heldAnswer // per account, the newest refresh answer that window dropped
+	held       map[string]heldAnswer // per account, the answer its open window dropped that a release would replay
+	inWindow   map[string]bool       // accounts whose Apply window is open
 	present    uint64                // the newest ticket of an observation that the store exists
 	state      string
 	stateAt    uint64 // the ticket of the write that set state
@@ -89,11 +90,12 @@ func newCredentialCache() *credentialCache {
 		windows:    make(map[string]uint64),
 		windowPrev: make(map[string]uint64),
 		held:       make(map[string]heldAnswer),
+		inWindow:   make(map[string]bool),
 	}
 }
 
 // heldAnswer is a refresh answer an Apply window dropped, kept so an Apply
-// that leaves its account unchanged can let it land (releaseWindow).
+// that leaves its account unchanged can let it land (settleWindow).
 type heldAnswer struct {
 	batch, read uint64
 	e           credEntry
@@ -136,26 +138,30 @@ func (c *credentialCache) openWindow(accounts []string) {
 	for _, account := range accounts {
 		if c.windows[account] != c.window { // once per account
 			c.windowPrev[account], c.windows[account] = c.windows[account], c.window
+			c.inWindow[account] = true
 			delete(c.held, account)
 		}
 	}
 }
 
-// releaseWindow undoes Apply's window for accounts it left unchanged (their
-// operation was refused or never ran), so the store holds what it held
-// before: the newest refresh answer the window dropped for each lands now
-// under publish's usual order, and later ones are no longer dropped.
-// Otherwise nothing re-reads them, and an entry the store has outgrown (a key
-// added elsewhere) would stay.
-func (c *credentialCache) releaseWindow(accounts []string) {
+// settleWindow ends Apply's window over accounts. For those it left
+// unchanged (their operation was refused or never ran) the store holds what
+// it held before, so the window is undone: the newest refresh answer it
+// dropped for each lands now under publish's usual order, and later ones are
+// no longer dropped. Otherwise nothing re-reads them, and an entry the store
+// has outgrown (a key added elsewhere) would stay.
+func (c *credentialCache) settleWindow(accounts, unchanged []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, account := range accounts {
+	for _, account := range unchanged {
 		c.windows[account] = c.windowPrev[account]
 		if h, ok := c.held[account]; ok {
-			delete(c.held, account)
 			c.publishLocked(account, h.batch, h.read, h.e, h.keepFound)
 		}
+	}
+	for _, account := range accounts {
+		delete(c.inWindow, account)
+		delete(c.held, account)
 	}
 }
 
@@ -177,7 +183,7 @@ func (c *credentialCache) put(account string, e credEntry) {
 // (or, for locked, any window) opened since batch, or it is an unavailable
 // older than an observation that the store exists. An answer such a window
 // drops is held: if the Apply leaves account unchanged, it lands then
-// (releaseWindow). A found result lands over
+// (settleWindow). A found result lands over
 // a locked entry whatever its ticket, unless a definitive answer for the
 // account was read after it. Every answer other than locked counts as
 // definitive even when it does not land: a not_found that lost to a newer
@@ -208,7 +214,15 @@ func (c *credentialCache) publishLocked(account string, batch, read uint64, e cr
 		c.definitive[account] = max(c.definitive[account], read)
 	}
 	if batch <= c.windows[account] {
-		if h, ok := c.held[account]; !ok || read > h.read {
+		// Held only while the window is open, with key bytes only for the
+		// agent's account (as store keeps them), the newest definitive answer
+		// first: a locked one says nothing about the key.
+		h, ok := c.held[account]
+		heldLocked, locked := h.e.State == credLocked, e.State == credLocked
+		if c.inWindow[account] && (!ok || (heldLocked && !locked) || (heldLocked == locked && read > h.read)) {
+			if account != c.agent {
+				e.Key = ""
+			}
 			c.held[account] = heldAnswer{batch: batch, read: read, e: e, keepFound: keepFound}
 		}
 		return

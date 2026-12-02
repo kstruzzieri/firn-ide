@@ -1573,6 +1573,50 @@ func TestRefusedApplyRereadsTheAccountItLeftUnchanged(t *testing.T) {
 	}
 }
 
+// A locked answer says nothing about the key, so it never displaces a
+// definitive answer the window holds: a refused Apply replays the found key.
+func TestHeldAnswerKeepsDefinitiveOverLaterLocked(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("a")
+	c.put("a", credEntry{State: credNotFound})
+	first, second := c.begin(), c.begin() // two refreshes begun before the window
+	c.openWindow([]string{"a"})
+	c.publish("a", first, c.begin(), credEntry{State: credFound, Key: "sk-a"}, false)
+	c.publish("a", second, c.begin(), credEntry{State: credLocked}, true)
+	c.settleWindow([]string{"a"}, []string{"a"}) // the write was refused
+
+	if e, _ := c.get("a"); e.State != credFound || e.Key != "sk-a" {
+		t.Fatalf("a = %+v, want the found key the window held", e)
+	}
+}
+
+// The window holds no key bytes for an account other than the agent's (the
+// cache keeps those for no one), holds nothing once the Apply settled, and
+// keeps nothing for accounts the Apply changed.
+func TestHeldAnswersKeepNoKeysAndEndWithTheWindow(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("agent")
+	batch := c.begin()
+	c.openWindow([]string{"other", "agent"})
+	c.publish("other", batch, c.begin(), credEntry{State: credFound, Key: "sk-other"}, false)
+	c.mu.Lock()
+	held := c.held["other"].e.Key
+	c.mu.Unlock()
+	if held != "" {
+		t.Fatalf("held key bytes for a non-agent account: %q", held)
+	}
+
+	c.publish("agent", batch, c.begin(), credEntry{State: credFound, Key: "sk-agent"}, false)
+	c.settleWindow([]string{"other", "agent"}, nil) // both writes landed
+	c.publish("agent", batch, c.begin(), credEntry{State: credFound, Key: "sk-late"}, false)
+	c.mu.Lock()
+	left := len(c.held)
+	c.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("held answers after the window settled: %d, want none", left)
+	}
+}
+
 // An Apply that can change only provider b must not throw away what a
 // refresh read for provider a while b's write was pending: if b's write is
 // refused, nothing else reads a again, and the remote agent would send
