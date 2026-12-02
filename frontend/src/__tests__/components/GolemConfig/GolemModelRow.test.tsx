@@ -1049,45 +1049,10 @@ describe('passive selector updates in the Golem picker', () => {
   });
 });
 
-describe('#435: Use model while a credential Retry is in flight', () => {
-  it('applies the picked model once the Retry finishes instead of dropping it', async () => {
-    const reload = hybrid();
-    reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
-    const providers = reload.projection.providers as Array<Record<string, unknown>>;
-    reload.projection.providers = providers.map((provider) =>
-      provider.name === 'commandcode'
-        ? { ...provider, credentialSource: 'none', credentialState: 'store_locked' }
-        : provider
-    );
-    let settleRetry: (value: unknown) => void = () => {};
-    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
-      new Promise((resolve) => {
-        settleRetry = resolve;
-      })
-    );
-    (ApplyGolemSettings as jest.Mock).mockResolvedValue({
-      status: 'diagnostics',
-      diagnostics: [],
-      consentOutcome: 'unchanged',
-    });
-    await mount(reload);
-
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider commandcode' }));
-    expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
-    const fold = await openPicker();
-    await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
-    );
-    await tickApplyAnywayIfAsked(fold);
-    await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
-    expect(ApplyGolemSettings).not.toHaveBeenCalled();
-
-    await act(async () => settleRetry(reload.projection));
-    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
-    expect(lastApply().changes[0].modelFacts.model).toBe('gemma4:31b');
-  });
-
-  it('leaves the pick staged when another editor took unstaged input while the Retry ran', async () => {
+describe('#435: the picker during a credential Retry', () => {
+  // A Retry holds the write gate, so the picker only stages: nothing is sent
+  // behind it, to land after a discard or remount an editor opened meanwhile.
+  it('reads Done and leaves the pick staged, before and after the Retry', async () => {
     const reload = hybrid();
     reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
     const providers = reload.projection.providers as Array<Record<string, unknown>>;
@@ -1110,17 +1075,11 @@ describe('#435: Use model while a credential Retry is in flight', () => {
       optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
     );
     await tickApplyAnywayIfAsked(fold);
-    await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
-    // While the pick waits, the user starts typing in a provider editor.
-    await userEvent.click(screen.getByRole('button', { name: 'Edit provider llamacpp' }));
-    const endpoint = screen.getByLabelText('Endpoint');
-    await userEvent.clear(endpoint);
-    await userEvent.type(endpoint, 'http://127.0.0.1:8091');
+    expect(within(fold).queryByRole('button', { name: 'Use model' })).toBeNull();
+    await userEvent.click(within(fold).getByRole('button', { name: 'Done' }));
 
     await act(async () => settleRetry(reload.projection));
     expect(ApplyGolemSettings).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Endpoint')).toHaveValue('http://127.0.0.1:8091');
-    expect(screen.getByLabelText('Endpoint')).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
   });
 });

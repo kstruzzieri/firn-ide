@@ -1503,24 +1503,20 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // after that draft commits. The ref reads this render's `apply`.
   const applyRef = useRef(apply);
   applyRef.current = apply;
-  // A credential Retry holds the write gate for a moment; the pick waits for
-  // it rather than being dropped (#435).
   useEffect(() => {
-    if (!golemApplyPending || retrying) return;
+    if (!golemApplyPending) return;
     setGolemApplyPending(false);
     // Checked again on the committed draft: exactly the picker's one change,
-    // and no editor opened meanwhile holds unstaged input (an Apply would
-    // remount it), or nothing is sent and the page's Apply takes it from here.
+    // or nothing is sent and the page's Apply takes it from here.
     const { changes, source } = draftRef.current;
     if (
       source.kind !== 'applied' ||
       changes.length !== 1 ||
-      changeStableID(changes[0]) !== `route:${GOLEM_USE_CASE}` ||
-      [...unstagedEditors].some((key) => key !== GOLEM_ROW_KEY)
+      changeStableID(changes[0]) !== `route:${GOLEM_USE_CASE}`
     )
       return;
     applyRef.current('golem');
-  }, [golemApplyPending, retrying, unstagedEditors]);
+  }, [golemApplyPending]);
 
   /**
    * Opens the editor a change belongs to. Route and defined-model rows live
@@ -1802,9 +1798,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * [#490] Use model applies in one step only when nothing is staged on the
    * page and no other editor holds unstaged edits, so the request carries the
    * picker's change and nothing else — not even an earlier edit to the agent
-   * route the picker would otherwise re-send. Otherwise it reads Done.
+   * route the picker would otherwise re-send. Otherwise it reads Done, as it
+   * does while a credential Retry holds the write gate (#435): the pick is
+   * staged for the page's Apply rather than sent behind the Retry.
    */
   const golemApplies =
+    !retrying &&
     draft.source.kind === 'applied' &&
     draft.changes.length === 0 &&
     draft.needsReview.length === 0 &&
