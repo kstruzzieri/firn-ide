@@ -247,6 +247,28 @@ describe('lspDocumentSync', () => {
     expect(mockDidClose).toHaveBeenCalledWith(path);
   });
 
+  it('logs the final didChange failure when didClose also fails', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    const changeErr = new Error('change failed');
+    const closeErr = new Error('close failed');
+    mockDidChange.mockRejectedValueOnce(changeErr);
+    mockDidClose.mockRejectedValueOnce(closeErr);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(closeLSPDocument(path, 'x = 2')).rejects.toThrow('close failed');
+      expect(mockDidChange).toHaveBeenCalledTimes(1);
+      expect(mockDidClose).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith(
+        `LSP didChange before close failed for ${path}:`,
+        changeErr
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('waits for an in-flight close before reopening the same path', async () => {
     let resolveClose: () => void = () => {};
     mockDidClose.mockReturnValueOnce(

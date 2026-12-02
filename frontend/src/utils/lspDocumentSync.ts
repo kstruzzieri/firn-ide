@@ -232,7 +232,14 @@ async function closeTrackedDocument(
 
   // The close goes out even if the final change failed: it gives back the
   // document's reference, and the caller still sees the change's failure.
-  await LSPDidClose(path);
+  try {
+    await LSPDidClose(path);
+  } catch (closeError) {
+    if (changeFailure) {
+      console.error(`LSP didChange before close failed for ${path}:`, changeFailure.error);
+    }
+    throw closeError;
+  }
   if (changeFailure) throw changeFailure.error;
 }
 

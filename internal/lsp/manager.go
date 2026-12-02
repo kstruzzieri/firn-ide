@@ -167,7 +167,7 @@ type queuedDoc struct {
 	// is taken for a replay if it finds the document registered (the caller
 	// closed and reopened it before handling the event) or owed references to
 	// restore; it then adds no reference of its own, and when it cannot
-	// register, it leaves the document queued and returns nil. ponytail: a
+	// register, it leaves the document queued and returns nil. Caveat: a
 	// replay the frontend never sends (its file was closed before the event
 	// reached it) is never counted off, and its entry stays until ShutdownAll.
 	// Meanwhile a second DidOpen of the registered document by a direct caller
@@ -311,6 +311,11 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 				return nil
 			}
 			if ctx.Err() != nil {
+				if m.takeReplayLocked(uri, false) {
+					log.Printf("lsp: queued %s: starting its %s server canceled: %v", uri, family, ctx.Err())
+					m.mu.Unlock()
+					return nil
+				}
 				m.mu.Unlock()
 				return ctx.Err()
 			}
@@ -1037,12 +1042,12 @@ func (m *Manager) takeQueuedRefsLocked(uri string) int {
 
 // drainCurrentLocked returns the documents queued for key that entry's start
 // has not yet named in lsp:reconnect, and records them as asked of entry, but
-// only while entry is still the key's server. A restart, crash or close that
-// removed it since leaves them to the start of the server that replaces it.
-// The documents stay queued until their replays register them. Callers hold
-// m.mu.
+// only while entry is still the key's server and an emitter is wired to deliver
+// lsp:reconnect. A restart, crash or close that removed it since leaves them to
+// the start of the server that replaces it. The documents stay queued until
+// their replays register them. Callers hold m.mu.
 func (m *Manager) drainCurrentLocked(key serverKey, entry *serverEntry) []string {
-	if m.servers[key] != entry {
+	if m.emitter == nil || m.servers[key] != entry {
 		return nil
 	}
 	var documents []string

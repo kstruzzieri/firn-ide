@@ -4013,3 +4013,100 @@ func TestReplayWriteToRemovedServer_keepsTheReference(t *testing.T) {
 		t.Errorf("a.py refCount on the current server after its close = %d, want 0", got)
 	}
 }
+
+// A manager with no event emitter cannot deliver lsp:reconnect, so draining
+// the queue must not record phantom pending replays or mark documents as asked.
+func TestDrainCurrentLocked_nilEmitterDoesNotMarkPendingReplays(t *testing.T) {
+	mgr := NewManager(nil)
+	key := serverKey{family: "python", workspace: t.TempDir()}
+	entry := &serverEntry{openDocs: map[string]*docState{}}
+	uri := "file:///tmp/a.py"
+
+	mgr.mu.Lock()
+	mgr.servers[key] = entry
+	mgr.queueDocLocked(key, uri, 1)
+	docs := mgr.drainCurrentLocked(key, entry)
+	q := mgr.queuedDocs[uri]
+	mgr.mu.Unlock()
+
+	if len(docs) != 0 {
+		t.Errorf("drainCurrentLocked with nil emitter = %v, want nil/empty", docs)
+	}
+	if q == nil {
+		t.Fatal("queued entry was unexpectedly dropped")
+	}
+	if q.replays != 0 {
+		t.Errorf("queued replays = %d, want 0", q.replays)
+	}
+	if q.askedOf != nil {
+		t.Errorf("queued askedOf = %v, want nil", q.askedOf)
+	}
+}
+
+// A replay whose caller context is already canceled must still leave its
+// references queued, count off the pending replay, and return nil so the
+// frontend does not untrack the file.
+func TestReplayWithCanceledContext_staysQueuedAndReturnsNil(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key := serverKey{family: "python", workspace: workspace}
+	interp := writeInterpreter(t, workspace)
+	open := map[string]string{}
+	a := openPy(t, mgr, workspace, "a.py", open)
+
+	// A restart asks for a.py; a second restart removes the replacement and
+	// fails to start another, leaving a.py queued with a pending replay.
+	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	prov.mu.Lock()
+	prov.installRes.Path = filepath.Join(workspace, "missing-server")
+	prov.mu.Unlock()
+	if err := mgr.ClearInterpreterOverride(workspace); err != nil {
+		t.Fatalf("ClearInterpreterOverride: %v", err)
+	}
+	if mgr.serverRunning(key) {
+		t.Fatal("the second restart should have failed to start a server")
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mgr.DidOpen(canceledCtx, open[a], "python", 2, "x = 1"); err != nil {
+		t.Fatalf("replay DidOpen with canceled ctx = %v, want nil", err)
+	}
+
+	mgr.mu.Lock()
+	q := mgr.queuedDocs[a]
+	var refs, replays int
+	if q != nil {
+		refs, replays = q.refs, q.replays
+	}
+	mgr.mu.Unlock()
+	if refs != 1 {
+		t.Errorf("a.py queued refs = %d, want 1", refs)
+	}
+	if replays != 0 {
+		t.Errorf("a.py pending replays = %d, want 0", replays)
+	}
+
+	// The next start asks for a.py again and registers it once.
+	before := len(collector.eventsByName("lsp:reconnect"))
+	prov.mu.Lock()
+	prov.installRes = mockServerResolution()
+	prov.mu.Unlock()
+	if err := mgr.RetryProvision("python", workspace); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
+	}
+	waitFor(t, 5*time.Second, "Retry to replay a.py", func() bool {
+		return len(reconnectDocsSince(collector, workspace, before)) > 0
+	})
+	answerReconnects(t, mgr, collector, workspace, before, open)
+	if got := docRefCount(mgr, key, a); got != 1 {
+		t.Errorf("a.py refCount after retry replay = %d, want 1", got)
+	}
+}
