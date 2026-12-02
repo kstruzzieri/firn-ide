@@ -1702,16 +1702,19 @@ func (a *App) SetLSPWorkspaceRoot(workspacePath string) {
 		return
 	}
 	a.lspManager.ShutdownAll(lspWorkspaceSwitchTimeout)
-	a.lspManager.SetWorkspaceRoot(workspacePath)
 
-	// Seed any persisted interpreter override so it applies before the first
-	// file opens. Absent state or a load error means no override to seed; a
-	// load error also latches saving off for this workspace for the session
-	// (see workspace.Store.Load), which is the right call: a file this
-	// session could not read must not be overwritten.
-	if st, err := a.workspaceStore.Load(workspacePath); err == nil && st != nil && st.LSP.InterpreterOverrides["."] != "" {
-		a.lspManager.SeedInterpreterOverride(workspacePath, st.LSP.InterpreterOverrides["."])
+	// Install the folder's saved interpreter choices before publishing it, so
+	// they apply before the first file opens. Absent state or a load error
+	// means nothing to install; a load error also latches saving off for this
+	// workspace for the session (see workspace.Store.Load), which is the right
+	// call: a file this session could not read must not be overwritten.
+	var saved map[string]string
+	if workspacePath != "" {
+		if st, err := a.workspaceStore.Load(workspacePath); err == nil && st != nil {
+			saved = st.LSP.InterpreterOverrides
+		}
 	}
+	a.lspManager.ActivateWorkspace(workspacePath, saved)
 }
 
 // --- LSP Phase 2 bindings (managed provisioning + interpreter override) ---

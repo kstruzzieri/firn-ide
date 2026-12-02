@@ -3,6 +3,7 @@ package lsp
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,4 +148,48 @@ func fileExists(path string) bool {
 		return false
 	}
 	return !info.IsDir()
+}
+
+// ProjectKey returns the saved-state key for projectRoot inside workspaceRoot:
+// the slash-separated path relative to the workspace ("." for the workspace
+// itself), plus the cleaned absolute project path. Containment is lexical, as
+// in pathContains. Empty inputs are errors (absClean would turn them into the
+// working directory).
+func ProjectKey(workspaceRoot, projectRoot string) (key, absProject string, err error) {
+	if workspaceRoot == "" || projectRoot == "" {
+		return "", "", errors.New("workspace root and project root are required")
+	}
+	absRoot, err := absClean(workspaceRoot)
+	if err != nil {
+		return "", "", err
+	}
+	absProject, err = absClean(projectRoot)
+	if err != nil {
+		return "", "", err
+	}
+	if !pathContains(absRoot, absProject) {
+		return "", "", ErrPathOutsideWorkspace
+	}
+	rel, err := filepath.Rel(absRoot, absProject)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.ToSlash(rel), absProject, nil
+}
+
+// resolveSavedOverrides decodes the state file's relative keys against the
+// cleaned absRoot. Entries with a key that fails filepath.Localize or an empty
+// value are skipped and logged. Localize-valid keys are canonical, so two kept
+// keys never name the same folder and map order cannot change the result.
+func resolveSavedOverrides(absRoot string, saved map[string]string) map[string]string {
+	out := make(map[string]string, len(saved))
+	for key, interp := range saved {
+		local, err := filepath.Localize(key)
+		if err != nil || interp == "" {
+			log.Printf("lsp: skipping saved interpreter override %q -> %q: invalid key or empty interpreter", key, interp)
+			continue
+		}
+		out[filepath.Join(absRoot, local)] = interp
+	}
+	return out
 }

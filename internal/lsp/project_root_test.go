@@ -333,3 +333,65 @@ func TestPathContains(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveSavedOverrides(t *testing.T) {
+	root := t.TempDir()
+	in := map[string]string{
+		".": "pyRoot", "services/api": "py", "services/other": "",
+		"./services/web": "py2", "services/web2/": "py2", "a/../services/web3": "py2",
+		"": "py2", "../x": "py2", "/abs": "py2",
+	}
+	if runtime.GOOS == "windows" {
+		in["C:a"], in["NUL"], in["\\a"] = "py2", "py2", "py2"
+	}
+	want := map[string]string{root: "pyRoot", filepath.Join(root, "services", "api"): "py"}
+	got := resolveSavedOverrides(root, in)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("got[%q] = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+func TestProjectKey(t *testing.T) {
+	root := t.TempDir()
+	app := filepath.Join(root, "app")
+	cases := []struct {
+		name, ws, proj, key string
+		err                 error
+		anyErr              bool
+	}{
+		{name: "root", ws: root, proj: root, key: "."},
+		{name: "nested", ws: root, proj: filepath.Join(root, "a", "b"), key: "a/b"},
+		{name: "trailing sep", ws: root, proj: filepath.Join(root, "a") + string(filepath.Separator), key: "a"},
+		{name: "sibling prefix", ws: app, proj: filepath.Join(root, "app-worker"), err: ErrPathOutsideWorkspace},
+		{name: "outside", ws: app, proj: root, err: ErrPathOutsideWorkspace},
+		{name: "empty root", ws: "", proj: root, anyErr: true},
+		{name: "empty project", ws: root, proj: "", anyErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			key, abs, err := ProjectKey(c.ws, c.proj)
+			switch {
+			case c.anyErr:
+				if err == nil || errors.Is(err, ErrPathOutsideWorkspace) {
+					t.Fatalf("err = %v, want a non-outside error", err)
+				}
+			case c.err != nil:
+				if !errors.Is(err, c.err) {
+					t.Fatalf("err = %v, want %v", err, c.err)
+				}
+			default:
+				if err != nil || key != c.key {
+					t.Fatalf("key = %q err = %v, want %q", key, err, c.key)
+				}
+				if want, _ := absClean(c.proj); abs != want {
+					t.Errorf("abs = %q, want %q", abs, want)
+				}
+			}
+		})
+	}
+}

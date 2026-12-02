@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -2289,23 +2290,23 @@ func TestSetAndClearInterpreterOverride_roundTrip(t *testing.T) {
 	}
 }
 
-func TestSeedInterpreterOverride_setsWithoutRestart(t *testing.T) {
+func TestReplaceInterpreterOverrides_setsWithoutRestart(t *testing.T) {
 	m := NewManager(nil)
 	root := t.TempDir()
 	interp := filepath.Join(root, "python")
 	if err := os.WriteFile(interp, []byte("#!py"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m.SeedInterpreterOverride(root, interp)
+	m.replaceInterpreterOverrides(map[string]string{root: interp})
 	if got := m.overrideForRoot(root); got != interp {
 		t.Errorf("seeded override = %q, want %q", got, interp)
 	}
 }
 
-func TestSeedInterpreterOverride_ignoresMissingPath(t *testing.T) {
+func TestActivateWorkspace_ignoresMissingPath(t *testing.T) {
 	m := NewManager(nil)
 	root := t.TempDir()
-	m.SeedInterpreterOverride(root, filepath.Join(root, "deleted-python"))
+	m.ActivateWorkspace(root, map[string]string{".": filepath.Join(root, "deleted-python")})
 	if got := m.overrideForRoot(root); got != "" {
 		t.Errorf("seeded override = %q, want empty for missing path", got)
 	}
@@ -2350,7 +2351,7 @@ func TestClearInterpreterOverride_restoresDetectedEnvironment(t *testing.T) {
 		}
 	}
 
-	m.SeedInterpreterOverride(root, manual)
+	m.replaceInterpreterOverrides(map[string]string{root: manual})
 	overridden := provider.PythonEnv(root)
 	if overridden.InterpreterPath != manual || overridden.Source != "override" {
 		t.Fatalf("overridden env = %+v", overridden)
@@ -2764,5 +2765,124 @@ func TestDoctor_reportsOverrideAndCandidates(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("candidates %v missing override %q", rep.Candidates, interp)
+	}
+}
+
+func writeInterpFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!py"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestActivateWorkspaceReplacesWholeMap(t *testing.T) {
+	m := NewManager(nil)
+	rootA, rootB := t.TempDir(), t.TempDir()
+	pyA, pyB := writeInterpFile(t, rootA, "py"), writeInterpFile(t, rootB, "py")
+	m.ActivateWorkspace(rootA, map[string]string{".": pyA})
+	m.ActivateWorkspace(rootB, map[string]string{".": pyB})
+	if got := m.overrideForRoot(rootA); got != "" {
+		t.Errorf("rootA override = %q, want empty", got)
+	}
+	if got := m.overrideForRoot(rootB); got != pyB {
+		t.Errorf("rootB override = %q, want %q", got, pyB)
+	}
+	m.ActivateWorkspace(rootB, nil)
+	if got := m.overrideForRoot(rootB); got != "" {
+		t.Errorf("override after nil = %q, want empty", got)
+	}
+}
+
+func TestActivateWorkspaceDropsInvalidInterpreters(t *testing.T) {
+	m := NewManager(nil)
+	root := t.TempDir()
+	dir := filepath.Join(root, "adir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pyC := writeInterpFile(t, root, "pyc")
+	m.ActivateWorkspace(root, map[string]string{"a": filepath.Join(root, "missing"), "b": dir, "c": pyC})
+	m.overrideMu.RLock()
+	defer m.overrideMu.RUnlock()
+	want := map[string]string{filepath.Join(root, "c"): pyC}
+	if len(m.interpreterOverrides) != 1 || m.interpreterOverrides[filepath.Join(root, "c")] != pyC {
+		t.Errorf("overrides = %v, want %v", m.interpreterOverrides, want)
+	}
+}
+
+func TestActivateWorkspaceKeysUseTheManagersRoot(t *testing.T) {
+	m := NewManager(nil)
+	root := t.TempDir()
+	py := writeInterpFile(t, root, "py")
+	m.ActivateWorkspace(root+string(filepath.Separator), map[string]string{".": py})
+	if got := m.overrideForRoot(m.WorkspaceRoot()); got != py {
+		t.Errorf("override = %q, want %q", got, py)
+	}
+}
+
+func TestActivateWorkspaceEmptyRootClearsEverything(t *testing.T) {
+	m := NewManager(nil)
+	root := t.TempDir()
+	py := writeInterpFile(t, root, "py")
+	m.ActivateWorkspace(root, map[string]string{".": py})
+	m.ActivateWorkspace("", map[string]string{".": py, "a": py})
+	m.overrideMu.RLock()
+	n := len(m.interpreterOverrides)
+	m.overrideMu.RUnlock()
+	if n != 0 || m.WorkspaceRoot() != "" {
+		t.Errorf("overrides = %d, root = %q; want none and empty", n, m.WorkspaceRoot())
+	}
+}
+
+func TestActivateWorkspacePublishesRootAfterOverrides(t *testing.T) {
+	m := NewManager(nil)
+	old, newRoot := t.TempDir(), t.TempDir()
+	py := writeInterpFile(t, newRoot, "py")
+	m.SetWorkspaceRoot(old)
+	m.overrideMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.ActivateWorkspace(newRoot, map[string]string{".": py})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if got := m.WorkspaceRoot(); got != old {
+		m.overrideMu.Unlock()
+		<-done
+		t.Fatalf("root = %q before overrides were written, want %q", got, old)
+	}
+	m.overrideMu.Unlock()
+	<-done
+	if got := m.WorkspaceRoot(); got != newRoot {
+		t.Errorf("root = %q, want %q", got, newRoot)
+	}
+	if got := m.overrideForRoot(newRoot); got != py {
+		t.Errorf("override = %q, want %q", got, py)
+	}
+}
+
+func TestPublishInterpreterOverrideSkipsValidation(t *testing.T) {
+	m := NewManager(nil)
+	root := t.TempDir()
+	missing := filepath.Join(root, "nope")
+	m.PublishInterpreterOverride(root, missing)
+	if got := m.overrideForRoot(root); got != missing {
+		t.Errorf("override = %q, want %q", got, missing)
+	}
+}
+
+func TestCheckInterpreterPath(t *testing.T) {
+	dir := t.TempDir()
+	py := writeInterpFile(t, dir, "py")
+	for _, p := range []string{"", filepath.Join(dir, "missing"), dir} {
+		err := CheckInterpreterPath(p)
+		if err == nil || err.Error() != fmt.Sprintf("interpreter not found: %q", p) {
+			t.Errorf("CheckInterpreterPath(%q) = %v", p, err)
+		}
+	}
+	if err := CheckInterpreterPath(py); err != nil {
+		t.Errorf("executable: %v", err)
 	}
 }
