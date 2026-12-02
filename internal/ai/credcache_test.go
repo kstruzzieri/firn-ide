@@ -257,6 +257,79 @@ func TestSettingsWorkingDirectoryIgnoresEarlierProbe(t *testing.T) {
 	}
 }
 
+// Settings opened while a chat runs gets ReloadSettings' busy answer. It looks
+// the providers up quietly, as a reload does, or a provider whose key the
+// store holds shows "No key" with no Retry. While Apply is in its store window
+// it makes no store call, as Settings does, and shows what it never checked as
+// unchecked rather than as no key.
+func TestBusyReloadRefreshesCredentials(t *testing.T) {
+	for _, applying := range []bool{false, true} {
+		t.Run(fmt.Sprintf("applying=%v", applying), func(t *testing.T) {
+			svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+			fake.items[acctA] = "sk-a"
+			conv := svc.conversationFor("chat")
+			conv.mu.Lock()
+			conv.state = stateRunning
+			conv.mu.Unlock()
+			if applying {
+				setApplying(svc, true)
+				defer setApplying(svc, false)
+			}
+
+			res, err := svc.ReloadSettings()
+			if err != nil || !res.Busy {
+				t.Fatalf("ReloadSettings = (%+v, %v), want busy", res, err)
+			}
+			if err := validateSettingsProjection(res.Projection); err != nil {
+				t.Fatalf("projection breaks the contract: %v", err)
+			}
+			want := map[string]string{"a": "store/available", "b": "none/none", "c": "none/none"}
+			wantStore := storeAvailable
+			if applying {
+				want = map[string]string{"a": "none/store_unchecked", "b": "none/store_unchecked", "c": "none/store_unchecked"}
+				wantStore = "unchecked"
+				if p, g, _, _ := fake.counts(); p+g != 0 {
+					t.Fatalf("store calls = %d probes, %d Gets, want none during Apply's store window", p, g)
+				}
+			}
+			for _, p := range res.Projection.Providers {
+				if got := p.CredentialSource + "/" + p.CredentialState; got != want[p.Name] {
+					t.Errorf("provider %s = %s, want %s", p.Name, got, want[p.Name])
+				}
+			}
+			if cs := res.Projection.CredentialStore; cs == nil || cs.Backend != storeBackendKeychain || cs.State != wantStore {
+				t.Fatalf("CredentialStore = %+v, want {keychain %s}", cs, wantStore)
+			}
+		})
+	}
+}
+
+// A store-eligible row the cache has no answer for was never checked: it is
+// not "no key". The store summary before any observation is unchecked too,
+// with its backend, so the editor promises nothing about storing a key. A row
+// with no store account still has no key.
+func TestProjectionMarksUncheckedStore(t *testing.T) {
+	p := SettingsProjection{
+		SourceOrigin: "user_config",
+		Providers:    []ProviderProjection{{Name: "a"}, {Name: "b"}},
+	}
+	rows := []credentialRow{
+		{Provider: "a", Account: "acct-a", StoreEligible: true},
+		{Provider: "b"}, // the endpoint has no store account
+	}
+	got := mergeCredentialProjection(p, rows, newCredentialCache(), storeBackendSecretService)
+	if a := got.Providers[0]; a.CredentialSource != "none" || a.CredentialState != "store_unchecked" {
+		t.Errorf("a = %s/%s, want none/store_unchecked", a.CredentialSource, a.CredentialState)
+	}
+	if b := got.Providers[1]; b.CredentialSource != "none" || b.CredentialState != "none" {
+		t.Errorf("b = %s/%s, want none/none", b.CredentialSource, b.CredentialState)
+	}
+	if cs := got.CredentialStore; cs == nil || cs.Backend != storeBackendSecretService || cs.State != "unchecked" {
+		t.Fatalf("CredentialStore = %+v, want {secret_service unchecked}", cs)
+	}
+}
+
 func TestSettingsStoreUnavailableIsInformational(t *testing.T) {
 	sandboxAgentConfigEnv(t)
 	t.Chdir(t.TempDir())
@@ -1060,6 +1133,44 @@ func TestNotFoundNewerThanFoundLandsOverKeptKey(t *testing.T) {
 			tc.between(c)
 			markLocked(c, row, c.begin()) // R2 keeps the found key
 			c.publish(acct, r1, credEntry{State: credNotFound}, false)
+			if e, _ := c.get(acct); e != tc.want {
+				t.Fatalf("agent entry = %+v, want %+v", e, tc.want)
+			}
+		})
+	}
+}
+
+// The same for a rotated key: a found read that began after the read the
+// cached key came from lands over it, even when a locked refresh that kept the
+// old key has advanced the account's ticket since, or sends keep the old key.
+// A found or Apply's write after that read began still wins, and an Apply
+// window opened after it began still drops it.
+func TestFoundNewerThanFoundLandsOverKeptKey(t *testing.T) {
+	const acct = "acct"
+	row := []credentialRow{{Account: acct, StoreEligible: true}}
+	for _, tc := range []struct {
+		name    string
+		between func(c *credentialCache) // after R1 began, before R2 saw locked
+		want    credEntry
+	}{
+		{"rotated", func(*credentialCache) {}, credEntry{State: credFound, Key: "sk-k2"}},
+		{"Apply set a key", func(c *credentialCache) {
+			c.put(acct, credEntry{State: credFound, Key: "sk-applied"})
+		}, credEntry{State: credFound, Key: "sk-applied"}},
+		{"a newer read found it", func(c *credentialCache) {
+			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-newer"}, false)
+		}, credEntry{State: credFound, Key: "sk-newer"}},
+		{"Apply opened its window", func(c *credentialCache) { c.openWindow() },
+			credEntry{State: credFound, Key: "sk-k"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCredentialCache()
+			c.setAgent(acct)
+			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-k"}, false)
+			r1 := c.begin() // reads earlier rows, then the agent's rotated key
+			tc.between(c)
+			markLocked(c, row, c.begin()) // R2 keeps the old key
+			c.publish(acct, r1, credEntry{State: credFound, Key: "sk-k2"}, false)
 			if e, _ := c.get(acct); e != tc.want {
 				t.Fatalf("agent entry = %+v, want %+v", e, tc.want)
 			}

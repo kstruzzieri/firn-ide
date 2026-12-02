@@ -184,6 +184,12 @@ type Service struct {
 	// lookupSkippedForApply, nil outside tests, runs when ensureAgentCredential
 	// returns early because applying is set.
 	lookupSkippedForApply func()
+	// applyStoreCancel ends the store calls of the Apply in its store window;
+	// nil outside it. applyCancels counts CancelApplyStoreWait calls, so an
+	// Apply already running at one opens its store window cancelled. Both are
+	// guarded by lifecycleMu.
+	applyStoreCancel context.CancelFunc
+	applyCancels     uint64
 	// challengeMu guards pendingApplies exclusively. It is a LEAF: Call 1
 	// installs while holding bindingGate, so the only nesting is
 	// bindingGate -> challengeMu, and CancelSettingsApply takes it ALONE
@@ -417,8 +423,12 @@ type StagedScope struct {
 	// open project the full policy, outside it the floor and the config
 	// source, as discovered and as loaded, hard links included.
 	Protected func(path string) bool
-	// Model is the Golem model generation sends to (#491).
-	Model *GolemModel
+	// Model resolves the Golem model generation sends to (#491). It looks the
+	// agent's stored key up first, which may open an unlock prompt, so call it
+	// once, and only when there is content to send. It protects the config
+	// source discovery finds after that lookup too, in Guard and Protected
+	// alike, so check the staged paths again after it.
+	Model func() (*GolemModel, error)
 	// Release drops the model's idle connections once generation is done and
 	// gives back the idle barrier the generation holds until then (#610).
 	// Calling it again does nothing.
@@ -436,7 +446,9 @@ type StagedScope struct {
 // is unbound or replaced, and it denies a staged path outside the bound root,
 // which chat cannot see either. No bound repository, a closing service, a
 // config source that cannot be resolved or protected, or a configuration chat
-// cannot run is an error, and generation sends nothing.
+// cannot run is an error, and generation sends nothing. The agent's stored key
+// is not looked up here: Model does, so staging only protected files never
+// prompts for it.
 func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	top, err := filepath.EvalSymlinks(gitRoot)
 	if err != nil {
@@ -446,21 +458,7 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	if err != nil {
 		return StagedScope{}, err
 	}
-	if !s.isClosing() {
-		s.ensureAgentCredential()
-	}
-	guard, boundRoot, target, loadedSource, warningsChanged, err := s.stagedPolicy(configPath)
-	if errors.Is(err, errCredentialNotReady) {
-		// The lookup above lost a race with an Apply or a reload ending: look
-		// again with no lock held and admit once more.
-		s.ensureAgentCredential()
-		var changed bool
-		guard, boundRoot, target, loadedSource, changed, err = s.stagedPolicy(configPath)
-		warningsChanged = warningsChanged || changed
-		if errors.Is(err, errCredentialNotReady) {
-			err = ErrAgentCredentialLocked
-		}
-	}
+	policy, boundRoot, loadedSource, warningsChanged, err := s.stagedPolicy(configPath)
 	// A successful stagedPolicy counted this generation. Every exit before the
 	// scope is issued, a panic in the status emit included, gives the count
 	// back, so nothing can leave Refresh and Apply refused as busy (#610).
@@ -480,21 +478,22 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	if err != nil {
 		return StagedScope{}, err
 	}
-	backend, transport, err := buildProvider(*target, s.userAgent)
-	if err != nil {
-		return StagedScope{}, err
+	guard := policy.Guard("")
+	// isConfigSource reports a config source: one discovery found, here or
+	// after Model's credential lookup (a restored working-directory
+	// models.json can become one while a prompt is open), or the one chat
+	// loaded, which a repointed GO_LLM_CONFIG or symlink can make differ, or a
+	// hard link to either. mu guards the sources and the model's transport.
+	var mu sync.Mutex
+	sources := []string{configPath, loadedSource}
+	matcher := configSourceMatcher(s.fs, sources...)
+	var closeIdle func()
+	isConfigSource := func(abs string) bool {
+		mu.Lock()
+		m := matcher
+		mu.Unlock()
+		return m(abs)
 	}
-	// Each generation is a thread of its own that is never reset, so the
-	// opencode session header has no reset generation to mix in.
-	orchestrator, err := newFixedOrchestrator(backend, *target, func(string) uint64 { return 0 })
-	if err != nil {
-		transport.CloseIdleConnections()
-		return StagedScope{}, err
-	}
-	// isConfigSource reports a config source, the one discovery finds now or
-	// the one chat loaded, which a repointed GO_LLM_CONFIG or symlink can make
-	// differ, or a hard link to either.
-	isConfigSource := configSourceMatcher(s.fs, configPath, loadedSource)
 	// toBound maps a top-relative path onto the bound root; ok is false
 	// outside it. A bound root at or below the git top level is located by
 	// identity and spelled as git reports it: on a case-insensitive
@@ -527,6 +526,31 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	protectedOutside := func(rel string) bool {
 		return floorDenies(rel) || isConfigSource(filepath.Join(top, filepath.FromSlash(rel)))
 	}
+	model := func() (*GolemModel, error) {
+		target, found, err := s.stagedTarget(policy)
+		mu.Lock()
+		sources = append(sources, found...)
+		matcher = configSourceMatcher(s.fs, sources...)
+		mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		backend, transport, err := buildProvider(*target, s.userAgent)
+		if err != nil {
+			return nil, err
+		}
+		// Each generation is a thread of its own that is never reset, so the
+		// opencode session header has no reset generation to mix in.
+		orchestrator, err := newFixedOrchestrator(backend, *target, func(string) uint64 { return 0 })
+		if err != nil {
+			transport.CloseIdleConnections()
+			return nil, err
+		}
+		mu.Lock()
+		closeIdle = transport.CloseIdleConnections
+		mu.Unlock()
+		return &GolemModel{target: *target, orchestrator: orchestrator, consent: s.consent}, nil
+	}
 	issued = true // the scope's Release gives the count back from here
 	return StagedScope{
 		// Outside the bound root every path is denied; one the rules protect
@@ -547,9 +571,14 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 			}
 			return protectedOutside(rel)
 		},
-		Model: &GolemModel{target: *target, orchestrator: orchestrator, consent: s.consent},
+		Model: model,
 		Release: func() {
-			transport.CloseIdleConnections()
+			mu.Lock()
+			closeIdleConns := closeIdle
+			mu.Unlock()
+			if closeIdleConns != nil {
+				closeIdleConns()
+			}
 			leave()
 		},
 	}, nil
@@ -604,44 +633,83 @@ func listedName(fsys filesystem.FileSystem, parent string, info fs.FileInfo) (st
 	return "", false
 }
 
-// stagedPolicy issues the current binding's guard and the Golem model under
-// the binding gate's read side, the way chat admission does: reload the
-// manifests, protect the config source discovery finds now, resolve the
-// target through resolveTargetLocked (which protects the loaded
-// configuration's source too), then issue. loadedSource is that loaded
-// source. warningsChanged tells the caller to announce a status change once
-// the gate is released.
-func (s *Service) stagedPolicy(configPath string) (guard agenttools.ScopeGuard, boundRoot string, target *providerTarget, loadedSource string, warningsChanged bool, err error) {
+// stagedPolicy takes the current binding's policy and the generation's idle
+// barrier under the binding gate's read side, the way chat admission does:
+// reload the manifests, protect the config source discovery finds now, resolve
+// the target through resolveTargetLocked (which protects the loaded
+// configuration's source too), then count the generation. It looks no
+// credential up: StagedScope's Model does, once there is something to send.
+// loadedSource is the loaded configuration's source. warningsChanged tells the
+// caller to announce a status change once the gate is released.
+func (s *Service) stagedPolicy(configPath string) (policy *ScopePolicy, boundRoot, loadedSource string, warningsChanged bool, err error) {
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
 	if s.isClosing() {
-		return nil, "", nil, "", false, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
+		return nil, "", "", false, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
 	}
 	if s.applying.Load() {
-		return nil, "", nil, "", false, errSettingsApplying
+		return nil, "", "", false, errSettingsApplying
 	}
 	b := s.currentBinding()
 	if b == nil {
-		return nil, "", nil, "", false, fmt.Errorf("commit message generation needs the repository open in Firn: %w", errPolicyDetached)
+		return nil, "", "", false, fmt.Errorf("commit message generation needs the repository open in Firn: %w", errPolicyDetached)
 	}
 	warnings := b.policy.Warnings()
 	b.policy.Reload()
 	warningsChanged = !slices.Equal(warnings, b.policy.Warnings())
 	if configPath != "" {
 		if err := b.policy.ProtectConfigSource(configPath); err != nil {
-			return nil, "", nil, "", warningsChanged, fmt.Errorf("%w: config source could not be protected: %w", ErrAgentConfigInvalid, err)
+			return nil, "", "", warningsChanged, fmt.Errorf("%w: config source could not be protected: %w", ErrAgentConfigInvalid, err)
 		}
 	}
 	// Every snapshot swap holds the binding gate's write side, so the snapshot
 	// read here is the one resolveTargetLocked resolves.
 	loadedSource = s.snapshotOrBuild().canonicalPath
-	if target, _, err = s.resolveSendTargetLocked(b.policy); err != nil {
-		return nil, "", nil, "", warningsChanged, err
+	if _, _, err = s.resolveTargetLocked(b.policy); err != nil {
+		return nil, "", "", warningsChanged, err
 	}
 	// The generation holds the idle barrier from here; StagedScope's Release,
 	// or its own failure, gives it back (#610).
 	s.generations.Add(1)
-	return b.policy.Guard(""), b.repoRoot, target, loadedSource, warningsChanged, nil
+	return b.policy, b.repoRoot, loadedSource, warningsChanged, nil
+}
+
+// stagedTarget resolves the target a generation sends to, once it has
+// something to send. It looks the agent's stored key up with no lock held,
+// which may prompt for a long time, then discovers the config source again
+// and, under the binding gate's read side, protects it in policy and resolves
+// the send target. A lookup that lost a race with a reload ending is made once
+// more. sources is every config source it found.
+func (s *Service) stagedTarget(policy *ScopePolicy) (target *providerTarget, sources []string, err error) {
+	for range 2 {
+		s.ensureAgentCredential()
+		configPath, err := currentConfigSource()
+		if err != nil {
+			return nil, sources, err
+		}
+		sources = append(sources, configPath)
+		if target, err = s.stagedSendTarget(policy, configPath); !errors.Is(err, errCredentialNotReady) {
+			return target, sources, err
+		}
+	}
+	return nil, sources, ErrAgentCredentialLocked
+}
+
+// stagedSendTarget protects configPath in policy and resolves the send target
+// under the binding gate's read side.
+func (s *Service) stagedSendTarget(policy *ScopePolicy, configPath string) (*providerTarget, error) {
+	s.bindingGate.RLock()
+	defer s.bindingGate.RUnlock()
+	if s.isClosing() {
+		return nil, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
+	}
+	if configPath != "" {
+		if err := policy.ProtectConfigSource(configPath); err != nil {
+			return nil, fmt.Errorf("%w: config source could not be protected: %w", ErrAgentConfigInvalid, err)
+		}
+	}
+	target, _, err := s.resolveSendTargetLocked(policy)
+	return target, err
 }
 
 // configSourceMatcher reports a path that is one of sources, by name or, when
@@ -1787,9 +1855,17 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		return SettingsReloadResult{}, s.publicErr("settings-reload", fmt.Errorf("%w: reload rejected", errServiceClosing))
 	}
 	if s.conversationsBusy() {
+		// The snapshot stays, but its credentials are looked up as a reload's
+		// are, unless Apply is in its store window (as in Settings).
 		sn := s.snapshotOrBuild()
-		cur := mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend())
+		rows, skipStore := s.credentialRowsLocked()
+		skipStore = skipStore || s.applying.Load()
+		ticket := s.creds.begin()
 		s.bindingGate.Unlock()
+		if !skipStore {
+			s.refreshCredentials(rows, false, ticket)
+		}
+		cur := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
 	}
 
@@ -1926,6 +2002,22 @@ func (s *Service) CancelSettingsApply(token string) CancelSettingsApplyResult {
 	return CancelSettingsApplyResult{Status: "cancelled"}
 }
 
+// CancelApplyStoreWait ends the store wait of every Apply running now, so a
+// quit is not held up by an unanswered unlock prompt: a call still waiting for
+// the store starts nothing, one already open is abandoned, an Apply not yet in
+// its store window opens it cancelled, and Apply returns the outcome
+// runStoreOps reports for that. Turns, Settings and any Apply that starts
+// later are untouched. Takes lifecycleMu alone.
+func (s *Service) CancelApplyStoreWait() {
+	s.lifecycleMu.Lock()
+	s.applyCancels++
+	cancel := s.applyStoreCancel
+	s.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // takeSettingsChallenge atomically removes and returns the record for token,
 // or nil when there is no live one. The scan is linear and compares every key
 // in constant time: a map lookup keyed by the secret would leak it through
@@ -2012,12 +2104,13 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 // Linux go-keyring's Get unlocks first, so the read would prompt again. done is
 // every operation that reached its wanted state, for the cache; a delete that
 // found nothing is done with no effect, so it never makes a later failure
-// partial. Must be called with NO Service lock held.
-func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
+// partial. storeCtx ends every call (CancelApplyStoreWait). Must be called
+// with NO Service lock held.
+func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
 	effects := 0
 	for i := range ops {
 		op := ops[i]
-		ctx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
+		ctx, cancel := context.WithTimeout(storeCtx, storePromptTimeout)
 		var err error
 		if op.Kind == "set" {
 			err = s.credStore.Set(ctx, op.Account, op.Secret)
@@ -2037,7 +2130,7 @@ func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, fa
 			return credentialOutcomeUnchanged, done, &op
 		}
 
-		getCtx, gcancel := context.WithTimeout(s.storeCtx, storeQuietTimeout)
+		getCtx, gcancel := context.WithTimeout(storeCtx, storeQuietTimeout)
 		got, gerr := s.credStore.Get(getCtx, op.Account)
 		gcancel()
 		wanted := (op.Kind == "set" && gerr == nil && got == op.Secret) ||
@@ -2067,6 +2160,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
 	s.wg.Add(1)
+	cancels := s.applyCancels
 	s.lifecycleMu.Unlock()
 	defer s.wg.Done()
 
@@ -2229,12 +2323,26 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
+	// The cancel is registered before applying is set, so a quit that sees
+	// the store window open can always end its wait; one that came while this
+	// Apply ran but before its window opens it cancelled.
+	storeCtx, cancelStore := context.WithCancel(s.storeCtx)
+	s.lifecycleMu.Lock()
+	s.applyStoreCancel = cancelStore
+	if s.applyCancels != cancels {
+		cancelStore()
+	}
+	s.lifecycleMu.Unlock()
 	s.applying.Store(true)
 	s.creds.openWindow()
 	s.bindingGate.Unlock()
 	gateHeld = false
 
-	credOutcome, doneOps, failedOp := s.runStoreOps(prepared.storeOps)
+	credOutcome, doneOps, failedOp := s.runStoreOps(storeCtx, prepared.storeOps)
+	s.lifecycleMu.Lock()
+	s.applyStoreCancel = nil
+	s.lifecycleMu.Unlock()
+	cancelStore()
 
 	s.bindingGate.Lock()
 	gateHeld = true

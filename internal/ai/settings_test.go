@@ -1261,6 +1261,7 @@ func validateSettingsProjection(p SettingsProjection) error {
 			storeAvailable:   true,
 			storeUnavailable: true,
 			storeLocked:      true,
+			storeUnchecked:   true,
 		}
 		if !backends[p.CredentialStore.Backend] || !storeStates[p.CredentialStore.State] {
 			return fmt.Errorf("credentialStore = %+v", *p.CredentialStore)
@@ -1272,6 +1273,7 @@ func validateSettingsProjection(p SettingsProjection) error {
 	credentials := map[string]bool{
 		"none": true, "available": true, "reference_unavailable": true,
 		"store_unavailable": true, "store_locked": true, "store_skipped": true,
+		"store_unchecked": true,
 	}
 	credentialSources := map[string]bool{"none": true, "store": true, "file": true, "env": true}
 	for i, projectedProvider := range p.Providers {

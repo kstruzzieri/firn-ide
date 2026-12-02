@@ -70,13 +70,12 @@ func stagedModel(t *testing.T, svc *Service, repo string) *GolemModel {
 	}
 	// Released at once: an unreleased scope is a generation in flight, which
 	// holds the idle barrier (#610). The model's target stays readable.
-	if scope.Release != nil {
-		scope.Release()
+	model, err := scope.Model()
+	scope.Release()
+	if err != nil || model == nil {
+		t.Fatalf("Model = (%v, %v), want the model", model, err)
 	}
-	if scope.Model == nil {
-		t.Fatal("StagedScope returned no model")
-	}
-	return scope.Model
+	return model
 }
 
 // #610: a commit generation holds the idle barrier from StagedScope until its

@@ -2009,3 +2009,56 @@ func TestGolemChatAndCommitMessagesSendTheLoadedModel(t *testing.T) {
 	}
 	expect("after Refresh", "second-model")
 }
+
+// promptStore is memCredentialStore whose Set waits on an unlock prompt the
+// user never answers: it returns only when its caller stops waiting.
+type promptStore struct {
+	*memCredentialStore
+	inSet chan struct{}
+}
+
+func (p *promptStore) Set(ctx context.Context, _, _ string) error {
+	close(p.inSet)
+	<-ctx.Done()
+	return ai.ErrCredentialStoreTimeout
+}
+
+// Quit pressed while Apply waits on an unanswered credential prompt: the
+// frontend awaits Apply before it acknowledges the quit, so the first close
+// request must end Apply's store wait, or the backstop forces the drain and
+// skips the close confirmation and the workspace flush.
+func TestFirstCloseRequestEndsApplyStoreWait(t *testing.T) {
+	app, _ := newGolemAppWithTarget(t, golemTargetConfigJSON)
+	app.closeBackstopOverride = time.Hour
+	t.Cleanup(app.CancelBeforeClose)
+	store := &promptStore{memCredentialStore: newMemCredentialStore(), inSet: make(chan struct{})}
+	app.aiService.SetCredentialStore(store)
+
+	done := make(chan ai.SettingsApplyResult, 1)
+	raw := golemApplyRequestJSON(golemStagedRevision(t, app), golemMarker)
+	go func() {
+		out, err := golemCallBinding(t, app, "ApplyGolemSettings", raw)
+		if err != nil {
+			t.Errorf("ApplyGolemSettings: %v", err)
+		}
+		res, _ := out.(ai.SettingsApplyResult)
+		done <- res
+	}()
+	select {
+	case <-store.inSet:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply never reached the store")
+	}
+
+	if app.shouldQuit() {
+		t.Fatal("the first quit request must be refused while the frontend prepares")
+	}
+	select {
+	case res := <-done:
+		if res.CredentialOutcome != "uncertain" {
+			t.Fatalf("ApplyGolemSettings = %+v, want the uncertain outcome of an abandoned Set", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply still waits on the credential prompt after the close request")
+	}
+}

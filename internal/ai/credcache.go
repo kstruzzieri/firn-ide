@@ -44,10 +44,10 @@ type credEntry struct {
 // and Apply never writes it), so a prompt the user answered after a newer
 // lookup gave up still counts. A found key does so only if no definitive answer
 // for the account (found, not_found, unavailable, or Apply's write) began
-// after it: the key may have been deleted since. Likewise a not_found lands
-// over a found entry whose read (or Apply write) began before it, even when a
-// locked refresh that kept the key has advanced the account's ticket. The
-// Apply window check applies to both.
+// after it: the key may have been deleted since. Likewise a not_found or found
+// (a deleted or rotated key) lands over a found entry whose read (or Apply
+// write) began before it, even when a locked refresh that kept the key has
+// advanced the account's ticket. The Apply window check applies to both.
 //
 // An observation that the store exists (available or locked) makes every older
 // "unavailable" obsolete: those entries are dropped, so the next lookup reads
@@ -66,6 +66,8 @@ type credentialCache struct {
 	state      string
 	stateAt    uint64 // the ticket of the write that set state
 	agent      string // the active agent's account, set only by a snapshot build
+	// published, nil outside tests, runs after each publish with mu released.
+	published func(account string)
 }
 
 func newCredentialCache() *credentialCache {
@@ -129,23 +131,33 @@ func (c *credentialCache) put(account string, e credEntry) {
 // a locked entry whatever its ticket, unless a definitive answer for the
 // account began after it. Every answer other than locked counts as definitive
 // even when it does not land: a not_found that lost to a newer locked still
-// proves an older found stale. A not_found lands over a found entry whose
-// read began before it: a newer ticket on the account can only be a locked
-// refresh that kept the key, which says nothing about it. keepFound keeps an
-// entry that already found the key (after a failed lookup the key read
-// earlier is still the stored one) but still records ticket, so an older
+// proves an older found stale. A not_found or found lands over a found entry
+// whose read began before it: a newer ticket on the account can only be a
+// locked refresh that kept the key, which says nothing about it. keepFound
+// keeps an entry that already found the key (after a failed lookup the key
+// read earlier is still the stored one) but still records ticket, so an older
 // answer cannot land over the kept key; for the agent's account only an entry
 // holding the key counts, since a presence without key bytes cannot be sent.
 func (c *credentialCache) publish(account string, ticket uint64, e credEntry, keepFound bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.publishLocked(account, ticket, e, keepFound)
+	c.mu.Unlock()
+	if c.published != nil {
+		c.published(account)
+	}
+}
+
+// publishLocked is publish for a caller that holds mu.
+func (c *credentialCache) publishLocked(account string, ticket uint64, e credEntry, keepFound bool) {
 	cur := c.entries[account]
 	unlocks := e.State == credFound && cur.State == credLocked && ticket > c.definitive[account]
-	deletes := e.State == credNotFound && cur.State == credFound && ticket > c.foundAt[account]
+	// A not_found (deleted) or found (rotated) read that began after the one
+	// the found entry came from supersedes it.
+	supersedes := (e.State == credNotFound || e.State == credFound) && cur.State == credFound && ticket > c.foundAt[account]
 	if e.State != credLocked {
 		c.definitive[account] = max(c.definitive[account], ticket)
 	}
-	if ticket <= c.window || (ticket <= c.written[account] && !unlocks && !deletes) ||
+	if ticket <= c.window || (ticket <= c.written[account] && !unlocks && !supersedes) ||
 		(e.State == credUnavailable && ticket < c.present) {
 		return
 	}
@@ -329,38 +341,41 @@ func mergeCredentialProjection(p SettingsProjection, rows []credentialRow, c *cr
 				prov.CredentialState = "store_skipped"
 				continue
 			}
-			if row.Account != "" && c != nil {
-				if entry, found := c.get(row.Account); found {
-					switch entry.State {
-					case credFound:
-						prov.CredentialSource = "store"
-						prov.CredentialState = "available"
-					case credUnavailable:
-						prov.CredentialSource = "none"
-						prov.CredentialState = "store_unavailable"
-					case credLocked:
-						prov.CredentialSource = "none"
-						prov.CredentialState = "store_locked"
-					default:
-						prov.CredentialSource = "none"
-						prov.CredentialState = "none"
-					}
-					continue
-				}
-			}
 			prov.CredentialSource = "none"
 			prov.CredentialState = "none"
+			if row.Account == "" {
+				continue
+			}
+			// An eligible row the cache holds no answer for was never checked
+			// (or its answer went stale): that is not "no key".
+			prov.CredentialState = "store_unchecked"
+			if c == nil {
+				continue
+			}
+			if entry, found := c.get(row.Account); found {
+				switch entry.State {
+				case credFound:
+					prov.CredentialSource = "store"
+					prov.CredentialState = "available"
+				case credUnavailable:
+					prov.CredentialState = "store_unavailable"
+				case credLocked:
+					prov.CredentialState = "store_locked"
+				default:
+					prov.CredentialState = "none"
+				}
+			}
 		}
 	}
 
-	if p.SourceOrigin != "working_directory" && st != "" {
-		p.CredentialStore = &CredentialStoreProjection{
-			Backend: backend,
-			State:   st,
-		}
-	} else {
+	if p.SourceOrigin == "working_directory" {
 		p.CredentialStore = nil
+		return p
 	}
+	if st == "" {
+		st = storeUnchecked // the cache has never observed the store
+	}
+	p.CredentialStore = &CredentialStoreProjection{Backend: backend, State: st}
 	return p
 }
 
@@ -382,8 +397,9 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // rows, from everything the refresh saw: locked if any lookup failed, else
 // available if the probe or a lookup reached the store, else unavailable if
 // the store said it has none (on Linux a Get's unavailable is the seam's own
-// probe). That the store was reached is recorded at once (creds.reached), so
-// no send relies on an unavailable entry the batch has already disproved.
+// probe). That the store was reached is recorded at once (creds.reached),
+// before the row that showed it is published, so no send relies on an
+// unavailable entry the batch has already disproved.
 // Must be called with NO Service lock held.
 func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket uint64) {
 	summary := ""
@@ -407,6 +423,7 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 			}
 			return
 		case storeLocked:
+			s.creds.reached(ticket, summary, nil)
 			markLocked(s.creds, rows, ticket)
 			return
 		}
@@ -424,28 +441,30 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 		getCtx, cancel := context.WithTimeout(s.storeCtx, timeout)
 		val, err := s.credStore.Get(getCtx, row.Account)
 		cancel()
+		// Each answer that reached the store is recorded as such before its row
+		// is published, so no send in between relies on an older unavailable.
 		switch {
 		case err == nil:
+			summary = storeAvailable
+			s.creds.reached(ticket, summary, unavailable)
 			s.creds.publish(row.Account, ticket, credEntry{State: credFound, Key: val}, false)
-			summary = storeAvailable
 		case errors.Is(err, ErrCredentialNotFound):
-			s.creds.publish(row.Account, ticket, credEntry{State: credNotFound}, false)
 			summary = storeAvailable
+			s.creds.reached(ticket, summary, unavailable)
+			s.creds.publish(row.Account, ticket, credEntry{State: credNotFound}, false)
 		case errors.Is(err, ErrCredentialStoreUnavailable):
 			s.creds.publish(row.Account, ticket, credEntry{State: credUnavailable}, false)
 			unavailable = append(unavailable, row.Account)
 			if summary == "" {
 				summary = storeUnavailable
 			}
-			continue
 		default:
 			// Locked, or a timeout whose result is unknown: never not found.
-			markLocked(s.creds, rows[i:], ticket)
 			summary = storeLocked
 			s.creds.reached(ticket, summary, unavailable)
+			markLocked(s.creds, rows[i:], ticket)
 			return
 		}
-		s.creds.reached(ticket, summary, unavailable)
 	}
 }
 

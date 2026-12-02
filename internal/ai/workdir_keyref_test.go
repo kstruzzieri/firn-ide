@@ -258,8 +258,12 @@ func TestStagedScopeKeepsTheLoadedKey(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		scope.Release()
-		return scope.Model.target.apiKey, nil
+		defer scope.Release()
+		model, err := scope.Model()
+		if err != nil {
+			return "", err
+		}
+		return model.target.apiKey, nil
 	}
 	if got, err := key(); err != nil || got != "literal-key" {
 		t.Fatalf("model key = %q, %v, want the literal", got, err)

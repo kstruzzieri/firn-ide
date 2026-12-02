@@ -73,7 +73,11 @@ func golemModel(t *testing.T, svc *ai.Service, root string) *ai.GolemModel {
 		t.Fatalf("StagedScope: %v", err)
 	}
 	t.Cleanup(scope.Release)
-	return scope.Model
+	model, err := scope.Model()
+	if err != nil {
+		t.Fatalf("Model: %v", err)
+	}
+	return model
 }
 
 // stubModel is the Golem model a fresh service loads for root from the config

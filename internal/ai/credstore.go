@@ -34,6 +34,9 @@ const (
 	storeAvailable   = "available"
 	storeUnavailable = "unavailable"
 	storeLocked      = "locked"
+	// storeUnchecked is a projection-only summary: nothing has observed the
+	// store yet. No probe or store call ever returns it.
+	storeUnchecked = "unchecked"
 
 	storeProbeTimeout  = 2 * time.Second
 	storeQuietTimeout  = 5 * time.Second

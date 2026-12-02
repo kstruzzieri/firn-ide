@@ -278,6 +278,8 @@ func (a *App) wireLSPProvisioners() {
 //   - idle: enter awaiting_frontend, emit one app:beforeclose, arm the
 //     backstop, and refuse the quit. No teardown, no deadline — the frontend
 //     may still finish a settings write, resolve an unsaved draft, or cancel.
+//     The one thing it ends is an Apply's wait on the credential store, so
+//     that write returns before the backstop.
 //   - awaiting_frontend: a second request is the user asking again
 //     (amendment 11), so it forces the drain. It emits no second event.
 //   - draining: refuse; the teardown is still running and only the drain's own
@@ -302,6 +304,12 @@ func (a *App) shouldQuit() bool {
 			a.enterCloseDrain("frontend never answered")
 		})
 		a.closeMu.Unlock()
+		// The frontend awaits an in-flight Apply before it answers, and Apply's
+		// unlock prompt may outlast the backstop: end that wait now, so Apply
+		// returns its outcome and the handshake can finish.
+		if a.aiService != nil {
+			a.aiService.CancelApplyStoreWait()
+		}
 		a.emit("app:beforeclose", nil)
 		return false
 	}

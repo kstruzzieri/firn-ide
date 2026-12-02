@@ -504,8 +504,8 @@ func TestStagedScopeUsesStoredKey(t *testing.T) {
 	}
 	defer scope.Release()
 
-	if scope.Model == nil || scope.Model.target.apiKey != "sk-commit-msg" {
-		t.Fatalf("StagedScope model target apiKey = %q, want sk-commit-msg", scope.Model.target.apiKey)
+	if model, err := scope.Model(); err != nil || model.target.apiKey != "sk-commit-msg" {
+		t.Fatalf("StagedScope model = (%v, %v), want target apiKey sk-commit-msg", model, err)
 	}
 }
 
@@ -657,20 +657,24 @@ func TestAdmissionRetriesLookupAfterAgentMoved(t *testing.T) {
 					mu.Unlock()
 				case "StagedScope":
 					scope, err := svc.StagedScope(repo)
+					if err != nil {
+						t.Fatalf("StagedScope: %v", err)
+					}
+					model, err := scope.Model()
+					scope.Release()
+					if g := svc.generations.Load(); g != 0 {
+						t.Fatalf("generations after Release = %d, want 0", g)
+					}
 					if tc.wantKey == "" {
 						if !errors.Is(err, ErrAgentCredentialLocked) {
-							t.Fatalf("StagedScope error = %v, want ErrAgentCredentialLocked", err)
-						}
-						if g := svc.generations.Load(); g != 0 {
-							t.Fatalf("generations = %d, want 0", g)
+							t.Fatalf("Model error = %v, want ErrAgentCredentialLocked", err)
 						}
 						return
 					}
 					if err != nil {
-						t.Fatalf("StagedScope: %v", err)
+						t.Fatalf("Model: %v", err)
 					}
-					gotKey = scope.Model.target.apiKey
-					scope.Release()
+					gotKey = model.target.apiKey
 				}
 				if gotKey != tc.wantKey {
 					t.Fatalf("sent key = %q, want %q", gotKey, tc.wantKey)
@@ -717,6 +721,15 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 				return (&fakeFactory{}).factory()(ctx, root, target, guard, sessions)
 			}
 
+			// A generation takes its scope first; it looks the key up only in
+			// Model, once it has something to send.
+			var scope StagedScope
+			if entry == "StagedScope" {
+				if scope, err = svc.StagedScope(repo); err != nil {
+					t.Fatalf("StagedScope: %v", err)
+				}
+				defer scope.Release()
+			}
 			// Apply is in its store window: the lookup returns without a Get,
 			// and the call queues behind Apply's writer.
 			skipped := make(chan struct{})
@@ -744,13 +757,12 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 					defer mu.Unlock()
 					got <- result{capturedKey, err}
 				case "StagedScope":
-					scope, err := svc.StagedScope(repo)
+					model, err := scope.Model()
 					if err != nil {
 						got <- result{"", err}
 						return
 					}
-					got <- result{scope.Model.target.apiKey, nil}
-					scope.Release()
+					got <- result{model.target.apiKey, nil}
 				}
 			}()
 			select {
@@ -916,6 +928,68 @@ func TestRefreshInFlightAfterProbeDoesNotSendKeyless(t *testing.T) {
 	}
 	release()
 	<-done
+}
+
+// A refresh records that it reached the store before it publishes any row:
+// a send resolved after the first row lands, while the agent's row has not,
+// must not accept the agent's older "unavailable" and go out keyless. Rows a
+// probe or a failed Get marks locked one by one are the long case.
+func TestRefreshReachesStoreBeforePublishingRows(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refresh func(svc *Service, fake *fakeCredentialStore)
+	}{
+		{"probe locked", func(svc *Service, fake *fakeCredentialStore) {
+			fake.probe = storeLocked
+			_, _ = svc.Settings()
+		}},
+		{"Get locked", func(svc *Service, fake *fakeCredentialStore) {
+			fake.defaultGetErr = ErrCredentialStoreLocked
+			_, _ = svc.RetryCredentials()
+		}},
+		{"Get found", func(svc *Service, _ *fakeCredentialStore) {
+			_, _ = svc.RetryCredentials()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fake, _, _ := newRealRunnerHarness(t, twoRemoteAgentsJSON("b"))
+			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+			acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+			fake.items[acctA], fake.items[acctB] = "sk-a", "sk-b"
+			fake.probe = storeUnavailable
+			if _, err := svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			if e, _ := svc.creds.get(acctB); e.State != credUnavailable {
+				t.Fatalf("precondition: agent entry = %+v, want unavailable", e)
+			}
+			fake.probe = storeAvailable
+
+			var resolved bool
+			var key string
+			var err error
+			svc.creds.published = func(account string) {
+				if account != acctA || resolved { // a sorts before the agent's row
+					return
+				}
+				resolved = true
+				svc.bindingGate.RLock()
+				defer svc.bindingGate.RUnlock()
+				var target *providerTarget
+				if target, _, err = svc.resolveSendTargetLocked(svc.currentBinding().policy); err == nil {
+					key = target.apiKey
+				}
+			}
+			tc.refresh(svc, fake)
+
+			if !resolved {
+				t.Fatal("the refresh never published row a")
+			}
+			if err != errCredentialNotReady {
+				t.Fatalf("send resolved to (key %q, %v), want errCredentialNotReady: the refresh reached the store", key, err)
+			}
+		})
+	}
 }
 
 // A turn's prompting lookup is open when Settings runs, finds the store

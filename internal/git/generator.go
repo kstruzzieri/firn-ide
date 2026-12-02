@@ -68,9 +68,12 @@ type StagedScope struct {
 	// and deleted protected files are checked as copy sources; nil checks
 	// none.
 	Protected func(path string) bool
-	// Model is the Golem model generation sends to: the target Golem chat
-	// resolved from the configuration it has loaded (#491). Nil sends nothing.
-	Model *ai.GolemModel
+	// Model resolves the Golem model generation sends to: the target Golem
+	// chat resolves from the configuration it has loaded (#491). It may prompt
+	// for the agent's stored key, so it is called once, only when there is
+	// content to send, and the staged paths are checked again after it. Nil
+	// sends nothing.
+	Model func() (*ai.GolemModel, error)
 	// Release, when set, runs once generation is done with Model.
 	Release func()
 }
@@ -145,6 +148,15 @@ func (g *MessageGenerator) GenerateStaged(ctx context.Context, svc *Service, dir
 	if err != nil {
 		return CommitMessageResult{}, err
 	}
+	// Only now is there content to send, so only now is the agent's key looked
+	// up: a prompt for it may stay open a long time, and the recheck below
+	// covers whatever was staged, or became the config source, meanwhile.
+	var model *ai.GolemModel
+	if scope.Model != nil {
+		if model, err = scope.Model(); err != nil {
+			return CommitMessageResult{}, err
+		}
+	}
 	// The diff names everything staged but excluded, so anything staged after
 	// the listing would ride along unchecked: list and check again.
 	// ponytail: a re-list, not an index snapshot, so an index changed and
@@ -165,7 +177,7 @@ func (g *MessageGenerator) GenerateStaged(ctx context.Context, svc *Service, dir
 		return CommitMessageResult{}, err
 	}
 	var writer provider.ModelKey
-	result.Message, writer, err = g.generate(ctx, dir, diff, len(withheld), scope.Model, recheck)
+	result.Message, writer, err = g.generate(ctx, dir, diff, len(withheld), model, recheck)
 	if err != nil {
 		return CommitMessageResult{}, err
 	}

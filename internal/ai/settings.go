@@ -165,7 +165,7 @@ const useCaseAgent = "agent"
 // its last-probed availability state.
 type CredentialStoreProjection struct {
 	Backend string `json:"backend"` // keychain | credential_manager | secret_service | none
-	State   string `json:"state"`   // available | unavailable | locked
+	State   string `json:"state"`   // available | unavailable | locked | unchecked (never observed)
 }
 
 // SettingsProjection is the Wails-facing read-only view of the effective Golem
@@ -300,7 +300,7 @@ type ProviderProjection struct {
 	Endpoint         string `json:"endpoint"`
 	Classification   string `json:"classification"` // local | remote | unknown
 	APIFormat        string `json:"apiFormat"`
-	CredentialState  string `json:"credentialState"`  // none | available | reference_unavailable | store_unavailable | store_locked | store_skipped
+	CredentialState  string `json:"credentialState"`  // none | available | reference_unavailable | store_unavailable | store_locked | store_skipped | store_unchecked
 	CredentialSource string `json:"credentialSource"` // none | store | file | env
 	KeyMigratable    bool   `json:"keyMigratable"`
 }

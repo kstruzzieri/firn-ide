@@ -613,13 +613,17 @@ func TestApplyingRefusalIsUnderReadLock(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		call func(svc *Service, id RepositoryIdentity, repo string) error
+		// lookup: the call looks the agent's key up, lock-free, before the
+		// read side. StagedScope looks nothing up (its Model does), so the
+		// writer is taken before it starts.
+		lookup bool
+		call   func(svc *Service, id RepositoryIdentity, repo string) error
 	}{
-		{"StartTurn", func(svc *Service, id RepositoryIdentity, _ string) error {
+		{"StartTurn", true, func(svc *Service, id RepositoryIdentity, _ string) error {
 			_, err := svc.StartTurn(context.Background(), TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hi"})
 			return err
 		}},
-		{"StagedScope", func(svc *Service, _ RepositoryIdentity, repo string) error {
+		{"StagedScope", false, func(svc *Service, _ RepositoryIdentity, repo string) error {
 			scope, err := svc.StagedScope(repo)
 			if err == nil {
 				scope.Release()
@@ -643,10 +647,15 @@ func TestApplyingRefusalIsUnderReadLock(t *testing.T) {
 			}
 
 			got := make(chan error, 1)
-			go func() { got <- tc.call(h.svc, id, repo) }()
-			<-inGet
-			h.svc.bindingGate.Lock()
-			close(releaseGet)
+			if tc.lookup {
+				go func() { got <- tc.call(h.svc, id, repo) }()
+				<-inGet
+				h.svc.bindingGate.Lock()
+				close(releaseGet)
+			} else {
+				h.svc.bindingGate.Lock()
+				go func() { got <- tc.call(h.svc, id, repo) }()
+			}
 			time.Sleep(100 * time.Millisecond) // the call queues behind the writer
 			h.svc.applying.Store(true)
 			h.svc.bindingGate.Unlock()
@@ -1092,6 +1101,93 @@ const keylessAgentBJSON = `{
   "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
   "defaults": {"agent": "m"}
 }`
+
+// Quitting while Apply waits on the credential store must not wait out the
+// prompt's two minutes: the app's first close request cancels the wait, and
+// Apply returns at once with what runStoreOps can honestly say. A Set left
+// open is uncertain; one still waiting for the store's slot started nothing,
+// so it is unchanged, and so is an Apply that was still probing when the close
+// came: it opens its store window already cancelled. A cancel with no Apply in
+// flight does nothing, and a later Apply is unaffected.
+func TestCancelApplyStoreWaitReturnsApplyPromptly(t *testing.T) {
+	waitApplying := func(t *testing.T, h *applyHarness) {
+		deadline := time.Now().Add(5 * time.Second)
+		for !h.svc.applying.Load() {
+			if time.Now().After(deadline) {
+				t.Fatal("Apply never opened its store window")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// block makes Apply wait; wait returns once it does, release ends
+		// whatever the store itself still holds.
+		block       func(t *testing.T, h *applyHarness) (wait, release func())
+		wantOutcome string
+		wantSets    int
+	}{
+		{"Set open", func(_ *testing.T, h *applyHarness) (func(), func()) {
+			inSet := make(chan struct{})
+			h.credStore.setFn = func(ctx context.Context, _, _ string) error {
+				close(inSet)
+				<-ctx.Done() // an unanswered prompt
+				return ErrCredentialStoreTimeout
+			}
+			return func() { <-inSet }, func() {}
+		}, credentialOutcomeUncertain, 1},
+		{"waiting for the slot", func(t *testing.T, h *applyHarness) (func(), func()) {
+			slotted := h.credStore.slotted()
+			h.svc.credStore = slotted
+			slotted.slot <- struct{}{} // an abandoned call still holds it
+			return func() { waitApplying(t, h) }, func() { <-slotted.slot }
+		}, credentialOutcomeUnchanged, 0},
+		{"still probing", func(_ *testing.T, h *applyHarness) (func(), func()) {
+			slotted := h.credStore.slotted()
+			h.svc.credStore = slotted
+			inProbe, releaseProbe := make(chan struct{}), make(chan struct{})
+			h.credStore.probeFn = func(context.Context) string {
+				close(inProbe)
+				<-releaseProbe
+				return storeAvailable
+			}
+			return func() { <-inProbe }, func() { close(releaseProbe) }
+		}, credentialOutcomeUnchanged, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, keylessAgentBJSON)
+			h.svc.CancelApplyStoreWait() // nothing in flight: no effect on what follows
+			wait, release := tc.block(t, h)
+
+			req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+			req.Keys = map[string]string{"b": "sk-b"}
+			req.KeyDestination = keyDestinationStore
+			done := make(chan SettingsApplyResult, 1)
+			go func() {
+				res, err := h.svc.ApplySettings(req)
+				if err != nil {
+					t.Errorf("ApplySettings: %v", err)
+				}
+				done <- res
+			}()
+			wait()
+
+			h.svc.CancelApplyStoreWait()
+			release()
+			select {
+			case res := <-done:
+				if res.CredentialOutcome != tc.wantOutcome {
+					t.Fatalf("ApplySettings = %+v, want credential outcome %s", res, tc.wantOutcome)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Apply still waits on the store after the cancel")
+			}
+			if _, _, sets, _ := h.credStore.counts(); sets != tc.wantSets {
+				t.Fatalf("Set calls = %d, want %d", sets, tc.wantSets)
+			}
+		})
+	}
+}
 
 // A failed store op whose result is unknown (a timeout, or a read-back that
 // does not show the wanted key) may still land, so the cache must not keep
