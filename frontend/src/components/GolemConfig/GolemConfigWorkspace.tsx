@@ -585,9 +585,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   });
   useEffect(() => {
     mountedRef.current = true; // set here, so a remount sets it again
+    const waiters = commitWaitersRef.current; // one array for the surface's life
     return () => {
       mountedRef.current = false;
-      for (const resolve of commitWaitersRef.current.splice(0)) resolve();
+      for (const resolve of waiters.splice(0)) resolve();
     };
   }, []);
   const registerWrite = (run: Promise<unknown>): void => {
