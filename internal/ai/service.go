@@ -349,13 +349,14 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 		}
 		// Every refresh looks up each row, so keep only the providers the
 		// projection shows and the agent's: one over the projection's bounds
-		// shows none and must not cost a store call per provider.
+		// shows none and must not cost a store call per provider. The
+		// projection shows sanitized names.
 		shown := make(map[string]bool, len(sn.projection.Providers))
 		for _, p := range sn.projection.Providers {
 			shown[p.Name] = true
 		}
 		sn.credRows = slices.DeleteFunc(sn.credRows, func(r credentialRow) bool {
-			return !shown[r.Provider] && (sn.agentAccount == "" || r.Account != sn.agentAccount)
+			return !shown[sanitizeIdentifier(r.Provider)] && (sn.agentAccount == "" || r.Account != sn.agentAccount)
 		})
 	}
 	s.creds.setAgent(sn.agentAccount)

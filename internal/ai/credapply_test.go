@@ -1150,6 +1150,49 @@ func TestFailedStoreOpForgetsOnlyUnknownResults(t *testing.T) {
 	}
 }
 
+// A refused Clear must not leave a remote agent sending keyless. A refresh
+// cached the agent's account as unavailable while the store was gone; the store
+// came back locked, Apply's probe saw it, and the Delete was refused, so the
+// outcome is unchanged. The unavailable entry is older than the probe that saw
+// the store: the next turn must read the store again, not send without the key
+// it still holds.
+func TestRefusedClearAfterStoreReturnsDoesNotSendKeyless(t *testing.T) {
+	const endpoint = "https://api.example.com/v1"
+	h := newApplyHarness(t, strings.Replace(keylessAgentBJSON, "http://127.0.0.1:11434", endpoint, 1))
+	if _, _, err := h.svc.BindRepository(newRepo(t)); err != nil {
+		t.Fatalf("BindRepository: %v", err)
+	}
+	acctB, _ := credentialAccountForURL("b", endpoint)
+	h.credStore.items[acctB] = "sk-b"
+	h.credStore.probe = storeUnavailable
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if e, _ := h.svc.creds.get(acctB); e.State != credUnavailable {
+		t.Fatalf("precondition: agent entry = %+v, want unavailable", e)
+	}
+
+	h.credStore.mu.Lock()
+	h.credStore.probe = storeLocked
+	h.credStore.defaultDelErr = ErrCredentialStoreLocked // the unlock prompt is dismissed
+	h.credStore.mu.Unlock()
+	res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}))
+	if err != nil || res.Status != "diagnostics" || res.CredentialOutcome != credentialOutcomeUnchanged {
+		t.Fatalf("ApplySettings = (%+v, %v), want diagnostics / unchanged", res, err)
+	}
+
+	h.svc.ensureAgentCredential() // the next turn's lookup; the user unlocks
+	h.svc.bindingGate.RLock()
+	target, _, err := h.svc.resolveSendTargetLocked(h.svc.currentBinding().policy)
+	h.svc.bindingGate.RUnlock()
+	if err != nil {
+		t.Fatalf("resolveSendTargetLocked: %v", err)
+	}
+	if target.apiKey != "sk-b" {
+		t.Fatalf("sent key = %q, want sk-b: the store still holds it", target.apiKey)
+	}
+}
+
 // The conflict projection's credential overlay comes from the target the
 // conflict reloaded, not from the snapshot the draft was built on.
 func TestConflictProjectionUsesReloadedRows(t *testing.T) {

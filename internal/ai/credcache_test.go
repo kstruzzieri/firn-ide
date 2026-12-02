@@ -914,6 +914,46 @@ func TestSettingsRefreshBoundedByProjection(t *testing.T) {
 	}
 }
 
+// A provider name the projection sanitizes is shown under the sanitized name.
+// Its credential row must still be looked up and land on that projected row,
+// while its store account keeps coming from the raw name, the one the agent
+// reads its key by.
+func TestCredentialRowsMatchSanitizedProviderNames(t *testing.T) {
+	const agent, other = "team\u00adwest", "team\u00adeast" // soft hyphens: Cf runes
+	body := fmt.Sprintf(`{
+  "providers": {
+    %q: {"base_url": "https://west.example.com/v1", "api_format": "openai-compat"},
+    %q: {"base_url": "https://east.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": %q, "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`, agent, other, agent)
+	svc, fake := newStoreService(t, body)
+	for name, endpoint := range map[string]string{agent: "https://west.example.com/v1", other: "https://east.example.com/v1"} {
+		acct, ok := credentialAccountForURL(name, endpoint)
+		if !ok {
+			t.Fatalf("%q has no store account", name)
+		}
+		fake.items[acct] = "sk-" + endpoint
+	}
+
+	proj, err := svc.Settings()
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if len(proj.Providers) != 2 {
+		t.Fatalf("providers = %+v, want both", proj.Providers)
+	}
+	for _, p := range proj.Providers {
+		if p.Name != sanitizeIdentifier(agent) && p.Name != sanitizeIdentifier(other) {
+			t.Fatalf("provider %q, want a sanitized name", p.Name)
+		}
+		if p.CredentialSource != "store" || p.CredentialState != "available" {
+			t.Errorf("provider %q = %s/%s, want store/available", p.Name, p.CredentialSource, p.CredentialState)
+		}
+	}
+}
+
 // A locked entry says nothing about the key, so a found answer lands over it
 // whatever its ticket: a turn's prompt answered after a newer quiet refresh
 // marked the store locked must not fail the turn as locked. The newer ticket
@@ -943,6 +983,51 @@ func TestFoundSupersedesLockedWhateverItsTicket(t *testing.T) {
 	c.publish("other", before, credEntry{State: credFound}, false)
 	if e, _ := c.get("other"); e.State != credLocked {
 		t.Fatalf("a found answer from before the window = %+v, want the locked entry kept", e)
+	}
+}
+
+// A found answer lands over locked only if no definitive answer (found,
+// not_found, unavailable, or Apply's own write) began after it. A lookup reads
+// the key and stalls; another instance deletes it, a newer refresh reads
+// not_found, a newer one still sees the store locked: the stalled read must not
+// put the deleted key back into requests, whichever order the two refreshes
+// land in.
+func TestOlderFoundDoesNotResurrectDeletedKey(t *testing.T) {
+	const acct = "acct"
+	row := []credentialRow{{Account: acct, StoreEligible: true}}
+	for _, tc := range []struct {
+		name string
+		then func(c *credentialCache) // runs after the stalled read began
+	}{
+		{"not_found, then locked", func(c *credentialCache) {
+			deleted, locked := c.begin(), c.begin()
+			c.publish(acct, deleted, credEntry{State: credNotFound}, false)
+			markLocked(c, row, locked)
+		}},
+		{"locked, then a stalled not_found", func(c *credentialCache) {
+			deleted, locked := c.begin(), c.begin()
+			markLocked(c, row, locked)
+			c.publish(acct, deleted, credEntry{State: credNotFound}, false)
+		}},
+		{"Apply deleted it, then locked", func(c *credentialCache) {
+			c.put(acct, credEntry{State: credNotFound})
+			markLocked(c, row, c.begin())
+		}},
+		{"Apply's delete uncertain, then locked", func(c *credentialCache) {
+			c.forget(acct)
+			markLocked(c, row, c.begin())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCredentialCache()
+			c.setAgent(acct)
+			read := c.begin()
+			tc.then(c)
+			c.publish(acct, read, credEntry{State: credFound, Key: "sk-deleted"}, false)
+			if e, _ := c.get(acct); e.State != credLocked || e.Key != "" {
+				t.Fatalf("agent entry = %+v, want locked: the key was deleted after it was read", e)
+			}
+		})
 	}
 }
 

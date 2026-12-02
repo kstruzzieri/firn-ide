@@ -42,22 +42,32 @@ type credEntry struct {
 // the same order. The one exception: a found key, or an "available" summary,
 // lands over "locked" whatever its ticket (locked says nothing about the key,
 // and Apply never writes it), so a prompt the user answered after a newer
-// lookup gave up still counts. The Apply window check applies to it too.
+// lookup gave up still counts. A found key does so only if no definitive answer
+// for the account (found, not_found, unavailable, or Apply's write) began
+// after it: the key may have been deleted since. The Apply window check
+// applies to it too.
+//
+// An observation that the store exists (available or locked) makes every older
+// "unavailable" obsolete: those entries are dropped, so the next lookup reads
+// the store again instead of a remote send going out keyless.
 type credentialCache struct {
-	mu      sync.Mutex // leaf mutex: never acquire another lock while held
-	entries map[string]credEntry
-	clock   uint64
-	written map[string]uint64 // per account, the ticket of the last write that landed
-	window  uint64            // the ticket of the most recent Apply store-window opening
-	state   string
-	stateAt uint64 // the ticket of the write that set state
-	agent   string // the active agent's account, set only by a snapshot build
+	mu         sync.Mutex // leaf mutex: never acquire another lock while held
+	entries    map[string]credEntry
+	clock      uint64
+	written    map[string]uint64 // per account, the ticket of the last write that landed
+	definitive map[string]uint64 // per account, the newest ticket of an answer other than locked, landed or not
+	window     uint64            // the ticket of the most recent Apply store-window opening
+	present    uint64            // the newest ticket of an observation that the store exists
+	state      string
+	stateAt    uint64 // the ticket of the write that set state
+	agent      string // the active agent's account, set only by a snapshot build
 }
 
 func newCredentialCache() *credentialCache {
 	return &credentialCache{
-		entries: make(map[string]credEntry),
-		written: make(map[string]uint64),
+		entries:    make(map[string]credEntry),
+		written:    make(map[string]uint64),
+		definitive: make(map[string]uint64),
 	}
 }
 
@@ -100,25 +110,35 @@ func (c *credentialCache) put(account string, e credEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.written[account] = c.tick()
+	c.definitive[account] = c.written[account]
 	c.store(account, e)
 }
 
 // publish records a refresh result that began at ticket, unless a newer write
-// landed on account or an Apply window opened since; a found result lands
-// over a locked entry whatever its ticket. keepFound keeps an entry that
-// already found the key (after a failed lookup the key read earlier is still
-// the stored one) but still records ticket, so an older answer cannot land
-// over the kept key.
+// landed on account or an Apply window opened since, or it is an unavailable
+// older than an observation that the store exists. A found result lands over
+// a locked entry whatever its ticket, unless a definitive answer for the
+// account began after it. Every answer other than locked counts as definitive
+// even when it does not land: a not_found that lost to a newer locked still
+// proves an older found stale. keepFound keeps an entry that already found
+// the key (after a failed lookup the key read earlier is still the stored one)
+// but still records ticket, so an older answer cannot land over the kept key;
+// for the agent's account only an entry holding the key counts, since a
+// presence without key bytes cannot be sent.
 func (c *credentialCache) publish(account string, ticket uint64, e credEntry, keepFound bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cur := c.entries[account]
-	unlocks := e.State == credFound && cur.State == credLocked
-	if ticket <= c.window || (ticket <= c.written[account] && !unlocks) {
+	unlocks := e.State == credFound && cur.State == credLocked && ticket > c.definitive[account]
+	if e.State != credLocked {
+		c.definitive[account] = max(c.definitive[account], ticket)
+	}
+	if ticket <= c.window || (ticket <= c.written[account] && !unlocks) ||
+		(e.State == credUnavailable && ticket < c.present) {
 		return
 	}
 	c.written[account] = max(c.written[account], ticket)
-	if keepFound && cur.State == credFound {
+	if keepFound && cur.State == credFound && (cur.Key != "" || account != c.agent) {
 		return
 	}
 	c.store(account, e)
@@ -139,6 +159,7 @@ func (c *credentialCache) forget(account string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.written[account] = c.tick()
+	c.definitive[account] = c.written[account]
 	delete(c.entries, account)
 }
 
@@ -161,18 +182,38 @@ func (c *credentialCache) setStoreState(state string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state, c.stateAt = state, c.tick()
+	c.sawStore(c.stateAt, state)
 }
 
 // publishStoreState records a probe's or refresh's store state under
-// publish's order; "available" lands over "locked" whatever its ticket.
+// publish's order; "available" lands over "locked" whatever its ticket. A
+// store seen to exist drops older unavailable entries even if the summary
+// itself is stale: the observation is real either way.
 func (c *credentialCache) publishStoreState(ticket uint64, state string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.sawStore(ticket, state)
 	unlocks := state == storeAvailable && c.state == storeLocked
 	if ticket <= c.window || (ticket <= c.stateAt && !unlocks) {
 		return
 	}
 	c.state, c.stateAt = state, max(c.stateAt, ticket)
+}
+
+// sawStore records that an observation begun at ticket found the store there
+// (available or locked): every unavailable entry written before it is
+// obsolete and is dropped, so the next lookup reads the store again, and an
+// older unavailable still in flight will not land. Caller holds mu.
+func (c *credentialCache) sawStore(ticket uint64, state string) {
+	if state != storeAvailable && state != storeLocked {
+		return
+	}
+	c.present = max(c.present, ticket)
+	for account, e := range c.entries {
+		if e.State == credUnavailable && c.written[account] < ticket {
+			delete(c.entries, account)
+		}
+	}
 }
 
 func (c *credentialCache) storeState() string {
@@ -218,9 +259,12 @@ func buildCredentialRows(loaded loadedAgentConfig) []credentialRow {
 }
 
 func mergeCredentialProjection(p SettingsProjection, rows []credentialRow, c *credentialCache, backend string) SettingsProjection {
+	// The projection shows sanitized names; a row's account stays derived from
+	// the raw one. Names that collide once sanitized withhold the projection's
+	// providers, so the key is unique among the rows it shows.
 	rowByName := make(map[string]credentialRow, len(rows))
 	for _, r := range rows {
-		rowByName[r.Provider] = r
+		rowByName[sanitizeIdentifier(r.Provider)] = r
 	}
 	st := ""
 	if c != nil {

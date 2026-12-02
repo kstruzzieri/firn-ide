@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -772,6 +773,85 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("%s did not return", entry)
+			}
+		})
+	}
+}
+
+// With a as the agent, Settings found b's key and kept only its presence: only
+// the agent's entry keeps key bytes. Once b is the agent and its lookup fails,
+// that presence is not a key, so the locked result must land: the row offers
+// Retry, a remote turn prompts once and is refused, and a local one sends
+// keyless without prompting on every turn.
+func TestSwitchedAgentFailedLookupLandsLocked(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		endpointB string
+		local     bool
+	}{
+		{"remote", "https://b.example.com/v1", false},
+		{"local", "http://127.0.0.1:1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := func(agent string) string {
+				return strings.Replace(twoRemoteAgentsJSON(agent), "https://b.example.com/v1", tc.endpointB, 1)
+			}
+			svc, fake, id, _ := newRealRunnerHarness(t, body("a"))
+			svc.newRunner = (&fakeFactory{}).factory()
+			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+			acctB, _ := credentialAccountForURL("b", tc.endpointB)
+			fake.items[acctA], fake.items[acctB] = "sk-a", "sk-b"
+			if _, err := svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			if e, _ := svc.creds.get(acctB); e.State != credFound || e.Key != "" {
+				t.Fatalf("precondition: b = %+v, want found without key bytes", e)
+			}
+
+			// The store locks, every prompt is declined, and the agent moves to b.
+			fake.mu.Lock()
+			fake.probe = storeLocked
+			fake.defaultGetErr = ErrCredentialStoreLocked
+			fake.mu.Unlock()
+			if err := os.WriteFile(os.Getenv("GO_LLM_CONFIG"), []byte(body("b")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			svc.bindingGate.Lock()
+			svc.snapshotMu.Lock()
+			svc.snapshot = svc.buildSnapshotLocked()
+			svc.snapshotMu.Unlock()
+			svc.bindingGate.Unlock()
+			fake.resetCounts()
+
+			for turn := 1; turn <= 2; turn++ {
+				req := TurnRequest{Identity: runIdentityFor(id, "project"), Message: fmt.Sprintf("turn %d", turn)}
+				adm, err := svc.StartTurn(context.Background(), req)
+				wantGets := turn // a remote agent prompts once per turn
+				if tc.local {
+					if err != nil || adm.State != "accepted" {
+						t.Fatalf("turn %d StartTurn = (%+v, %v), want accepted keyless", turn, adm, err)
+					}
+					waitTurnIdle(t, svc, req.Identity.ConversationID)
+					wantGets = 1 // a local agent's locked entry is settled
+				} else {
+					var pe PublicError
+					if !errors.As(err, &pe) || pe.Code != "credential_store_locked" {
+						t.Fatalf("turn %d StartTurn = (%+v, %v), want credential_store_locked", turn, adm, err)
+					}
+				}
+				if _, g, _, _ := fake.counts(); g != wantGets {
+					t.Fatalf("after turn %d: getCalls = %d, want %d", turn, g, wantGets)
+				}
+			}
+
+			proj, err := svc.Settings()
+			if err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			for _, p := range proj.Providers {
+				if p.Name == "b" && p.CredentialState != "store_locked" {
+					t.Fatalf("b = %s/%s, want store_locked with its Retry", p.CredentialSource, p.CredentialState)
+				}
 			}
 		})
 	}
