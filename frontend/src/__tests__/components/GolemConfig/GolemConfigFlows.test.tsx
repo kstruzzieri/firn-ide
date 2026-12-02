@@ -1974,6 +1974,46 @@ describe('unsaved-work transitions', () => {
     await expect(pending).resolves.toBe(true);
   });
 
+  it('lets a waiting close finish when the surface unmounts before the write settles', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    const { unmount } = render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByTestId('provider-row-hosted');
+    await stageEndpoint();
+    await clickApply();
+
+    const pending = confirmConfigClose('quit');
+    unmount(); // a tab close took the surface while the quit waited
+    settleApply({ status: 'applied', projection: { ...readyProjection, revision: movedRevision } });
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('lets a waiting close finish when the surface unmounts before its result commits', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    const { unmount } = render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByTestId('provider-row-hosted');
+    await stageEndpoint();
+    await clickApply();
+
+    const pending = confirmConfigClose('quit');
+    settleApply({ status: 'applied', projection: { ...readyProjection, revision: movedRevision } });
+    // The result is set and the write waits for its commit; React has not rendered.
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    unmount();
+    await expect(pending).resolves.toBe(true);
+  });
+
   it('says the store may have changed when an in-flight Apply ended uncertain', async () => {
     let settleApply!: (value: unknown) => void;
     (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
@@ -3773,6 +3813,29 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     const row = screen.getByTestId('provider-row-hosted');
     expect(within(row).getByText('Key staged')).toBeVisible();
     await waitFor(() => expect(row).toHaveFocus());
+  });
+
+  it('hands focus to Reload & review draft when a conflict settles the whole draft away', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ keyMigratable: true })],
+    });
+    // The key moved; models.json changed under the prompt, so the save conflicts.
+    applyReturns({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+    });
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Move to Keychain provider hosted' }));
+    screen.getByRole('button', { name: 'Apply' }).focus();
+    await userEvent.keyboard('{Enter}');
+
+    const review = await screen.findByRole('button', { name: 'Reload & review draft' });
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    await waitFor(() => expect(review).toHaveFocus());
   });
 
   it('undoes only a refused key change from its row while the store is unavailable, and lands focus on the row', async () => {

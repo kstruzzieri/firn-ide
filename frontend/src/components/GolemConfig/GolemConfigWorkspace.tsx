@@ -477,21 +477,29 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     [outcome]
   );
   const liveConflictAnnouncement = useLiveAnnouncement(conflictAnnouncement, true);
+  /** The page conflict's recovery action: Reload & review draft, or Return to draft. */
+  const conflictActionRef = useRef<HTMLButtonElement>(null);
   const announce = useCallback((text: string) => {
     if (text !== '') setAnnouncement({ text });
   }, []);
   useEffect(() => {
-    // Success removes Apply; a Use model conflict replaces the focused card.
-    // Recover lost focus before publishing, without taking it from another control.
+    // Success removes Apply; a Use model conflict replaces the focused card;
+    // a page conflict can settle the whole draft away (#435: a key move that
+    // landed in the store), taking Apply. Recover lost focus before publishing,
+    // without taking it from another control.
     if (
       (announcement.text === APPLIED ||
         announcement.text === APPLIED_UNCERTAIN ||
-        (applyOriginRef.current === 'golem' && conflictAnnouncement.text !== '')) &&
+        conflictAnnouncement.text !== '') &&
       document.activeElement === document.body
     ) {
       // [#490] Use model returns focus to Change after its card is replaced.
       if (applyOriginRef.current === 'golem') {
         document.getElementById(GOLEM_CHANGE_ID)?.focus();
+        return;
+      }
+      if (conflictAnnouncement.text !== '') {
+        conflictActionRef.current?.focus();
         return;
       }
       const source = document.getElementById(SOURCE_PICKER_ID);
@@ -566,15 +574,22 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * A write counts as settled once React has committed what it left (#435):
    * its result is set as state, and the close handler reads the draft through
    * refs a render updates, so deciding before that commit asks to discard a
-   * draft the write already saved. The tick forces the commit.
+   * draft the write already saved. The tick forces the commit. A surface
+   * that unmounted commits nothing more, so its waiters resolve at once.
    */
-  // A write that settles after unmount never resolves: the close handler is
-  // unregistered by then, so nothing awaits it.
   const commitWaitersRef = useRef<Array<() => void>>([]);
+  const mountedRef = useRef(false);
   const [, setWriteTick] = useState(0);
   useEffect(() => {
     for (const resolve of commitWaitersRef.current.splice(0)) resolve();
   });
+  useEffect(() => {
+    mountedRef.current = true; // set here, so a remount sets it again
+    return () => {
+      mountedRef.current = false;
+      for (const resolve of commitWaitersRef.current.splice(0)) resolve();
+    };
+  }, []);
   const registerWrite = (run: Promise<unknown>): void => {
     const settled = run
       .then(
@@ -584,6 +599,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       .then(
         () =>
           new Promise<void>((resolve) => {
+            if (!mountedRef.current) {
+              resolve();
+              return;
+            }
             commitWaitersRef.current.push(resolve);
             setWriteTick((tick) => tick + 1);
           })
@@ -960,6 +979,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         await pending.catch(() => undefined);
         if (writeRef.current === pending) break;
       }
+      // A tab close took the surface while this close waited: its draft went
+      // with it, and no dialog can open on it.
+      if (!mountedRef.current) return true;
       if (!unsavedRef.current) return true; // clean: acknowledge, no dialog
       const confirmLabel = intent === 'quit' ? 'Discard & quit' : 'Discard & close';
       const ok = await clearForTransitionRef.current(
@@ -2099,6 +2121,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           </p>
           <div className={styles.panelActions}>
             <button
+              ref={conflictActionRef}
               type="button"
               className={styles.button}
               disabled={sending || inFlight || sourceLoading}
