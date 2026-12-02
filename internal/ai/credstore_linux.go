@@ -5,6 +5,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 
 	"github.com/godbus/dbus/v5"
@@ -63,7 +64,8 @@ func probeLinuxSecretService(ctx context.Context) string {
 
 	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(probeCtx))
 	if err != nil {
-		return classifyBusDialErr(err)
+		// Read after the dial: godbus exports an address it discovered.
+		return classifyBusDialErr(err, os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
 	}
 	defer func() { _ = conn.Close() }()
 

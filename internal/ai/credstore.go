@@ -45,13 +45,15 @@ var (
 	ErrCredentialNotFound = errors.New("credential not found")
 	// ErrCredentialStoreUnavailable means there is confirmed to be no store.
 	ErrCredentialStoreUnavailable = errors.New("credential store unavailable")
-	// ErrCredentialStoreLocked means the store did not do the call: locked,
+	// ErrCredentialStoreLocked means the store refused the call: locked,
 	// access denied, a prompt dismissed, or the caller stopped waiting before
-	// the call could start. Nothing was read, written or deleted.
+	// the call could start. Nothing was read, written or deleted, so a caller
+	// never needs to read back after it.
 	ErrCredentialStoreLocked = errors.New("credential store locked")
 	// ErrCredentialStoreTimeout means the call started and its result is
 	// unknown: the caller stopped waiting (it may still complete in the
-	// background), or it failed mid-call.
+	// background), the connection to the store failed mid-call (a mutation
+	// may have committed and lost its reply), or the call panicked.
 	ErrCredentialStoreTimeout = errors.New("credential store timed out")
 	// errCredentialTooLarge refuses a secret over maxStoreKeyBytes before any
 	// store call.

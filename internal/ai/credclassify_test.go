@@ -1,8 +1,10 @@
 package ai
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -38,17 +40,82 @@ func TestClassifyKeychainErr(t *testing.T) {
 	}
 }
 
+// Locked promises nothing was read, written or deleted. A transport failure
+// can come after a mutation committed, so it is a timeout (result unknown);
+// only a bus reply or go-keyring's own refusal proves the call did nothing.
+// The dropped-call errors come from a real godbus connection.
 func TestClassifySecretServiceErr(t *testing.T) {
-	if got := classifySecretServiceErr(keyring.ErrNotFound); !errors.Is(got, ErrCredentialNotFound) {
-		t.Fatalf("keyring.ErrNotFound -> %v, want ErrCredentialNotFound", got)
+	dropped, afterClose := droppedBusCallErrs(t)
+	cases := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"not found", keyring.ErrNotFound, ErrCredentialNotFound},
+		{"seam found no service", ErrCredentialStoreUnavailable, ErrCredentialStoreUnavailable},
+		{"ServiceUnknown reply", dbus.Error{Name: dbusServiceUnknown}, ErrCredentialStoreUnavailable},
+		{"other bus reply", dbus.Error{Name: "org.freedesktop.Secret.Error.IsLocked"}, ErrCredentialStoreLocked},
+		{"access denied reply", dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied"}, ErrCredentialStoreLocked},
+		{"dismissed prompt", fmt.Errorf("failed to unlock correct collection '%v'", dbus.ObjectPath("/org/freedesktop/secrets/aliases/default")), ErrCredentialStoreLocked},
+		{"connection dropped mid-call", dropped, ErrCredentialStoreTimeout},
+		{"call on a closed connection", afterClose, ErrCredentialStoreTimeout},
+		{"dbus.ErrClosed", dbus.ErrClosed, ErrCredentialStoreTimeout},
+		{"EOF", io.EOF, ErrCredentialStoreTimeout},
+		{"unexpected EOF", io.ErrUnexpectedEOF, ErrCredentialStoreTimeout},
+		{"read reset", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, ErrCredentialStoreTimeout},
+		{"bare errno", syscall.EPIPE, ErrCredentialStoreTimeout},
+		{"NoReply reply", dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"}, ErrCredentialStoreTimeout},
+		{"Timeout reply", dbus.Error{Name: "org.freedesktop.DBus.Error.Timeout"}, ErrCredentialStoreTimeout},
+		{"Disconnected reply", dbus.Error{Name: "org.freedesktop.DBus.Error.Disconnected"}, ErrCredentialStoreTimeout},
+		{"refused connect sent nothing", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, ErrCredentialStoreLocked},
 	}
-	svcUnknown := dbus.Error{Name: "org.freedesktop.DBus.Error.ServiceUnknown"}
-	if got := classifySecretServiceErr(svcUnknown); !errors.Is(got, ErrCredentialStoreUnavailable) {
-		t.Fatalf("ServiceUnknown -> %v, want ErrCredentialStoreUnavailable", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifySecretServiceErr(tc.err); !errors.Is(got, tc.want) {
+				t.Fatalf("classifySecretServiceErr(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
-	if got := classifySecretServiceErr(errors.New("prompt dismissed")); !errors.Is(got, ErrCredentialStoreLocked) {
-		t.Fatalf("prompt dismissed -> %v, want ErrCredentialStoreLocked", got)
+}
+
+// droppedBusCallErrs returns what godbus hands a method call whose connection
+// drops before the reply, and a call made on the connection afterwards. A fake
+// bus completes the EXTERNAL handshake, reads the call and hangs up.
+func droppedBusCallErrs(t *testing.T) (midCall, afterClose error) {
+	t.Helper()
+	client, server := net.Pipe()
+	go func() {
+		defer func() { _ = server.Close() }()
+		in := bufio.NewReader(server)
+		if _, err := in.ReadByte(); err != nil { // the null byte
+			return
+		}
+		for _, reply := range []string{"REJECTED EXTERNAL\r\n", "OK 0123456789abcdef0123456789abcdef\r\n", ""} {
+			if _, err := in.ReadString('\n'); err != nil {
+				return
+			}
+			if _, err := io.WriteString(server, reply); err != nil {
+				return
+			}
+		}
+		buf := make([]byte, 512)
+		_, _ = in.Read(buf) // the method call; then hang up without replying
+	}()
+	conn, err := dbus.NewConn(client)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.Auth([]dbus.Auth{dbus.AuthExternal("0")}); err != nil {
+		t.Fatalf("Auth: %v", err)
+	}
+	obj := conn.Object(secretServiceBusName, "/org/freedesktop/secrets")
+	midCall = obj.Call("org.freedesktop.Secret.Service.Unlock", 0).Err
+	afterClose = obj.Call("org.freedesktop.Secret.Service.Unlock", 0).Err
+	if midCall == nil || afterClose == nil {
+		t.Fatalf("calls on a dropped connection returned (%v, %v), want errors", midCall, afterClose)
+	}
+	return midCall, afterClose
 }
 
 func TestClassifyWincredErr(t *testing.T) {
@@ -217,8 +284,10 @@ func TestProbeSecretService(t *testing.T) {
 }
 
 // Only a bus that is confirmed absent reads as no store: no address resolves,
-// or the socket it names does not exist. A bus that is there but refused the
-// dial is locked, so a remote send still tries the store instead of going out
+// or the one unix socket it names does not exist. A bus that is there but
+// refused the dial, a failure after the connect (a nonce-tcp nonce file), and
+// any failure among several listed addresses (godbus reports only the last)
+// are locked, so a remote send still tries the store instead of going out
 // keyless. The real cases dial through godbus itself, so the test pins the
 // shapes godbus v5 actually returns.
 func TestClassifyBusDialErr(t *testing.T) {
@@ -228,10 +297,18 @@ func TestClassifyBusDialErr(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
-	missing := filepath.Join(dir, "missing")
-	_, missingErr := dbus.Dial("unix:path=" + missing)
-	_, noTransportErr := dbus.Dial("")
+	type dialCase struct {
+		name    string
+		address string
+		err     error
+		want    string
+	}
+	dial := func(name, address, want string) dialCase {
+		_, err := dbus.Dial(address)
+		return dialCase{name, address, err, want}
+	}
 
+	missing := "unix:path=" + filepath.Join(dir, "missing")
 	stale := filepath.Join(dir, "stale")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
 	if err != nil {
@@ -239,40 +316,44 @@ func TestClassifyBusDialErr(t *testing.T) {
 	}
 	ln.SetUnlinkOnClose(false) // the socket file stays, with nothing listening
 	_ = ln.Close()
-	_, refusedErr := dbus.Dial("unix:path=" + stale)
 
 	dialErr := func(network string, cause error) error {
 		return &net.OpError{Op: "dial", Net: network, Err: cause}
 	}
-	cases := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"no session bus address", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
-		{"address names no transport", noTransportErr, storeUnavailable},
-		{"socket path does not exist", missingErr, storeUnavailable},
-		{"connection refused", refusedErr, storeLocked},
-		{"permission denied", dialErr("unix", os.NewSyscallError("connect", syscall.EACCES)), storeLocked},
-		{"too many open files", dialErr("unix", os.NewSyscallError("socket", syscall.EMFILE)), storeLocked},
-		{"tcp timeout", dialErr("tcp", os.ErrDeadlineExceeded), storeLocked},
+	cases := []dialCase{
+		{"no session bus address", "", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
+		dial("address names no transport", "", storeUnavailable),
+		dial("socket path does not exist", missing, storeUnavailable),
+		dial("connection refused", "unix:path="+stale, storeLocked),
+		dial("several addresses, all missing", missing+";"+missing, storeLocked),
+		{"permission denied", missing, dialErr("unix", os.NewSyscallError("connect", syscall.EACCES)), storeLocked},
+		{"too many open files", missing, dialErr("unix", os.NewSyscallError("socket", syscall.EMFILE)), storeLocked},
+		{"tcp timeout", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.ErrDeadlineExceeded), storeLocked},
+		{"tcp ENOENT is not a missing socket", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.NewSyscallError("connect", syscall.ENOENT)), storeLocked},
+	}
+	if runtime.GOOS != "windows" { // godbus registers nonce-tcp off Windows only
+		tcp, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tcp.Close() })
+		port := tcp.Addr().(*net.TCPAddr).Port
+		// The connect succeeds; reading the nonce file then fails with ENOENT.
+		cases = append(cases, dial("nonce file missing after connect",
+			fmt.Sprintf("nonce-tcp:host=127.0.0.1,port=%d,noncefile=%s", port, filepath.Join(dir, "nonce")), storeLocked))
 	}
 	if runtime.GOOS == "darwin" { // godbus discovers no address of its own there
 		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
 		_, err := dbus.SessionBusPrivateNoAutoStartup()
-		cases = append(cases, struct {
-			name string
-			err  error
-			want string
-		}{"godbus finds no address", err, storeUnavailable})
+		cases = append(cases, dialCase{"godbus finds no address", "", err, storeUnavailable})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.err == nil {
 				t.Fatal("dial unexpectedly succeeded")
 			}
-			if got := classifyBusDialErr(tc.err); got != tc.want {
-				t.Fatalf("classifyBusDialErr(%v) = %q, want %q", tc.err, got, tc.want)
+			if got := classifyBusDialErr(tc.err, tc.address); got != tc.want {
+				t.Fatalf("classifyBusDialErr(%v, %q) = %q, want %q", tc.err, tc.address, got, tc.want)
 			}
 		})
 	}

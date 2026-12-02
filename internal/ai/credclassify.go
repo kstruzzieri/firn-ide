@@ -2,10 +2,11 @@ package ai
 
 import (
 	"errors"
-	"io/fs"
+	"io"
 	"net"
 	"os/exec"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/godbus/dbus/v5"
@@ -19,6 +20,11 @@ const (
 	// dbusServiceUnknown is the bus daemon's answer when no process owns, or
 	// can be started for, the Secret Service name.
 	dbusServiceUnknown = "org.freedesktop.DBus.Error.ServiceUnknown"
+	// The bus's replies for a call it stopped waiting on; the service may
+	// still act on it.
+	dbusNoReply      = "org.freedesktop.DBus.Error.NoReply"
+	dbusTimeout      = "org.freedesktop.DBus.Error.Timeout"
+	dbusDisconnected = "org.freedesktop.DBus.Error.Disconnected"
 	// keychainItemNotFound is /usr/bin/security's exit status for
 	// errSecItemNotFound (-25300).
 	keychainItemNotFound = 44
@@ -43,7 +49,13 @@ func classifyKeychainErr(err error) error {
 
 // classifySecretServiceErr maps a Linux go-keyring error. The Linux seam has
 // already confirmed a Secret Service exists before calling go-keyring, and
-// returns ErrCredentialStoreUnavailable itself when it does not.
+// returns ErrCredentialStoreUnavailable itself when it does not. A transport
+// failure (the connection closed, a short read, a socket error) can come after
+// the daemon committed a mutation, so its result is unknown: a timeout. Only a
+// bus reply or go-keyring's own refusal (a dismissed unlock prompt) proves the
+// call did nothing, which is what locked promises, except the bus's own
+// "gave up waiting" replies (the service may still commit after them). A
+// connect that failed sent nothing, so it is locked.
 func classifySecretServiceErr(err error) error {
 	if err == nil {
 		return nil
@@ -55,8 +67,24 @@ func classifySecretServiceErr(err error) error {
 		return ErrCredentialNotFound
 	}
 	var dbusErr dbus.Error
-	if errors.As(err, &dbusErr) && dbusErr.Name == dbusServiceUnknown {
-		return ErrCredentialStoreUnavailable
+	if errors.As(err, &dbusErr) {
+		switch dbusErr.Name {
+		case dbusServiceUnknown:
+			return ErrCredentialStoreUnavailable
+		case dbusNoReply, dbusTimeout, dbusDisconnected:
+			return ErrCredentialStoreTimeout
+		}
+		return ErrCredentialStoreLocked
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return ErrCredentialStoreLocked
+	}
+	var netErr net.Error
+	var errno syscall.Errno
+	if errors.Is(err, dbus.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &netErr) || errors.As(err, &errno) {
+		return ErrCredentialStoreTimeout
 	}
 	return ErrCredentialStoreLocked
 }
@@ -72,20 +100,25 @@ func classifyWincredErr(err error) error {
 	return ErrCredentialStoreLocked
 }
 
-// classifyBusDialErr maps a failed session-bus dial. Only a confirmed absence
-// is unavailable: no address resolves, or the unix socket it names does not
-// exist (ENOENT). godbus v5 reports a missing or unparseable address with an
-// error that carries no OS cause; every error that does carry one is a bus
-// that is there but refused the dial (ECONNREFUSED while dbus restarts,
-// EACCES, EMFILE, a tcp timeout), so it is locked and a remote send still
-// tries the store instead of going out keyless.
-func classifyBusDialErr(err error) string {
+// classifyBusDialErr maps a failed session-bus dial to the address it used.
+// Only a confirmed absence is unavailable: godbus found no usable address (its
+// error carries no OS cause), or the one address is a unix socket that does
+// not exist. A bus that is there but refused the dial (ECONNREFUSED while dbus
+// restarts, EACCES, EMFILE, a tcp timeout), a failure after the connect (a
+// nonce-tcp nonce file), and any failure among several addresses (godbus
+// reports only the last one's) are locked, so a remote send still tries the
+// store instead of going out keyless.
+func classifyBusDialErr(err error, address string) string {
+	if strings.Contains(address, ";") {
+		return storeLocked
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" && opErr.Net == "unix" && errors.Is(opErr.Err, syscall.ENOENT) {
+		return storeUnavailable
+	}
 	var errno syscall.Errno
 	var netErr net.Error
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return storeUnavailable
-	case errors.As(err, &errno), errors.As(err, &netErr):
+	if errors.As(err, &errno) || errors.As(err, &netErr) {
 		return storeLocked
 	}
 	return storeUnavailable
