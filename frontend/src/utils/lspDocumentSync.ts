@@ -9,11 +9,13 @@ type TrackedDocument = {
   changeTimer?: ReturnType<typeof setTimeout>;
   openPromise?: Promise<void>;
   opened?: boolean;
+  // Settles once every didChange sent for this document has.
+  sending?: Promise<void>;
 };
 
 const versions = new Map<string, number>();
 const documents = new Map<string, TrackedDocument>();
-const closeBarriers = new Map<string, Promise<void>>();
+const pathBarriers = new Map<string, Promise<void>>();
 
 function nextVersion(path: string): number {
   const current = versions.get(path) ?? 0;
@@ -34,16 +36,50 @@ export function openLSPDocument(
   content: string
 ): Promise<void> | null {
   if (documents.has(path)) return null;
+  return trackOpen(path, languageID, content, false);
+}
 
+/**
+ * Re-sends didOpen for a document the backend lost, as lsp:reconnect asks,
+ * replacing its tracked state. An open or change of the path still in flight
+ * goes first: the backend tells a replay from a fresh open by whether the
+ * document is already registered, and must not apply an older change over the
+ * replay's content. And the replay is sent even if the document is closed
+ * before it goes out, because that earlier open may register the document, and
+ * only a close sent after both opens removes it.
+ */
+export function reopenLSPDocument(
+  path: string,
+  languageID: string,
+  content: string
+): Promise<void> {
+  const doc = documents.get(path);
+  if (doc) {
+    clearChangeTimer(doc);
+    documents.delete(path);
+    trackPathBarrier(
+      path,
+      Promise.allSettled([doc.openPromise, doc.sending]).then(() => undefined)
+    );
+  }
+  return trackOpen(path, languageID, content, true);
+}
+
+function trackOpen(
+  path: string,
+  languageID: string,
+  content: string,
+  replay: boolean
+): Promise<void> {
   const doc: TrackedDocument = {
     syncedContent: content,
   };
   documents.set(path, doc);
 
-  const closeBarrier = closeBarriers.get(path) ?? Promise.resolve();
-  const openPromise = closeBarrier
+  const barrier = pathBarriers.get(path) ?? Promise.resolve();
+  const openPromise = barrier
     .then(async () => {
-      if (documents.get(path) !== doc) return;
+      if (!replay && documents.get(path) !== doc) return;
       await LSPDidOpen(path, languageID, nextVersion(path), content);
       doc.opened = true;
     })
@@ -128,7 +164,9 @@ export async function flushLSPDocumentChange(path: string, content?: string): Pr
   }
 
   const change = new lsp.TextDocumentContentChangeEvent({ text: nextContent });
-  await LSPDidChange(path, nextVersion(path), [change]);
+  const sent = LSPDidChange(path, nextVersion(path), [change]);
+  trackSending(current, sent);
+  await sent;
   current.syncedContent = nextContent;
   return true;
 }
@@ -152,13 +190,13 @@ export async function saveLSPDocument(path: string, content: string): Promise<vo
 
 export function closeLSPDocument(path: string, lastContent?: string): Promise<void> {
   const doc = documents.get(path);
-  if (!doc) return closeBarriers.get(path) ?? Promise.resolve();
+  if (!doc) return pathBarriers.get(path) ?? Promise.resolve();
 
   clearChangeTimer(doc);
   documents.delete(path);
 
   const closePromise = closeTrackedDocument(path, doc, lastContent);
-  trackCloseBarrier(path, closePromise);
+  trackPathBarrier(path, closePromise);
   return closePromise;
 }
 
@@ -186,25 +224,30 @@ async function closeTrackedDocument(
   await LSPDidClose(path);
 }
 
-function trackCloseBarrier(path: string, closePromise: Promise<void>): void {
-  const barrier = closePromise
-    .catch(() => {
-      // The caller still observes the close failure; the barrier only keeps later
-      // opens ordered after the attempted close.
-    })
-    .then(() => {
-      if (closeBarriers.get(path) === barrier) {
-        closeBarriers.delete(path);
-      }
-    });
-  closeBarriers.set(path, barrier);
+// trackSending records sent as in flight for doc, so a reopen that replaces doc
+// sends its didOpen after it.
+function trackSending(doc: TrackedDocument, sent: Promise<unknown>): void {
+  const sending = Promise.allSettled([doc.sending, sent]).then(() => undefined);
+  doc.sending = sending;
+  void sending.then(() => {
+    if (doc.sending === sending) doc.sending = undefined;
+  });
 }
 
-export function forgetLSPDocument(path: string): void {
-  const doc = documents.get(path);
-  if (!doc) return;
-  clearChangeTimer(doc);
-  documents.delete(path);
+// trackPathBarrier makes later opens of path wait for pending: a close, or an
+// open that reopenLSPDocument replaced.
+function trackPathBarrier(path: string, pending: Promise<void>): void {
+  const barrier = pending
+    .catch(() => {
+      // The caller still observes the failure; the barrier only keeps later
+      // opens ordered after the attempt.
+    })
+    .then(() => {
+      if (pathBarriers.get(path) === barrier) {
+        pathBarriers.delete(path);
+      }
+    });
+  pathBarriers.set(path, barrier);
 }
 
 export function trackedLSPDocumentPaths(): string[] {
@@ -217,5 +260,5 @@ export function resetLSPDocumentSyncState(): void {
   }
   documents.clear();
   versions.clear();
-  closeBarriers.clear();
+  pathBarriers.clear();
 }
