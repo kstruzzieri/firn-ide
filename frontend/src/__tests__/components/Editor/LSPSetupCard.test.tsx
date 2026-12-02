@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LSPSetupCard } from '../../../components/Editor/LSPSetupCard';
 import { describeSetup } from '../../../components/Editor/lspSetupNotice';
@@ -21,10 +21,31 @@ function status(overrides: Partial<LSPServerStatus>): LSPServerStatus {
   return { family: 'python', workspace: '/proj', state: 'ready', ...overrides };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function picker(projectRoot?: string) {
+  return status({ setupState: 'missing_interpreter', action: 'select_interpreter', projectRoot });
+}
+
+function combobox() {
+  return screen.getByRole<HTMLSelectElement>('combobox', { name: /select interpreter/i });
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
   useIDEStore.setState(useIDEStore.getInitialState());
-  mockDoctor.mockResolvedValue({ family: 'python', candidates: ['/cand'] });
+  useIDEStore.setState({ workspace: { name: 'ws', path: '/ws' } });
+  // mockReset drops once-values a test queued but never consumed.
+  mockSetInterpreter.mockReset().mockResolvedValue(undefined);
+  mockDoctor.mockReset().mockResolvedValue({ family: 'python', candidates: ['/cand'] });
 });
 
 describe('describeSetup', () => {
@@ -177,7 +198,7 @@ describe('LSPSetupCard', () => {
       screen.getByRole('combobox', { name: /select interpreter/i }),
       '/cand'
     );
-    expect(mockSetInterpreter).toHaveBeenCalledWith('/proj', '/cand');
+    expect(mockSetInterpreter).toHaveBeenCalledWith('/ws', '/proj', '/cand');
   });
 
   it('ready with an active override renders Reset to auto wired to clear', async () => {
@@ -193,7 +214,7 @@ describe('LSPSetupCard', () => {
       />
     );
     await user.click(screen.getByRole('button', { name: /reset to auto/i }));
-    expect(mockClearInterpreter).toHaveBeenCalledWith('/proj');
+    expect(mockClearInterpreter).toHaveBeenCalledWith('/ws', '/proj');
   });
 
   it('reports Reset-to-auto failures', async () => {
@@ -223,6 +244,137 @@ describe('LSPSetupCard', () => {
       />
     );
     await user.click(screen.getByRole('button', { name: /reset to auto/i }));
-    expect(mockClearInterpreter).toHaveBeenCalledWith('/proj');
+    expect(mockClearInterpreter).toHaveBeenCalledWith('/ws', '/proj');
+  });
+
+  it('refused Set shows a toast and resets the same select in place', async () => {
+    mockSetInterpreter.mockRejectedValueOnce(new Error('write refused'));
+    const user = userEvent.setup();
+    render(<LSPSetupCard status={picker()} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/cand' });
+    const before = combobox();
+    await user.selectOptions(before, '/cand');
+    await waitFor(() =>
+      expect(useIDEStore.getState().toast).toEqual({
+        message: 'Failed to set the Python interpreter: write refused',
+        type: 'error',
+      })
+    );
+    const after = combobox();
+    expect(after).toBe(before);
+    expect(after.value).toBe('');
+    expect(after).toHaveFocus();
+  });
+
+  it('a stale rejection does not reset a newer pick', async () => {
+    mockDoctor.mockResolvedValue({ family: 'python', candidates: ['/cand', '/cand2'] });
+    const first = deferred<void>();
+    mockSetInterpreter.mockReturnValueOnce(first.promise);
+    const user = userEvent.setup();
+    render(<LSPSetupCard status={picker()} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/cand2' });
+    await user.selectOptions(combobox(), '/cand');
+    await user.selectOptions(combobox(), '/cand2');
+    await act(async () => {
+      first.reject(new Error('write refused'));
+      await first.promise.catch(() => {});
+    });
+    expect(combobox().value).toBe('/cand2');
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+
+  it('a rejection after the target changed is ignored', async () => {
+    const pending = deferred<void>();
+    mockSetInterpreter.mockReturnValueOnce(pending.promise);
+    const user = userEvent.setup();
+    const { rerender } = render(<LSPSetupCard status={picker('/proj/a')} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/cand' });
+    await user.selectOptions(combobox(), '/cand');
+    mockDoctor.mockResolvedValue({ family: 'python', candidates: ['/b-py'] });
+    rerender(<LSPSetupCard status={picker('/proj/b')} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/b-py' });
+    const shown = combobox().value;
+    await act(async () => {
+      pending.reject(new Error('write refused'));
+      await pending.promise.catch(() => {});
+    });
+    expect(combobox().value).toBe(shown);
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+
+  it('a rejection after the opened folder changed is ignored', async () => {
+    const pending = deferred<void>();
+    mockSetInterpreter.mockReturnValueOnce(pending.promise);
+    const user = userEvent.setup();
+    render(<LSPSetupCard status={picker()} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/cand' });
+    await user.selectOptions(combobox(), '/cand');
+    act(() => useIDEStore.setState({ workspace: { name: 'other', path: '/other' } }));
+    await screen.findByRole('option', { name: '/cand' });
+    const shown = combobox().value;
+    await act(async () => {
+      pending.reject(new Error('write refused'));
+      await pending.promise.catch(() => {});
+    });
+    expect(combobox().value).toBe(shown);
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+
+  it('a target change returns the select to the placeholder', async () => {
+    mockDoctor.mockResolvedValue({ family: 'python', candidates: ['/usr/bin/python3'] });
+    const user = userEvent.setup();
+    const { rerender } = render(<LSPSetupCard status={picker('/proj/a')} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/usr/bin/python3' });
+    await user.selectOptions(combobox(), '/usr/bin/python3');
+    expect(combobox().value).toBe('/usr/bin/python3');
+    const doctorB = deferred<{ family: string; candidates: string[] }>();
+    mockDoctor.mockReturnValueOnce(doctorB.promise);
+    rerender(<LSPSetupCard status={picker('/proj/b')} workspacePath="/proj" />);
+    await act(async () => {
+      doctorB.resolve({ family: 'python', candidates: ['/usr/bin/python3'] });
+      await doctorB.promise;
+    });
+    await screen.findByRole('option', { name: '/usr/bin/python3' });
+    expect(combobox().value).toBe('');
+  });
+
+  it("previous target's candidates are not offered while Doctor is pending", async () => {
+    mockDoctor.mockResolvedValueOnce({ family: 'python', candidates: ['/a-py'] });
+    const { rerender } = render(<LSPSetupCard status={picker('/proj/a')} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/a-py' });
+    mockDoctor.mockReturnValueOnce(new Promise(() => {}));
+    rerender(<LSPSetupCard status={picker('/proj/b')} workspacePath="/proj" />);
+    expect(mockDoctor).toHaveBeenLastCalledWith('/proj/b');
+    expect(screen.queryByRole('option', { name: '/a-py' })).toBeNull();
+  });
+
+  it('a folder change with the same target refetches candidates', async () => {
+    render(<LSPSetupCard status={picker('/proj')} workspacePath="/proj" />);
+    await screen.findByRole('option', { name: '/cand' });
+    mockDoctor.mockReturnValueOnce(new Promise(() => {}));
+    act(() => useIDEStore.setState({ workspace: { name: 'other', path: '/other' } }));
+    expect(mockDoctor).toHaveBeenCalledTimes(2);
+    expect(mockDoctor).toHaveBeenLastCalledWith('/proj');
+    expect(screen.queryByRole('option', { name: '/cand' })).toBeNull();
+  });
+
+  it('all actions use projectRoot over workspacePath', async () => {
+    const user = userEvent.setup();
+    const sub = { setupState: 'missing_interpreter', projectRoot: '/proj/sub' } as const;
+    const { rerender } = render(
+      <LSPSetupCard
+        status={status({ ...sub, action: 'select_interpreter', configSource: 'override' })}
+        workspacePath="/proj"
+      />
+    );
+    await screen.findByRole('option', { name: '/cand' });
+    await user.selectOptions(combobox(), '/cand');
+    await user.click(screen.getByRole('button', { name: /reset to auto/i }));
+    rerender(<LSPSetupCard status={status({ ...sub, action: 'retry' })} workspacePath="/proj" />);
+    await user.click(screen.getByRole('button', { name: /retry/i }));
+    expect(mockDoctor).toHaveBeenCalledWith('/proj/sub');
+    expect(mockSetInterpreter).toHaveBeenCalledWith('/ws', '/proj/sub', '/cand');
+    expect(mockClearInterpreter).toHaveBeenCalledWith('/ws', '/proj/sub');
+    expect(mockRetry).toHaveBeenCalledWith('python', '/proj/sub');
   });
 });

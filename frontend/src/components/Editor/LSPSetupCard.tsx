@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LSPServerStatus } from '../../stores/lspStore';
 import { useIDEStore } from '../../stores/ideStore';
 import { describeSetup } from './lspSetupNotice';
@@ -23,25 +23,52 @@ export function LSPSetupCard({
   workspacePath: string;
 }) {
   const notice = describeSetup(status);
-  const [candidates, setCandidates] = useState<string[]>([]);
+  const openedFolder = useIDEStore((s) => s.workspace?.path ?? '');
+  const targetRoot = status?.projectRoot || workspacePath;
+  const [fetched, setFetched] = useState<{
+    openedFolder: string;
+    targetRoot: string;
+    candidates: string[];
+  } | null>(null);
+  const selectRef = useRef<HTMLSelectElement>(null);
+  // Bumped by every pick, every folder or target change, and unmount: a refused
+  // Set is reported only while its pick is still the latest thing that happened.
+  const epochRef = useRef(0);
   const action = status?.action;
   const wantsPicker = action === 'select_interpreter' || action === 'create_venv';
 
   useEffect(() => {
     let cancelled = false;
-    if (wantsPicker && workspacePath) {
-      LSPDoctor(workspacePath)
-        .then((r) => {
-          if (!cancelled) setCandidates(r?.candidates ?? []);
-        })
-        .catch(() => {
-          if (!cancelled) setCandidates([]);
-        });
+    if (wantsPicker && targetRoot) {
+      const settle = (candidates: string[]) => {
+        if (!cancelled) setFetched({ openedFolder, targetRoot, candidates });
+      };
+      LSPDoctor(targetRoot).then(
+        (r) => settle(r?.candidates ?? []),
+        () => settle([])
+      );
     }
     return () => {
       cancelled = true;
     };
-  }, [wantsPicker, workspacePath]);
+  }, [wantsPicker, openedFolder, targetRoot]);
+
+  // The placeholder is disabled, so once the picked option is gone the browser
+  // would select the first enabled option the next target inserts, showing an
+  // interpreter nobody picked for it (and choosing it fires no change).
+  useEffect(
+    () => () => {
+      epochRef.current += 1;
+      if (selectRef.current) selectRef.current.value = '';
+    },
+    [openedFolder, targetRoot]
+  );
+
+  // Only the pair the candidates were fetched for may offer them.
+  const candidates =
+    fetched?.openedFolder === openedFolder && fetched.targetRoot === targetRoot
+      ? fetched.candidates
+      : [];
 
   const showActions = action === 'retry' || wantsPicker || status?.configSource === 'override';
 
@@ -60,8 +87,8 @@ export function LSPSetupCard({
                 <button
                   type="button"
                   onClick={() =>
-                    LSPRetryProvision(status.family, status.projectRoot ?? workspacePath).catch(
-                      (error) => showActionError('retry LSP provisioning', error)
+                    LSPRetryProvision(status.family, targetRoot).catch((error) =>
+                      showActionError('retry LSP provisioning', error)
                     )
                   }
                 >
@@ -70,10 +97,18 @@ export function LSPSetupCard({
               )}
               {wantsPicker && (
                 <select
+                  ref={selectRef}
                   aria-label="Select interpreter"
                   defaultValue=""
                   onChange={(e) => {
-                    if (e.target.value) LSPSetInterpreter(workspacePath, e.target.value);
+                    if (!e.target.value) return;
+                    const epoch = ++epochRef.current;
+                    LSPSetInterpreter(openedFolder, targetRoot, e.target.value).catch((error) => {
+                      if (epoch !== epochRef.current) return;
+                      showActionError('set the Python interpreter', error);
+                      // Reset in place: a remount would drop keyboard focus.
+                      if (selectRef.current) selectRef.current.value = '';
+                    });
                   }}
                 >
                   <option value="" disabled>
@@ -90,7 +125,7 @@ export function LSPSetupCard({
                 <button
                   type="button"
                   onClick={() =>
-                    LSPClearInterpreter(workspacePath).catch((error) =>
+                    LSPClearInterpreter(openedFolder, targetRoot).catch((error) =>
                       showActionError('reset the Python interpreter', error)
                     )
                   }
