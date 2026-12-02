@@ -329,7 +329,7 @@ func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) 
 	fake.defaultGetErr = nil
 	fake.items[acct] = "sk-local-unlocked"
 	fake.mu.Unlock()
-	if _, err := svc.RetryCredentials(); err != nil {
+	if _, err := svc.RetryCredentials(""); err != nil {
 		t.Fatalf("RetryCredentials: %v", err)
 	}
 	turn(3, "Bearer sk-local-unlocked")
@@ -1011,10 +1011,10 @@ func TestRefreshReachesStoreBeforePublishingRows(t *testing.T) {
 		}},
 		{"Get locked", func(svc *Service, fake *fakeCredentialStore) {
 			fake.defaultGetErr = ErrCredentialStoreLocked
-			_, _ = svc.RetryCredentials()
+			_, _ = svc.RetryCredentials("")
 		}},
 		{"Get found", func(svc *Service, _ *fakeCredentialStore) {
-			_, _ = svc.RetryCredentials()
+			_, _ = svc.RetryCredentials("")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

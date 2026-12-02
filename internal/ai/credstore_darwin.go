@@ -15,7 +15,7 @@ func newPlatformCredentialStore() CredentialStore {
 func newKeychainCredentialStore(service string) CredentialStore {
 	return newKeyringStore(
 		storeBackendKeychain,
-		func(account string) (string, error) { return keyring.Get(service, account) },
+		func(account string, _ bool) (string, error) { return keyring.Get(service, account) },
 		func(account, secret string) error { return keyring.Set(service, account, secret) },
 		func(account string) error { return keyring.Delete(service, account) },
 		classifyKeychainErr,

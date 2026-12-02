@@ -222,6 +222,15 @@ export class CapabilityFacts {
     }
 }
 
+/**
+ * Change is one staged mutation. Only the members its Kind declares are ever
+ * populated: UnmarshalJSON decodes each variant through its own strict struct,
+ * so a member borrowed from another variant is an unknown field. Required
+ * members are enforced at decode time (that is the only place absence and a
+ * typed zero are still distinguishable); validateChange then enforces value
+ * rules. The backend never sends a Change to the frontend, so there is no
+ * matching MarshalJSON.
+ */
 export class Change {
     "kind": string;
     "useCase"?: string;
@@ -470,7 +479,7 @@ export class CredentialStoreProjection {
     "backend": string;
 
     /**
-     * available | unavailable | locked
+     * available | unavailable | locked | unchecked (never observed)
      */
     "state": string;
 
@@ -1069,7 +1078,7 @@ export class ProviderProjection {
     "apiFormat": string;
 
     /**
-     * none | available | reference_unavailable | store_unavailable | store_locked | store_skipped
+     * none | available | reference_unavailable | store_unavailable | store_locked | store_skipped | store_unchecked
      */
     "credentialState": string;
 

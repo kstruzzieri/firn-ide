@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -513,7 +514,7 @@ func TestRetryCredentialsPromptsForLockedRows(t *testing.T) {
 	svc.creds.put(acctB, credEntry{State: credLocked})
 	svc.creds.put(acctC, credEntry{State: credFound})
 
-	proj, err := svc.RetryCredentials()
+	proj, err := svc.RetryCredentials("")
 	if err != nil {
 		t.Fatalf("RetryCredentials: %v", err)
 	}
@@ -725,22 +726,22 @@ func TestRefreshWriteLosesToLaterApplyWrite(t *testing.T) {
 
 	ticket := c.begin()
 	c.put(acct, credEntry{State: credFound, Key: "sk-applied"}) // Apply publishes
-	c.publish(acct, ticket, credEntry{State: credNotFound}, false)
+	c.publishAt(acct, ticket, credEntry{State: credNotFound}, false)
 	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-applied" {
 		t.Fatalf("after a stale not_found: %+v, want Apply's found entry", e)
 	}
 
 	ticket = c.begin()
 	c.forget(acct) // Apply's failed op
-	c.publish(acct, ticket, credEntry{State: credFound, Key: "sk-old"}, false)
+	c.publishAt(acct, ticket, credEntry{State: credFound, Key: "sk-old"}, false)
 	if e, ok := c.get(acct); ok {
 		t.Fatalf("after a stale found: %+v, want no entry", e)
 	}
 
 	ticket = c.begin()
-	c.openWindow() // Apply's store window, touching nothing of acct's
-	c.publish(acct, ticket, credEntry{State: credLocked}, true)
-	c.publishStoreState(ticket, storeLocked)
+	c.openWindow(nil) // Apply's store window, touching nothing of acct's
+	c.publishAt(acct, ticket, credEntry{State: credLocked}, true)
+	c.publishStoreStateAt(ticket, storeLocked)
 	if e, ok := c.get(acct); ok {
 		t.Fatalf("a refresh from before the window = %+v, want no entry", e)
 	}
@@ -749,7 +750,7 @@ func TestRefreshWriteLosesToLaterApplyWrite(t *testing.T) {
 	}
 
 	ticket = c.begin()
-	c.publish(acct, ticket, credEntry{State: credNotFound}, false)
+	c.publishAt(acct, ticket, credEntry{State: credNotFound}, false)
 	if e, _ := c.get(acct); e.State != credNotFound {
 		t.Fatalf("a current refresh = %+v, want not_found recorded", e)
 	}
@@ -1040,20 +1041,20 @@ func TestFoundSupersedesLockedWhateverItsTicket(t *testing.T) {
 	prompt := c.begin() // a turn's prompting Get, answered late
 	between := c.begin()
 	quiet := c.begin() // Settings' quiet refresh, which saw the store locked
-	markLocked(c, []credentialRow{{Account: acct, StoreEligible: true}}, quiet)
-	c.publish(acct, prompt, credEntry{State: credFound, Key: "sk-unlocked"}, false)
+	markLockedAt(c, []credentialRow{{Account: acct, StoreEligible: true}}, quiet)
+	c.publishAt(acct, prompt, credEntry{State: credFound, Key: "sk-unlocked"}, false)
 	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-unlocked" {
 		t.Fatalf("after the prompt answered: %+v, want found with its key", e)
 	}
-	c.publish(acct, between, credEntry{State: credUnavailable}, false)
+	c.publishAt(acct, between, credEntry{State: credUnavailable}, false)
 	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-unlocked" {
 		t.Fatalf("an answer older than the locked one landed: %+v, want found", e)
 	}
 
 	before := c.begin()
-	c.openWindow()
-	markLocked(c, []credentialRow{{Account: "other", StoreEligible: true}}, c.begin())
-	c.publish("other", before, credEntry{State: credFound}, false)
+	c.openWindow([]string{"other"})
+	markLockedAt(c, []credentialRow{{Account: "other", StoreEligible: true}}, c.begin())
+	c.publishAt("other", before, credEntry{State: credFound}, false)
 	if e, _ := c.get("other"); e.State != credLocked {
 		t.Fatalf("a found answer from before the window = %+v, want the locked entry kept", e)
 	}
@@ -1074,21 +1075,21 @@ func TestOlderFoundDoesNotResurrectDeletedKey(t *testing.T) {
 	}{
 		{"not_found, then locked", func(c *credentialCache) {
 			deleted, locked := c.begin(), c.begin()
-			c.publish(acct, deleted, credEntry{State: credNotFound}, false)
-			markLocked(c, row, locked)
+			c.publishAt(acct, deleted, credEntry{State: credNotFound}, false)
+			markLockedAt(c, row, locked)
 		}},
 		{"locked, then a stalled not_found", func(c *credentialCache) {
 			deleted, locked := c.begin(), c.begin()
-			markLocked(c, row, locked)
-			c.publish(acct, deleted, credEntry{State: credNotFound}, false)
+			markLockedAt(c, row, locked)
+			c.publishAt(acct, deleted, credEntry{State: credNotFound}, false)
 		}},
 		{"Apply deleted it, then locked", func(c *credentialCache) {
 			c.put(acct, credEntry{State: credNotFound})
-			markLocked(c, row, c.begin())
+			markLockedAt(c, row, c.begin())
 		}},
 		{"Apply's delete uncertain, then locked", func(c *credentialCache) {
 			c.forget(acct)
-			markLocked(c, row, c.begin())
+			markLockedAt(c, row, c.begin())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1096,7 +1097,7 @@ func TestOlderFoundDoesNotResurrectDeletedKey(t *testing.T) {
 			c.setAgent(acct)
 			read := c.begin()
 			tc.then(c)
-			c.publish(acct, read, credEntry{State: credFound, Key: "sk-deleted"}, false)
+			c.publishAt(acct, read, credEntry{State: credFound, Key: "sk-deleted"}, false)
 			if e, _ := c.get(acct); e.State != credLocked || e.Key != "" {
 				t.Fatalf("agent entry = %+v, want locked: the key was deleted after it was read", e)
 			}
@@ -1122,17 +1123,17 @@ func TestNotFoundNewerThanFoundLandsOverKeptKey(t *testing.T) {
 			c.put(acct, credEntry{State: credFound, Key: "sk-applied"})
 		}, credEntry{State: credFound, Key: "sk-applied"}},
 		{"a newer read found it", func(c *credentialCache) {
-			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-newer"}, false)
+			c.publishAt(acct, c.begin(), credEntry{State: credFound, Key: "sk-newer"}, false)
 		}, credEntry{State: credFound, Key: "sk-newer"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCredentialCache()
 			c.setAgent(acct)
-			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-k"}, false)
+			c.publishAt(acct, c.begin(), credEntry{State: credFound, Key: "sk-k"}, false)
 			r1 := c.begin() // reads earlier rows, then the agent's
 			tc.between(c)
-			markLocked(c, row, c.begin()) // R2 keeps the found key
-			c.publish(acct, r1, credEntry{State: credNotFound}, false)
+			markLockedAt(c, row, c.begin()) // R2 keeps the found key
+			c.publishAt(acct, r1, credEntry{State: credNotFound}, false)
 			if e, _ := c.get(acct); e != tc.want {
 				t.Fatalf("agent entry = %+v, want %+v", e, tc.want)
 			}
@@ -1158,19 +1159,19 @@ func TestFoundNewerThanFoundLandsOverKeptKey(t *testing.T) {
 			c.put(acct, credEntry{State: credFound, Key: "sk-applied"})
 		}, credEntry{State: credFound, Key: "sk-applied"}},
 		{"a newer read found it", func(c *credentialCache) {
-			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-newer"}, false)
+			c.publishAt(acct, c.begin(), credEntry{State: credFound, Key: "sk-newer"}, false)
 		}, credEntry{State: credFound, Key: "sk-newer"}},
-		{"Apply opened its window", func(c *credentialCache) { c.openWindow() },
+		{"Apply opened its window", func(c *credentialCache) { c.openWindow([]string{acct}) },
 			credEntry{State: credFound, Key: "sk-k"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCredentialCache()
 			c.setAgent(acct)
-			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-k"}, false)
+			c.publishAt(acct, c.begin(), credEntry{State: credFound, Key: "sk-k"}, false)
 			r1 := c.begin() // reads earlier rows, then the agent's rotated key
 			tc.between(c)
-			markLocked(c, row, c.begin()) // R2 keeps the old key
-			c.publish(acct, r1, credEntry{State: credFound, Key: "sk-k2"}, false)
+			markLockedAt(c, row, c.begin()) // R2 keeps the old key
+			c.publishAt(acct, r1, credEntry{State: credFound, Key: "sk-k2"}, false)
 			if e, _ := c.get(acct); e != tc.want {
 				t.Fatalf("agent entry = %+v, want %+v", e, tc.want)
 			}
@@ -1185,12 +1186,12 @@ func TestKeptFoundEntryRecordsItsTicket(t *testing.T) {
 	const acct = "acct"
 	c := newCredentialCache()
 	c.setAgent(acct)
-	c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk"}, false)
+	c.publishAt(acct, c.begin(), credEntry{State: credFound, Key: "sk"}, false)
 
 	older := c.begin() // sees no store, stalls before publishing
 	newer := c.begin() // its Get fails; keepFound keeps the key
-	markLocked(c, []credentialRow{{Account: acct, StoreEligible: true}}, newer)
-	c.publish(acct, older, credEntry{State: credUnavailable}, false)
+	markLockedAt(c, []credentialRow{{Account: acct, StoreEligible: true}}, newer)
+	c.publishAt(acct, older, credEntry{State: credUnavailable}, false)
 
 	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk" {
 		t.Fatalf("agent entry = %+v, want found with its key", e)
@@ -1203,20 +1204,20 @@ func TestKeptFoundEntryRecordsItsTicket(t *testing.T) {
 func TestAvailableSummarySupersedesLocked(t *testing.T) {
 	c := newCredentialCache()
 	older, between, newer := c.begin(), c.begin(), c.begin()
-	c.publishStoreState(newer, storeLocked)
-	c.publishStoreState(older, storeAvailable)
+	c.publishStoreStateAt(newer, storeLocked)
+	c.publishStoreStateAt(older, storeAvailable)
 	if st := c.storeState(); st != storeAvailable {
 		t.Fatalf("store state = %q, want available over locked", st)
 	}
-	c.publishStoreState(between, storeUnavailable)
+	c.publishStoreStateAt(between, storeUnavailable)
 	if st := c.storeState(); st != storeAvailable {
 		t.Fatalf("store state = %q, want available: unavailable began before the locked summary", st)
 	}
 
 	before := c.begin()
-	c.openWindow()
-	c.publishStoreState(c.begin(), storeLocked)
-	c.publishStoreState(before, storeAvailable)
+	c.openWindow(nil)
+	c.publishStoreStateAt(c.begin(), storeLocked)
+	c.publishStoreStateAt(before, storeAvailable)
 	if st := c.storeState(); st != storeLocked {
 		t.Fatalf("store state = %q, want locked: available began before the window", st)
 	}
@@ -1235,7 +1236,7 @@ func TestRefreshPublishesStoreSummaryOncePerBatch(t *testing.T) {
 		return "", ErrCredentialNotFound
 	}
 
-	proj, err := svc.RetryCredentials()
+	proj, err := svc.RetryCredentials("")
 	if err != nil {
 		t.Fatalf("RetryCredentials: %v", err)
 	}
@@ -1271,7 +1272,7 @@ func TestRefreshBatchDropsEarlierUnavailableRows(t *testing.T) {
 				return "sk-b", tc.b
 			}
 
-			if _, err := svc.RetryCredentials(); err != nil {
+			if _, err := svc.RetryCredentials(""); err != nil {
 				t.Fatalf("RetryCredentials: %v", err)
 			}
 			for _, want := range []struct {
@@ -1325,5 +1326,219 @@ func TestStalledApplyProbeDoesNotOverwriteNewerSummary(t *testing.T) {
 	}
 	if st := h.svc.creds.storeState(); st != storeAvailable {
 		t.Fatalf("store state = %q, want the newer available", st)
+	}
+}
+
+// Settings reads its rows one at a time. A turn's lookup of the remote agent
+// that runs after Settings began, but before Settings reaches the agent's row,
+// must not hide what Settings then reads: the key added in between is the
+// store's newer answer, and without it every send goes out keyless.
+func TestRefreshReadAfterTurnLookupLands(t *testing.T) {
+	const body = `{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "z": {"base_url": "https://z.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "z", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	svc, fake := newStoreService(t, body)
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	acctZ, _ := credentialAccountForURL("z", "https://z.example.com/v1")
+	inGetA, releaseA := make(chan struct{}), make(chan struct{})
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		if account == acctA {
+			close(inGetA)
+			<-releaseA
+		}
+		if v, ok := fake.getItem(account); ok {
+			return v, nil
+		}
+		return "", ErrCredentialNotFound
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = svc.Settings()
+	}()
+	<-inGetA
+	svc.ensureAgentCredential() // a turn's lookup reads the agent's row first
+	if e, _ := svc.creds.get(acctZ); e.State != credNotFound {
+		t.Fatalf("after the turn's lookup: %+v, want not_found", e)
+	}
+	fake.mu.Lock()
+	fake.items[acctZ] = "sk-z" // added in another app
+	fake.mu.Unlock()
+	close(releaseA)
+	<-done
+
+	if e, _ := svc.creds.get(acctZ); e.State != credFound || e.Key != "sk-z" {
+		t.Fatalf("agent entry = %+v, want the key Settings read after the turn", e)
+	}
+}
+
+// An Apply that can change only provider b must not throw away what a
+// refresh read for provider a while b's write was pending: if b's write is
+// refused, nothing else reads a again, and the remote agent would send
+// keyless with its key in the store.
+func TestApplyWindowKeepsReadOfAccountItCannotChange(t *testing.T) {
+	const body = `{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "b": {"base_url": "https://b.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	h := newApplyHarness(t, body)
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if e, _ := h.svc.creds.get(acctA); e.State != credNotFound {
+		t.Fatalf("precondition: a = %+v, want not_found", e)
+	}
+	h.credStore.mu.Lock()
+	h.credStore.items[acctA] = "sk-a" // added in another app
+	h.credStore.mu.Unlock()
+
+	inGetA, releaseA := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.credStore.mu.Lock()
+	h.credStore.getFn = func(_ context.Context, account string) (string, error) {
+		if account == acctA {
+			once.Do(func() { close(inGetA) })
+			<-releaseA
+		}
+		if v, ok := h.credStore.getItem(account); ok {
+			return v, nil
+		}
+		return "", ErrCredentialNotFound
+	}
+	h.credStore.setFn = func(context.Context, string, string) error {
+		return ErrCredentialStoreLocked // the user denies b's write
+	}
+	h.credStore.mu.Unlock()
+
+	settingsDone := make(chan struct{})
+	go func() {
+		defer close(settingsDone)
+		_, _ = h.svc.Settings()
+	}()
+	<-inGetA
+
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationStore
+	res, err := h.svc.ApplySettings(req)
+	if err != nil || res.CredentialOutcome != credentialOutcomeUnchanged {
+		t.Fatalf("ApplySettings = (%+v, %v), want b's write refused, nothing changed", res, err)
+	}
+	close(releaseA)
+	<-settingsDone
+
+	if e, _ := h.svc.creds.get(acctA); e.State != credFound || e.Key != "sk-a" {
+		t.Fatalf("agent entry = %+v, want the key Settings read while b's write was pending", e)
+	}
+}
+
+// publishAt, markLockedAt and publishStoreStateAt publish an answer read when
+// its refresh began, the order these unit tests describe.
+func (c *credentialCache) publishAt(account string, ticket uint64, e credEntry, keepFound bool) {
+	c.publish(account, ticket, ticket, e, keepFound)
+}
+
+func markLockedAt(c *credentialCache, rows []credentialRow, ticket uint64) {
+	markLocked(c, rows, ticket, ticket)
+}
+
+func (c *credentialCache) publishStoreStateAt(ticket uint64, state string) {
+	c.publishStoreState(ticket, ticket, state)
+}
+
+// An Apply store window drops a refresh's answers only for the accounts the
+// Apply can change; a locked answer or summary from before it is dropped for
+// every account, since the refresh may only have waited behind Apply.
+func TestApplyWindowDropsOnlyWhatApplyCanChange(t *testing.T) {
+	c := newCredentialCache()
+	before := c.begin()
+	c.openWindow([]string{"touched"})
+
+	c.publish("touched", before, c.begin(), credEntry{State: credFound}, false)
+	if e, ok := c.get("touched"); ok {
+		t.Fatalf("an account Apply can change = %+v, want no entry", e)
+	}
+	c.publish("other", before, c.begin(), credEntry{State: credNotFound}, false)
+	if e, _ := c.get("other"); e.State != credNotFound {
+		t.Fatalf("an account Apply cannot change = %+v, want the read's not_found", e)
+	}
+	markLocked(c, []credentialRow{{Account: "third", StoreEligible: true}}, before, c.begin())
+	if e, ok := c.get("third"); ok {
+		t.Fatalf("a locked answer from before the window = %+v, want no entry", e)
+	}
+	c.publishStoreState(before, c.begin(), storeLocked)
+	if st := c.storeState(); st != "" {
+		t.Fatalf("a summary from before the window set the store state to %q", st)
+	}
+}
+
+// A quiet refresh (Settings) never asks the store to prompt; a prompting one
+// (Retry) does.
+func TestQuietRefreshMarksItsGetsQuiet(t *testing.T) {
+	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+	var mu sync.Mutex
+	var quiet []bool
+	fake.getFn = func(ctx context.Context, _ string) (string, error) {
+		mu.Lock()
+		quiet = append(quiet, quietRead(ctx))
+		mu.Unlock()
+		return "", ErrCredentialNotFound
+	}
+	if _, err := svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	svc.creds.forget(snapshotCredentialRows(svc)[0].Account) // leave one row to retry
+	if _, err := svc.RetryCredentials(""); err != nil {
+		t.Fatalf("RetryCredentials: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(quiet) != 4 || !quiet[0] || !quiet[1] || !quiet[2] || quiet[3] {
+		t.Fatalf("quiet per Get = %v, want three quiet Settings reads, then one prompting retry", quiet)
+	}
+}
+
+// Retry reads the provider whose Retry was used first. The first failed
+// lookup ends a retry, so a prompt denied for a provider earlier in name order
+// would otherwise keep the clicked one unread every time.
+func TestRetryReadsTheClickedProviderFirst(t *testing.T) {
+	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+	fake.items[acctB] = "sk-b"
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		if account == acctA {
+			return "", ErrCredentialStoreLocked // the user denies a's prompt
+		}
+		if v, ok := fake.getItem(account); ok {
+			return v, nil
+		}
+		return "", ErrCredentialNotFound
+	}
+	proj, err := svc.RetryCredentials("b")
+	if err != nil {
+		t.Fatalf("RetryCredentials: %v", err)
+	}
+	if e, _ := svc.creds.get(acctB); e.State != credFound {
+		t.Fatalf("b = %+v, want found: its Retry was used", e)
+	}
+	if e, _ := svc.creds.get(acctA); e.State != credLocked {
+		t.Fatalf("a = %+v, want locked", e)
+	}
+	for _, p := range proj.Providers {
+		if p.Name == "b" && p.CredentialSource != "store" {
+			t.Fatalf("b projected as %+v, want its stored key", p)
+		}
 	}
 }

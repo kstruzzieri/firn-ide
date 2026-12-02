@@ -34,26 +34,33 @@ type credEntry struct {
 // credentialCache holds store results by account. Only the active agent's
 // account keeps key bytes; every other entry keeps presence only.
 //
-// Writes are ordered by start tickets from one monotonic clock. A refresh
-// takes its ticket with begin before its first store call, and publishes only
-// if no newer write has landed for the account and no Apply store window has
-// opened since: an answer that stalled is never newer than one read after it.
-// Apply's own writes take a ticket when they happen. The store summary follows
-// the same order. The one exception: a found key, or an "available" summary,
-// lands over "locked" whatever its ticket (locked says nothing about the key,
-// and Apply never writes it), so a prompt the user answered after a newer
-// lookup gave up still counts. A found key does so only if no definitive answer
-// for the account (found, not_found, unavailable, or Apply's write) began
-// after it: the key may have been deleted since. Likewise a not_found or found
-// (a deleted or rotated key) lands over a found entry whose read (or Apply
-// write) began before it, even when a locked refresh that kept the key has
-// advanced the account's ticket. The Apply window check applies to both.
+// Writes are ordered by tickets from one monotonic clock. Each store read
+// takes its own ticket once it holds the store slot, so reads are ordered by
+// when they ran, not by when the refresh that made them began, and a read
+// publishes only if no newer write has landed for the account. A refresh's
+// batch ticket, taken with begin before its first store call, orders it only
+// against Apply's store windows. Apply's own writes take a ticket when they
+// happen. The store summary follows the same order. The one exception: a
+// found key, or an "available" summary, lands over "locked" whatever its
+// ticket (locked says nothing about the key, and Apply never writes it), so a
+// prompt the user answered after a newer lookup gave up still counts. A found
+// key does so only if no definitive answer for the account (found, not_found,
+// unavailable, or Apply's write) was read after it: the key may have been
+// deleted since. Likewise a not_found or found (a deleted or rotated key)
+// lands over a found entry read (or written by Apply) before it, even when a
+// locked refresh that kept the key has advanced the account's ticket.
+//
+// An Apply store window drops what a refresh that began before it would
+// publish for an account the Apply can change, and every locked answer and
+// summary of such a refresh (its calls may have queued behind Apply's and read
+// nothing). A definitive answer for any other account still lands: it read
+// the store.
 //
 // An observation that the store exists (available or locked) makes every older
 // "unavailable" obsolete: those entries are dropped, so the next lookup reads
 // the store again instead of a remote send going out keyless. A refresh
-// records it as soon as a probe or Get reaches the store, and then also drops
-// the unavailable its own earlier rows read under the same ticket.
+// records it as soon as a probe or Get reaches the store, which also drops the
+// unavailable its own earlier rows read.
 type credentialCache struct {
 	mu         sync.Mutex // leaf mutex: never acquire another lock while held
 	entries    map[string]credEntry
@@ -62,6 +69,7 @@ type credentialCache struct {
 	definitive map[string]uint64 // per account, the newest ticket of an answer other than locked, landed or not
 	foundAt    map[string]uint64 // per account, the ticket of the read or Apply write the found entry came from
 	window     uint64            // the ticket of the most recent Apply store-window opening
+	windows    map[string]uint64 // per account, the ticket of the last window of an Apply that could change it
 	present    uint64            // the newest ticket of an observation that the store exists
 	state      string
 	stateAt    uint64 // the ticket of the write that set state
@@ -76,6 +84,7 @@ func newCredentialCache() *credentialCache {
 		written:    make(map[string]uint64),
 		definitive: make(map[string]uint64),
 		foundAt:    make(map[string]uint64),
+		windows:    make(map[string]uint64),
 	}
 }
 
@@ -102,14 +111,17 @@ func (c *credentialCache) tick() uint64 {
 	return c.clock
 }
 
-// openWindow records that Apply opened its store window: every refresh that
-// began before it publishes nothing, since its store calls may have queued
-// behind Apply's and read nothing. Called under bindingGate's writer as Apply
-// sets applying.
-func (c *credentialCache) openWindow() {
+// openWindow records that Apply opened its store window for the accounts its
+// operations can change: a refresh that began before it publishes nothing for
+// those accounts, and no locked answer or summary at all. Called under
+// bindingGate's writer as Apply sets applying.
+func (c *credentialCache) openWindow(accounts []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.window = c.tick()
+	for _, account := range accounts {
+		c.windows[account] = c.window
+	}
 }
 
 // put records an entry Apply settled, keeping its key only when account is
@@ -125,22 +137,23 @@ func (c *credentialCache) put(account string, e credEntry) {
 	c.store(account, e)
 }
 
-// publish records a refresh result that began at ticket, unless a newer write
-// landed on account or an Apply window opened since, or it is an unavailable
+// publish records the answer a refresh begun at batch read at read, unless a
+// newer write landed on account, an Apply window that could change account
+// (or, for locked, any window) opened since batch, or it is an unavailable
 // older than an observation that the store exists. A found result lands over
 // a locked entry whatever its ticket, unless a definitive answer for the
-// account began after it. Every answer other than locked counts as definitive
-// even when it does not land: a not_found that lost to a newer locked still
-// proves an older found stale. A not_found or found lands over a found entry
-// whose read began before it: a newer ticket on the account can only be a
+// account was read after it. Every answer other than locked counts as
+// definitive even when it does not land: a not_found that lost to a newer
+// locked still proves an older found stale. A not_found or found lands over a
+// found entry read before it: a newer ticket on the account can only be a
 // locked refresh that kept the key, which says nothing about it. keepFound
 // keeps an entry that already found the key (after a failed lookup the key
-// read earlier is still the stored one) but still records ticket, so an older
+// read earlier is still the stored one) but still records read, so an older
 // answer cannot land over the kept key; for the agent's account only an entry
 // holding the key counts, since a presence without key bytes cannot be sent.
-func (c *credentialCache) publish(account string, ticket uint64, e credEntry, keepFound bool) {
+func (c *credentialCache) publish(account string, batch, read uint64, e credEntry, keepFound bool) {
 	c.mu.Lock()
-	c.publishLocked(account, ticket, e, keepFound)
+	c.publishLocked(account, batch, read, e, keepFound)
 	c.mu.Unlock()
 	if c.published != nil {
 		c.published(account)
@@ -148,25 +161,26 @@ func (c *credentialCache) publish(account string, ticket uint64, e credEntry, ke
 }
 
 // publishLocked is publish for a caller that holds mu.
-func (c *credentialCache) publishLocked(account string, ticket uint64, e credEntry, keepFound bool) {
+func (c *credentialCache) publishLocked(account string, batch, read uint64, e credEntry, keepFound bool) {
 	cur := c.entries[account]
-	unlocks := e.State == credFound && cur.State == credLocked && ticket > c.definitive[account]
-	// A not_found (deleted) or found (rotated) read that began after the one
-	// the found entry came from supersedes it.
-	supersedes := (e.State == credNotFound || e.State == credFound) && cur.State == credFound && ticket > c.foundAt[account]
+	unlocks := e.State == credFound && cur.State == credLocked && read > c.definitive[account]
+	// A not_found (deleted) or found (rotated) read after the one the found
+	// entry came from supersedes it.
+	supersedes := (e.State == credNotFound || e.State == credFound) && cur.State == credFound && read > c.foundAt[account]
 	if e.State != credLocked {
-		c.definitive[account] = max(c.definitive[account], ticket)
+		c.definitive[account] = max(c.definitive[account], read)
 	}
-	if ticket <= c.window || (ticket <= c.written[account] && !unlocks && !supersedes) ||
-		(e.State == credUnavailable && ticket < c.present) {
+	windowed := batch <= c.windows[account] || (e.State == credLocked && batch <= c.window)
+	if windowed || (read <= c.written[account] && !unlocks && !supersedes) ||
+		(e.State == credUnavailable && read < c.present) {
 		return
 	}
-	c.written[account] = max(c.written[account], ticket)
+	c.written[account] = max(c.written[account], read)
 	if keepFound && cur.State == credFound && (cur.Key != "" || account != c.agent) {
 		return
 	}
 	if e.State == credFound {
-		c.foundAt[account] = ticket
+		c.foundAt[account] = read
 	}
 	c.store(account, e)
 }
@@ -212,19 +226,20 @@ func (c *credentialCache) setStoreState(state string) {
 	c.sawStore(c.stateAt, state)
 }
 
-// publishStoreState records a probe's or refresh's store state under
-// publish's order; "available" lands over "locked" whatever its ticket. A
-// store seen to exist drops older unavailable entries even if the summary
-// itself is stale: the observation is real either way.
-func (c *credentialCache) publishStoreState(ticket uint64, state string) {
+// publishStoreState records the store state a probe or refresh begun at
+// batch observed at at, under publish's order; "available" lands over
+// "locked" whatever its ticket. A store seen to exist drops older unavailable
+// entries even if the summary itself is stale: the observation is real either
+// way.
+func (c *credentialCache) publishStoreState(batch, at uint64, state string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sawStore(ticket, state)
+	c.sawStore(at, state)
 	unlocks := state == storeAvailable && c.state == storeLocked
-	if ticket <= c.window || (ticket <= c.stateAt && !unlocks) {
+	if batch <= c.window || (at <= c.stateAt && !unlocks) {
 		return
 	}
-	c.state, c.stateAt = state, max(c.stateAt, ticket)
+	c.state, c.stateAt = state, max(c.stateAt, at)
 }
 
 // sawStore records that an observation begun at ticket found the store there
@@ -243,22 +258,15 @@ func (c *credentialCache) sawStore(ticket uint64, state string) {
 	}
 }
 
-// reached records that a refresh begun at ticket reached the store (state is
-// available or locked) as soon as a probe or Get says so, ahead of the
-// refresh's summary: sawStore drops older unavailable entries now, so a send
-// resolved while the batch's later Gets run looks the agent up again. It also
-// drops the given accounts, earlier rows of this batch that read unavailable
-// at ticket, if nothing has landed on them since: sawStore keeps those, its
-// order being strict.
-func (c *credentialCache) reached(ticket uint64, state string, unavailable []string) {
+// reached records that a refresh's probe or Get at ticket reached the store
+// (state is available or locked), ahead of the refresh's summary: sawStore
+// drops older unavailable entries now, the refresh's own earlier rows
+// included, so a send resolved while the batch's later Gets run looks the
+// agent up again.
+func (c *credentialCache) reached(ticket uint64, state string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sawStore(ticket, state)
-	for _, account := range unavailable {
-		if c.entries[account].State == credUnavailable && c.written[account] == ticket {
-			delete(c.entries, account)
-		}
-	}
 }
 
 func (c *credentialCache) storeState() string {
@@ -389,31 +397,35 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 
 // refreshCredentials queries the OS credential store for the eligible rows and
 // updates the credential cache. A quiet refresh probes first and makes no Get
-// when the probe reports the store unavailable or locked. The first Get that
-// fails for any other reason than not found or unavailable ends the refresh:
-// every later Get would wait on the same busy store. ticket is the refresh's
-// start ticket from creds.begin, so an answer a newer refresh or Apply has
-// since superseded is dropped. The store summary is published once, after the
-// rows, from everything the refresh saw: locked if any lookup failed, else
-// available if the probe or a lookup reached the store, else unavailable if
-// the store said it has none (on Linux a Get's unavailable is the seam's own
-// probe). That the store was reached is recorded at once (creds.reached),
-// before the row that showed it is published, so no send relies on an
-// unavailable entry the batch has already disproved. ctx ends the whole
-// refresh: a probe or Get it cuts short is no answer, so neither that row nor
-// any later one is published, and the summary counts only what was answered.
-// Must be called with NO Service lock held.
-func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, ticket uint64) {
+// when the probe reports the store unavailable or locked, and its Gets never
+// raise an unlock prompt. The first Get that fails for any other reason than
+// not found or unavailable ends the refresh: every later Get would wait on the
+// same busy store. batch is the refresh's start ticket from creds.begin, which
+// orders it against Apply's store windows; each probe and Get takes its own
+// ticket when it runs (a Get once it holds the store slot), so an answer a
+// newer read or Apply has since superseded is dropped. The store summary is
+// published once, after the rows, from everything the refresh saw: locked if
+// any lookup failed, else available if the probe or a lookup reached the
+// store, else unavailable if the store said it has none (on Linux a Get's
+// unavailable is the seam's own probe). That the store was reached is recorded
+// at once (creds.reached), before the row that showed it is published, so no
+// send relies on an unavailable entry the batch has already disproved. ctx
+// ends the whole refresh: a probe or Get it cuts short is no answer, so
+// neither that row nor any later one is published, and the summary counts
+// only what was answered. Must be called with NO Service lock held.
+func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) {
 	if ctx.Err() != nil {
 		return // ended before it began: no store call, nothing published
 	}
 	summary := ""
+	var at uint64 // the ticket of the latest answer the summary counts
 	defer func() {
 		if summary != "" {
-			s.creds.publishStoreState(ticket, summary)
+			s.creds.publishStoreState(batch, at, summary)
 		}
 	}()
 	if !prompt {
+		at = s.creds.begin()
 		probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 		summary = s.credStore.Probe(probeCtx)
 		cancel()
@@ -423,17 +435,17 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 		}
 		switch summary {
 		case storeAvailable:
-			s.creds.reached(ticket, summary, nil)
+			s.creds.reached(at, summary)
 		case storeUnavailable:
 			for _, row := range rows {
 				if row.StoreEligible {
-					s.creds.publish(row.Account, ticket, credEntry{State: credUnavailable}, false)
+					s.creds.publish(row.Account, batch, at, credEntry{State: credUnavailable}, false)
 				}
 			}
 			return
 		case storeLocked:
-			s.creds.reached(ticket, summary, nil)
-			markLocked(s.creds, rows, ticket)
+			s.creds.reached(at, summary)
+			markLocked(s.creds, rows, batch, at)
 			return
 		}
 	}
@@ -442,50 +454,56 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 	if prompt {
 		timeout = storePromptTimeout
 	}
-	var unavailable []string // earlier rows of this batch that read unavailable
 	for i, row := range rows {
 		if !row.StoreEligible {
 			continue
 		}
-		getCtx, cancel := context.WithTimeout(ctx, timeout)
+		// A store with no slot runs the Get at once; one with a slot re-takes
+		// the ticket once the Get holds it.
+		read := s.creds.begin()
+		getCtx := withSlotEntered(ctx, func() { read = s.creds.begin() })
+		if !prompt {
+			getCtx = withQuietRead(getCtx)
+		}
+		getCtx, cancel := context.WithTimeout(getCtx, timeout)
 		val, err := s.credStore.Get(getCtx, row.Account)
 		cancel()
 		if err != nil && ctx.Err() != nil {
 			return // cut short: never not_found, unavailable or locked
 		}
+		at = read
 		// Each answer that reached the store is recorded as such before its row
 		// is published, so no send in between relies on an older unavailable.
 		switch {
 		case err == nil:
 			summary = storeAvailable
-			s.creds.reached(ticket, summary, unavailable)
-			s.creds.publish(row.Account, ticket, credEntry{State: credFound, Key: val}, false)
+			s.creds.reached(read, summary)
+			s.creds.publish(row.Account, batch, read, credEntry{State: credFound, Key: val}, false)
 		case errors.Is(err, ErrCredentialNotFound):
 			summary = storeAvailable
-			s.creds.reached(ticket, summary, unavailable)
-			s.creds.publish(row.Account, ticket, credEntry{State: credNotFound}, false)
+			s.creds.reached(read, summary)
+			s.creds.publish(row.Account, batch, read, credEntry{State: credNotFound}, false)
 		case errors.Is(err, ErrCredentialStoreUnavailable):
-			s.creds.publish(row.Account, ticket, credEntry{State: credUnavailable}, false)
-			unavailable = append(unavailable, row.Account)
+			s.creds.publish(row.Account, batch, read, credEntry{State: credUnavailable}, false)
 			if summary == "" {
 				summary = storeUnavailable
 			}
 		default:
 			// Locked, or a timeout whose result is unknown: never not found.
 			summary = storeLocked
-			s.creds.reached(ticket, summary, unavailable)
-			markLocked(s.creds, rows[i:], ticket)
+			s.creds.reached(read, summary)
+			markLocked(s.creds, rows[i:], batch, read)
 			return
 		}
 	}
 }
 
-// markLocked records every eligible row as locked, keeping entries that
-// already found their key and anything written after ticket.
-func markLocked(c *credentialCache, rows []credentialRow, ticket uint64) {
+// markLocked records every eligible row as locked at read, keeping entries
+// that already found their key and anything written after read.
+func markLocked(c *credentialCache, rows []credentialRow, batch, read uint64) {
 	for _, row := range rows {
 		if row.StoreEligible {
-			c.publish(row.Account, ticket, credEntry{State: credLocked}, true)
+			c.publish(row.Account, batch, read, credEntry{State: credLocked}, true)
 		}
 	}
 }

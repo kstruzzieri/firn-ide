@@ -11,7 +11,7 @@ import (
 func newPlatformCredentialStore() CredentialStore {
 	return newKeyringStore(
 		storeBackendCredentialManager,
-		func(account string) (string, error) { return keyring.Get(credentialService, account) },
+		func(account string, _ bool) (string, error) { return keyring.Get(credentialService, account) },
 		func(account, secret string) error { return keyring.Set(credentialService, account, secret) },
 		func(account string) error { return keyring.Delete(credentialService, account) },
 		classifyWincredErr,

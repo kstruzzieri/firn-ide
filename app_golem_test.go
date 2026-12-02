@@ -335,6 +335,8 @@ func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 		{"GetGolemStatus", reflect.TypeOf(ai.StatusRequest{}), reflect.TypeOf(ai.Status{})},
 		{"RunGolemTurn", reflect.TypeOf(ai.TurnRequest{}), reflect.TypeOf(ai.TurnAdmission{})},
 		{"CancelGolemRun", reflect.TypeOf(ai.RunIdentity{}), reflect.TypeOf(false)},
+		// The provider name only orders the retry: it is the projection's own.
+		{"RetryGolemCredentials", reflect.TypeOf(""), reflect.TypeOf(ai.SettingsProjection{})},
 	}
 	for _, tc := range cases {
 		method, ok := appType.MethodByName(tc.method)
@@ -390,7 +392,6 @@ func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 	}{
 		{"GetGolemSettings", reflect.TypeOf(ai.SettingsProjection{})},
 		{"ReloadGolemSettings", reflect.TypeOf(ai.SettingsReloadResult{})},
-		{"RetryGolemCredentials", reflect.TypeOf(ai.SettingsProjection{})},
 	}
 	for _, tc := range zeroInput {
 		method, ok := appType.MethodByName(tc.method)
@@ -448,7 +449,7 @@ func TestGolemSettingsMethodsUninitializedService(t *testing.T) {
 	if _, err := app.ReloadGolemSettings(); err == nil || err.Error() != "Golem is unavailable." {
 		t.Fatalf("ReloadGolemSettings uninitialized = %v", err)
 	}
-	if _, err := app.RetryGolemCredentials(); err == nil || err.Error() != "Golem is unavailable." {
+	if _, err := app.RetryGolemCredentials(""); err == nil || err.Error() != "Golem is unavailable." {
 		t.Fatalf("RetryGolemCredentials uninitialized = %v", err)
 	}
 }
@@ -2060,5 +2061,52 @@ func TestFirstCloseRequestEndsApplyStoreWait(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Apply still waits on the credential prompt after the close request")
+	}
+}
+
+// Quit pressed after Apply was clicked but before it reached the backend:
+// that Apply must not wait on an unlock prompt either, or the backstop forces
+// the drain. Cancelling the close lets the next Apply wait on the store again.
+func TestCloseRequestEndsStoreWaitOfApplyNotYetStarted(t *testing.T) {
+	app, _ := newGolemAppWithTarget(t, golemTargetConfigJSON)
+	app.closeBackstopOverride = time.Hour
+	t.Cleanup(app.CancelBeforeClose)
+	store := &promptStore{memCredentialStore: newMemCredentialStore(), inSet: make(chan struct{})}
+	app.aiService.SetCredentialStore(store)
+
+	if app.shouldQuit() {
+		t.Fatal("the first quit request must be refused while the frontend prepares")
+	}
+	apply := func() <-chan ai.SettingsApplyResult {
+		done := make(chan ai.SettingsApplyResult, 1)
+		raw := golemApplyRequestJSON(golemStagedRevision(t, app), golemMarker)
+		go func() {
+			out, err := golemCallBinding(t, app, "ApplyGolemSettings", raw)
+			if err != nil {
+				t.Errorf("ApplyGolemSettings: %v", err)
+			}
+			res, _ := out.(ai.SettingsApplyResult)
+			done <- res
+		}()
+		return done
+	}
+	select {
+	case res := <-apply():
+		if res.CredentialOutcome == "applied" {
+			t.Fatalf("ApplyGolemSettings = %+v, want its store call ended by the pending close", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an Apply begun after the close request still waits on the credential prompt")
+	}
+
+	app.CancelBeforeClose()
+	app.aiService.SetCredentialStore(newMemCredentialStore())
+	select {
+	case res := <-apply():
+		if res.CredentialOutcome != "applied" {
+			t.Fatalf("ApplyGolemSettings after the close was cancelled = %+v, want applied", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply after the cancelled close never returned")
 	}
 }

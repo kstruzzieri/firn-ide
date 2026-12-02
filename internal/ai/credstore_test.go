@@ -27,7 +27,7 @@ func newTestKeyringStore(f keyringFuncs) *keyringStore {
 	}
 	return newKeyringStore(
 		storeBackendKeychain,
-		f.get, f.set, f.del,
+		func(account string, _ bool) (string, error) { return f.get(account) }, f.set, f.del,
 		func(err error) error { return err },
 		func(context.Context) string { return storeAvailable },
 	)
@@ -177,7 +177,7 @@ func TestKeyringStoreClassifiesSetAndDeleteErrors(t *testing.T) {
 	var classified []error
 	store := newKeyringStore(
 		storeBackendKeychain,
-		func(string) (string, error) { return "", raw },
+		func(string, bool) (string, error) { return "", raw },
 		func(string, string) error { return raw },
 		func(string) error { return raw },
 		func(err error) error {
@@ -233,5 +233,60 @@ func TestKeyringStorePanicIsTimeoutAndFreesSlot(t *testing.T) {
 	defer cancel()
 	if val, err := store.Get(ctx, "a"); err != nil || val != "k" {
 		t.Fatalf("Get after panic = %q, %v; want k, nil", val, err)
+	}
+}
+
+// A call's slot hook runs once the call holds the slot and before its platform
+// call, never while it waits for the slot: that is when the call is ordered
+// among all the others.
+func TestKeyringCallRunsSlotHookOnceItHoldsTheSlot(t *testing.T) {
+	var opRan, hooked atomic.Bool
+	store := newTestKeyringStore(keyringFuncs{get: func(string) (string, error) {
+		opRan.Store(true)
+		return "v", nil
+	}})
+	store.slot <- struct{}{} // an abandoned call still holds it
+	done := make(chan error, 1)
+	go func() {
+		ctx := withSlotEntered(context.Background(), func() {
+			if opRan.Load() {
+				t.Error("the hook ran after the platform call")
+			}
+			hooked.Store(true)
+		})
+		_, err := store.Get(ctx, "acct")
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if hooked.Load() {
+		t.Fatal("the hook ran while the call waited for the slot")
+	}
+	<-store.slot
+	if err := <-done; err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if !hooked.Load() || !opRan.Load() {
+		t.Fatalf("hooked=%v opRan=%v, want both", hooked.Load(), opRan.Load())
+	}
+}
+
+// A Get marked withQuietRead reaches the platform as quiet; any other does not.
+func TestKeyringGetPassesQuietRead(t *testing.T) {
+	var got []bool
+	store := newKeyringStore(
+		storeBackendSecretService,
+		func(_ string, quiet bool) (string, error) {
+			got = append(got, quiet)
+			return "v", nil
+		},
+		func(string, string) error { return nil },
+		func(string) error { return nil },
+		func(err error) error { return err },
+		func(context.Context) string { return storeAvailable },
+	)
+	_, _ = store.Get(withQuietRead(context.Background()), "a")
+	_, _ = store.Get(context.Background(), "a")
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("quiet flags = %v, want [true false]", got)
 	}
 }

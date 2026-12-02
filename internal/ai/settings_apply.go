@@ -1275,11 +1275,14 @@ func keyDestinationFor(state string) string {
 // mutated document plus the metadata the save and consent steps need. prior is
 // the freshly loaded active config as it was BEFORE the mutations (nil for
 // Create), so the caller can resolve the pre- and post-apply destinations.
+// unchanged is set when the request changes only the credential store, so the
+// document is exactly the file and there is nothing to save.
 type preparedSettingsApply struct {
-	doc      *config.Document
-	target   settingsWriteTarget
-	prior    *config.Config
-	storeOps []storeOp
+	doc       *config.Document
+	target    settingsWriteTarget
+	prior     *config.Config
+	storeOps  []storeOp
+	unchanged bool
 }
 
 // prepareSettingsApply validates the request and prepares the mutated document
@@ -1361,11 +1364,50 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 		return nil, result, nil
 	}
 	return &preparedSettingsApply{
-		doc:      doc,
-		target:   target,
-		prior:    prior,
-		storeOps: ops,
+		doc:       doc,
+		target:    target,
+		prior:     prior,
+		storeOps:  ops,
+		unchanged: documentUnchanged(req, mode, decision),
 	}, nil, nil
+}
+
+// documentUnchanged reports whether req leaves the applied document as it is:
+// every change sets or clears the stored key of a provider whose models.json
+// entry holds no api_key, and a set goes to the store. Saving such a document
+// would only rewrite the file in canonical form, discarding its formatting.
+func documentUnchanged(req SettingsApplyRequest, mode applyMode, store storeDecision) bool {
+	if mode != applyModeExisting || req.Source.Kind != applySourceApplied || len(req.Changes) == 0 {
+		return false
+	}
+	for _, change := range req.Changes {
+		if authored, ok := store.Authored[change.Name]; !ok || authored.Kind != authoredKeyNone {
+			return false
+		}
+		switch change.Kind {
+		case changeKindProviderKeySet:
+			if strings.Contains(req.Keys[change.Name], "${") || keyDestinationFor(store.State) != keyDestinationStore {
+				return false
+			}
+		case changeKindProviderKeyClear:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// verifyTargetRevision checks that the target file still has the revision the
+// request was prepared from, as a save would, for a write with nothing to save.
+func verifyTargetRevision(target settingsWriteTarget) error {
+	raw, err := readConfigSource(target.path)
+	if err != nil {
+		return err
+	}
+	if sha256Hex(raw) != target.revision {
+		return config.ErrRevisionConflict
+	}
+	return nil
 }
 
 // loadApplyTarget freshly loads the active target and compares the caller's
@@ -2602,6 +2644,9 @@ func saveOutcome(err error) (warning string, refusal *SettingsApplyResult) {
 	}
 	if errors.Is(err, config.ErrDurabilityUncertain) {
 		return "durability_uncertain", nil
+	}
+	if errors.Is(err, config.ErrRevisionConflict) {
+		return "", conflictTarget(nil) // verifyTargetRevision's own check
 	}
 	if d, ok := config.DiagnosticOf(err); ok {
 		switch d.Code {

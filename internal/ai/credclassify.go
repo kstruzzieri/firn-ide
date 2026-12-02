@@ -154,6 +154,20 @@ type secretBus interface {
 	DefaultAlias() (string, error)
 }
 
+// secretServiceGate turns the probe run before every Secret Service call into
+// that call's answer: a confirmed absence is ErrCredentialStoreUnavailable, and
+// a locked collection refuses a quiet read with ErrCredentialStoreLocked rather
+// than letting go-keyring raise the unlock prompt. Otherwise the call runs.
+func secretServiceGate(state string, quiet bool) error {
+	switch {
+	case state == storeUnavailable:
+		return ErrCredentialStoreUnavailable
+	case state == storeLocked && quiet:
+		return ErrCredentialStoreLocked
+	}
+	return nil
+}
+
 // probeSecretService mirrors the collection go-keyring will use: login when it
 // is listed, else the default alias. "unavailable" is only ever a confirmed
 // answer: nothing owns or can start the Secret Service, or neither collection

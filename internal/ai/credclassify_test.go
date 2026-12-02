@@ -388,3 +388,25 @@ func TestClassifyBusDialErr(t *testing.T) {
 		})
 	}
 }
+
+// The probe before each Secret Service call decides the call: no store is
+// unavailable, and a locked collection refuses a quiet read instead of letting
+// go-keyring raise the unlock prompt. A prompting call still runs.
+func TestSecretServiceGate(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		quiet bool
+		want  error
+	}{
+		{storeAvailable, false, nil},
+		{storeAvailable, true, nil},
+		{storeLocked, false, nil},
+		{storeLocked, true, ErrCredentialStoreLocked},
+		{storeUnavailable, false, ErrCredentialStoreUnavailable},
+		{storeUnavailable, true, ErrCredentialStoreUnavailable},
+	} {
+		if err := secretServiceGate(tc.state, tc.quiet); !errors.Is(err, tc.want) {
+			t.Errorf("secretServiceGate(%q, quiet=%v) = %v, want %v", tc.state, tc.quiet, err, tc.want)
+		}
+	}
+}

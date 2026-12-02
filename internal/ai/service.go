@@ -185,9 +185,11 @@ type Service struct {
 	// returns early because applying is set.
 	lookupSkippedForApply func()
 	// applyStoreCtx bounds the store calls of every Apply that starts now, its
-	// post-save refresh included; CancelApplyStoreWait cancels it with
-	// applyStoreCancel and installs a fresh pair for later Applies. Both are
-	// guarded by lifecycleMu.
+	// probe and post-save refresh included. CancelApplyStoreWait cancels it
+	// with applyStoreCancel and leaves it cancelled, so an Apply that starts
+	// while a close is pending waits on nothing; ResumeApplyStoreWait installs
+	// a fresh pair once the close is cancelled. Both are guarded by
+	// lifecycleMu.
 	applyStoreCtx    context.Context
 	applyStoreCancel context.CancelFunc
 	// challengeMu guards pendingApplies exclusively. It is a LEAF: Call 1
@@ -1806,8 +1808,11 @@ func (s *Service) Settings() (SettingsProjection, error) {
 // RetryCredentials prompts the OS credential store for any store-eligible
 // provider rows currently locked (or not yet queried), without reloading
 // models.json or swapping the snapshot, and returns the merged projection.
-// Like Settings, it leaves the store alone while Apply is in its store window.
-func (s *Service) RetryCredentials() (SettingsProjection, error) {
+// provider, the projected name whose Retry was used, is read first: the first
+// failed lookup ends the retry, so a prompt the user denies for another
+// provider cannot keep it unread. Like Settings, it leaves the store alone
+// while Apply is in its store window.
+func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) {
 	s.bindingGate.RLock()
 	if s.isClosing() {
 		s.bindingGate.RUnlock()
@@ -1828,6 +1833,13 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 			if !ok || entry.State == credLocked || entry.State == credUnavailable {
 				retryRows = append(retryRows, r)
 			}
+		}
+		if i := slices.IndexFunc(retryRows, func(r credentialRow) bool {
+			return sanitizeIdentifier(r.Provider) == provider
+		}); i > 0 {
+			first := retryRows[i]
+			copy(retryRows[1:i+1], retryRows[:i])
+			retryRows[0] = first
 		}
 		if len(retryRows) > 0 {
 			s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
@@ -2016,19 +2028,30 @@ func (s *Service) CancelSettingsApply(token string) CancelSettingsApplyResult {
 	return CancelSettingsApplyResult{Status: "cancelled"}
 }
 
-// CancelApplyStoreWait ends the store wait of every Apply running now, so a
-// quit is not held up by an unanswered unlock prompt: a call still waiting for
-// the store starts nothing, one already open is abandoned, an Apply not yet in
-// its store window opens it cancelled, and Apply returns the outcome
-// runStoreOps reports for that. A post-save credential refresh stops where it
-// is, and Apply returns its saved result. Turns, Settings and any Apply that
-// starts later are untouched. Takes lifecycleMu alone.
+// CancelApplyStoreWait ends the store wait of every Apply running now and of
+// every one that starts before ResumeApplyStoreWait, so a quit is not held up
+// by an unanswered unlock prompt: a call still waiting for the store starts
+// nothing, one already open is abandoned, an Apply not yet in its store window
+// skips its probe and opens the window cancelled, and Apply returns the
+// outcome runStoreOps reports for that. A post-save credential refresh stops
+// where it is, and Apply returns its saved result. Turns and Settings are
+// untouched. Takes lifecycleMu alone.
 func (s *Service) CancelApplyStoreWait() {
 	s.lifecycleMu.Lock()
 	cancel := s.applyStoreCancel
-	s.applyStoreCtx, s.applyStoreCancel = context.WithCancel(s.storeCtx)
 	s.lifecycleMu.Unlock()
 	cancel()
+}
+
+// ResumeApplyStoreWait lets Applies that start from now wait on the store
+// again, once the close that called CancelApplyStoreWait is cancelled. Takes
+// lifecycleMu alone.
+func (s *Service) ResumeApplyStoreWait() {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.applyStoreCtx.Err() != nil {
+		s.applyStoreCtx, s.applyStoreCancel = context.WithCancel(s.storeCtx)
+	}
 }
 
 // takeSettingsChallenge atomically removes and returns the record for token,
@@ -2091,6 +2114,16 @@ func needsStoreProbe(req SettingsApplyRequest) bool {
 	return false
 }
 
+// storeOpAccounts lists the accounts ops can change: Apply's store window
+// drops older refresh answers for these alone.
+func storeOpAccounts(ops []storeOp) []string {
+	accounts := make([]string, len(ops))
+	for i, op := range ops {
+		accounts[i] = op.Account
+	}
+	return accounts
+}
+
 // applyDoneStoreOpsToCache records the store operations that succeeded, with
 // no extra store read.
 func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
@@ -2143,7 +2176,7 @@ func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome 
 			return credentialOutcomeUnchanged, done, &op
 		}
 
-		getCtx, gcancel := context.WithTimeout(storeCtx, storeQuietTimeout)
+		getCtx, gcancel := context.WithTimeout(withQuietRead(storeCtx), storeQuietTimeout)
 		got, gerr := s.credStore.Get(getCtx, op.Account)
 		gcancel()
 		wanted := (op.Kind == "set" && gerr == nil && got == op.Secret) ||
@@ -2193,9 +2226,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	// Apply decides by this answer whatever else lands meanwhile; the cache
 	// records it under a ticket taken before the probe, so a probe that
 	// stalled cannot overwrite a newer summary. No ticket is taken while
-	// another Apply is in its store window: this one will be refused busy.
+	// another Apply is in its store window: this one will be refused busy. A
+	// pending close (storeCtx cancelled) starts no probe, and one it cuts short
+	// is no answer: Apply decides by the cached state, the same one the form
+	// showed, and its store calls then fail at once.
 	storeState := s.creds.storeState()
-	if needsStoreProbe(req) {
+	if needsStoreProbe(req) && storeCtx.Err() == nil {
 		_, origin, _ := discoverAgentConfigSource()
 		if origin != originWorkingDirectory {
 			var ticket uint64
@@ -2204,11 +2240,14 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 				ticket = s.creds.begin()
 			}
 			s.bindingGate.RUnlock()
-			probeCtx, cancel := context.WithTimeout(s.storeCtx, storeProbeTimeout)
-			storeState = s.credStore.Probe(probeCtx)
+			probeCtx, cancel := context.WithTimeout(storeCtx, storeProbeTimeout)
+			probed := s.credStore.Probe(probeCtx)
 			cancel()
-			if ticket != 0 {
-				s.creds.publishStoreState(ticket, storeState)
+			if storeCtx.Err() == nil {
+				storeState = probed
+				if ticket != 0 {
+					s.creds.publishStoreState(ticket, ticket, storeState)
+				}
 			}
 		}
 	}
@@ -2339,7 +2378,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	}
 
 	s.applying.Store(true)
-	s.creds.openWindow()
+	s.creds.openWindow(storeOpAccounts(prepared.storeOps))
 	s.bindingGate.Unlock()
 	gateHeld = false
 
@@ -2442,6 +2481,10 @@ func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode app
 			return *withConsentOutcome(refusal, outcome)
 		}
 		err = prepared.doc.SaveNew(prepared.target.path)
+	} else if prepared.unchanged {
+		// Only the store changed: keep the user's bytes, but refuse as a save
+		// would if the file moved while the store call ran.
+		err = verifyTargetRevision(prepared.target)
 	} else {
 		err = prepared.doc.SaveReplace(prepared.target.path, prepared.target.revision)
 	}

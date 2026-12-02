@@ -15,20 +15,20 @@ import (
 func newPlatformCredentialStore() CredentialStore {
 	return newKeyringStore(
 		storeBackendSecretService,
-		func(account string) (string, error) {
-			if err := requireSecretService(); err != nil {
+		func(account string, quiet bool) (string, error) {
+			if err := requireSecretService(quiet); err != nil {
 				return "", err
 			}
 			return keyring.Get(credentialService, account)
 		},
 		func(account, secret string) error {
-			if err := requireSecretService(); err != nil {
+			if err := requireSecretService(false); err != nil {
 				return err
 			}
 			return keyring.Set(credentialService, account, secret)
 		},
 		func(account string) error {
-			if err := requireSecretService(); err != nil {
+			if err := requireSecretService(false); err != nil {
 				return err
 			}
 			return keyring.Delete(credentialService, account)
@@ -43,12 +43,10 @@ func newPlatformCredentialStore() CredentialStore {
 // a missing bus or a missing collection as plain errors that would classify as
 // locked; probing first turns those confirmed absences into
 // ErrCredentialStoreUnavailable and never starts a bus. A locked answer lets
-// the call run, so it can still raise the unlock prompt.
-func requireSecretService() error {
-	if probeLinuxSecretService(context.Background()) == storeUnavailable {
-		return ErrCredentialStoreUnavailable
-	}
-	return nil
+// the call run, so it can still raise the unlock prompt, unless the call is a
+// quiet read (secretServiceGate).
+func requireSecretService(quiet bool) error {
+	return secretServiceGate(probeLinuxSecretService(context.Background()), quiet)
 }
 
 // probeLinuxSecretService uses its own private connection, never the shared

@@ -186,7 +186,7 @@ func TestApplyHungStoreDoesNotBlockReaders(t *testing.T) {
 		checkNotLocked("Settings", p)
 	})
 	checkPrompt("RetryCredentials", func() {
-		p, err := h.svc.RetryCredentials()
+		p, err := h.svc.RetryCredentials("")
 		if err != nil {
 			t.Errorf("RetryCredentials: %v", err)
 		}
@@ -1156,7 +1156,8 @@ func TestCancelApplyStoreWaitReturnsApplyPromptly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newApplyHarness(t, keylessAgentBJSON)
-			h.svc.CancelApplyStoreWait() // nothing in flight: no effect on what follows
+			h.svc.CancelApplyStoreWait() // a close the user then cancelled
+			h.svc.ResumeApplyStoreWait()
 			wait, release := tc.block(t, h)
 
 			req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
@@ -1831,4 +1832,106 @@ func TestKeySetEnvReferenceMustResolve(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A close request that comes before Apply reaches the backend ends that
+// Apply's store wait too: the frontend's Apply may still be on its way when
+// the user quits, and an unlock prompt must not hold the close past the
+// backstop. It probes nothing and starts no store call, so nothing changed.
+// Once the close is cancelled, Apply waits on the store again.
+func TestApplyAfterCloseRequestWaitsOnNothing(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	h.svc.credStore = h.credStore.slotted()
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	h.credStore.mu.Lock()
+	h.credStore.setFn = func(context.Context, string, string) error {
+		t.Error("Set ran while a close was pending")
+		return nil
+	}
+	h.credStore.mu.Unlock()
+
+	h.svc.CancelApplyStoreWait()
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationStore
+	res, err := h.svc.ApplySettings(req)
+	if err != nil || res.CredentialOutcome != credentialOutcomeUnchanged {
+		t.Fatalf("ApplySettings = (%+v, %v), want nothing changed", res, err)
+	}
+	if probes, _, _, _ := h.credStore.counts(); probes != 0 {
+		t.Fatalf("probes = %d, want none while a close is pending", probes)
+	}
+
+	h.svc.ResumeApplyStoreWait()
+	h.credStore.mu.Lock()
+	h.credStore.setFn = nil
+	h.credStore.mu.Unlock()
+	res, err = h.svc.ApplySettings(req)
+	if err != nil || res.Status != "applied" || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("ApplySettings after the close was cancelled = (%+v, %v), want applied", res, err)
+	}
+	if got, _ := h.credStore.getItem(acctB); got != "sk-b" {
+		t.Fatalf("stored key = %q, want sk-b", got)
+	}
+}
+
+// A key change that touches only the store leaves models.json as the user
+// wrote it, hand formatting included: the document does not change, so there
+// is nothing to save. The file is still checked: one edited outside Firn
+// while the store call ran is a conflict, as any save would report.
+func TestApplyStoreOnlyKeyChangeKeepsFileBytes(t *testing.T) {
+	const handFormatted = "{\n\t\"providers\":   {\"b\": {\"base_url\": \"http://127.0.0.1:11434\",\n\t\t\"api_format\": \"openai-compat\"}},\n" +
+		"\t\"models\": {\"m\": {\"name\": \"m\", \"provider\": \"b\", \"type\": \"dense\", \"capabilities\": [\"chat\",\"stream\",\"tool_call\"]}},\n" +
+		"\t\"defaults\": {\"agent\": \"m\"}\n}\n"
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	keySet := func(h *applyHarness, key string) SettingsApplyRequest {
+		req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+		req.Keys = map[string]string{"b": key}
+		req.KeyDestination = keyDestinationStore
+		return req
+	}
+
+	t.Run("set, rotate, clear", func(t *testing.T) {
+		h := newApplyHarness(t, handFormatted)
+		before := h.targetBytes(t)
+		for _, req := range []SettingsApplyRequest{
+			keySet(h, "sk-v1"),
+			keySet(h, "sk-v2"),
+			h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}),
+		} {
+			res, err := h.svc.ApplySettings(req)
+			if err != nil || res.Status != "applied" || res.CredentialOutcome != credentialOutcomeApplied {
+				t.Fatalf("ApplySettings = (%+v, %v), want applied", res, err)
+			}
+			if after := h.targetBytes(t); !bytes.Equal(before, after) {
+				t.Fatalf("a store-only key change rewrote models.json:\n%s", after)
+			}
+		}
+		if _, ok := h.credStore.getItem(acctB); ok {
+			t.Fatal("the cleared key is still stored")
+		}
+	})
+
+	t.Run("edited outside Firn meanwhile", func(t *testing.T) {
+		h := newApplyHarness(t, handFormatted)
+		edited := []byte(strings.Replace(handFormatted, "\"m\"}\n}", "\"m\"}, \"note\": 1\n}", 1))
+		h.credStore.mu.Lock()
+		h.credStore.setFn = func(_ context.Context, account, secret string) error {
+			if err := os.WriteFile(h.path, edited, 0o600); err != nil {
+				t.Error(err)
+			}
+			h.credStore.mu.Lock()
+			h.credStore.items[account] = secret
+			h.credStore.mu.Unlock()
+			return nil
+		}
+		h.credStore.mu.Unlock()
+		res, err := h.svc.ApplySettings(keySet(h, "sk-v1"))
+		if err != nil || res.Status != "conflict" || res.Conflict != "target" {
+			t.Fatalf("ApplySettings = (%+v, %v), want a target conflict", res, err)
+		}
+		if after := h.targetBytes(t); !bytes.Equal(after, edited) {
+			t.Fatalf("models.json = %s, want the outside edit kept", after)
+		}
+	})
 }

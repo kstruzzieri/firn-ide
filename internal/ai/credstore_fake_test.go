@@ -184,7 +184,7 @@ func (f *fakeCredentialStore) slotted() *keyringStore {
 	ctx := context.Background()
 	return newKeyringStore(
 		f.Backend(),
-		func(account string) (string, error) { return f.Get(ctx, account) },
+		func(account string, _ bool) (string, error) { return f.Get(ctx, account) },
 		func(account, secret string) error { return f.Set(ctx, account, secret) },
 		func(account string) error { return f.Delete(ctx, account) },
 		func(err error) error { return err },

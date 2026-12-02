@@ -955,11 +955,12 @@ export function RestartRunProfile(profileID: string): $CancellablePromise<void> 
 
 /**
  * RetryGolemCredentials prompts the OS credential store for any locked
- * provider entries without reloading models.json or swapping the snapshot.
+ * provider entries without reloading models.json or swapping the snapshot,
+ * reading provider (the row whose Retry was used) first.
  * This is exposed to the frontend via Wails bindings.
  */
-export function RetryGolemCredentials(): $CancellablePromise<ai$0.SettingsProjection> {
-    return $Call.ByID(2978155499).then(($result: any) => {
+export function RetryGolemCredentials(provider: string): $CancellablePromise<ai$0.SettingsProjection> {
+    return $Call.ByID(2978155499, provider).then(($result: any) => {
         return $$createType9($result);
     });
 }

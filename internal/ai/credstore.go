@@ -63,6 +63,30 @@ var (
 	errCredentialTooLarge = fmt.Errorf("credential exceeds %d byte store limit", maxStoreKeyBytes)
 )
 
+type (
+	slotEnteredKey struct{}
+	quietReadKey   struct{}
+)
+
+// withSlotEntered returns ctx carrying fn, which a keyringStore call runs on
+// the caller's goroutine once it holds the store slot, before its platform
+// call starts: the point at which the call is ordered among all others.
+func withSlotEntered(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, slotEnteredKey{}, fn)
+}
+
+// withQuietRead marks a Get that must not raise an unlock prompt: where the
+// platform can tell the store is locked before the call (Secret Service), the
+// Get reports ErrCredentialStoreLocked instead of asking.
+func withQuietRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, quietReadKey{}, true)
+}
+
+func quietRead(ctx context.Context) bool {
+	quiet, _ := ctx.Value(quietReadKey{}).(bool)
+	return quiet
+}
+
 // keyringStore runs go-keyring calls one at a time. go-keyring takes no
 // context, so a call cannot be cancelled: a caller that stops waiting gets
 // ErrCredentialStoreTimeout while the abandoned call keeps the slot until it
@@ -71,7 +95,7 @@ var (
 // one goroutine is ever abandoned.
 type keyringStore struct {
 	backend  string
-	get      func(account string) (string, error)
+	get      func(account string, quiet bool) (string, error)
 	set      func(account, secret string) error
 	del      func(account string) error
 	classify func(error) error
@@ -81,7 +105,7 @@ type keyringStore struct {
 
 func newKeyringStore(
 	backend string,
-	get func(account string) (string, error),
+	get func(account string, quiet bool) (string, error),
 	set func(account, secret string) error,
 	del func(account string) error,
 	classify func(error) error,
@@ -108,8 +132,10 @@ func (k *keyringStore) Probe(ctx context.Context) string {
 
 // Get reports an item whose secret is empty (edited by hand) as not found: it
 // holds no key to send, and Set never writes one (validKeyValue refuses it).
+// A ctx marked withQuietRead asks the platform not to prompt.
 func (k *keyringStore) Get(ctx context.Context, account string) (string, error) {
-	val, err := k.call(ctx, func() (string, error) { return k.get(account) })
+	quiet := quietRead(ctx)
+	val, err := k.call(ctx, func() (string, error) { return k.get(account, quiet) })
 	if err == nil && val == "" {
 		return "", ErrCredentialNotFound
 	}
@@ -146,6 +172,9 @@ func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (str
 	if ctx.Err() != nil { // select picks at random when both were ready
 		<-k.slot
 		return "", ErrCredentialStoreLocked
+	}
+	if entered, ok := ctx.Value(slotEnteredKey{}).(func()); ok {
+		entered()
 	}
 	type result struct {
 		val string
