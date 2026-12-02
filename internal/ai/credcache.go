@@ -44,18 +44,23 @@ type credEntry struct {
 // and Apply never writes it), so a prompt the user answered after a newer
 // lookup gave up still counts. A found key does so only if no definitive answer
 // for the account (found, not_found, unavailable, or Apply's write) began
-// after it: the key may have been deleted since. The Apply window check
-// applies to it too.
+// after it: the key may have been deleted since. Likewise a not_found lands
+// over a found entry whose read (or Apply write) began before it, even when a
+// locked refresh that kept the key has advanced the account's ticket. The
+// Apply window check applies to both.
 //
 // An observation that the store exists (available or locked) makes every older
 // "unavailable" obsolete: those entries are dropped, so the next lookup reads
-// the store again instead of a remote send going out keyless.
+// the store again instead of a remote send going out keyless. A refresh
+// records it as soon as a probe or Get reaches the store, and then also drops
+// the unavailable its own earlier rows read under the same ticket.
 type credentialCache struct {
 	mu         sync.Mutex // leaf mutex: never acquire another lock while held
 	entries    map[string]credEntry
 	clock      uint64
 	written    map[string]uint64 // per account, the ticket of the last write that landed
 	definitive map[string]uint64 // per account, the newest ticket of an answer other than locked, landed or not
+	foundAt    map[string]uint64 // per account, the ticket of the read or Apply write the found entry came from
 	window     uint64            // the ticket of the most recent Apply store-window opening
 	present    uint64            // the newest ticket of an observation that the store exists
 	state      string
@@ -68,6 +73,7 @@ func newCredentialCache() *credentialCache {
 		entries:    make(map[string]credEntry),
 		written:    make(map[string]uint64),
 		definitive: make(map[string]uint64),
+		foundAt:    make(map[string]uint64),
 	}
 }
 
@@ -111,6 +117,9 @@ func (c *credentialCache) put(account string, e credEntry) {
 	defer c.mu.Unlock()
 	c.written[account] = c.tick()
 	c.definitive[account] = c.written[account]
+	if e.State == credFound {
+		c.foundAt[account] = c.written[account]
+	}
 	c.store(account, e)
 }
 
@@ -120,26 +129,32 @@ func (c *credentialCache) put(account string, e credEntry) {
 // a locked entry whatever its ticket, unless a definitive answer for the
 // account began after it. Every answer other than locked counts as definitive
 // even when it does not land: a not_found that lost to a newer locked still
-// proves an older found stale. keepFound keeps an entry that already found
-// the key (after a failed lookup the key read earlier is still the stored one)
-// but still records ticket, so an older answer cannot land over the kept key;
-// for the agent's account only an entry holding the key counts, since a
-// presence without key bytes cannot be sent.
+// proves an older found stale. A not_found lands over a found entry whose
+// read began before it: a newer ticket on the account can only be a locked
+// refresh that kept the key, which says nothing about it. keepFound keeps an
+// entry that already found the key (after a failed lookup the key read
+// earlier is still the stored one) but still records ticket, so an older
+// answer cannot land over the kept key; for the agent's account only an entry
+// holding the key counts, since a presence without key bytes cannot be sent.
 func (c *credentialCache) publish(account string, ticket uint64, e credEntry, keepFound bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cur := c.entries[account]
 	unlocks := e.State == credFound && cur.State == credLocked && ticket > c.definitive[account]
+	deletes := e.State == credNotFound && cur.State == credFound && ticket > c.foundAt[account]
 	if e.State != credLocked {
 		c.definitive[account] = max(c.definitive[account], ticket)
 	}
-	if ticket <= c.window || (ticket <= c.written[account] && !unlocks) ||
+	if ticket <= c.window || (ticket <= c.written[account] && !unlocks && !deletes) ||
 		(e.State == credUnavailable && ticket < c.present) {
 		return
 	}
 	c.written[account] = max(c.written[account], ticket)
 	if keepFound && cur.State == credFound && (cur.Key != "" || account != c.agent) {
 		return
+	}
+	if e.State == credFound {
+		c.foundAt[account] = ticket
 	}
 	c.store(account, e)
 }
@@ -211,6 +226,24 @@ func (c *credentialCache) sawStore(ticket uint64, state string) {
 	c.present = max(c.present, ticket)
 	for account, e := range c.entries {
 		if e.State == credUnavailable && c.written[account] < ticket {
+			delete(c.entries, account)
+		}
+	}
+}
+
+// reached records that a refresh begun at ticket reached the store (state is
+// available or locked) as soon as a probe or Get says so, ahead of the
+// refresh's summary: sawStore drops older unavailable entries now, so a send
+// resolved while the batch's later Gets run looks the agent up again. It also
+// drops the given accounts, earlier rows of this batch that read unavailable
+// at ticket, if nothing has landed on them since: sawStore keeps those, its
+// order being strict.
+func (c *credentialCache) reached(ticket uint64, state string, unavailable []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sawStore(ticket, state)
+	for _, account := range unavailable {
+		if c.entries[account].State == credUnavailable && c.written[account] == ticket {
 			delete(c.entries, account)
 		}
 	}
@@ -349,7 +382,9 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // rows, from everything the refresh saw: locked if any lookup failed, else
 // available if the probe or a lookup reached the store, else unavailable if
 // the store said it has none (on Linux a Get's unavailable is the seam's own
-// probe). Must be called with NO Service lock held.
+// probe). That the store was reached is recorded at once (creds.reached), so
+// no send relies on an unavailable entry the batch has already disproved.
+// Must be called with NO Service lock held.
 func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket uint64) {
 	summary := ""
 	defer func() {
@@ -362,6 +397,8 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 		summary = s.credStore.Probe(probeCtx)
 		cancel()
 		switch summary {
+		case storeAvailable:
+			s.creds.reached(ticket, summary, nil)
 		case storeUnavailable:
 			for _, row := range rows {
 				if row.StoreEligible {
@@ -379,6 +416,7 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 	if prompt {
 		timeout = storePromptTimeout
 	}
+	var unavailable []string // earlier rows of this batch that read unavailable
 	for i, row := range rows {
 		if !row.StoreEligible {
 			continue
@@ -395,15 +433,19 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 			summary = storeAvailable
 		case errors.Is(err, ErrCredentialStoreUnavailable):
 			s.creds.publish(row.Account, ticket, credEntry{State: credUnavailable}, false)
+			unavailable = append(unavailable, row.Account)
 			if summary == "" {
 				summary = storeUnavailable
 			}
+			continue
 		default:
 			// Locked, or a timeout whose result is unknown: never not found.
 			markLocked(s.creds, rows[i:], ticket)
 			summary = storeLocked
+			s.creds.reached(ticket, summary, unavailable)
 			return
 		}
+		s.creds.reached(ticket, summary, unavailable)
 	}
 }
 

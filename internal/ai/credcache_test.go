@@ -1031,6 +1031,42 @@ func TestOlderFoundDoesNotResurrectDeletedKey(t *testing.T) {
 	}
 }
 
+// A locked refresh that kept a found key advances the account's ticket, but
+// says nothing about the key. A not_found that began after the read that
+// found the key proves it deleted and must land, or sends keep using a key
+// the store no longer holds. A found or Apply's write after that not_found
+// began still wins.
+func TestNotFoundNewerThanFoundLandsOverKeptKey(t *testing.T) {
+	const acct = "acct"
+	row := []credentialRow{{Account: acct, StoreEligible: true}}
+	for _, tc := range []struct {
+		name    string
+		between func(c *credentialCache) // after R1 began, before R2 saw locked
+		want    credEntry
+	}{
+		{"deleted", func(*credentialCache) {}, credEntry{State: credNotFound}},
+		{"Apply set a key", func(c *credentialCache) {
+			c.put(acct, credEntry{State: credFound, Key: "sk-applied"})
+		}, credEntry{State: credFound, Key: "sk-applied"}},
+		{"a newer read found it", func(c *credentialCache) {
+			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-newer"}, false)
+		}, credEntry{State: credFound, Key: "sk-newer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCredentialCache()
+			c.setAgent(acct)
+			c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk-k"}, false)
+			r1 := c.begin() // reads earlier rows, then the agent's
+			tc.between(c)
+			markLocked(c, row, c.begin()) // R2 keeps the found key
+			c.publish(acct, r1, credEntry{State: credNotFound}, false)
+			if e, _ := c.get(acct); e != tc.want {
+				t.Fatalf("agent entry = %+v, want %+v", e, tc.want)
+			}
+		})
+	}
+}
+
 // A refresh that kept a found entry over its own failed lookup still records
 // its ticket, so an older refresh that saw no store cannot then overwrite the
 // key and send a remote request keyless.
@@ -1094,6 +1130,49 @@ func TestRefreshPublishesStoreSummaryOncePerBatch(t *testing.T) {
 	}
 	if proj.CredentialStore == nil || proj.CredentialStore.State != storeLocked {
 		t.Fatalf("CredentialStore = %+v, want locked: row b found the store locked", proj.CredentialStore)
+	}
+}
+
+// Rows in one refresh share its ticket. When a Get reaches the store, an
+// earlier row's "unavailable" (Secret Service restarting) is obsolete and is
+// dropped, so the agent is looked up again rather than sent keyless after a
+// Retry that reported the store available. A later row's unavailable stands.
+func TestRefreshBatchDropsEarlierUnavailableRows(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		a, b         error // a is the agent, looked up first
+		wantA, wantB *credEntry
+	}{
+		{"unavailable, then found", ErrCredentialStoreUnavailable, nil, nil, &credEntry{State: credFound}},
+		{"unavailable, then not found", ErrCredentialStoreUnavailable, ErrCredentialNotFound, nil, &credEntry{State: credNotFound}},
+		{"unavailable, then locked", ErrCredentialStoreUnavailable, ErrCredentialStoreLocked, nil, &credEntry{State: credLocked}},
+		{"found, then unavailable", nil, ErrCredentialStoreUnavailable,
+			&credEntry{State: credFound, Key: "sk-a"}, &credEntry{State: credUnavailable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fake := newStoreService(t, twoRemoteAgentsJSON("a"))
+			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+			acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+			fake.getFn = func(_ context.Context, account string) (string, error) {
+				if account == acctA {
+					return "sk-a", tc.a
+				}
+				return "sk-b", tc.b
+			}
+
+			if _, err := svc.RetryCredentials(); err != nil {
+				t.Fatalf("RetryCredentials: %v", err)
+			}
+			for _, want := range []struct {
+				name, acct string
+				entry      *credEntry
+			}{{"a", acctA, tc.wantA}, {"b", acctB, tc.wantB}} {
+				e, ok := svc.creds.get(want.acct)
+				if want.entry == nil && ok || want.entry != nil && (!ok || e != *want.entry) {
+					t.Errorf("%s = (%+v, %v), want %+v", want.name, e, ok, want.entry)
+				}
+			}
+		})
 	}
 }
 

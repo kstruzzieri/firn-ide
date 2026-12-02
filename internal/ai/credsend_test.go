@@ -857,6 +857,67 @@ func TestSwitchedAgentFailedLookupLandsLocked(t *testing.T) {
 	}
 }
 
+// A quiet refresh whose probe reached the store makes the agent's older
+// "unavailable" obsolete at once, not when its batch ends: a send resolved
+// while an earlier row's Get is still open must look the agent up again, not
+// go out keyless while the store holds its key.
+func TestRefreshInFlightAfterProbeDoesNotSendKeyless(t *testing.T) {
+	svc, fake, _, _ := newRealRunnerHarness(t, twoRemoteAgentsJSON("b"))
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+	fake.items[acctB] = "sk-b"
+	fake.probe = storeUnavailable
+	if _, err := svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if e, _ := svc.creds.get(acctB); e.State != credUnavailable {
+		t.Fatalf("precondition: agent entry = %+v, want unavailable", e)
+	}
+
+	inGetA, releaseA := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseA) }) }
+	t.Cleanup(release) // runs before the harness's Close
+	fake.mu.Lock()
+	fake.probe = storeAvailable
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		if account == acctA { // a sorts before the agent's row
+			close(inGetA)
+			<-releaseA
+			return "", ErrCredentialNotFound
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.items[account], nil
+	}
+	fake.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = svc.Settings()
+	}()
+	<-inGetA
+
+	resolve := func() (string, error) {
+		svc.bindingGate.RLock()
+		defer svc.bindingGate.RUnlock()
+		target, _, err := svc.resolveSendTargetLocked(svc.currentBinding().policy)
+		if err != nil {
+			return "", err
+		}
+		return target.apiKey, nil
+	}
+	if key, err := resolve(); err != errCredentialNotReady {
+		t.Fatalf("send resolved to (key %q, %v), want errCredentialNotReady: the probe saw the store", key, err)
+	}
+	svc.ensureAgentCredential() // admission looks the agent up again
+	if key, err := resolve(); err != nil || key != "sk-b" {
+		t.Fatalf("send resolved to (key %q, %v), want sk-b", key, err)
+	}
+	release()
+	<-done
+}
+
 // A turn's prompting lookup is open when Settings runs, finds the store
 // locked and marks the agent locked under a newer ticket; then the user
 // answers the prompt. The key the turn read must land, so the turn sends
