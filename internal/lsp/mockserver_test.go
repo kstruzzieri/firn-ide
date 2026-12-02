@@ -85,6 +85,12 @@ func handleMockRequest(msg *JSONRPCMessage, initialized bool) *JSONRPCMessage {
 		})
 
 	case "shutdown":
+		if delay := os.Getenv("FIRN_MOCK_LSP_SHUTDOWN_DELAY_MS"); delay != "" {
+			ms, err := strconv.Atoi(delay)
+			if err == nil && ms > 0 {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+		}
 		return respondWithResult(msg.ID, nil)
 
 	case "textDocument/hover":

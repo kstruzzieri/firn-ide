@@ -31,6 +31,12 @@ const (
 	maxCrashBackoff = 30 * time.Second
 	// crashRestartTimeout is the timeout for a crash-recovery server restart.
 	crashRestartTimeout = 30 * time.Second
+	// maxOpenAttempts bounds the server starts DidOpen makes when the server
+	// it resolved is removed before it registers the document. Rationale: a
+	// server removed this often during one open is crash-looping; the document
+	// then waits in queuedDocs for the key's next start instead of DidOpen
+	// starting server after server.
+	maxOpenAttempts = 3
 )
 
 // ServerStatus represents the current status of a language server.
@@ -95,20 +101,30 @@ type Manager struct {
 	// provisioning tracks families with an install in flight (single-flight).
 	provisioning map[string]bool
 
-	// pendingProvisionDocs tracks documents whose DidOpen found no running
-	// server for their key: a managed server still installing, or one another
-	// call is starting. restartFamily sends these URIs via lsp:reconnect once
-	// the server starts so the frontend replays didOpen with current buffer
-	// content. Some of them may still have their own DidOpen in flight.
-	pendingProvisionDocs map[serverKey]map[string]bool
+	// queuedDocs tracks documents the frontend has open that no server for
+	// their key has: their DidOpen returned without registering them (a
+	// managed install was in flight, or a retry after their server was
+	// removed failed or ran out of attempts), or they were open on a server a
+	// restart (restartRunningFamily) or crash (monitorServer) removed. The
+	// frontend re-sends didOpen only when lsp:reconnect names a document, so
+	// the first start of the key's server that is still current when it
+	// drains replays them: restartFamily, the crash restart, or a DidOpen as
+	// it registers. DidOpen never queues its document before ensureServer, so
+	// a fresh open that will register itself is not also replayed; a document
+	// queued while another DidOpen for it is in flight (a replay, say) leaves
+	// the queue when that DidOpen registers it.
+	queuedDocs map[serverKey]map[string]bool
 
-	// restartQueuedDocs tracks documents that were open on a server
-	// restartRunningFamily replaced. The frontend re-sends didOpen for them
-	// only when lsp:reconnect names them, so, short of the user closing and
-	// reopening one, nothing else opens them on the replacement. Whichever
-	// start of the key's server comes first replays them: restartFamily or a
-	// DidOpen.
-	restartQueuedDocs map[serverKey]map[string]bool
+	// statusGen is a per-key monotonic counter guarding unregistered
+	// (entry == nil) lsp:status events. Each transition that starts, installs,
+	// registers, shuts down, or crashes a server advances the counter so a
+	// stale unregistered status (such as a slow shutdown's stopped) cannot land
+	// after a newer start's starting or error status. Guarded by mu.
+	statusGen map[serverKey]uint64
+
+	// statusMu orders lsp:status events; see emitStatusFor. Lock order:
+	// statusMu before mu.
+	statusMu sync.Mutex
 
 	// ctx is the manager's lifetime context, cancelled by ShutdownAll so
 	// background installs stop when the workspace is torn down.
@@ -154,7 +170,6 @@ func NewManager(emitter EventEmitter) *Manager {
 		servers:              make(map[serverKey]*serverEntry),
 		docKeys:              make(map[string]serverKey),
 		provisioning:         make(map[string]bool),
-		pendingProvisionDocs: make(map[serverKey]map[string]bool),
 		ctx:                  ctx,
 		cancel:               cancel,
 		interpreterOverrides: make(map[string]string),
@@ -239,56 +254,87 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 	}
 
 	key := serverKey{family: family, workspace: workspace}
-	if !m.serverRunning(key) {
-		m.trackPendingProvisionDoc(key, uri)
-	}
+	for attempt := 1; ; attempt++ {
+		// ensureServer returns a nil entry with its error, and a nil entry
+		// with no error while a managed install is in flight.
+		entry, err := m.ensureServer(ctx, family, workspace)
 
-	entry, err := m.ensureServer(ctx, family, workspace)
-	if err != nil {
-		m.untrackPendingProvisionDoc(uri)
-		return err
-	}
-	if entry == nil {
-		// A managed install is in flight (provisionable miss). DidOpen is
-		// non-blocking: restartFamily emits lsp:reconnect once the cache is
-		// populated, and the frontend re-sends current content.
+		m.mu.Lock()
+		current := m.servers[key]
+		if current == nil {
+			if err != nil && attempt == 1 {
+				// A failed start with no server registered meanwhile: the
+				// error reaches the frontend as before.
+				m.mu.Unlock()
+				return err
+			}
+			if m.stopped {
+				// Teardown removed the server or stopped the manager; do not
+				// spawn a replacement or queue a document from the old session.
+				m.mu.Unlock()
+				return nil
+			}
+			if ctx.Err() != nil {
+				m.mu.Unlock()
+				return ctx.Err()
+			}
+			if entry != nil && attempt < maxOpenAttempts {
+				// A restart, crash or last close removed the server this open
+				// resolved before the open could register on it, and
+				// registering on a removed server would keep the document
+				// from its replacement. Start the replacement instead.
+				m.mu.Unlock()
+				continue
+			}
+			// No server for the key: a managed install is in flight, or a
+			// retry after the server was removed failed or ran out of
+			// attempts. Queue the document, as the restart or crash that
+			// removed the server queued the documents already open on it;
+			// the first start of the key's server replays it, and the
+			// frontend re-sends current content. A failed start sent its error
+			// status, unless another server was registered at that moment (the
+			// status gate drops it).
+			switch {
+			case err != nil:
+				log.Printf("lsp: queued %s: its %s server was removed and restarting it failed: %v", uri, family, err)
+			case entry != nil:
+				log.Printf("lsp: queued %s: its %s server was removed %d times while it opened", uri, family, attempt)
+			}
+			m.queueDocLocked(key, uri)
+			m.mu.Unlock()
+			return nil
+		}
+		// Register on the key's current server, checked under this lock: the
+		// entry ensureServer returned may have been removed since, and a
+		// server may have come up after a provisioning miss or alongside a
+		// start that failed.
+		entry = current
+
+		// Registering the document takes it out of the queue, and the
+		// documents still queued for the key (after a failed restart, say)
+		// replay on this server.
+		m.untrackQueuedLocked(uri)
+		replay := m.drainQueuedLocked(key)
+		ds, exists := entry.openDocs[uri]
+		if exists {
+			ds.refCount++
+			ds.version = version
+		} else {
+			entry.openDocs[uri] = &docState{refCount: 1, version: version}
+		}
+		// Cache the resolved key so that DidChange / DidSave / Hover /
+		// Definition / Complete / ResolveCompletionItem can route this URI
+		// without re-walking the filesystem on every keystroke.
+		m.docKeys[uri] = key
+		m.mu.Unlock()
+		m.emitReconnect(key, replay)
+
+		// Only send didOpen to the server on the first open
+		if !exists {
+			return entry.client.DidOpen(uri, languageID, version, content)
+		}
 		return nil
 	}
-
-	m.mu.Lock()
-	removeFromQueue(m.pendingProvisionDocs, uri)
-	// Replay documents a restart queued for this key, for example after the
-	// replacement failed to start and this open brought the server back. Only
-	// the restart queue, since the provisioning queue can hold documents whose
-	// own DidOpen is still in flight; and only while entry is the key's
-	// current server, since an entry a restart has detached means its
-	// replacement is not up yet and restartFamily will replay the queue.
-	// Remove this URI from the restart queue before draining so DidOpen does
-	// not ask the frontend to replay the document it is opening right now.
-	var replay []string
-	if m.servers[key] == entry {
-		removeFromQueue(m.restartQueuedDocs, uri)
-		replay = m.drainQueuedLocked(key, false)
-	}
-	ds, exists := entry.openDocs[uri]
-	if exists {
-		ds.refCount++
-		ds.version = version
-	} else {
-		entry.openDocs[uri] = &docState{refCount: 1, version: version}
-	}
-	// Cache the resolved key so that DidChange / DidSave / Hover /
-	// Definition / Complete / ResolveCompletionItem can route this URI
-	// without re-walking the filesystem on every keystroke.
-	m.docKeys[uri] = serverKey{family: family, workspace: workspace}
-	m.mu.Unlock()
-	m.emitReconnect(key, replay)
-
-	// Only send didOpen to the server on the first open
-	if !exists {
-		return entry.client.DidOpen(uri, languageID, version, content)
-	}
-	return nil
 }
 
 // DidChange forwards content changes to the appropriate server.
@@ -344,10 +390,10 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
 	m.mu.Lock()
-	if m.untrackQueuedDocLocked(uri) {
-		// No server has the document. A restart-queued document still has the
-		// route its first DidOpen cached; drop it under the same lock, so a
-		// concurrent DidOpen cannot write a fresh route in between.
+	if m.untrackQueuedLocked(uri) {
+		// No server has the document. One queued by a restart or crash still
+		// has the route its first DidOpen cached; drop it under the same lock,
+		// so a concurrent DidOpen cannot write a fresh route in between.
 		delete(m.docKeys, uri)
 		m.mu.Unlock()
 		return nil
@@ -377,15 +423,18 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 	}
 
 	ds.refCount--
-	if ds.refCount <= 0 {
+	lastRef := ds.refCount <= 0
+	if lastRef {
 		delete(entry.openDocs, uri)
 		delete(m.docKeys, uri)
 	}
 	shouldShutdown := len(entry.openDocs) == 0
 	m.mu.Unlock()
 
-	// Only send didClose to the server when the last reference is removed
-	if ds.refCount <= 0 {
+	// Only send didClose to the server when the last reference is removed.
+	// lastRef was decided under the lock: a concurrent close of the same
+	// document changes ds.refCount after this unlock.
+	if lastRef {
 		if err := entry.client.DidClose(uri); err != nil {
 			log.Printf("lsp: didClose failed for %s: %v", uri, err)
 		}
@@ -396,7 +445,7 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 	if shouldShutdown {
 		shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 		defer cancel()
-		m.shutdownServerIfEmpty(shutCtx, key)
+		m.shutdownServerIfEmpty(shutCtx, key, entry)
 	}
 
 	return nil
@@ -520,8 +569,7 @@ func (m *Manager) ShutdownAll(timeout time.Duration) {
 	m.mu.Lock()
 	m.stopped = true
 	cancel := m.cancel
-	m.pendingProvisionDocs = nil
-	m.restartQueuedDocs = nil
+	m.queuedDocs = nil
 	keys := make([]serverKey, 0, len(m.servers))
 	for key := range m.servers {
 		keys = append(keys, key)
@@ -571,7 +619,8 @@ func (m *Manager) ensureServer(ctx context.Context, family, workspace string) (*
 			m.beginProvision(family, workspace)
 			return nil, nil
 		}
-		m.emitStatus(family, workspace, "error", err.Error(), defaultServerCommand(family))
+		gen := m.nextStatusGen(key)
+		m.emitStatusGen(gen, family, workspace, "error", err.Error(), defaultServerCommand(family))
 		return nil, err
 	}
 
@@ -615,11 +664,12 @@ func (m *Manager) beginProvision(family, projectRoot string) {
 	m.provisioning[family] = true
 	m.provisionMu.Unlock()
 
-	m.emitProvisionStatus(family, projectRoot, "provisioning", "", "", 0)
+	gen := m.nextStatusGen(serverKey{family: family, workspace: projectRoot})
+	m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", 0)
 
 	go func() {
 		res := prov.Install(m.provisionCtx(), func(p provision.Progress) {
-			m.emitProvisionStatus(family, projectRoot, "provisioning", "", "", p.Pct)
+			m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", p.Pct)
 		})
 
 		m.provisionMu.Lock()
@@ -631,14 +681,14 @@ func (m *Manager) beginProvision(family, projectRoot string) {
 			// Cache is populated — re-run the normal start path.
 			m.restartFamily(family, projectRoot)
 		case provision.StateOffline:
-			m.emitProvisionStatus(family, projectRoot, "offline", "retry", "download_offline", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "offline", "retry", "download_offline", 0)
 		case provision.StateChecksumFailed:
-			m.emitProvisionStatus(family, projectRoot, "provision_failed", "retry", "checksum_mismatch", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "provision_failed", "retry", "checksum_mismatch", 0)
 		case provision.StateUnsupported:
 			// No retry: an unsupported platform fails identically every time.
-			m.emitProvisionStatus(family, projectRoot, "provision_failed", "", "unsupported_platform", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "provision_failed", "", "unsupported_platform", 0)
 		default:
-			m.emitProvisionStatus(family, projectRoot, "provision_failed", "retry", "provision_error", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "provision_failed", "retry", "provision_error", 0)
 		}
 	}()
 }
@@ -671,10 +721,7 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 	if entry != nil {
 		key := serverKey{family: family, workspace: projectRoot}
 		m.mu.Lock()
-		var documents []string
-		if m.servers[key] == entry {
-			documents = m.drainQueuedLocked(key, true)
-		}
+		documents := m.drainCurrentLocked(key, entry)
 		m.mu.Unlock()
 		m.emitReconnect(key, documents)
 	}
@@ -687,10 +734,10 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 //
 // The replacement server starts with no documents, and the frontend re-sends
 // didOpen only when told to. So the documents open on the old server go into
-// restartQueuedDocs in the same critical section that removes it, and
-// lsp:reconnect replays them once a server for the key is up: from
-// restartFamily, or, if the replacement fails to start, from the Retry or the
-// next DidOpen that brings it back.
+// queuedDocs in the same critical section that removes it, and lsp:reconnect
+// replays them once a server for the key is up: from restartFamily, a DidOpen
+// that started it first, or, if the replacement fails to start, the Retry or
+// the next DidOpen that brings it back.
 func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	key := serverKey{family: family, workspace: projectRoot}
 	m.mu.Lock()
@@ -699,26 +746,22 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 		m.mu.Unlock()
 		return
 	}
-	if len(entry.openDocs) > 0 {
-		if m.restartQueuedDocs == nil {
-			m.restartQueuedDocs = make(map[serverKey]map[string]bool)
-		}
-		queued := m.restartQueuedDocs[key]
-		if queued == nil {
-			queued = make(map[string]bool)
-			m.restartQueuedDocs[key] = queued
-		}
-		for uri := range entry.openDocs {
-			queued[uri] = true
-		}
+	for uri := range entry.openDocs {
+		m.queueDocLocked(key, uri)
 	}
 	entry.stopping = true
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-	m.doShutdown(shutCtx, key, entry)
+	m.doShutdown(shutCtx, key, entry, gen)
 	cancel()
+	// Always start the replacement, even with nothing queued: an open that
+	// resolved the old server can queue its file at any point during this
+	// restart, and unless another open brings a server up first, this start
+	// is what replays it, or reports its start error after the old server's
+	// stopped status.
 	m.restartFamily(family, projectRoot)
 }
 
@@ -838,7 +881,7 @@ func (m *Manager) Doctor(projectRoot string) DoctorReport {
 // carries the typed setup fields the provisioning cards need. The LSP State is
 // "starting" while provisioning and "error" once an install fails so existing
 // frontend state machines treat it sensibly.
-func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, detailCode string, pct int) {
+func (m *Manager) emitProvisionStatus(family, projectRoot string, gen uint64, setupState, action, detailCode string, pct int) {
 	if m.emitter == nil {
 		return
 	}
@@ -846,7 +889,11 @@ func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, d
 	if setupState == "offline" || setupState == "provision_failed" {
 		state = "error"
 	}
-	m.emitter("lsp:status", ServerStatus{
+	// An install is about no registered server: once one is registered (an
+	// installer can publish its server before its last progress report, and a
+	// concurrent open can start it), its status would override that server's
+	// ready, and the install's restart reuses the server without a new one.
+	m.emitCurrentStatus(serverKey{family: family, workspace: projectRoot}, nil, gen, ServerStatus{
 		Family:       family,
 		Workspace:    projectRoot,
 		State:        state,
@@ -858,34 +905,35 @@ func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, d
 	})
 }
 
-func (m *Manager) serverRunning(key serverKey) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, ok := m.servers[key]
-	return ok
-}
-
-func (m *Manager) trackPendingProvisionDoc(key serverKey, uri string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.pendingProvisionDocs == nil {
-		m.pendingProvisionDocs = make(map[serverKey]map[string]bool)
+// queueDocLocked adds uri to the documents queued for key. It does nothing
+// once ShutdownAll has stopped the manager: the teardown cleared the queue,
+// and a late write (a crash or provisioning miss racing it) would replay a file
+// from the old session after SetWorkspaceRoot revives the manager. Callers
+// hold m.mu.
+func (m *Manager) queueDocLocked(key serverKey, uri string) {
+	if m.stopped {
+		return
 	}
-	docs := m.pendingProvisionDocs[key]
+	if m.queuedDocs == nil {
+		m.queuedDocs = make(map[serverKey]map[string]bool)
+	}
+	docs := m.queuedDocs[key]
 	if docs == nil {
 		docs = make(map[string]bool)
-		m.pendingProvisionDocs[key] = docs
+		m.queuedDocs[key] = docs
 	}
 	docs[uri] = true
 }
 
-func removeFromQueue(queues map[serverKey]map[string]bool, uri string) bool {
+// untrackQueuedLocked removes uri from the queue of every key and reports
+// whether it was queued. Callers hold m.mu.
+func (m *Manager) untrackQueuedLocked(uri string) bool {
 	found := false
-	for key, docs := range queues {
+	for key, docs := range m.queuedDocs {
 		if docs[uri] {
 			delete(docs, uri)
 			if len(docs) == 0 {
-				delete(queues, key)
+				delete(m.queuedDocs, key)
 			}
 			found = true
 		}
@@ -893,43 +941,26 @@ func removeFromQueue(queues map[serverKey]map[string]bool, uri string) bool {
 	return found
 }
 
-// untrackPendingProvisionDoc removes uri from pendingProvisionDocs only.
-// DidOpen only enqueues into pendingProvisionDocs and must not evict
-// restart-queued documents on an ensureServer failure or before checking
-// whether entry is still the key's active server.
-func (m *Manager) untrackPendingProvisionDoc(uri string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return removeFromQueue(m.pendingProvisionDocs, uri)
+// drainCurrentLocked drains the queue for key on behalf of a start that
+// produced entry, but only while entry is still the key's server. A restart,
+// crash or close that removed it since leaves the queue to the start of the
+// server that replaces it: a replay sent into the gap reaches an open that, if
+// the replacement cannot start, fails and is queued nowhere. Callers hold m.mu.
+func (m *Manager) drainCurrentLocked(key serverKey, entry *serverEntry) []string {
+	if m.servers[key] != entry {
+		return nil
+	}
+	return m.drainQueuedLocked(key)
 }
 
-// untrackQueuedDocLocked removes uri from both queues (provisioning and
-// restart) and reports whether it was queued. Callers hold m.mu.
-func (m *Manager) untrackQueuedDocLocked(uri string) bool {
-	inProvision := removeFromQueue(m.pendingProvisionDocs, uri)
-	inRestart := removeFromQueue(m.restartQueuedDocs, uri)
-	return inProvision || inRestart
-}
-
-// drainQueuedLocked removes and returns the documents queued for key: always
-// the restart queue, and the provisioning queue too when withProvision is set,
-// which only restartFamily may do. Callers hold m.mu.
-func (m *Manager) drainQueuedLocked(key serverKey, withProvision bool) []string {
-	queued := make(map[string]bool)
-	for uri := range m.restartQueuedDocs[key] {
-		queued[uri] = true
-	}
-	delete(m.restartQueuedDocs, key)
-	if withProvision {
-		for uri := range m.pendingProvisionDocs[key] {
-			queued[uri] = true
-		}
-		delete(m.pendingProvisionDocs, key)
-	}
-	documents := make([]string, 0, len(queued))
-	for uri := range queued {
+// drainQueuedLocked removes and returns the documents queued for key. Callers
+// hold m.mu.
+func (m *Manager) drainQueuedLocked(key serverKey) []string {
+	documents := make([]string, 0, len(m.queuedDocs[key]))
+	for uri := range m.queuedDocs[key] {
 		documents = append(documents, uri)
 	}
+	delete(m.queuedDocs, key)
 	return documents
 }
 
@@ -948,11 +979,12 @@ func (m *Manager) emitReconnect(key serverKey, documents []string) {
 
 // startServer launches a new language server process and initializes it.
 func (m *Manager) startServer(ctx context.Context, key serverKey, config *ServerConfig) (*serverEntry, error) {
-	m.emitStatus(key.family, key.workspace, "starting", "", config.Command)
+	gen := m.nextStatusGen(key)
+	m.emitStatusGen(gen, key.family, key.workspace, "starting", "", config.Command)
 
 	transport, err := NewStdioTransport(config.Command, config.Dir, config.Args...)
 	if err != nil {
-		m.emitStatus(key.family, key.workspace, "error", err.Error(), config.Command)
+		m.emitStatusGen(gen, key.family, key.workspace, "error", err.Error(), config.Command)
 		return nil, fmt.Errorf("start server %s: %w", config.Command, err)
 	}
 
@@ -970,7 +1002,7 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 	rootURI, err := FileToURI(key.workspace)
 	if err != nil {
 		_ = transport.Close()
-		m.emitStatus(key.family, key.workspace, "error", err.Error(), config.Command)
+		m.emitStatusGen(gen, key.family, key.workspace, "error", err.Error(), config.Command)
 		return nil, fmt.Errorf("invalid workspace path %q: %w", key.workspace, err)
 	}
 	if err := client.Initialize(ctx, rootURI, config.InitOptions); err != nil {
@@ -980,7 +1012,7 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		if stderr := transport.Stderr(); stderr != "" {
 			errMsg = fmt.Sprintf("%s (server stderr: %s)", errMsg, strings.TrimSpace(stderr))
 		}
-		m.emitStatus(key.family, key.workspace, "error", errMsg, config.Command)
+		m.emitStatusGen(gen, key.family, key.workspace, "error", errMsg, config.Command)
 		return nil, fmt.Errorf("initialize %s: %s", config.Command, errMsg)
 	}
 
@@ -989,7 +1021,7 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		m.mu.Unlock()
 		shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 		defer cancel()
-		m.doShutdown(shutCtx, key, entry)
+		m.doShutdown(shutCtx, key, entry, gen)
 		return nil, fmt.Errorf("server start abandoned for %s/%s: workspace changed or manager stopped", key.family, key.workspace)
 	}
 	// Double-check: another goroutine may have started the server while we were initializing
@@ -1001,9 +1033,10 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		return existing, nil
 	}
 	m.servers[key] = entry
+	m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
-	m.emitStatus(key.family, key.workspace, "ready", "", config.Command)
+	m.emitStatusFor(entry, 0, key.family, key.workspace, "ready", "", config.Command)
 
 	// Monitor for unexpected server exit
 	go m.monitorServer(key, entry)
@@ -1011,21 +1044,24 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 	return entry, nil
 }
 
-// shutdownServerIfEmpty shuts down a server only if it still has no open documents.
-// Used by DidClose to guard against a concurrent DidOpen that reopened a document
-// between the DidClose unlock and this call.
-func (m *Manager) shutdownServerIfEmpty(ctx context.Context, key serverKey) {
+// shutdownServerIfEmpty shuts down entry, the server a last close found
+// empty, only if it is still the key's server and still has no open documents.
+// Used by DidClose to guard against a concurrent DidOpen that reopened a
+// document between the DidClose unlock and this call, and against a restart or
+// crash that replaced entry meanwhile: the replacement starts empty while its
+// replays are in flight, and stopping it would leave them unanswered.
+func (m *Manager) shutdownServerIfEmpty(ctx context.Context, key serverKey, entry *serverEntry) {
 	m.mu.Lock()
-	entry, ok := m.servers[key]
-	if !ok || entry.stopping || len(entry.openDocs) > 0 {
+	if m.servers[key] != entry || entry.stopping || len(entry.openDocs) > 0 {
 		m.mu.Unlock()
 		return
 	}
 	entry.stopping = true
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
-	m.doShutdown(ctx, key, entry)
+	m.doShutdown(ctx, key, entry, gen)
 }
 
 // shutdownServer unconditionally shuts down a server.
@@ -1043,21 +1079,22 @@ func (m *Manager) shutdownServer(ctx context.Context, key serverKey) {
 	}
 	entry.stopping = true
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
-	m.doShutdown(ctx, key, entry)
+	m.doShutdown(ctx, key, entry, gen)
 }
 
 // doShutdown performs the actual client shutdown and emits status events.
-func (m *Manager) doShutdown(ctx context.Context, key serverKey, entry *serverEntry) {
+func (m *Manager) doShutdown(ctx context.Context, key serverKey, entry *serverEntry, gen uint64) {
 
-	m.emitStatus(key.family, key.workspace, "stopping", "", entry.config.Command)
+	m.emitStatusGen(gen, key.family, key.workspace, "stopping", "", entry.config.Command)
 
 	if err := entry.client.Shutdown(ctx); err != nil {
 		log.Printf("lsp: shutdown %s/%s failed: %v", key.family, key.workspace, err)
 	}
 
-	m.emitStatus(key.family, key.workspace, "stopped", "", entry.config.Command)
+	m.emitStatusGen(gen, key.family, key.workspace, "stopped", "", entry.config.Command)
 }
 
 // monitorServer watches for unexpected server process exit and attempts restart.
@@ -1077,8 +1114,9 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 
 	if entry.crashCount > maxCrashRetries {
 		delete(m.servers, key)
+		gen := m.nextStatusGenLocked(key)
 		m.mu.Unlock()
-		m.emitStatus(key.family, key.workspace, "error",
+		m.emitStatusGen(gen, key.family, key.workspace, "error",
 			fmt.Sprintf("server crashed %d times, giving up", entry.crashCount), entry.config.Command)
 		m.emitError(key.family, key.workspace,
 			fmt.Sprintf("Language server for %s crashed repeatedly. Check that %s is installed correctly.",
@@ -1092,19 +1130,21 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 		backoff = maxCrashBackoff
 	}
 
-	// Save open doc URIs for reconnect notification
-	openDocURIs := make([]string, 0, len(entry.openDocs))
+	// Queue the open documents rather than replaying a list taken now: a
+	// document closed during the backoff leaves the queue, and one reopened
+	// during it is registered by its own DidOpen, which drains the queue.
 	for uri := range entry.openDocs {
-		openDocURIs = append(openDocURIs, uri)
+		m.queueDocLocked(key, uri)
 	}
 	config := entry.config
 	crashCount := entry.crashCount
 	lastCrash := entry.lastCrash
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
 	log.Printf("lsp: %s server crashed (attempt %d), restarting in %v", key.family, crashCount, backoff)
-	m.emitStatus(key.family, key.workspace, "error",
+	m.emitStatusGen(gen, key.family, key.workspace, "error",
 		fmt.Sprintf("server crashed, restarting in %v (attempt %d/%d)", backoff, crashCount, maxCrashRetries), config.Command)
 
 	time.Sleep(backoff)
@@ -1127,6 +1167,7 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 
 	newEntry, err := m.startServer(ctx, key, config)
 	if err != nil {
+		// The documents stay queued for the next start of the key's server.
 		log.Printf("lsp: restart %s failed: %v", key.family, err)
 		return
 	}
@@ -1135,17 +1176,12 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	m.mu.Lock()
 	newEntry.crashCount = crashCount
 	newEntry.lastCrash = lastCrash
+	documents := m.drainCurrentLocked(key, newEntry)
 	m.mu.Unlock()
 
 	// Emit lsp:reconnect so the frontend re-sends document content.
 	// Do NOT re-open documents with empty content — let the frontend handle it.
-	if m.emitter != nil {
-		m.emitter("lsp:reconnect", map[string]any{
-			"family":    key.family,
-			"workspace": key.workspace,
-			"documents": openDocURIs,
-		})
-	}
+	m.emitReconnect(key, documents)
 }
 
 // serverForPath finds the server entry responsible for the given file path.
@@ -1342,9 +1378,51 @@ func (m *Manager) serverRequestHandler(key serverKey) ServerRequestHandler {
 	}
 }
 
-// emitStatus emits an lsp:status event. Must NOT be called while m.mu is held
-// (enrichPythonSetup performs filesystem detection for the Python family).
+// nextStatusGenLocked advances and returns key's unregistered-status
+// generation. Callers hold m.mu.
+func (m *Manager) nextStatusGenLocked(key serverKey) uint64 {
+	if m.statusGen == nil {
+		m.statusGen = make(map[serverKey]uint64)
+	}
+	m.statusGen[key]++
+	return m.statusGen[key]
+}
+
+// nextStatusGen advances and returns key's unregistered-status generation.
+func (m *Manager) nextStatusGen(key serverKey) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nextStatusGenLocked(key)
+}
+
+// emitStatus emits an lsp:status event about a server that is not registered
+// for the key, claiming a fresh status generation for it. See emitStatusFor.
 func (m *Manager) emitStatus(family, workspace, state, errMsg string, command ...string) {
+	gen := m.nextStatusGen(serverKey{family: family, workspace: workspace})
+	m.emitStatusGen(gen, family, workspace, state, errMsg, command...)
+}
+
+// emitStatusGen emits an lsp:status event about a server that is not registered
+// for the key, gated on gen still being the key's latest unregistered-status
+// generation. See emitStatusFor.
+func (m *Manager) emitStatusGen(gen uint64, family, workspace, state, errMsg string, command ...string) {
+	m.emitStatusFor(nil, gen, family, workspace, state, errMsg, command...)
+}
+
+// emitStatusFor emits an lsp:status event about entry, the key's registered
+// server, or, with entry nil, about one that is not registered at generation
+// gen. It drops the event unless entry is the server registered for the key,
+// or, for entry nil, no server is registered and gen is still the key's latest
+// status generation: a restart, crash, slow shutdown, or concurrent start can
+// leave a removed or losing server's status in flight, and one landing after a
+// newer server's ready or a newer start's error leaves the editor on the wrong
+// state, as a removed server's late ready would announce a server that no
+// longer runs. statusMu makes the check and the emit one step, so a server
+// registered after the check emits its ready after this event.
+//
+// Must NOT be called while m.mu is held (enrichPythonSetup performs filesystem
+// detection for the Python family).
+func (m *Manager) emitStatusFor(entry *serverEntry, gen uint64, family, workspace, state, errMsg string, command ...string) {
 	if m.emitter == nil {
 		return
 	}
@@ -1357,15 +1435,34 @@ func (m *Manager) emitStatus(family, workspace, state, errMsg string, command ..
 	if len(command) > 0 {
 		status.Command = command[0]
 	}
-	if state == "ready" {
-		m.mu.Lock()
-		key := serverKey{family: family, workspace: workspace}
-		if entry, ok := m.servers[key]; ok {
-			status.CompletionTriggerCharacters = completionTriggerChars(entry)
-		}
-		m.mu.Unlock()
+	if state == "ready" && entry != nil {
+		status.CompletionTriggerCharacters = completionTriggerChars(entry)
 	}
 	m.enrichPythonSetup(&status)
+	m.emitCurrentStatus(serverKey{family: family, workspace: workspace}, entry, gen, status)
+}
+
+// emitCurrentStatus sends status unless entry is not the server registered for
+// key, or, for entry nil, a server is registered or gen has been superseded by
+// a newer lifecycle transition. See emitStatusFor. The emitter runs under
+// statusMu, so it must not call back into the manager synchronously; the Wails
+// emitter queues delivery and returns.
+func (m *Manager) emitCurrentStatus(key serverKey, entry *serverEntry, gen uint64, status ServerStatus) {
+	if m.emitter == nil {
+		return
+	}
+	m.statusMu.Lock()
+	defer m.statusMu.Unlock()
+	m.mu.Lock()
+	current := m.servers[key]
+	currentGen := m.statusGen[key]
+	m.mu.Unlock()
+	if current != entry {
+		return
+	}
+	if entry == nil && gen != currentGen {
+		return
+	}
 	m.emitter("lsp:status", status)
 }
 
