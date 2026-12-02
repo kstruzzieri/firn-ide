@@ -274,8 +274,10 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 			// attempts. Queue the document, as the restart or crash that
 			// removed the server queued the documents already open on it;
 			// the first start of the key's server replays it, and the
-			// frontend re-sends current content. A failed start has already
-			// sent its error status.
+			// frontend re-sends current content. A failed start sent its error
+			// status, unless another server was registered at that moment (the
+			// status gate drops it), and a removed server's later stopped can
+			// still land after it.
 			switch {
 			case err != nil:
 				log.Printf("lsp: queued %s: its %s server was removed and restarting it failed: %v", uri, family, err)

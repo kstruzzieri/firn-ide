@@ -3242,11 +3242,14 @@ func TestInstallProgressAfterServerReady_doesNotLandLast(t *testing.T) {
 	}
 }
 
-// A last close decides to stop the server its file was on, then shuts it down
-// after releasing the lock. If a restart or crash has replaced that server by
-// then, the replacement, still empty while its replays are in flight, must
-// survive: nothing else would start one, and the queue it drained would stay
-// unanswered.
+// shutdownServerIfEmpty stops only the server it is given. A last close
+// decides to stop the server its file was on and stops it after releasing the
+// lock; if a restart or crash has replaced that server by then, the
+// replacement, still empty while its replays are in flight, must survive:
+// nothing else would start one, and the queue it drained would stay
+// unanswered. The fixture empties the old server by hand around a restart and
+// then runs the shutdown such a close would run, so it checks the identity
+// guard rather than reproducing DidClose's own sequence.
 func TestLastCloseShutdown_sparesReplacement(t *testing.T) {
 	if os.Getenv("FIRN_MOCK_LSP") == "1" {
 		t.Skip("running as mock server")
@@ -3259,18 +3262,18 @@ func TestLastCloseShutdown_sparesReplacement(t *testing.T) {
 	b := openPy(t, mgr, workspace, "b.py", open)
 	interp := writeInterpreter(t, workspace)
 
-	// The locked half of DidClose for a.py; b.py has yet to close. Then the
-	// locked half for b.py, the last document: the server is now empty, and
-	// the close will stop it once it has sent didClose.
+	// Remove a.py from the old server as its close would; b.py stays.
 	mgr.mu.Lock()
 	closed := mgr.servers[key]
 	delete(closed.openDocs, a)
 	delete(mgr.docKeys, a)
 	mgr.mu.Unlock()
 
-	// In between, a restart replaces the server. b.py, still open on it, is
-	// queued and replayed; the replay goes unanswered, so the replacement has
-	// no documents yet.
+	// A restart replaces the server. b.py, still open on it, is queued and
+	// replayed; the replay goes unanswered, so the replacement has no
+	// documents yet. Then empty the old server, as b.py's close would have
+	// before the restart, so only the identity check can spare the
+	// replacement.
 	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
 		t.Fatalf("SetInterpreterOverride: %v", err)
 	}
