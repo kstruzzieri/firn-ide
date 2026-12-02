@@ -315,7 +315,7 @@ describe('LSPSetupCard', () => {
   // A rejection can settle after React commits the new target and before its
   // passive effects flush. A thenable whose handler the test calls from a
   // layout effect puts the rejection exactly there.
-  it('a rejection settling before the new target\'s effects flush is ignored', async () => {
+  it("a rejection settling before the new target's effects flush is ignored", async () => {
     let rejectSet: ((error: unknown) => void) | undefined;
     mockSetInterpreter.mockReturnValueOnce({
       catch: (handler: (error: unknown) => void) => {
