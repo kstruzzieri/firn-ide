@@ -10,7 +10,7 @@ import {
   firnGlacier,
   firnGlacierTheme,
 } from '../../../../components/Editor/codemirror/theme';
-import { getSyntaxPalette } from '../../../../components/Editor/codemirror/palettes';
+import { SYNTAX_THEMES, getSyntaxPalette } from '../../../../components/Editor/codemirror/palettes';
 
 describe('highlight-style builders', () => {
   it('maps token roles to the supplied palette colors', () => {
@@ -118,5 +118,68 @@ describe('#113 diagnostic tooltip surface', () => {
     expect(info.borderLeft).toContain('#3B82F6');
     const hint = rules['.cm-diagnostic-hint'] as Record<string, string>;
     expect(hint.borderLeft).toContain('#64748B');
+  });
+});
+
+describe('#623 diagnostic tooltip code colors', () => {
+  const TOKEN_ROLES = [
+    'keyword',
+    'function',
+    'variable',
+    'constant',
+    'type',
+    'string',
+    'punctuation',
+  ];
+
+  function luminance(hex: string): number {
+    const lin = [1, 3, 5]
+      .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  }
+  const contrast = (a: string, b: string) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  function colorFor(rules: Record<string, unknown>, selector: string): string | undefined {
+    const key = Object.keys(rules).find((k) =>
+      k.split(',').some((part) => part.trim() === selector)
+    );
+    return key ? (rules[key] as Record<string, string>).color : undefined;
+  }
+
+  it.each(SYNTAX_THEMES.map((theme) => theme.id))(
+    'keeps every code token at 4.5:1 or better on the lint tooltip surface (%s)',
+    (id) => {
+      const rules = buildChromeRules(getSyntaxPalette(id));
+      const surface = (rules['.cm-tooltip-lint'] as Record<string, string>).backgroundColor;
+      for (const role of TOKEN_ROLES) {
+        const color = colorFor(rules, `.cm-tooltip-lint .firn-diagnostic-code .firn-hover-${role}`);
+        expect(color).toMatch(/^#[0-9A-F]{6}$/i);
+        expect(contrast(color!, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  );
+
+  it('leaves diagnostic code uncolored outside the tooltip', () => {
+    // CodeMirror's lint panel renders the same message; its selected row uses
+    // the system Highlight colors, which fixed token colors would fight.
+    const rules = buildChromeRules(getSyntaxPalette('glacier'));
+    const unscoped = Object.keys(rules)
+      .flatMap((key) => key.split(',').map((part) => part.trim()))
+      .filter((part) => part.includes('firn-diagnostic-code'))
+      .filter((part) => !part.startsWith('.cm-tooltip-lint '));
+    expect(unscoped).toEqual([]);
+  });
+
+  it('uses the same colors as hover code', () => {
+    const rules = buildChromeRules(getSyntaxPalette('glacier'));
+    for (const role of TOKEN_ROLES) {
+      expect(colorFor(rules, `.cm-tooltip-lint .firn-diagnostic-code .firn-hover-${role}`)).toBe(
+        colorFor(rules, `.firn-hover-code .firn-hover-${role}`)
+      );
+    }
   });
 });

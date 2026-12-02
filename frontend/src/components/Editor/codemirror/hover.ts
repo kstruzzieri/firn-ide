@@ -309,7 +309,7 @@ function renderHighlightedSignature(container: HTMLElement, text: string, filena
   container.appendChild(pre);
 }
 
-function appendSpan(parent: HTMLElement, text: string, className: string): void {
+export function appendSpan(parent: HTMLElement, text: string, className: string): void {
   if (className) {
     const span = document.createElement('span');
     span.className = className;

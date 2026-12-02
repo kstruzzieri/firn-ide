@@ -186,7 +186,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     const uri = filePathToURI(fileId);
     const existingDiags = useLSPStore.getState().diagnostics.get(uri);
     if (existingDiags && existingDiags.length > 0) {
-      updateEditorDiagnostics(view, existingDiags);
+      updateEditorDiagnostics(view, existingDiags, fileId);
     }
 
     const handleFocusEvent = () => onFocusRef.current?.();
@@ -278,7 +278,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
 
     // Diagnostics may have arrived while this tab was inactive.
     const diags = useLSPStore.getState().diagnostics.get(filePathToURI(fileId));
-    updateEditorDiagnostics(view, diags ?? []);
+    updateEditorDiagnostics(view, diags ?? [], fileId);
 
     prevFileIdRef.current = fileId;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,7 +371,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const view = editorRef.current;
       if (!view) return;
 
-      updateEditorDiagnostics(view, diags ?? []);
+      updateEditorDiagnostics(view, diags ?? [], fileId);
     });
 
     return cancel;
