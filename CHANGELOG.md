@@ -302,8 +302,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - API keys added in Golem settings are stored in the system credential store
-  (Keychain, Credential Manager, Secret Service) instead of `models.json`.
-  (#435)
+  (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
+  Linux without a Secret Service, Settings warns that a key will be saved in
+  `models.json` before it is. (#435)
 
 - A `models.json` in the folder Firn was started from can no longer read
   environment variables. Firn checks that folder before your own
