@@ -156,7 +156,7 @@ func (c *credentialCache) settleWindow(accounts, unchanged []string) {
 	for _, account := range unchanged {
 		c.windows[account] = c.windowPrev[account]
 		if h, ok := c.held[account]; ok {
-			c.publishLocked(account, h.batch, h.read, h.e, h.keepFound)
+			c.publishLocked(account, h.batch, h.read, h.e, h.keepFound, true)
 		}
 	}
 	for _, account := range accounts {
@@ -196,17 +196,23 @@ func (c *credentialCache) put(account string, e credEntry) {
 // holding the key counts, since a presence without key bytes cannot be sent.
 func (c *credentialCache) publish(account string, batch, read uint64, e credEntry, keepFound bool) {
 	c.mu.Lock()
-	c.publishLocked(account, batch, read, e, keepFound)
+	c.publishLocked(account, batch, read, e, keepFound, false)
 	c.mu.Unlock()
 	if c.published != nil {
 		c.published(account)
 	}
 }
 
-// publishLocked is publish for a caller that holds mu.
-func (c *credentialCache) publishLocked(account string, batch, read uint64, e credEntry, keepFound bool) {
+// publishLocked is publish for a caller that holds mu. A replay is an answer
+// the account's window held, published once the Apply left the account
+// unchanged as if no window had held it: the Apply's window no longer drops a
+// locked one (a locked entry only makes the next lookup read the store again),
+// and the ticket it recorded as definitive while held does not stop a found
+// unlocking a locked entry.
+func (c *credentialCache) publishLocked(account string, batch, read uint64, e credEntry, keepFound, replay bool) {
 	cur := c.entries[account]
-	unlocks := e.State == credFound && cur.State == credLocked && read > c.definitive[account]
+	unlocks := e.State == credFound && cur.State == credLocked &&
+		(read > c.definitive[account] || (replay && read == c.definitive[account]))
 	// A not_found (deleted) or found (rotated) read after the one the found
 	// entry came from supersedes it.
 	supersedes := (e.State == credNotFound || e.State == credFound) && cur.State == credFound && read > c.foundAt[account]
@@ -227,7 +233,7 @@ func (c *credentialCache) publishLocked(account string, batch, read uint64, e cr
 		}
 		return
 	}
-	if (e.State == credLocked && batch <= c.window) || (read <= c.written[account] && !unlocks && !supersedes) ||
+	if (e.State == credLocked && batch <= c.window && !replay) || (read <= c.written[account] && !unlocks && !supersedes) ||
 		(e.State == credUnavailable && read < c.present) {
 		return
 	}

@@ -1590,6 +1590,42 @@ func TestHeldAnswerKeepsDefinitiveOverLaterLocked(t *testing.T) {
 	}
 }
 
+// A replayed found is the answer it was when the window held it: the ticket
+// it recorded as definitive then must not stop it unlocking a newer locked
+// entry (a quiet Get that timed out behind the turn's prompting read).
+func TestReplayedFoundUnlocksANewerLockedEntry(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("a")
+	turn := c.begin()
+	read := c.begin() // the turn's read, holding the store slot
+	quiet := c.begin()
+	c.publish("a", quiet, c.begin(), credEntry{State: credLocked}, true)
+	c.openWindow([]string{"a"})
+	c.publish("a", turn, read, credEntry{State: credFound, Key: "sk-a"}, false) // the user allowed it
+	c.settleWindow([]string{"a"}, []string{"a"})                                // the write was refused
+
+	if e, _ := c.get("a"); e.State != credFound || e.Key != "sk-a" {
+		t.Fatalf("a = %+v, want the key the user just unlocked", e)
+	}
+}
+
+// A held locked lands on replay as it would have without the window: the
+// Apply that held it changed nothing, and a stale not_found would otherwise
+// outlive a key added elsewhere, so a remote turn sends keyless without asking.
+func TestReplayedLockedReplacesAStaleNotFound(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("a")
+	c.put("a", credEntry{State: credNotFound})
+	refresh := c.begin()
+	c.openWindow([]string{"a"})
+	c.publish("a", refresh, c.begin(), credEntry{State: credLocked}, true)
+	c.settleWindow([]string{"a"}, []string{"a"}) // the write was refused
+
+	if e, _ := c.get("a"); e.State != credLocked {
+		t.Fatalf("a = %+v, want locked so the next turn asks the store", e)
+	}
+}
+
 // The window holds no key bytes for an account other than the agent's (the
 // cache keeps those for no one), holds nothing once the Apply settled, and
 // keeps nothing for accounts the Apply changed.

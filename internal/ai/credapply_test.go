@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1902,6 +1903,66 @@ func TestApplyProbeFindingTheStoreDropsAnOverlappingUnavailable(t *testing.T) {
 	}
 	if e, ok := h.svc.creds.get(acctA); ok && e.State == credUnavailable {
 		t.Fatalf("agent entry = %+v, want the unavailable dropped so the next send looks again", e)
+	}
+}
+
+// Apply decides whether to probe by the discovery branch it sees first. A
+// working-directory file it skipped the probe for can be gone by preparation,
+// which then finds the user config: that target's key destination was never
+// probed, and the cached "no store" could put a key in plaintext a probe would
+// refuse. The Apply is a target conflict instead.
+func TestApplySkippedProbeForAnotherOriginIsATargetConflict(t *testing.T) {
+	const body = `{
+  "providers": {"b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	h := newApplyHarness(t, "")
+	userPath := mustCreateTargetPath(t)
+	if err := os.MkdirAll(filepath.Dir(userPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tk := h.svc.creds.begin()
+	h.svc.creds.publishStoreState(tk, tk, storeUnavailable) // Settings last saw no store
+	h.credStore.mu.Lock()
+	h.credStore.probeFn = func(context.Context) string { return storeAvailable } // it is back
+	h.credStore.mu.Unlock()
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.TargetRevision = stringPtr(stagedTargetRevision(t))
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationFile
+	if err := os.WriteFile("models.json", []byte(body), 0o600); err != nil { // cwd is the harness's temp dir
+		t.Fatal(err)
+	}
+
+	h.svc.bindingGate.RLock()
+	type result struct {
+		res SettingsApplyResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := h.svc.ApplySettings(req)
+		done <- result{res, err}
+	}()
+	for h.svc.bindingGate.TryRLock() { // until Apply, past its probe decision, waits to write
+		h.svc.bindingGate.RUnlock()
+		runtime.Gosched()
+	}
+	if err := os.Remove("models.json"); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.bindingGate.RUnlock()
+	r := <-done
+
+	if r.err != nil || r.res.Status != "conflict" || r.res.Conflict != "target" {
+		t.Fatalf("ApplySettings = (%+v, %v), want a target conflict", r.res, r.err)
+	}
+	if raw, _ := os.ReadFile(userPath); strings.Contains(string(raw), "sk-b") {
+		t.Fatalf("the key reached the user config in plaintext:\n%s", raw)
 	}
 }
 
