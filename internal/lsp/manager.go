@@ -101,19 +101,10 @@ type Manager struct {
 	// provisioning tracks families with an install in flight (single-flight).
 	provisioning map[string]bool
 
-	// queuedDocs tracks documents the frontend has open that no server for
-	// their key has: their DidOpen returned without registering them (a
-	// managed install was in flight, or a retry after their server was
-	// removed failed or ran out of attempts), or they were open on a server a
-	// restart (restartRunningFamily) or crash (monitorServer) removed. The
-	// frontend re-sends didOpen only when lsp:reconnect names a document, so
-	// the first start of the key's server that is still current when it
-	// drains replays them: restartFamily, the crash restart, or a DidOpen as
-	// it registers. DidOpen never queues its document before ensureServer, so
-	// a fresh open that will register itself is not also replayed; a document
-	// queued while another DidOpen for it is in flight (a replay, say) leaves
-	// the queue when that DidOpen registers it.
-	queuedDocs map[serverKey]map[string]bool
+	// queuedDocs tracks, by URI, documents the caller has open that no server
+	// has registered, and the replays lsp:reconnect has asked for and not yet
+	// received. See queuedDoc.
+	queuedDocs map[string]*queuedDoc
 
 	// statusGen is a per-key monotonic counter guarding unregistered
 	// (entry == nil) lsp:status events. Each transition that starts, installs,
@@ -148,6 +139,48 @@ type serverKey struct {
 type docState struct {
 	refCount int
 	version  int
+}
+
+// queuedDoc is a document's entry in queuedDocs.
+//
+// The frontend re-sends didOpen only when lsp:reconnect names a document, and
+// opens each path at most once, so a DidOpen of a document it already has
+// registered is always such a replay. It reopens a path only after closing it,
+// which gives back the path's queued reference, so a DidOpen that finds
+// references owed is a replay too. And it sends the opens of one path one at a
+// time, after the changes already sent (reopenLSPDocument waits for both), so
+// a replay never overtakes the open it would be told apart from, and no older
+// change lands after the content it carries. Between the reconnect
+// and its replay the document is on no server; this entry is the backend's
+// record of it.
+type queuedDoc struct {
+	key serverKey
+	// refs counts the references the caller holds that no server has: its
+	// DidOpen returned without registering it (a managed install was in
+	// flight, or every start it tried failed or was removed), or it was open on
+	// a server a restart (restartRunningFamily) or crash (monitorServer)
+	// removed. A DidClose takes one back; a DidOpen that registers the document
+	// takes them all.
+	refs int
+	// replays counts the lsp:reconnect events that named the document and whose
+	// replay has not arrived. While it is above zero, a DidOpen of the document
+	// is taken for a replay if it finds the document registered (the caller
+	// closed and reopened it before handling the event) or owed references to
+	// restore; it then adds no reference of its own, and when it cannot
+	// register, it leaves the document queued and returns nil. Caveat: a
+	// replay the frontend never sends (its file was closed before the event
+	// reached it) is never counted off, and its entry stays until ShutdownAll.
+	// Meanwhile a second DidOpen of the registered document by a direct caller
+	// is taken for that replay (the frontend never opens a path twice), and a
+	// fresh open whose start fails is queued rather than refused. A per-event
+	// sequence in lsp:reconnect and didOpen would close this.
+	replays int
+	// askedOf is the server whose start last named the document in
+	// lsp:reconnect, while references are owed. A start that drains the queue
+	// names the documents with owed references it did not ask for itself, so a
+	// server removed while its replays are in flight leaves them to be asked
+	// for again by the next.
+	askedOf *serverEntry
 }
 
 // serverEntry tracks a running server and its open documents.
@@ -262,9 +295,12 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		m.mu.Lock()
 		current := m.servers[key]
 		if current == nil {
-			if err != nil && attempt == 1 {
+			if err != nil && attempt == 1 && !m.replayPendingLocked(uri) {
 				// A failed start with no server registered meanwhile: the
-				// error reaches the frontend as before.
+				// error reaches the frontend as before. While a replay of the
+				// document is pending, the document is queued instead: an
+				// error makes the frontend stop tracking it, and nothing would
+				// ask for it again.
 				m.mu.Unlock()
 				return err
 			}
@@ -275,6 +311,11 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 				return nil
 			}
 			if ctx.Err() != nil {
+				if m.takeReplayLocked(uri, false) {
+					log.Printf("lsp: queued %s: starting its %s server canceled: %v", uri, family, ctx.Err())
+					m.mu.Unlock()
+					return nil
+				}
 				m.mu.Unlock()
 				return ctx.Err()
 			}
@@ -286,21 +327,24 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 				m.mu.Unlock()
 				continue
 			}
-			// No server for the key: a managed install is in flight, or a
-			// retry after the server was removed failed or ran out of
-			// attempts. Queue the document, as the restart or crash that
-			// removed the server queued the documents already open on it;
-			// the first start of the key's server replays it, and the
-			// frontend re-sends current content. A failed start sent its error
-			// status, unless another server was registered at that moment (the
-			// status gate drops it).
+			// No server for the key: a managed install is in flight, a retry
+			// after the server was removed failed or ran out of attempts, or a
+			// replay's start failed. Queue the document, as the restart or
+			// crash that removed the server queued the documents already open
+			// on it; the first start of the key's server replays it, and the
+			// frontend re-sends current content. A replay leaves the references
+			// it would have restored queued and adds none. A failed start sent
+			// its error status, unless another server was registered at that
+			// moment (the status gate drops it).
 			switch {
 			case err != nil:
-				log.Printf("lsp: queued %s: its %s server was removed and restarting it failed: %v", uri, family, err)
+				log.Printf("lsp: queued %s: starting its %s server failed: %v", uri, family, err)
 			case entry != nil:
 				log.Printf("lsp: queued %s: its %s server was removed %d times while it opened", uri, family, attempt)
 			}
-			m.queueDocLocked(key, uri)
+			if !m.takeReplayLocked(uri, false) {
+				m.queueDocLocked(key, uri, 1)
+			}
 			m.mu.Unlock()
 			return nil
 		}
@@ -310,28 +354,51 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		// start that failed.
 		entry = current
 
-		// Registering the document takes it out of the queue, and the
-		// documents still queued for the key (after a failed restart, say)
-		// replay on this server.
-		m.untrackQueuedLocked(uri)
-		replay := m.drainQueuedLocked(key)
+		// Registering the document takes its queued references, which a
+		// replay restores in place of a reference of its own; a replay of a
+		// document already registered adds none. The documents still queued
+		// for the key (after a failed restart, say) replay on this server.
 		ds, exists := entry.openDocs[uri]
+		replay := m.takeReplayLocked(uri, exists)
+		refs := m.takeQueuedRefsLocked(uri)
+		if !replay {
+			refs++
+		}
+		documents := m.drainCurrentLocked(key, entry)
+		// A replay of a registered document carries the frontend's current
+		// content, which may hold an edit the frontend dropped from its queue
+		// when it replayed; the server gets it as a full-text change.
+		forward := false
 		if exists {
-			ds.refCount++
-			ds.version = version
+			forward = replay && version > ds.version
+			ds.refCount += refs
+			ds.version = max(ds.version, version)
 		} else {
-			entry.openDocs[uri] = &docState{refCount: 1, version: version}
+			entry.openDocs[uri] = &docState{refCount: refs, version: version}
 		}
 		// Cache the resolved key so that DidChange / DidSave / Hover /
 		// Definition / Complete / ResolveCompletionItem can route this URI
 		// without re-walking the filesystem on every keystroke.
 		m.docKeys[uri] = key
 		m.mu.Unlock()
-		m.emitReconnect(key, replay)
+		m.emitReconnect(key, documents)
 
-		// Only send didOpen to the server on the first open
-		if !exists {
-			return entry.client.DidOpen(uri, languageID, version, content)
+		// Send didOpen only when the document was not registered; a later
+		// open adds a reference, and a replay sends its content as a change.
+		var sendErr error
+		switch {
+		case !exists:
+			sendErr = entry.client.DidOpen(uri, languageID, version, content)
+		case forward:
+			sendErr = entry.client.DidChange(uri, version, []TextDocumentContentChangeEvent{{Text: content}})
+		}
+		if sendErr != nil {
+			// The document is registered and the caller holds its reference.
+			// A write fails when the server is going away, and the restart or
+			// crash that removes it queues the document for the next start to
+			// ask for. An error would make the frontend stop tracking a file
+			// the manager still counts, so its close would never come.
+			log.Printf("lsp: sending %s to its %s server failed: %v", uri, family, sendErr)
 		}
 		return nil
 	}
@@ -390,11 +457,21 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
 	m.mu.Lock()
-	if m.untrackQueuedLocked(uri) {
-		// No server has the document. One queued by a restart or crash still
-		// has the route its first DidOpen cached; drop it under the same lock,
-		// so a concurrent DidOpen cannot write a fresh route in between.
-		delete(m.docKeys, uri)
+	if q := m.queuedDocs[uri]; q != nil && q.refs > 0 {
+		// No server has the document: give back one queued reference. One
+		// queued by a restart or crash still has the route its first DidOpen
+		// cached; drop it with the last reference under the same lock, so a
+		// concurrent DidOpen cannot write a fresh route in between. The entry
+		// stays while a replay is pending, so a replay that follows a reopen
+		// is recognized.
+		q.refs--
+		if q.refs == 0 {
+			delete(m.docKeys, uri)
+			q.askedOf = nil
+			if q.replays == 0 {
+				delete(m.queuedDocs, uri)
+			}
+		}
 		m.mu.Unlock()
 		return nil
 	}
@@ -746,8 +823,8 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 		m.mu.Unlock()
 		return
 	}
-	for uri := range entry.openDocs {
-		m.queueDocLocked(key, uri)
+	for uri, ds := range entry.openDocs {
+		m.queueDocLocked(key, uri, ds.refCount)
 	}
 	entry.stopping = true
 	delete(m.servers, key)
@@ -905,62 +982,82 @@ func (m *Manager) emitProvisionStatus(family, projectRoot string, gen uint64, se
 	})
 }
 
-// queueDocLocked adds uri to the documents queued for key. It does nothing
-// once ShutdownAll has stopped the manager: the teardown cleared the queue,
-// and a late write (a crash or provisioning miss racing it) would replay a file
-// from the old session after SetWorkspaceRoot revives the manager. Callers
-// hold m.mu.
-func (m *Manager) queueDocLocked(key serverKey, uri string) {
+// queueDocLocked adds refs references to uri's queue entry under key. It does
+// nothing once ShutdownAll has stopped the manager: the teardown cleared the
+// queue, and a late write (a crash or provisioning miss racing it) would replay
+// a file from the old session after SetWorkspaceRoot revives the manager.
+// Callers hold m.mu.
+func (m *Manager) queueDocLocked(key serverKey, uri string, refs int) {
 	if m.stopped {
 		return
 	}
 	if m.queuedDocs == nil {
-		m.queuedDocs = make(map[serverKey]map[string]bool)
+		m.queuedDocs = make(map[string]*queuedDoc)
 	}
-	docs := m.queuedDocs[key]
-	if docs == nil {
-		docs = make(map[string]bool)
-		m.queuedDocs[key] = docs
+	q := m.queuedDocs[uri]
+	if q == nil {
+		q = &queuedDoc{}
+		m.queuedDocs[uri] = q
 	}
-	docs[uri] = true
+	q.key = key
+	q.refs += refs
 }
 
-// untrackQueuedLocked removes uri from the queue of every key and reports
-// whether it was queued. Callers hold m.mu.
-func (m *Manager) untrackQueuedLocked(uri string) bool {
-	found := false
-	for key, docs := range m.queuedDocs {
-		if docs[uri] {
-			delete(docs, uri)
-			if len(docs) == 0 {
-				delete(m.queuedDocs, key)
-			}
-			found = true
-		}
-	}
-	return found
+// replayPendingLocked reports whether lsp:reconnect has asked for a replay of
+// uri that has not arrived. Callers hold m.mu.
+func (m *Manager) replayPendingLocked(uri string) bool {
+	q := m.queuedDocs[uri]
+	return q != nil && q.replays > 0
 }
 
-// drainCurrentLocked drains the queue for key on behalf of a start that
-// produced entry, but only while entry is still the key's server. A restart,
-// crash or close that removed it since leaves the queue to the start of the
-// server that replaces it: a replay sent into the gap reaches an open that, if
-// the replacement cannot start, fails and is queued nowhere. Callers hold m.mu.
+// takeReplayLocked reports whether a DidOpen of uri is a replay lsp:reconnect
+// asked for, and counts it off if so: one is pending, and the DidOpen finds the
+// document registered or owed references to restore (see queuedDoc.replays).
+// Callers hold m.mu.
+func (m *Manager) takeReplayLocked(uri string, registered bool) bool {
+	q := m.queuedDocs[uri]
+	if q == nil || q.replays == 0 || (!registered && q.refs == 0) {
+		return false
+	}
+	q.replays--
+	return true
+}
+
+// takeQueuedRefsLocked removes and returns the references queued for uri, for
+// a DidOpen that registers it, and drops its entry unless replays are still
+// pending. Callers hold m.mu.
+func (m *Manager) takeQueuedRefsLocked(uri string) int {
+	q := m.queuedDocs[uri]
+	if q == nil {
+		return 0
+	}
+	refs := q.refs
+	q.refs = 0
+	q.askedOf = nil
+	if q.replays == 0 {
+		delete(m.queuedDocs, uri)
+	}
+	return refs
+}
+
+// drainCurrentLocked returns the documents queued for key that entry's start
+// has not yet named in lsp:reconnect, and records them as asked of entry, but
+// only while entry is still the key's server and an emitter is wired to deliver
+// lsp:reconnect. A restart, crash or close that removed it since leaves them to
+// the start of the server that replaces it. The documents stay queued until
+// their replays register them. Callers hold m.mu.
 func (m *Manager) drainCurrentLocked(key serverKey, entry *serverEntry) []string {
-	if m.servers[key] != entry {
+	if m.emitter == nil || m.servers[key] != entry {
 		return nil
 	}
-	return m.drainQueuedLocked(key)
-}
-
-// drainQueuedLocked removes and returns the documents queued for key. Callers
-// hold m.mu.
-func (m *Manager) drainQueuedLocked(key serverKey) []string {
-	documents := make([]string, 0, len(m.queuedDocs[key]))
-	for uri := range m.queuedDocs[key] {
-		documents = append(documents, uri)
+	var documents []string
+	for uri, q := range m.queuedDocs {
+		if q.key == key && q.refs > 0 && q.askedOf != entry {
+			q.askedOf = entry
+			q.replays++
+			documents = append(documents, uri)
+		}
 	}
-	delete(m.queuedDocs, key)
 	return documents
 }
 
@@ -1133,8 +1230,8 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	// Queue the open documents rather than replaying a list taken now: a
 	// document closed during the backoff leaves the queue, and one reopened
 	// during it is registered by its own DidOpen, which drains the queue.
-	for uri := range entry.openDocs {
-		m.queueDocLocked(key, uri)
+	for uri, ds := range entry.openDocs {
+		m.queueDocLocked(key, uri, ds.refCount)
 	}
 	config := entry.config
 	crashCount := entry.crashCount

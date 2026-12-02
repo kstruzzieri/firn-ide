@@ -646,6 +646,56 @@ describe('useLSPDocumentSync', () => {
         'const x = 1;'
       );
     });
+
+    it('should order reconnect replay after an in-flight didOpen and close after both', async () => {
+      let resolveInitialOpen: () => void = () => {};
+      mockDidOpen.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          resolveInitialOpen = resolve;
+        })
+      );
+
+      const getReconnectHandler = captureReconnectHandler();
+      renderHook(() => useLSPDocumentSync());
+
+      act(() => {
+        openTestFile();
+      });
+
+      await act(async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+      const reconnectHandler = getReconnectHandler();
+      act(() => {
+        reconnectHandler!({
+          workspace: '/test/workspace',
+          documents: ['file:///test/workspace/main.ts'],
+        });
+      });
+
+      act(() => {
+        useIDEStore.getState().closeFile('/test/workspace/main.ts');
+      });
+
+      await act(async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(mockDidOpen).toHaveBeenCalledTimes(1);
+      expect(mockDidClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveInitialOpen();
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      });
+
+      expect(mockDidOpen).toHaveBeenCalledTimes(2);
+      expect(mockDidClose).toHaveBeenCalledTimes(1);
+      expect(mockDidOpen.mock.invocationCallOrder[1]).toBeLessThan(
+        mockDidClose.mock.invocationCallOrder[0]
+      );
+    });
   });
 
   describe('workspace switch flush', () => {

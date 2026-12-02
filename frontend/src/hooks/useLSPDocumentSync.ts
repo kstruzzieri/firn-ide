@@ -6,8 +6,8 @@ import { filePathToURI } from '../utils/lspUri';
 import { pathContainsOrEquals } from '../stores/lspStore';
 import {
   closeLSPDocument,
-  forgetLSPDocument,
   openLSPDocument,
+  reopenLSPDocument,
   resetLSPDocumentSyncState,
   saveLSPDocument,
   scheduleLSPDocumentChange,
@@ -155,16 +155,17 @@ export function useLSPDocumentSync() {
       // Re-send didOpen for all currently open files that match the reconnected paths
       const { openFiles } = useIDEStore.getState();
       for (const file of openFiles) {
-        if (reconnectSet.has(filePathToURI(file.path))) {
-          // Clear the stale guard first so the new server instance gets a fresh didOpen.
-          forgetLSPDocument(file.path);
-          sendDidOpen(file);
-        }
+        if (!reconnectSet.has(filePathToURI(file.path))) continue;
+        const langId = languageIdForFile(file.name);
+        if (!langId) continue;
+        reopenLSPDocument(file.path, langId, file.content).catch((err) => {
+          console.error(`LSP didOpen failed for ${file.path}:`, err);
+        });
       }
     });
 
     return cancel;
-  }, [sendDidOpen]);
+  }, []);
 
   // Cleanup on unmount
   useEffect(() => {
