@@ -1196,6 +1196,9 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     credentialState: 'available',
     credentialSource: 'store',
   });
+  /** A Clear whose stored key the current state no longer proves. */
+  const CONDITIONAL_CLEAR =
+    'If Keychain holds a key for this provider and endpoint, this deletes it, and any configuration using this provider and endpoint loses it.';
   const typeKey = async (value: string) => {
     const key = screen.getByLabelText('New API key');
     await userEvent.click(key);
@@ -1487,6 +1490,7 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     const clear = screen.getByLabelText('Clear the stored API key');
     expect(clear).toBeChecked();
     expect(clear).not.toHaveAccessibleDescription(/deletes the key from Keychain/);
+    expect(clear).toHaveAccessibleDescription(CONDITIONAL_CLEAR);
 
     await userEvent.click(clear);
     await stage();
@@ -1521,6 +1525,27 @@ describe('#435 key field: destination, notes and their descriptions', () => {
       [{ kind: 'provider-key-clear', name: 'hosted' }],
       ['provider:hosted']
     );
+  });
+
+  it('warns, conditionally, on a latched Clear checked after a repaint no longer proves a stored key', async () => {
+    const { rerender, props } = renderCard({
+      providers: [stored],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    rerender(
+      <ProvidersCard
+        {...props}
+        providers={[
+          provider({ ...stored, credentialSource: 'none', credentialState: 'store_unavailable' }),
+        ]}
+        credentialStore={{ backend: 'keychain', state: 'unavailable' }}
+      />
+    );
+    const clear = screen.getByLabelText('Clear the stored API key');
+    await userEvent.click(clear);
+    expect(screen.getByText(CONDITIONAL_CLEAR)).toBeVisible();
+    expect(clear).toHaveAccessibleDescription(CONDITIONAL_CLEAR);
   });
 
   it('keeps a ticked stored-key delete across a repaint that reads the store unavailable, and Remove sends it', async () => {

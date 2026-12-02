@@ -56,6 +56,12 @@ describe('formatSettingsDiagnostic: key_destination_changed (#435)', () => {
     );
   });
 
+  it('claims no store failure for credential_store_failed: a delete may have run but not been confirmed', () => {
+    expect(formatSettingsDiagnostic('credential_store_failed', 'provider', 'hosted').text).toBe(
+      'Firn could not complete or confirm the key change for this provider.'
+    );
+  });
+
   it('keeps the retype sentence for the request-wide refusal', () => {
     expect(formatSettingsDiagnostic('key_destination_changed', '', '').text).toBe(
       'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.'

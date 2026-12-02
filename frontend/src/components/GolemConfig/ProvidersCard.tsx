@@ -418,7 +418,31 @@ export function ProvidersCard({
                   </Cell>
                   <Cell label="API key" className={styles.metaCell}>
                     {markers?.keyStaged === true ? (
-                      <StatusText tone="warn">Key staged</StatusText>
+                      <>
+                        <StatusText tone="warn">Key staged</StatusText>
+                        {/* #435: a refused move or stored-key delete says "Undo that
+                            change"; this is that undo, store or no store. It only
+                            unstages, so like Move it waits for no load or write. */}
+                        {editable &&
+                          applied !== null &&
+                          stagedFor(`provider-key:${provider.name}`) !== undefined && (
+                            <button
+                              type="button"
+                              className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                              onClick={() => {
+                                onStage([], [`provider-key:${provider.name}`]);
+                                // The cell stops reading "Key staged", taking this
+                                // button and its focus with it; the row takes focus back.
+                                setPendingFocus({ elementId: `${editorId}-row`, ifLost: true });
+                              }}
+                            >
+                              Undo
+                              <span
+                                className={styles.srOnly}
+                              >{` key change for provider ${provider.name}`}</span>
+                            </button>
+                          )}
+                      </>
                     ) : (
                       <>
                         <StatusText tone={credential.tone}>{credential.label}</StatusText>

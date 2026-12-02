@@ -313,6 +313,21 @@ export function ProviderEditor({
   const [fromPreset, setFromPreset] = useState<ReadonlySet<PresetField>>(new Set());
   const preset = PROVIDER_PRESETS.find((candidate) => candidate.id === presetId);
 
+  /**
+   * #435: the row's Undo can take a staged Clear out of the draft under this
+   * open editor. The baseline follows the draft, and so does the box unless
+   * the user has already changed it, so Done never sends the Clear back.
+   */
+  const stagedClear = stagedKey?.kind === 'provider-key-clear';
+  const [seenStagedClear, setSeenStagedClear] = useState(stagedClear);
+  if (stagedClear !== seenStagedClear) {
+    setSeenStagedClear(stagedClear);
+    if (committed.clearKey !== stagedClear) {
+      setCommitted({ ...committed, clearKey: stagedClear });
+      if (fields.clearKey === committed.clearKey) setFields({ ...fields, clearKey: stagedClear });
+    }
+  }
+
   const unstaged = !sameFields(fields, committed);
 
   useEffect(() => {
@@ -514,7 +529,9 @@ export function ProviderEditor({
           ? keyInWorkingDirectory
             ? `This removes the key from models.json. A models.json in the folder Firn was started from never uses ${sName}, so this provider has no key afterwards.`
             : `This removes the key from models.json. If ${sName} holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.`
-          : undefined
+          : // A staged or latched Clear the current state no longer proves a stored key
+            // for: if the store comes back before Apply, it still deletes a shared key.
+            `If ${sName} holds a key for this provider and endpoint, this deletes it, and any configuration using this provider and endpoint loses it.`
       : undefined;
 
   // tabIndex is how an Apply-bar chip focuses the editor it names (§3.3).

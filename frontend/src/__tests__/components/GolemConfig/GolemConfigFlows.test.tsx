@@ -3685,6 +3685,114 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     await waitFor(() => expect(row).toHaveFocus());
   });
 
+  it('undoes only a refused key change from its row while the store is unavailable, and lands focus on the row', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ keyMigratable: true })],
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    // The column repaint after the refusal: the store has gone.
+    (GetGolemSettings as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: keychain('unavailable'),
+      providers: [hosted()],
+    });
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Move to Keychain provider hosted' }));
+    await openProvider();
+    await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
+    await screen.findByText(/Undo that change/);
+
+    const row = screen.getByTestId('provider-row-hosted');
+    await userEvent.click(
+      within(row).getByRole('button', { name: 'Undo key change for provider hosted' })
+    );
+    expect(within(row).queryByText('Key staged')).toBeNull();
+    await waitFor(() => expect(row).toHaveFocus());
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply().changes).toEqual([
+      { kind: 'provider-update', name: 'hosted', apiFormat: 'ollama' },
+    ]);
+  });
+
+  it('takes an undone Clear out of the open editor too, so Done cannot send it again', async () => {
+    reload({ ...readyProjection, credentialStore: keychain('available') });
+    await mountWorkspace();
+    await openProvider();
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    await stage();
+
+    const row = screen.getByTestId('provider-row-hosted');
+    await userEvent.click(
+      within(row).getByRole('button', { name: 'Undo key change for provider hosted' })
+    );
+    expect(screen.getByLabelText('Clear the stored API key')).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+  });
+
+  it.each([
+    [
+      'a result that changed the store',
+      'applied',
+      'The staged changes and any API key you entered are dropped, and models.json does not change. Key changes Keychain already made stay.',
+    ],
+    [
+      'a result that did not',
+      'unchanged',
+      'The staged changes and any API key you entered are dropped. Nothing has been written, and the file on disk does not change.',
+    ],
+  ] as const)('says what Discard keeps after %s', async (_case, credentialOutcome, body) => {
+    reload({ ...readyProjection, credentialStore: keychain('available') });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome,
+      diagnostics: [
+        { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+      ],
+    });
+    await mountWorkspace();
+    await stageEndpoint();
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    await screen.findByText(/models.json was not changed|Nothing was applied/, { selector: 'p' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    let dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(body)).toBeVisible();
+
+    // Discarded: the next draft carries no store change.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard & reload' }));
+    await waitFor(() => expect(screen.queryByTestId('golem-config-draft')).toBeNull());
+    await stageEndpoint();
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    dialog = await screen.findByRole('alertdialog');
+    expect(
+      within(dialog).getByText(
+        'The staged changes and any API key you entered are dropped. Nothing has been written, and the file on disk does not change.'
+      )
+    ).toBeVisible();
+  });
+
   it('keeps an Apply notice when a Retry adds its line, and takes back only that line', async () => {
     const locked = (over: Record<string, unknown> = {}) => ({
       ...readyProjection,

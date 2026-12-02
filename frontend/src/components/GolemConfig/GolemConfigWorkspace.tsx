@@ -94,6 +94,7 @@ import {
   capitalizeStoreName,
   formatProfileDiagnostic,
   formatSettingsDiagnostic,
+  storeName,
 } from '../../utils/settingsDiagnostics';
 import { ApplyBar, type EditorFocusRequest } from './ApplyBar';
 import { SaveProfileButton, type AcquireRevisionOutcome } from './SaveProfileButton';
@@ -278,7 +279,11 @@ const promptLead = (intent: ConsentPromptIntent, count: number): string => {
 
 const DISCARD_BODY =
   'The staged changes and any API key you entered are dropped. Nothing has been written, and the file on disk does not change.';
-const DISCARD_BODY_CHALLENGED = `${DISCARD_BODY} The pending destination approval is cancelled first.`;
+const CHALLENGE_CANCELLED_FIRST = 'The pending destination approval is cancelled first.';
+const DISCARD_BODY_CHALLENGED = `${DISCARD_BODY} ${CHALLENGE_CANCELLED_FIRST}`;
+/** #435: a kept result already changed the store, so "nothing has been written" would be false. */
+const discardBodyStoreChanged = (sName: string): string =>
+  `The staged changes and any API key you entered are dropped, and models.json does not change. Key changes ${sName} already made stay.`;
 /**
  * A grant-only prompt with a CLEAN draft behind it: closing, refreshing, or
  * switching source has nothing staged to discard — the only thing `unsaved`
@@ -420,6 +425,13 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   vaultRef.current ??= new KeyVault(new Map<string, string>());
   const vault = vaultRef.current;
   const [draft, setDraft] = useState(cleanDraft);
+  /**
+   * #435: a result this draft kept had already changed the store (its
+   * credentialOutcome was applied, partial or uncertain), so Discard cannot say
+   * nothing was written. Gone once the draft is clean, applied or discarded.
+   */
+  const [storeChanged, setStoreChanged] = useState(false);
+  if (storeChanged && !isDraftDirty(draft)) setStoreChanged(false);
   /** Editors holding fields the user has not staged (§4.2: Apply is blocked). */
   const [unstagedEditors, setUnstagedEditors] = useState<ReadonlySet<string>>(new Set());
   /** Bumped by every draft reset, to remount the cards and their editors. */
@@ -733,6 +745,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     invalidateLoads();
     recordApplyProvenance(draftRef.current.source, event);
     setDraft((current) => settleDraft(current, event, vault));
+    // A source switch can make the discarded draft dirty again in the same batch.
+    if (event.kind === 'discard') setStoreChanged(false);
     if (!retainsKeys(event)) {
       pendingRequestRef.current = null;
       resetCards();
@@ -867,11 +881,20 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       draft.changes.length === 0 &&
       unstagedEditors.size === 0 &&
       draft.source.kind !== 'applied';
+    const storeChangedBody = storeChanged
+      ? discardBodyStoreChanged(
+          storeName(phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined)
+        )
+      : '';
     const discardBody = sourceOnly
       ? SOURCE_ONLY_BODY
-      : challenge === null
-        ? DISCARD_BODY
-        : DISCARD_BODY_CHALLENGED;
+      : storeChanged
+        ? challenge === null
+          ? storeChangedBody
+          : `${storeChangedBody} ${CHALLENGE_CANCELLED_FIRST}`
+        : challenge === null
+          ? DISCARD_BODY
+          : DISCARD_BODY_CHALLENGED;
     const dialog = grantOnlyCancel
       ? { title: CANCEL_GRANT_TITLE, body: CANCEL_GRANT_BODY, confirmLabel: CANCEL_GRANT_CONFIRM }
       : { title, body: discardBody, confirmLabel };
@@ -1230,7 +1253,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
             ),
           }
         );
-        if (storeMayHaveChanged(result.credentialOutcome)) void refreshCredentialColumns();
+        if (storeMayHaveChanged(result.credentialOutcome)) {
+          setStoreChanged(true);
+          void refreshCredentialColumns();
+        }
         return;
       case 'diagnostics': {
         const destinationChanged = result.diagnostics.some(
@@ -1256,6 +1282,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           }
         );
         setResultFocusPending(applyOriginRef.current === 'page');
+        if (storeMayHaveChanged(result.credentialOutcome)) setStoreChanged(true);
         // Same revision only: a reload could adopt settings another editor moved,
         // and a kept stored-key delete would then reach a different endpoint's key.
         if (destinationChanged || storeMayHaveChanged(result.credentialOutcome))

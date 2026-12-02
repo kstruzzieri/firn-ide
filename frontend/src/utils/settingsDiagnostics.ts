@@ -78,7 +78,8 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
     'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.',
   key_working_directory_refused:
     "Keys can't be added to a models.json in Firn's working directory; set GO_LLM_CONFIG to its path instead.",
-  credential_store_failed: 'The credential store could not save or delete the API key.',
+  // Not "could not save or delete": a delete can succeed and its verifying read time out.
+  credential_store_failed: 'Firn could not complete or confirm the key change for this provider.',
 };
 
 /**
