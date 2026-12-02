@@ -30,6 +30,22 @@ func (e atomicWriteError) Unwrap() error { return e.cause }
 // WriteFileAtomic's best-effort fallback.
 var ErrDurabilityUnavailable = errors.New("filesystem directory sync unavailable")
 
+// ErrDurabilityUncertain reports that WriteFileAtomic published the new bytes
+// but the directory sync after the rename failed, so a crash could still roll
+// the rename back. The write itself took effect; callers that must not treat
+// it as a refusal test for this sentinel.
+var ErrDurabilityUncertain = errors.New("written but durability uncertain")
+
+// durabilityUncertainError keeps the sync cause's text and unwrap chain while
+// also matching ErrDurabilityUncertain.
+type durabilityUncertainError struct{ cause error }
+
+func (e durabilityUncertainError) Error() string { return e.cause.Error() }
+
+func (e durabilityUncertainError) Unwrap() error { return e.cause }
+
+func (e durabilityUncertainError) Is(target error) bool { return target == ErrDurabilityUncertain }
+
 // SyncDirectory flushes a directory's entries through the durable seam. A
 // filesystem lacking either half of the WriteFileSync+SyncDir capability
 // cannot promise durability at all, so the call fails closed rather than
@@ -81,7 +97,7 @@ func WriteFileAtomic(fsys FileSystem, path string, data []byte, perm fs.FileMode
 		// The bytes are already durable; this only publishes the rename. A
 		// platform that cannot sync a directory handle reports nil.
 		if err := durable.SyncDir(filepath.Dir(path)); err != nil {
-			return fmt.Errorf("syncing directory after atomic rename: %w", err)
+			return fmt.Errorf("syncing directory after atomic rename: %w", durabilityUncertainError{cause: err})
 		}
 	}
 	return nil
