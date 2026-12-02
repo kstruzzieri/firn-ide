@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LSPSetupCard } from '../../../components/Editor/LSPSetupCard';
@@ -37,6 +38,15 @@ function picker(projectRoot?: string) {
 
 function combobox() {
   return screen.getByRole<HTMLSelectElement>('combobox', { name: /select interpreter/i });
+}
+
+// Calls run in the layout phase of the commit that renders it: after every
+// layout cleanup of that commit, before any passive effect.
+function DuringCommit({ run }: { run?: () => void }) {
+  useLayoutEffect(() => {
+    run?.();
+  }, [run]);
+  return null;
 }
 
 beforeEach(() => {
@@ -299,6 +309,31 @@ describe('LSPSetupCard', () => {
       await pending.promise.catch(() => {});
     });
     expect(combobox().value).toBe(shown);
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+
+  // A rejection can settle after React commits the new target and before its
+  // passive effects flush. A thenable whose handler the test calls from a
+  // layout effect puts the rejection exactly there.
+  it('a rejection settling before the new target\'s effects flush is ignored', async () => {
+    let rejectSet: ((error: unknown) => void) | undefined;
+    mockSetInterpreter.mockReturnValueOnce({
+      catch: (handler: (error: unknown) => void) => {
+        rejectSet = handler;
+      },
+    });
+    const user = userEvent.setup();
+    const view = (projectRoot: string, run?: () => void) => (
+      <>
+        <LSPSetupCard status={picker(projectRoot)} workspacePath="/proj" />
+        <DuringCommit run={run} />
+      </>
+    );
+    const { rerender } = render(view('/proj/a'));
+    await screen.findByRole('option', { name: '/cand' });
+    await user.selectOptions(combobox(), '/cand');
+    expect(rejectSet).toBeDefined();
+    rerender(view('/proj/b', () => rejectSet?.(new Error('write refused'))));
     expect(useIDEStore.getState().toast).toBeNull();
   });
 

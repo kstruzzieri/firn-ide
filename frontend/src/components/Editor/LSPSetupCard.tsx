@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LSPServerStatus } from '../../stores/lspStore';
 import { useIDEStore } from '../../stores/ideStore';
 import { describeSetup } from './lspSetupNotice';
@@ -56,7 +56,10 @@ export function LSPSetupCard({
   // The placeholder is disabled, so once the picked option is gone the browser
   // would select the first enabled option the next target inserts, showing an
   // interpreter nobody picked for it (and choosing it fires no change).
-  useEffect(
+  // A layout cleanup runs inside the commit that shows the new target, so a
+  // rejection settling before that commit's passive effects already sees the
+  // bumped epoch.
+  useLayoutEffect(
     () => () => {
       epochRef.current += 1;
       if (selectRef.current) selectRef.current.value = '';
