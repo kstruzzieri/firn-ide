@@ -64,6 +64,13 @@ func ResolveProjectRoot(filePath, workspaceRoot string, markers []string, skipDi
 	}
 
 	for dir := filepath.Dir(absFile); ; {
+		// A file directly in a bare share root has a Dir with a trailing
+		// separator. Take the root's own spelling so the stop check matches,
+		// the returned root is the folder's runtime key, and filepath.Rel
+		// never compares the two spellings (it would not return).
+		if sameDir(dir, absWorkspace) {
+			dir = absWorkspace
+		}
 		if !dirHasSkippedSegment(dir, absWorkspace, skipDirs) {
 			for _, marker := range markers {
 				if fileExists(filepath.Join(dir, marker)) {
@@ -104,6 +111,14 @@ func dirHasSkippedSegment(dir, workspace string, skipDirs []string) bool {
 		}
 	}
 	return false
+}
+
+// sameDir reports whether a and b differ at most by a trailing separator.
+// Windows spells a bare share root both ways: Clean gives `\\host\share`, but
+// Dir of a file in it gives `\\host\share\`.
+func sameDir(a, b string) bool {
+	sep := string(filepath.Separator)
+	return strings.TrimSuffix(a, sep) == strings.TrimSuffix(b, sep)
 }
 
 // absClean returns an absolute, lexically cleaned path.
@@ -169,6 +184,12 @@ func ProjectKey(workspaceRoot, projectRoot string) (key, absProject string, err 
 	}
 	if !pathContains(absRoot, absProject) {
 		return "", "", ErrPathOutsideWorkspace
+	}
+	// filepath.Rel never returns for a bare share root spelled with and
+	// without its trailing separator (its element loop stops advancing), so
+	// the folder itself is answered here.
+	if sameDir(absProject, absRoot) {
+		return ".", absRoot, nil
 	}
 	rel, err := filepath.Rel(absRoot, absProject)
 	if err != nil {

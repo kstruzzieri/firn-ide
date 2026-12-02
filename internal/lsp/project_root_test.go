@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // tsMarkers mirrors the TypeScript family marker priority that manager.go will
@@ -407,5 +408,68 @@ func TestProjectKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSameDir(t *testing.T) {
+	sep := string(filepath.Separator)
+	a := sep + "a"
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{a, a, true},
+		{a, a + sep, true},
+		{a + sep, a, true},
+		{a, sep + "b", false},
+		{a, a + sep + "b", false},
+	}
+	for _, c := range cases {
+		if got := sameDir(c.a, c.b); got != c.want {
+			t.Errorf("sameDir(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// returnsWithin fails the test if f is still running after d, so a hang
+// fails the test instead of stalling the suite.
+func returnsWithin(t *testing.T, d time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("still running after %v", d)
+	}
+}
+
+// A bare Windows share root is `\\host\share` once cleaned but
+// `\\host\share\` as the Dir of a file in it, and filepath.Rel between the
+// two spellings never returns. The folder must get one spelling: the root's.
+func TestBareShareRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("UNC share roots exist only on Windows")
+	}
+	const share = `\\host\share`
+
+	var key, abs string
+	var err error
+	returnsWithin(t, 2*time.Second, func() { key, abs, err = ProjectKey(share, share+`\`) })
+	if err != nil || key != "." || abs != share {
+		t.Errorf("ProjectKey = %q, %q, %v; want \".\", %q, nil", key, abs, err, share)
+	}
+
+	// The marker probe stats the share, and resolving a host that does not
+	// exist can take seconds, so this deadline is looser than the one above.
+	var root string
+	returnsWithin(t, 30*time.Second, func() {
+		root, err = ResolveProjectRoot(share+`\main.py`, share, []string{"pyproject.toml"}, []string{"node_modules"})
+	})
+	if err != nil || root != share {
+		t.Errorf("ResolveProjectRoot = %q, %v; want %q", root, err, share)
 	}
 }
