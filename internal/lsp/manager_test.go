@@ -2946,9 +2946,9 @@ func TestOpenWhoseRetryFailsToStart_replaysOnRetry(t *testing.T) {
 }
 
 // An interpreter restart of a server with no files must still start a
-// replacement if an open queued itself while the old server was shutting
-// down: otherwise nothing replays that file, and the old server's late
-// stopped status hides the open's start error and its Retry.
+// replacement: an open that resolved the old server can queue itself while
+// that server shuts down, and only the replacement's start then replays the
+// file, or reports its start error after the old server's stopped status.
 func TestRestartWhileOpenQueuesDuringShutdown_stillReplaces(t *testing.T) {
 	if os.Getenv("FIRN_MOCK_LSP") == "1" {
 		t.Skip("running as mock server")
@@ -3283,41 +3283,6 @@ func TestLastCloseShutdown_sparesReplacement(t *testing.T) {
 	}
 }
 
-// A restart that runs after a last close emptied the server, but before that
-// close stops it, would start a replacement with no documents and none to
-// replay. The stale close spares the replacement, so it would run until the
-// workspace closes; the restart must not start it.
-func TestRestartOfEmptiedServer_doesNotLeaveEmptyReplacement(t *testing.T) {
-	if os.Getenv("FIRN_MOCK_LSP") == "1" {
-		t.Skip("running as mock server")
-	}
-	t.Setenv("FIRN_MOCK_LSP", "1")
-
-	mgr, _, workspace, key := newRunningPythonManager(t)
-	open := map[string]string{}
-	a := openPy(t, mgr, workspace, "a.py", open)
-	interp := writeInterpreter(t, workspace)
-
-	// The locked half of DidClose for the last document: the server is now
-	// empty, and the close will stop it once it has sent didClose.
-	mgr.mu.Lock()
-	closed := mgr.servers[key]
-	delete(closed.openDocs, a)
-	delete(mgr.docKeys, a)
-	mgr.mu.Unlock()
-
-	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
-		t.Fatalf("SetInterpreterOverride: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	mgr.shutdownServerIfEmpty(ctx, key, closed)
-
-	if mgr.serverRunning(key) {
-		t.Fatal("an empty replacement is still running after the last file closed")
-	}
-}
-
 // Two closes of a document opened twice must take the last-reference decision
 // under the lock: read after it, both can see zero and send didClose twice,
 // and the read races the other close's decrement (go test -race reports it).
@@ -3442,18 +3407,18 @@ func TestCrashRestart_reopenDuringBackoffCountsOnce(t *testing.T) {
 
 	// Close and reopen f during the one-second backoff. The reopen starts a
 	// server of its own.
+	// The monitor sleeps a second before restarting. If it has already
+	// drained the queue, answering its replay after the reopen is the
+	// close-and-reopen case this change leaves open, not this one. Checked
+	// on the queue itself, which the drain empties before it emits the replay.
+	mgr.mu.Lock()
+	stillQueued := mgr.queuedDocs[key][f]
+	mgr.mu.Unlock()
+	if !stillQueued {
+		t.Skip("crash backoff ended before the close; scheduler too slow to exercise the window")
+	}
 	if err := mgr.DidClose(context.Background(), open[f]); err != nil {
 		t.Fatalf("DidClose: %v", err)
-	}
-	// The monitor sleeps a second before restarting. If it has already
-	// replayed f.py, it drained the queue before the close, and answering that
-	// replay after the reopen is the close-and-reopen case this change leaves
-	// open, not this one. Checked before the reopen, so a replay the reopen
-	// itself wrongly sends still fails the test.
-	for _, uri := range reconnectDocsSince(collector, workspace, reconnectsBefore) {
-		if uri == f {
-			t.Skip("crash backoff ended before the close; scheduler too slow to exercise the window")
-		}
 	}
 	openPy(t, mgr, workspace, "f.py", open)
 	mgr.mu.Lock()

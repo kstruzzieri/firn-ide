@@ -736,18 +736,11 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	m.doShutdown(shutCtx, key, entry)
 	cancel()
-
-	// Decided after the shutdown, so a document an open queued meanwhile
-	// still gets its replacement (and a start error that lands after the old
-	// server's stopped). With nothing queued (a last close emptied the server
-	// and has yet to stop it), a replacement would serve nothing, and that
-	// close stops only the server it found: the next DidOpen starts one.
-	m.mu.Lock()
-	replace := len(m.queuedDocs[key]) > 0
-	m.mu.Unlock()
-	if replace {
-		m.restartFamily(family, projectRoot)
-	}
+	// Always start the replacement, even with nothing queued: an open that
+	// resolved the old server can queue its file at any point during this
+	// restart, and only this start then replays it, or reports its start
+	// error after the old server's stopped status.
+	m.restartFamily(family, projectRoot)
 }
 
 // overrideForRoot is the lookup wired into envConfigProvider.SetInterpreterOverrideFunc.
