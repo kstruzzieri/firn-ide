@@ -32,7 +32,7 @@ const (
 	// crashRestartTimeout is the timeout for a crash-recovery server restart.
 	crashRestartTimeout = 30 * time.Second
 	// maxOpenAttempts bounds the server starts DidOpen makes when the server
-	// it resolved is removed before it registers the document. ponytail: a
+	// it resolved is removed before it registers the document. Rationale: a
 	// server removed this often during one open is crash-looping; the document
 	// then waits in queuedDocs for the key's next start instead of DidOpen
 	// starting server after server.
@@ -114,6 +114,13 @@ type Manager struct {
 	// queued while another DidOpen for it is in flight (a replay, say) leaves
 	// the queue when that DidOpen registers it.
 	queuedDocs map[serverKey]map[string]bool
+
+	// statusGen is a per-key monotonic counter guarding unregistered
+	// (entry == nil) lsp:status events. Each transition that starts, installs,
+	// registers, shuts down, or crashes a server advances the counter so a
+	// stale unregistered status (such as a slow shutdown's stopped) cannot land
+	// after a newer start's starting or error status. Guarded by mu.
+	statusGen map[serverKey]uint64
 
 	// statusMu orders lsp:status events; see emitStatusFor. Lock order:
 	// statusMu before mu.
@@ -261,6 +268,16 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 				m.mu.Unlock()
 				return err
 			}
+			if m.stopped {
+				// Teardown removed the server or stopped the manager; do not
+				// spawn a replacement or queue a document from the old session.
+				m.mu.Unlock()
+				return nil
+			}
+			if ctx.Err() != nil {
+				m.mu.Unlock()
+				return ctx.Err()
+			}
 			if entry != nil && attempt < maxOpenAttempts {
 				// A restart, crash or last close removed the server this open
 				// resolved before the open could register on it, and
@@ -276,8 +293,7 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 			// the first start of the key's server replays it, and the
 			// frontend re-sends current content. A failed start sent its error
 			// status, unless another server was registered at that moment (the
-			// status gate drops it), and a removed server's later stopped can
-			// still land after it.
+			// status gate drops it).
 			switch {
 			case err != nil:
 				log.Printf("lsp: queued %s: its %s server was removed and restarting it failed: %v", uri, family, err)
@@ -603,7 +619,8 @@ func (m *Manager) ensureServer(ctx context.Context, family, workspace string) (*
 			m.beginProvision(family, workspace)
 			return nil, nil
 		}
-		m.emitStatus(family, workspace, "error", err.Error(), defaultServerCommand(family))
+		gen := m.nextStatusGen(key)
+		m.emitStatusGen(gen, family, workspace, "error", err.Error(), defaultServerCommand(family))
 		return nil, err
 	}
 
@@ -647,11 +664,12 @@ func (m *Manager) beginProvision(family, projectRoot string) {
 	m.provisioning[family] = true
 	m.provisionMu.Unlock()
 
-	m.emitProvisionStatus(family, projectRoot, "provisioning", "", "", 0)
+	gen := m.nextStatusGen(serverKey{family: family, workspace: projectRoot})
+	m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", 0)
 
 	go func() {
 		res := prov.Install(m.provisionCtx(), func(p provision.Progress) {
-			m.emitProvisionStatus(family, projectRoot, "provisioning", "", "", p.Pct)
+			m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", p.Pct)
 		})
 
 		m.provisionMu.Lock()
@@ -663,14 +681,14 @@ func (m *Manager) beginProvision(family, projectRoot string) {
 			// Cache is populated — re-run the normal start path.
 			m.restartFamily(family, projectRoot)
 		case provision.StateOffline:
-			m.emitProvisionStatus(family, projectRoot, "offline", "retry", "download_offline", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "offline", "retry", "download_offline", 0)
 		case provision.StateChecksumFailed:
-			m.emitProvisionStatus(family, projectRoot, "provision_failed", "retry", "checksum_mismatch", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "provision_failed", "retry", "checksum_mismatch", 0)
 		case provision.StateUnsupported:
 			// No retry: an unsupported platform fails identically every time.
-			m.emitProvisionStatus(family, projectRoot, "provision_failed", "", "unsupported_platform", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "provision_failed", "", "unsupported_platform", 0)
 		default:
-			m.emitProvisionStatus(family, projectRoot, "provision_failed", "retry", "provision_error", 0)
+			m.emitProvisionStatus(family, projectRoot, gen, "provision_failed", "retry", "provision_error", 0)
 		}
 	}()
 }
@@ -733,10 +751,11 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	}
 	entry.stopping = true
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-	m.doShutdown(shutCtx, key, entry)
+	m.doShutdown(shutCtx, key, entry, gen)
 	cancel()
 	// Always start the replacement, even with nothing queued: an open that
 	// resolved the old server can queue its file at any point during this
@@ -862,7 +881,7 @@ func (m *Manager) Doctor(projectRoot string) DoctorReport {
 // carries the typed setup fields the provisioning cards need. The LSP State is
 // "starting" while provisioning and "error" once an install fails so existing
 // frontend state machines treat it sensibly.
-func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, detailCode string, pct int) {
+func (m *Manager) emitProvisionStatus(family, projectRoot string, gen uint64, setupState, action, detailCode string, pct int) {
 	if m.emitter == nil {
 		return
 	}
@@ -874,7 +893,7 @@ func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, d
 	// installer can publish its server before its last progress report, and a
 	// concurrent open can start it), its status would override that server's
 	// ready, and the install's restart reuses the server without a new one.
-	m.emitCurrentStatus(serverKey{family: family, workspace: projectRoot}, nil, ServerStatus{
+	m.emitCurrentStatus(serverKey{family: family, workspace: projectRoot}, nil, gen, ServerStatus{
 		Family:       family,
 		Workspace:    projectRoot,
 		State:        state,
@@ -960,11 +979,12 @@ func (m *Manager) emitReconnect(key serverKey, documents []string) {
 
 // startServer launches a new language server process and initializes it.
 func (m *Manager) startServer(ctx context.Context, key serverKey, config *ServerConfig) (*serverEntry, error) {
-	m.emitStatus(key.family, key.workspace, "starting", "", config.Command)
+	gen := m.nextStatusGen(key)
+	m.emitStatusGen(gen, key.family, key.workspace, "starting", "", config.Command)
 
 	transport, err := NewStdioTransport(config.Command, config.Dir, config.Args...)
 	if err != nil {
-		m.emitStatus(key.family, key.workspace, "error", err.Error(), config.Command)
+		m.emitStatusGen(gen, key.family, key.workspace, "error", err.Error(), config.Command)
 		return nil, fmt.Errorf("start server %s: %w", config.Command, err)
 	}
 
@@ -982,7 +1002,7 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 	rootURI, err := FileToURI(key.workspace)
 	if err != nil {
 		_ = transport.Close()
-		m.emitStatus(key.family, key.workspace, "error", err.Error(), config.Command)
+		m.emitStatusGen(gen, key.family, key.workspace, "error", err.Error(), config.Command)
 		return nil, fmt.Errorf("invalid workspace path %q: %w", key.workspace, err)
 	}
 	if err := client.Initialize(ctx, rootURI, config.InitOptions); err != nil {
@@ -992,7 +1012,7 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		if stderr := transport.Stderr(); stderr != "" {
 			errMsg = fmt.Sprintf("%s (server stderr: %s)", errMsg, strings.TrimSpace(stderr))
 		}
-		m.emitStatus(key.family, key.workspace, "error", errMsg, config.Command)
+		m.emitStatusGen(gen, key.family, key.workspace, "error", errMsg, config.Command)
 		return nil, fmt.Errorf("initialize %s: %s", config.Command, errMsg)
 	}
 
@@ -1001,7 +1021,7 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		m.mu.Unlock()
 		shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 		defer cancel()
-		m.doShutdown(shutCtx, key, entry)
+		m.doShutdown(shutCtx, key, entry, gen)
 		return nil, fmt.Errorf("server start abandoned for %s/%s: workspace changed or manager stopped", key.family, key.workspace)
 	}
 	// Double-check: another goroutine may have started the server while we were initializing
@@ -1013,9 +1033,10 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		return existing, nil
 	}
 	m.servers[key] = entry
+	m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
-	m.emitStatusFor(entry, key.family, key.workspace, "ready", "", config.Command)
+	m.emitStatusFor(entry, 0, key.family, key.workspace, "ready", "", config.Command)
 
 	// Monitor for unexpected server exit
 	go m.monitorServer(key, entry)
@@ -1037,9 +1058,10 @@ func (m *Manager) shutdownServerIfEmpty(ctx context.Context, key serverKey, entr
 	}
 	entry.stopping = true
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
-	m.doShutdown(ctx, key, entry)
+	m.doShutdown(ctx, key, entry, gen)
 }
 
 // shutdownServer unconditionally shuts down a server.
@@ -1057,21 +1079,22 @@ func (m *Manager) shutdownServer(ctx context.Context, key serverKey) {
 	}
 	entry.stopping = true
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
-	m.doShutdown(ctx, key, entry)
+	m.doShutdown(ctx, key, entry, gen)
 }
 
 // doShutdown performs the actual client shutdown and emits status events.
-func (m *Manager) doShutdown(ctx context.Context, key serverKey, entry *serverEntry) {
+func (m *Manager) doShutdown(ctx context.Context, key serverKey, entry *serverEntry, gen uint64) {
 
-	m.emitStatus(key.family, key.workspace, "stopping", "", entry.config.Command)
+	m.emitStatusGen(gen, key.family, key.workspace, "stopping", "", entry.config.Command)
 
 	if err := entry.client.Shutdown(ctx); err != nil {
 		log.Printf("lsp: shutdown %s/%s failed: %v", key.family, key.workspace, err)
 	}
 
-	m.emitStatus(key.family, key.workspace, "stopped", "", entry.config.Command)
+	m.emitStatusGen(gen, key.family, key.workspace, "stopped", "", entry.config.Command)
 }
 
 // monitorServer watches for unexpected server process exit and attempts restart.
@@ -1091,8 +1114,9 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 
 	if entry.crashCount > maxCrashRetries {
 		delete(m.servers, key)
+		gen := m.nextStatusGenLocked(key)
 		m.mu.Unlock()
-		m.emitStatus(key.family, key.workspace, "error",
+		m.emitStatusGen(gen, key.family, key.workspace, "error",
 			fmt.Sprintf("server crashed %d times, giving up", entry.crashCount), entry.config.Command)
 		m.emitError(key.family, key.workspace,
 			fmt.Sprintf("Language server for %s crashed repeatedly. Check that %s is installed correctly.",
@@ -1116,10 +1140,11 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	crashCount := entry.crashCount
 	lastCrash := entry.lastCrash
 	delete(m.servers, key)
+	gen := m.nextStatusGenLocked(key)
 	m.mu.Unlock()
 
 	log.Printf("lsp: %s server crashed (attempt %d), restarting in %v", key.family, crashCount, backoff)
-	m.emitStatus(key.family, key.workspace, "error",
+	m.emitStatusGen(gen, key.family, key.workspace, "error",
 		fmt.Sprintf("server crashed, restarting in %v (attempt %d/%d)", backoff, crashCount, maxCrashRetries), config.Command)
 
 	time.Sleep(backoff)
@@ -1353,26 +1378,51 @@ func (m *Manager) serverRequestHandler(key serverKey) ServerRequestHandler {
 	}
 }
 
+// nextStatusGenLocked advances and returns key's unregistered-status
+// generation. Callers hold m.mu.
+func (m *Manager) nextStatusGenLocked(key serverKey) uint64 {
+	if m.statusGen == nil {
+		m.statusGen = make(map[serverKey]uint64)
+	}
+	m.statusGen[key]++
+	return m.statusGen[key]
+}
+
+// nextStatusGen advances and returns key's unregistered-status generation.
+func (m *Manager) nextStatusGen(key serverKey) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nextStatusGenLocked(key)
+}
+
 // emitStatus emits an lsp:status event about a server that is not registered
-// for the key: one starting or failing to start, or one a restart, crash or
-// close removed. See emitStatusFor.
+// for the key, claiming a fresh status generation for it. See emitStatusFor.
 func (m *Manager) emitStatus(family, workspace, state, errMsg string, command ...string) {
-	m.emitStatusFor(nil, family, workspace, state, errMsg, command...)
+	gen := m.nextStatusGen(serverKey{family: family, workspace: workspace})
+	m.emitStatusGen(gen, family, workspace, state, errMsg, command...)
+}
+
+// emitStatusGen emits an lsp:status event about a server that is not registered
+// for the key, gated on gen still being the key's latest unregistered-status
+// generation. See emitStatusFor.
+func (m *Manager) emitStatusGen(gen uint64, family, workspace, state, errMsg string, command ...string) {
+	m.emitStatusFor(nil, gen, family, workspace, state, errMsg, command...)
 }
 
 // emitStatusFor emits an lsp:status event about entry, the key's registered
-// server, or, with entry nil, about one that is not registered. It drops the
-// event unless entry is the server registered for the key, or, for entry nil,
-// no server is: a restart, crash or concurrent start can leave a removed or
-// losing server's status in flight, and one landing after the current
-// server's ready leaves the editor's hover, completion and Structure off
-// while the server runs, as a removed server's late ready would announce a
-// server that no longer runs. statusMu makes the check and the emit one step,
-// so a server registered after the check emits its ready after this event.
+// server, or, with entry nil, about one that is not registered at generation
+// gen. It drops the event unless entry is the server registered for the key,
+// or, for entry nil, no server is registered and gen is still the key's latest
+// status generation: a restart, crash, slow shutdown, or concurrent start can
+// leave a removed or losing server's status in flight, and one landing after a
+// newer server's ready or a newer start's error leaves the editor on the wrong
+// state, as a removed server's late ready would announce a server that no
+// longer runs. statusMu makes the check and the emit one step, so a server
+// registered after the check emits its ready after this event.
 //
 // Must NOT be called while m.mu is held (enrichPythonSetup performs filesystem
 // detection for the Python family).
-func (m *Manager) emitStatusFor(entry *serverEntry, family, workspace, state, errMsg string, command ...string) {
+func (m *Manager) emitStatusFor(entry *serverEntry, gen uint64, family, workspace, state, errMsg string, command ...string) {
 	if m.emitter == nil {
 		return
 	}
@@ -1389,20 +1439,28 @@ func (m *Manager) emitStatusFor(entry *serverEntry, family, workspace, state, er
 		status.CompletionTriggerCharacters = completionTriggerChars(entry)
 	}
 	m.enrichPythonSetup(&status)
-	m.emitCurrentStatus(serverKey{family: family, workspace: workspace}, entry, status)
+	m.emitCurrentStatus(serverKey{family: family, workspace: workspace}, entry, gen, status)
 }
 
 // emitCurrentStatus sends status unless entry is not the server registered for
-// key (for entry nil: unless a server is registered). See emitStatusFor. The
-// emitter runs under statusMu, so it must not call back into the manager
-// synchronously; the Wails emitter queues delivery and returns.
-func (m *Manager) emitCurrentStatus(key serverKey, entry *serverEntry, status ServerStatus) {
+// key, or, for entry nil, a server is registered or gen has been superseded by
+// a newer lifecycle transition. See emitStatusFor. The emitter runs under
+// statusMu, so it must not call back into the manager synchronously; the Wails
+// emitter queues delivery and returns.
+func (m *Manager) emitCurrentStatus(key serverKey, entry *serverEntry, gen uint64, status ServerStatus) {
+	if m.emitter == nil {
+		return
+	}
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	m.mu.Lock()
 	current := m.servers[key]
+	currentGen := m.statusGen[key]
 	m.mu.Unlock()
 	if current != entry {
+		return
+	}
+	if entry == nil && gen != currentGen {
 		return
 	}
 	m.emitter("lsp:status", status)

@@ -2038,7 +2038,11 @@ func (p *scriptedProv) Install(ctx context.Context, progress func(provision.Prog
 		progress(provision.Progress{Phase: "download", Pct: 50})
 	}
 	if p.hold != nil {
-		<-p.hold
+		select {
+		case <-p.hold:
+		case <-ctx.Done():
+			return provision.Resolution{State: provision.StateMissing, Err: ctx.Err()}
+		}
 	}
 	p.mu.Lock()
 	p.calls++
@@ -2117,8 +2121,11 @@ func TestManager_provisionsOnMiss(t *testing.T) {
 	// Hold the install until the open has returned, so the open is queued
 	// rather than finding the installed server already registered.
 	hold := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseHold := func() { releaseOnce.Do(func() { close(hold) }) }
 	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), hold: hold}
 	mgr, collector, workspace := newProvisionManager(t, prov)
+	t.Cleanup(releaseHold)
 
 	pyFile := filepath.Join(workspace, "main.py")
 	if err := mgr.DidOpen(context.Background(), pyFile, "python", 1, "x = 1"); err != nil {
@@ -2127,7 +2134,7 @@ func TestManager_provisionsOnMiss(t *testing.T) {
 	if err := mgr.DidChange(pyFile, 2, []TextDocumentContentChangeEvent{{Text: "x = 2"}}); err != nil {
 		t.Fatalf("DidChange during provisioning must be a no-op, got: %v", err)
 	}
-	close(hold)
+	releaseHold()
 	uri, err := FileToURI(pyFile)
 	if err != nil {
 		t.Fatalf("FileToURI: %v", err)
@@ -2801,7 +2808,12 @@ func TestOpenDuringReplacementStart_countsOnce(t *testing.T) {
 	reconnectsBefore := len(collector.eventsByName("lsp:reconnect"))
 	statusesBefore := len(collector.eventsByName("lsp:status"))
 	restarted := make(chan error, 1)
-	go func() { restarted <- mgr.SetInterpreterOverride(workspace, interp) }()
+	restartDone := make(chan struct{})
+	go func() {
+		defer close(restartDone)
+		restarted <- mgr.SetInterpreterOverride(workspace, interp)
+	}()
+	t.Cleanup(func() { <-restartDone })
 	waitFor(t, 5*time.Second, "replacement starting", func() bool {
 		return pythonStatusSince(collector, statusesBefore, "starting")
 	})
@@ -3048,7 +3060,7 @@ func TestOpenWhileServerKeepsBeingReplaced_queuesAfterBound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, entry := range removed {
-		mgr.doShutdown(ctx, key, entry)
+		mgr.doShutdown(ctx, key, entry, mgr.nextStatusGen(key))
 	}
 	if openErr != nil {
 		t.Fatalf("DidOpen: %v", openErr)
@@ -3354,6 +3366,137 @@ func TestOpenAfterShutdownAll_doesNotQueue(t *testing.T) {
 	}
 }
 
+// If ShutdownAll removes the server DidOpen resolved before DidOpen takes the
+// lock to register its document, DidOpen must not retry ensureServer and spawn
+// another LSP child process after teardown.
+func TestOpenWhileShutdownAllRemovesServer_doesNotRestart(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, _, workspace, key := newRunningPythonManager(t)
+
+	var starts atomic.Int32
+	shutdownDone := make(chan struct{})
+	var once sync.Once
+	emit := mgr.emitter
+	mgr.emitter = func(event string, data any) {
+		emit(event, data)
+		s, ok := data.(ServerStatus)
+		if !ok || event != "lsp:status" || s.Family != "python" {
+			return
+		}
+		if s.State == "starting" {
+			starts.Add(1)
+			return
+		}
+		if s.State != "ready" {
+			return
+		}
+		once.Do(func() {
+			go func() {
+				defer close(shutdownDone)
+				mgr.ShutdownAll(5 * time.Second)
+			}()
+			// Wait only for ShutdownAll to mark the manager stopped and detach
+			// the server; doShutdown's status emit waits on statusMu until this
+			// emitter returns.
+			waitFor(t, 5*time.Second, "ShutdownAll to detach server", func() bool {
+				mgr.mu.Lock()
+				defer mgr.mu.Unlock()
+				return mgr.stopped && mgr.servers[key] == nil
+			})
+		})
+	}
+	t.Cleanup(func() {
+		select {
+		case <-shutdownDone:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	if err := mgr.DidOpen(context.Background(), filepath.Join(workspace, "a.py"), "python", 1, "x = 1"); err != nil {
+		t.Fatalf("DidOpen: %v", err)
+	}
+	select {
+	case <-shutdownDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ShutdownAll did not finish")
+	}
+	if got := starts.Load(); got != 1 {
+		t.Errorf("server starts = %d, want 1 (DidOpen must not spawn a replacement after ShutdownAll)", got)
+	}
+	mgr.mu.Lock()
+	queued := len(mgr.queuedDocs)
+	mgr.mu.Unlock()
+	if queued != 0 {
+		t.Errorf("queuedDocs has %d keys after ShutdownAll, want 0", queued)
+	}
+}
+
+// A slow last-file close's stopped status must not overwrite the error status
+// of a newer open whose server failed to start while the old server was still
+// shutting down.
+func TestSlowLastCloseShutdown_doesNotOverrideNewStartError(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	t.Setenv("FIRN_MOCK_LSP_SHUTDOWN_DELAY_MS", "2000")
+
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+
+	aPath := filepath.Join(workspace, "a.py")
+	bPath := filepath.Join(workspace, "b.py")
+	if err := mgr.DidOpen(context.Background(), aPath, "python", 1, "x = 1"); err != nil {
+		t.Fatalf("DidOpen a.py: %v", err)
+	}
+	t.Setenv("FIRN_MOCK_LSP_SHUTDOWN_DELAY_MS", "")
+
+	prov.mu.Lock()
+	prov.installRes.Path = filepath.Join(workspace, "missing-server")
+	prov.mu.Unlock()
+
+	statusesBefore := len(collector.eventsByName("lsp:status"))
+	closed := make(chan error, 1)
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		closed <- mgr.DidClose(context.Background(), aPath)
+	}()
+	t.Cleanup(func() { <-closeDone })
+
+	waitFor(t, 5*time.Second, "old server stopping", func() bool {
+		return pythonStatusSince(collector, statusesBefore, "stopping")
+	})
+
+	if err := mgr.DidOpen(context.Background(), bPath, "python", 1, "x = 1"); err == nil {
+		t.Fatal("expected DidOpen b.py to fail with missing-server")
+	}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("DidClose a.py: %v", err)
+		}
+		t.Skip("the old server stopped before the new open failed; scheduler too slow to exercise the window")
+	default:
+	}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("DidClose a.py: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("DidClose a.py did not finish")
+	}
+
+	if s, _ := latestPythonStatus(collector); s.State != "error" {
+		t.Fatalf("latest python status = %q, want error", s.State)
+	}
+}
+
 // Window 3: the old server's stopping and stopped statuses must not land after
 // the ready of a replacement that a concurrent open started, or the editor
 // keeps hover, completion and Structure off while the server runs.
@@ -3374,7 +3517,12 @@ func TestRestart_oldServerStatusDoesNotOverrideReplacementReady(t *testing.T) {
 
 	statusesBefore := len(collector.eventsByName("lsp:status"))
 	restarted := make(chan error, 1)
-	go func() { restarted <- mgr.SetInterpreterOverride(workspace, interp) }()
+	restartDone := make(chan struct{})
+	go func() {
+		defer close(restartDone)
+		restarted <- mgr.SetInterpreterOverride(workspace, interp)
+	}()
+	t.Cleanup(func() { <-restartDone })
 	waitFor(t, 5*time.Second, "old server stopping", func() bool {
 		return pythonStatusSince(collector, statusesBefore, "stopping")
 	})
