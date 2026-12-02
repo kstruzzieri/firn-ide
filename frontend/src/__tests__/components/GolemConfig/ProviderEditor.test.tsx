@@ -1610,6 +1610,24 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     }
   );
 
+  it('keeps a key typed under the plaintext warning going to the file, and says so, when the store returns before Done', async () => {
+    const vault = new KeyVault(new Map());
+    const { rerender, props } = renderCard({
+      vault,
+      credentialStore: { backend: 'keychain', state: 'unavailable' },
+    });
+    await openEditor();
+    await typeKey('sk-literal');
+    rerender(
+      <ProvidersCard {...props} credentialStore={{ backend: 'keychain', state: 'available' }} />
+    );
+    const copy =
+      'Firn no longer finds Keychain unavailable. This key still goes to models.json in plaintext, as shown when you typed it: unless Keychain is unavailable again when you Apply, Apply stops without saving anything, and you enter this key again. To save it in Keychain instead, clear this field and type it again.';
+    expect(screen.getByLabelText('New API key')).toHaveAccessibleDescription(copy);
+    await stage();
+    expect(vault.literalDestinations()).toEqual(new Map([['llama-swap', 'file']]));
+  });
+
   it('says what Apply does with a key typed before Firn has checked the store', async () => {
     renderCard({
       providers: [

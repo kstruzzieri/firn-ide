@@ -15,7 +15,7 @@
  * (userinfo, queries, resolvability, collisions against a document that moved).
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   API_FORMATS,
   MAX_ENDPOINT_BYTES,
@@ -32,6 +32,7 @@ import {
   MAX_STORE_KEY_BYTES,
   isKeyValue,
   type Change,
+  type KeyDestination,
   type KeyVault,
 } from '../../types/golemConfig';
 import { formatSettingsDiagnostic, storeName } from '../../utils/settingsDiagnostics';
@@ -305,11 +306,12 @@ export function ProviderEditor({
   /** #322: only a brand-new provider starts from a preset. */
   const [presetId, setPresetId] = useState(CUSTOM_PRESET_ID);
   /**
-   * #435: the key now in the field was typed while the store was the
-   * destination shown. Recorded as it is typed, not at Done: a Retry can hide
-   * the store in between, and the user never saw the plaintext warning.
+   * #435: the destination shown when the key now in the field was first typed;
+   * null while the field is empty. The hint, the size check and the vault entry
+   * all follow it, so a Retry or refresh that changes the store's state under a
+   * typed key never sends it somewhere the user was not told.
    */
-  const typedUnderStore = useRef(false);
+  const [pinnedDestination, setPinnedDestination] = useState<KeyDestination | null>(null);
   const [fromPreset, setFromPreset] = useState<ReadonlySet<PresetField>>(new Set());
   const preset = PROVIDER_PRESETS.find((candidate) => candidate.id === presetId);
 
@@ -340,7 +342,7 @@ export function ProviderEditor({
   // Editing invalidates the last verdict rather than leaving a stale red field:
   // Stage re-checks everything anyway.
   const patch = (next: Partial<ProviderFields>) => {
-    if (next.keyValue === '') typedUnderStore.current = false;
+    if (next.keyValue === '') setPinnedDestination(null);
     setFields((current) => ({ ...current, ...next }));
     setProblems({});
     setRefusal('');
@@ -385,8 +387,12 @@ export function ProviderEditor({
   const keyLocked = stagedRemoval;
 
   const keyInWorkingDirectory = sourceOrigin === 'working_directory';
-  const keyDestination: 'store' | 'file' =
+  /** Where a key typed now would go. */
+  const liveDestination: KeyDestination =
     credentialStore?.state === 'unavailable' ? 'file' : 'store';
+  const keyDestination = pinnedDestination ?? liveDestination;
+  /** The store's state changed under a typed key: it still goes where it was shown going. */
+  const destinationMoved = keyDestination !== liveDestination;
   const storeShown = !keyInWorkingDirectory && keyDestination === 'store';
   const sName = storeName(credentialStore?.backend);
   const isEnvRef = fields.keyValue.includes('${');
@@ -479,12 +485,11 @@ export function ProviderEditor({
       stagedKey,
       committed.endpoint
     );
-    // Recorded per key, so Apply can tell whether the user saw the plaintext warning (#435).
-    if (fields.keyValue !== '')
-      vault.set(name, fields.keyValue, typedUnderStore.current || storeShown);
+    // Recorded per key, so Apply sends it only where the editor said (#435).
+    if (fields.keyValue !== '') vault.set(name, fields.keyValue, storeShown);
     onStage(changes, drop);
 
-    typedUnderStore.current = false;
+    setPinnedDestination(null);
     const next = { ...fields, keyValue: '' };
     setFields(next);
     setCommitted(next);
@@ -516,15 +521,21 @@ export function ProviderEditor({
     problems[field] !== undefined && `${id}-${field}-error`;
   const destinationCopy = keyInWorkingDirectory
     ? `Keys can't be added to a models.json found in the working directory. Point GO_LLM_CONFIG at it to store keys in ${sName}.`
-    : credentialStore?.state === 'unavailable'
-      ? 'No credential store is available. This key will be written to models.json in plaintext.'
-      : credentialStore?.state === 'locked'
-        ? `Saved in ${sName}. Your system may ask you to unlock it.`
-        : credentialStore?.state === 'unchecked'
-          ? // The key is staged for the store; a store gone by Apply is a
-            // request-wide refusal, which drops the typed keys (retainsKeys).
-            `Firn has not checked ${sName} yet. If it is not available when you Apply, Apply stops without saving anything, and you enter this key again.`
-          : `Saved in ${sName}, not in models.json.`;
+    : destinationMoved
+      ? // Apply sends the shown destination; the backend refuses one that no
+        // longer matches the store (request-wide, so the keys are dropped).
+        keyDestination === 'store'
+        ? `Firn now finds ${sName} unavailable. This key still goes to ${sName}, as shown when you typed it: if ${sName} is still unavailable when you Apply, Apply stops without saving anything, and you enter this key again. To write it to models.json in plaintext instead, clear this field and type it again.`
+        : `Firn no longer finds ${sName} unavailable. This key still goes to models.json in plaintext, as shown when you typed it: unless ${sName} is unavailable again when you Apply, Apply stops without saving anything, and you enter this key again. To save it in ${sName} instead, clear this field and type it again.`
+      : credentialStore?.state === 'unavailable'
+        ? 'No credential store is available. This key will be written to models.json in plaintext.'
+        : credentialStore?.state === 'locked'
+          ? `Saved in ${sName}. Your system may ask you to unlock it.`
+          : credentialStore?.state === 'unchecked'
+            ? // The key is staged for the store; a store gone by Apply is a
+              // request-wide refusal, which drops the typed keys (retainsKeys).
+              `Firn has not checked ${sName} yet. If it is not available when you Apply, Apply stops without saving anything, and you enter this key again.`
+            : `Saved in ${sName}, not in models.json.`;
   const clearConfirmationCopy =
     !adding && fields.clearKey && provider !== null
       ? provider.credentialSource === 'store'
@@ -722,14 +733,14 @@ export function ProviderEditor({
             )}
             value={fields.keyValue}
             onChange={(event) => {
-              if (storeShown) typedUnderStore.current = true;
+              if (pinnedDestination === null) setPinnedDestination(liveDestination);
               patch({ keyValue: event.target.value });
             }}
           />
           {showDestination && (
             <span
               className={
-                keyInWorkingDirectory || credentialStore?.state === 'unavailable'
+                keyInWorkingDirectory || keyDestination === 'file' || destinationMoved
                   ? styles.fieldCaution
                   : styles.fieldHint
               }

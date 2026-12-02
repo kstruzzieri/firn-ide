@@ -1631,10 +1631,6 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           [...literalDestinations].filter(([, shown]) => shown !== shownNow).map(([name]) => name)
         )
       : null;
-  if (keyGate !== spokenKeyGate) {
-    setSpokenKeyGate(keyGate);
-    announce(keyGate ?? '');
-  }
   /**
    * An announcement is retired as soon as its notice leaves the screen, so it
    * cannot be read back later, and a notice that returns without a new result
@@ -1649,6 +1645,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   ];
   if (announcement.text !== '' && !visibleNotices.includes(announcement.text)) {
     setAnnouncement({ text: '' });
+  }
+  // After the cleanup above: a gate that replaces the one being retired is
+  // queued last, so the clear cannot overwrite it.
+  if (keyGate !== spokenKeyGate) {
+    setSpokenKeyGate(keyGate);
+    announce(keyGate ?? '');
   }
   /**
    * §4.6a: while challenged, the only enabled draft actions are Confirm,

@@ -3899,9 +3899,10 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
     await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
+    // The editor keeps saying where this key goes, not the plaintext warning.
     expect(
       await screen.findByText(
-        'No credential store is available. This key will be written to models.json in plaintext.'
+        /^Firn now finds Keychain unavailable\. This key still goes to Keychain/
       )
     ).toBeVisible();
 
@@ -3978,18 +3979,19 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
 });
 
 describe('#435 review: where a staged key goes, and Check', () => {
-  const secretService = (state: 'available' | 'unavailable' | 'unchecked') => ({
+  const secretService = (state: 'available' | 'unavailable' | 'unchecked' | 'locked') => ({
     backend: 'secret_service' as const,
     state,
   });
   const spare = (over: Partial<ProviderProjection> = {}) =>
     hosted({ name: 'spare', endpoint: 'https://spare.example.com/v1', ...over });
-  const third = hosted({
-    name: 'third',
-    endpoint: 'https://third.example.com/v1',
-    credentialState: 'none',
-    credentialSource: 'none',
-  });
+  const keyless = (name: string) =>
+    hosted({
+      name,
+      endpoint: `https://${name}.example.com/v1`,
+      credentialState: 'none',
+      credentialSource: 'none',
+    });
   const settings = (state: 'available' | 'unavailable', spareSource: 'store' | 'none') => ({
     ...readyProjection,
     credentialStore: secretService(state),
@@ -3999,7 +4001,8 @@ describe('#435 review: where a staged key goes, and Check', () => {
         credentialSource: spareSource,
         credentialState: spareSource === 'store' ? 'available' : 'store_unavailable',
       }),
-      third,
+      keyless('third'),
+      keyless('zeta'),
     ],
   });
   const PLAINTEXT =
@@ -4022,7 +4025,7 @@ describe('#435 review: where a staged key goes, and Check', () => {
    * key is typed under the plaintext warning and kept by the second refusal;
    * Secret Service is back before that refusal's column refresh probes.
    */
-  async function typedUnderWarningThenStoreReturns(): Promise<void> {
+  async function typedUnderWarningThenStoreReturns(alsoUnderWarning?: string): Promise<void> {
     reload(settings('available', 'store'));
     applyReturns({
       status: 'diagnostics',
@@ -4048,6 +4051,7 @@ describe('#435 review: where a staged key goes, and Check', () => {
     await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
 
     await typeKeyFor('hosted', PLAINTEXT);
+    if (alsoUnderWarning !== undefined) await typeKeyFor(alsoUnderWarning, PLAINTEXT);
     await clickApply();
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
     expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
@@ -4080,6 +4084,65 @@ describe('#435 review: where a staged key goes, and Check', () => {
     expect(lastApply()).toMatchObject({
       keys: { hosted: 'sk-again', third: 'sk-third' },
       keyDestination: 'store',
+    });
+  });
+
+  // The visible gate and the cleanup of the gate it replaced change in one render.
+  it('announces the gate naming the next key when one of several mixed keys is entered again', async () => {
+    await typedUnderWarningThenStoreReturns('third');
+    await typeKeyFor('zeta', STORE_SHOWN, 'sk-zeta');
+    await waitFor(() => expect(announcement()).toHaveTextContent(/providers hosted, third again/));
+
+    await typeKeyFor('hosted', STORE_SHOWN, 'sk-again');
+    const next =
+      'Apply is unavailable: some staged API keys were entered for Secret Service, others for models.json in plaintext. Enter the API key for provider third again.';
+    expect(screen.getByText(next, { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent(next));
+  });
+
+  it('keeps a key typed for Secret Service going there, and size-checked for it, after Retry on another row finds it unavailable', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: secretService('locked'),
+      providers: [hosted(), spare({ credentialState: 'store_locked', credentialSource: 'none' })],
+    });
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(settings('unavailable', 'none'));
+    await mountWorkspace();
+    await openProvider('hosted');
+    expect(
+      screen.getByText('Saved in Secret Service. Your system may ask you to unlock it.')
+    ).toBeVisible();
+    const field = screen.getByLabelText('New API key');
+    await userEvent.click(field);
+    await userEvent.paste('k'.repeat(2561));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Retry provider spare' })).toBeNull()
+    );
+    expect(screen.queryByText(PLAINTEXT)).toBeNull();
+    const pinned =
+      'Firn now finds Secret Service unavailable. This key still goes to Secret Service, as shown when you typed it: if Secret Service is still unavailable when you Apply, Apply stops without saving anything, and you enter this key again. To write it to models.json in plaintext instead, clear this field and type it again.';
+    expect(screen.getByText(pinned)).toBeVisible();
+    expect(field.getAttribute('aria-describedby')).toContain(screen.getByText(pinned).id);
+    await stage();
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('This key is longer than Secret Service allows (2560 bytes).')
+    ).toBeVisible();
+
+    // Typed again under the warning it now shows, the key goes to the file.
+    await userEvent.clear(field);
+    expect(screen.getByText(PLAINTEXT)).toBeVisible();
+    await userEvent.click(field);
+    await userEvent.paste('k'.repeat(2561));
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({
+      keys: { hosted: 'k'.repeat(2561) },
+      keyDestination: 'file',
     });
   });
 
