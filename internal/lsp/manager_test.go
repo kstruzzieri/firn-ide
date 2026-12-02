@@ -2768,6 +2768,19 @@ func TestDoctor_reportsOverrideAndCandidates(t *testing.T) {
 	}
 }
 
+// Set refuses a relative interpreter, so the setup card must not offer one,
+// even when a saved override holds it.
+func TestDoctor_offersOnlyAbsoluteCandidates(t *testing.T) {
+	m := NewManager(nil)
+	root := t.TempDir()
+	m.replaceInterpreterOverrides(map[string]string{root: filepath.Join("venv", "bin", "python")})
+	for _, c := range m.Doctor(root).Candidates {
+		if !filepath.IsAbs(c) {
+			t.Errorf("candidate %q is relative; Set refuses it", c)
+		}
+	}
+}
+
 func writeInterpFile(t *testing.T, dir, name string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)

@@ -853,11 +853,13 @@ func (m *Manager) Doctor(projectRoot string) DoctorReport {
 		Override:          override,
 	}
 
-	// Build a deduped candidate list, dropping empties. Best-effort: discovery
-	// and LookPath errors are ignored.
+	// Build a deduped candidate list that offers only what Set accepts: empty
+	// and relative paths are dropped (a saved override or pyenv with a relative
+	// PYENV_ROOT can yield one). Best-effort: discovery and LookPath errors are
+	// ignored.
 	seen := map[string]bool{}
 	add := func(p string) {
-		if p == "" || seen[p] {
+		if p == "" || !filepath.IsAbs(p) || seen[p] {
 			return
 		}
 		seen[p] = true
