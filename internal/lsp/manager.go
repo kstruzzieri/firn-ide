@@ -255,11 +255,15 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 				m.mu.Unlock()
 				return err
 			}
-			if entry != nil && attempt < maxOpenAttempts {
-				// A restart, crash or last close removed the server this open
-				// resolved before the open could register on it, and
-				// registering on a removed server would keep the document
-				// from its replacement. Start the replacement instead.
+			// Retry when a restart, crash or last close removed the server
+			// this open resolved before the open could register on it
+			// (registering on a removed server would keep the document from
+			// its replacement), or when the managed install this open missed
+			// has already finished: its start may have drained the queue
+			// before this open could join it.
+			removed := entry != nil
+			staleMiss := entry == nil && err == nil && !m.installing(family)
+			if (removed || staleMiss) && attempt < maxOpenAttempts {
 				m.mu.Unlock()
 				continue
 			}
@@ -692,7 +696,7 @@ func (m *Manager) restartFamily(family, projectRoot string) {
 	if entry != nil {
 		key := serverKey{family: family, workspace: projectRoot}
 		m.mu.Lock()
-		documents := m.drainQueuedLocked(key)
+		documents := m.drainCurrentLocked(key, entry)
 		m.mu.Unlock()
 		m.emitReconnect(key, documents)
 	}
@@ -854,7 +858,11 @@ func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, d
 	if setupState == "offline" || setupState == "provision_failed" {
 		state = "error"
 	}
-	m.emitter("lsp:status", ServerStatus{
+	// An install is about no registered server: once one is registered (an
+	// installer can publish its server before its last progress report, and a
+	// concurrent open can start it), its status would override that server's
+	// ready, and the install's restart reuses the server without a new one.
+	m.emitCurrentStatus(serverKey{family: family, workspace: projectRoot}, nil, ServerStatus{
 		Family:       family,
 		Workspace:    projectRoot,
 		State:        state,
@@ -866,8 +874,23 @@ func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, d
 	})
 }
 
-// queueDocLocked adds uri to the documents queued for key. Callers hold m.mu.
+// installing reports whether family's managed install is in flight. Lock
+// order: callers may hold mu; provisionMu is never held while taking mu.
+func (m *Manager) installing(family string) bool {
+	m.provisionMu.Lock()
+	defer m.provisionMu.Unlock()
+	return m.provisioning[family]
+}
+
+// queueDocLocked adds uri to the documents queued for key. It does nothing
+// once ShutdownAll has stopped the manager: the teardown cleared the queue,
+// and a late write (a crash or provisioning miss racing it) would replay a file
+// from the old session after SetWorkspaceRoot revives the manager. Callers
+// hold m.mu.
 func (m *Manager) queueDocLocked(key serverKey, uri string) {
+	if m.stopped {
+		return
+	}
 	if m.queuedDocs == nil {
 		m.queuedDocs = make(map[serverKey]map[string]bool)
 	}
@@ -893,6 +916,18 @@ func (m *Manager) untrackQueuedLocked(uri string) bool {
 		}
 	}
 	return found
+}
+
+// drainCurrentLocked drains the queue for key on behalf of a start that
+// produced entry, but only while entry is still the key's server. A restart,
+// crash or close that removed it since leaves the queue to the start of the
+// server that replaces it: a replay sent into the gap reaches an open that, if
+// the replacement cannot start, fails and is queued nowhere. Callers hold m.mu.
+func (m *Manager) drainCurrentLocked(key serverKey, entry *serverEntry) []string {
+	if m.servers[key] != entry {
+		return nil
+	}
+	return m.drainQueuedLocked(key)
 }
 
 // drainQueuedLocked removes and returns the documents queued for key. Callers
@@ -1110,7 +1145,7 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	m.mu.Lock()
 	newEntry.crashCount = crashCount
 	newEntry.lastCrash = lastCrash
-	documents := m.drainQueuedLocked(key)
+	documents := m.drainCurrentLocked(key, newEntry)
 	m.mu.Unlock()
 
 	// Emit lsp:reconnect so the frontend re-sends document content.
@@ -1348,11 +1383,18 @@ func (m *Manager) emitStatusFor(entry *serverEntry, family, workspace, state, er
 		status.CompletionTriggerCharacters = completionTriggerChars(entry)
 	}
 	m.enrichPythonSetup(&status)
+	m.emitCurrentStatus(serverKey{family: family, workspace: workspace}, entry, status)
+}
 
+// emitCurrentStatus sends status unless entry is not the server registered for
+// key (for entry nil: unless a server is registered). See emitStatusFor. The
+// emitter runs under statusMu, so it must not call back into the manager
+// synchronously; the Wails emitter queues delivery and returns.
+func (m *Manager) emitCurrentStatus(key serverKey, entry *serverEntry, status ServerStatus) {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	m.mu.Lock()
-	current := m.servers[serverKey{family: family, workspace: workspace}]
+	current := m.servers[key]
 	m.mu.Unlock()
 	if current != entry {
 		return
