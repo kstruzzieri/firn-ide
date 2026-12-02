@@ -3838,6 +3838,37 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     await waitFor(() => expect(review).toHaveFocus());
   });
 
+  // #435: the recovery button goes with the panel once its reload lands; the
+  // Providers heading, where the moved key's row is, takes the focus it held.
+  it.each(['Reload & review draft', 'Discard draft'])(
+    'hands focus to Providers once %s settles the conflict',
+    async (action) => {
+      reload({
+        ...readyProjection,
+        credentialStore: keychain('available'),
+        providers: [hosted({ keyMigratable: true })],
+      });
+      applyReturns({
+        status: 'conflict',
+        conflict: 'target',
+        consentOutcome: 'unchanged',
+        credentialOutcome: 'applied',
+      });
+      await mountWorkspace();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Move to Keychain provider hosted' })
+      );
+      screen.getByRole('button', { name: 'Apply' }).focus();
+      await userEvent.keyboard('{Enter}');
+      const recovery = await screen.findByRole('button', { name: action });
+      recovery.focus();
+      await userEvent.keyboard('{Enter}');
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: action })).toBeNull());
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Providers' })).toHaveFocus());
+    }
+  );
+
   it('undoes only a refused key change from its row while the store is unavailable, and lands focus on the row', async () => {
     reload({
       ...readyProjection,

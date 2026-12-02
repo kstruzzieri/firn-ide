@@ -1629,30 +1629,38 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * stranded with `Needs review` rows and no action otherwise. Same shape as
    * `recover`: clear the outcome only once the reload actually succeeded.
    */
+  /** #435: the panel takes its focused button with it; Providers takes the focus. */
+  const closeConflict = () => {
+    setOutcome(NO_OUTCOME);
+    setResultFocusPending(true);
+  };
+
   const reviewConflict = async () => {
     const kind = outcome.conflict;
     if (kind === 'profile_source') {
       const source = draftRef.current.source;
       if (source.kind !== 'profile') return;
-      if (await adoptProfile(source.profileId, true)) setOutcome(NO_OUTCOME);
+      if (await adoptProfile(source.profileId, true)) closeConflict();
       return;
     }
     if (kind === 'target') {
-      if (await load()) setOutcome(NO_OUTCOME);
+      if (await load()) closeConflict();
       return;
     }
     // A `challenge` conflict has nothing to reload — no document moved, and the
     // token is already spent — so `Return to draft` dismisses the panel and
     // hands the retained `Needs review` rows back for re-staging. The next
     // Apply mints a fresh challenge, which is exactly the recovery §4.6a wants.
-    setOutcome(NO_OUTCOME);
+    closeConflict();
   };
 
   const discardConflict = async () => {
     // A discard that could not cancel its challenge left the draft standing;
     // reloading on top of it would show a fresh document under changes the user
     // still holds.
-    if (await discard()) await load();
+    if (!(await discard())) return;
+    setResultFocusPending(true); // the discard closed the panel
+    await load();
   };
 
   const recover = async () => {
@@ -1734,6 +1742,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * whole draft the Apply bar goes, and the focus it held falls to <body>. Once
    * the surface unlocks (a reload may follow), the Providers heading takes it —
    * the card the dropped keys belong to. Never from where the user moved it.
+   * Closing a conflict panel takes its focused recovery button the same way.
    */
   useEffect(() => {
     if (!resultFocusPending || locked) return;
