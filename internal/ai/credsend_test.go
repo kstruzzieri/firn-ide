@@ -718,6 +718,9 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 
 			// Apply is in its store window: the lookup returns without a Get,
 			// and the call queues behind Apply's writer.
+			skipped := make(chan struct{})
+			var skipOnce sync.Once
+			svc.lookupSkippedForApply = func() { skipOnce.Do(func() { close(skipped) }) }
 			svc.bindingGate.Lock()
 			svc.applying.Store(true)
 			type result struct {
@@ -749,7 +752,13 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 					scope.Release()
 				}
 			}()
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-skipped:
+			case <-time.After(5 * time.Second):
+				svc.applying.Store(false)
+				svc.bindingGate.Unlock()
+				t.Fatal("the lookup never saw Apply's store window")
+			}
 			if _, g, _, _ := fake.counts(); g != 0 {
 				t.Fatalf("lookup ran %d Gets during Apply's store window, want 0", g)
 			}

@@ -36,15 +36,15 @@ const (
 	// review). appendDiagnostic always emits, in order, at most one
 	// agent/document-state diagnostic (agentRouteDiagnostics or
 	// selectedAgentBlockingDiagnostic), then the readOnly diagnostic, then
-	// the not-editable diagnostic, BEFORE the up-to-maxProjectionEntries
-	// per-provider provider_endpoint_unsupported notices. The builder can
-	// therefore want up to maxProjectionEntries+3 entries; appendDiagnostic
+	// the not-editable diagnostic, BEFORE the per-provider
+	// provider_endpoint_unsupported and provider_name_invalid notices (up to
+	// two for each of maxProjectionEntries providers). The builder can
+	// therefore want up to 2*maxProjectionEntries+3 entries; appendDiagnostic
 	// silently drops whatever doesn't fit past the cap. That's safe: a
 	// blocking agent/readOnly/not-editable diagnostic always lands within
 	// the first few appends and is never the one truncated, and a dropped
 	// non-blocking provider notice is cosmetic — that provider's row still
-	// projects (classification "unknown", endpoint ""), just without its
-	// own diagnostic line.
+	// projects, just without its own diagnostic line.
 	maxProjectionDiagnostics = maxProjectionEntries + 1
 )
 
@@ -679,6 +679,10 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 			row.Endpoint, row.Classification = endpoint, "local"
 		default:
 			row.Endpoint, row.Classification = endpoint, "remote"
+		}
+		if !golemAddressable(name) {
+			// No store account: its key can never be stored or read there.
+			appendDiagnostic(Diagnostic{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: name})
 		}
 		p.Providers = append(p.Providers, row)
 	}

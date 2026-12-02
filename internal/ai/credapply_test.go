@@ -717,7 +717,7 @@ func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil || len(prepPlain.storeOps) != 0 {
 		t.Fatalf("plain remove = (%+v, %+v), want ok and 0 ops", prepPlain, res)
 	}
@@ -728,7 +728,7 @@ func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil {
 		t.Fatalf("remove with deleteStoredKey failed: %+v", res)
 	}
@@ -774,7 +774,7 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
 		t.Fatalf("deleteStoredKey in workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
 	}
 
@@ -793,7 +793,7 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeUnavailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+	}, applyModeExisting, storeUnavailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
 		t.Fatalf("deleteStoredKey with store unavailable = %+v, want %q", res, codeKeyDestinationChanged)
 	}
 
@@ -812,7 +812,7 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
 		t.Fatalf("deleteStoredKey with unnormalizable endpoint = %+v, want %q", res, codeProviderEndpointInvalid)
 	}
 }
@@ -929,7 +929,7 @@ func TestMigrateRefusals(t *testing.T) {
 	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyStoreLimit {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyStoreLimit {
 		t.Fatalf("oversize migrate = %+v, want %q", res, codeKeyStoreLimit)
 	}
 
@@ -947,7 +947,7 @@ func TestMigrateRefusals(t *testing.T) {
 		if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 			TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 			Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: name}}, Keys: map[string]string{},
-		}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeInvalidArgument {
+		}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeInvalidArgument {
 			t.Fatalf("migrate %s = %+v, want %q", name, res, codeInvalidArgument)
 		}
 	}
@@ -967,7 +967,7 @@ func TestMigrateRefusals(t *testing.T) {
 	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &wdRev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
 		t.Fatalf("workdir migrate = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
 	}
 
@@ -981,7 +981,7 @@ func TestMigrateRefusals(t *testing.T) {
 	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
 		t.Fatalf("unnormalizable migrate = %+v, want %q", res, codeProviderEndpointInvalid)
 	}
 
@@ -1032,13 +1032,13 @@ func TestMigrateRefusals(t *testing.T) {
 	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
-	}, applyModeExisting, storeUnavailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+	}, applyModeExisting, storeUnavailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
 		t.Fatalf("migrate store unavailable = %+v, want %q", res, codeKeyDestinationChanged)
 	}
 	if prep, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
-	}, applyModeExisting, storeLocked, nil); res != nil || prep == nil || len(prep.storeOps) != 1 {
+	}, applyModeExisting, storeLocked); res != nil || prep == nil || len(prep.storeOps) != 1 {
 		t.Fatalf("migrate store locked = (%+v, %+v), want prepared with 1 storeOp", prep, res)
 	}
 }
@@ -1184,8 +1184,9 @@ func TestCreateRefusalBeforeStoreWindowIsUnchanged(t *testing.T) {
 	}
 }
 
-// A key clear deletes a stored key only for the applied config with a store
-// that can run the delete; a locked store still queues it (Apply prompts).
+// A key clear deletes a stored key only for the applied config's store-read
+// key; a locked store still queues the delete (Apply prompts). With no store
+// the applied clear is refused (TestKeyClearRefusedWhenStoreUnavailable).
 func TestKeyClearStoreDeleteRules(t *testing.T) {
 	const endpoint = "https://api.example.com/v1"
 	body := strings.Replace(keylessAgentBJSON, "http://127.0.0.1:11434", endpoint, 1)
@@ -1203,9 +1204,6 @@ func TestKeyClearStoreDeleteRules(t *testing.T) {
 		{"applied, store locked", func(rev string) SettingsApplyRequest {
 			return SettingsApplyRequest{TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied}, Changes: clearB, Keys: map[string]string{}}
 		}, storeLocked, []storeOp{{Kind: "delete", Provider: "b", Account: acctB}}},
-		{"applied, store unavailable", func(rev string) SettingsApplyRequest {
-			return SettingsApplyRequest{TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied}, Changes: clearB, Keys: map[string]string{}}
-		}, storeUnavailable, nil},
 		{"profile source", func(rev string) SettingsApplyRequest {
 			stageUserProfile(t, "staged", body)
 			return profileSourceRequest(rev, profileBodyRevision(body), clearB, nil)
@@ -1220,7 +1218,7 @@ func TestKeyClearStoreDeleteRules(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stageApplyTarget(t, body)
-			prepared, res, _ := prepareSettingsApply(context.Background(), tc.request(stagedTargetRevision(t)), applyModeExisting, tc.state, nil)
+			prepared, res, _ := prepareSettingsApply(context.Background(), tc.request(stagedTargetRevision(t)), applyModeExisting, tc.state)
 			if res != nil {
 				t.Fatalf("prepareSettingsApply refused: %+v", *res)
 			}
@@ -1231,8 +1229,6 @@ func TestKeyClearStoreDeleteRules(t *testing.T) {
 	}
 }
 
-// With no store, clearing a store-sourced key edits only the file: no delete
-// runs, so it cannot fail the Apply.
 // A key-clear decides on a fresh probe, not the state cached when the
 // settings were last read: the store going away meanwhile must not turn the
 // clear into a delete that fails the whole Apply.
@@ -1249,28 +1245,9 @@ func TestKeyClearProbesBeforeDecidingOnDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplySettings: %v", err)
 	}
-	if res.Status != "applied" || res.CredentialOutcome != "" {
-		t.Fatalf("result = %+v, want applied with no store outcome", res)
-	}
-	if _, _, _, d := h.credStore.counts(); d != 0 {
-		t.Fatalf("delCalls = %d, want 0", d)
-	}
-}
-
-func TestKeyClearWithUnavailableStoreApplies(t *testing.T) {
-	h := newApplyHarness(t, keylessAgentBJSON)
-	h.credStore.probe = storeUnavailable
-	h.credStore.defaultDelErr = ErrCredentialStoreUnavailable
-	if _, err := h.svc.Settings(); err != nil {
-		t.Fatalf("Settings: %v", err)
-	}
-
-	res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}))
-	if err != nil {
-		t.Fatalf("ApplySettings: %v", err)
-	}
-	if res.Status != "applied" || res.CredentialOutcome != "" {
-		t.Fatalf("result = %+v, want applied with no store outcome", res)
+	want := Diagnostic{Code: codeKeyDestinationChanged, SubjectKind: "provider", SubjectName: "b", Blocking: true}
+	if res.Status != "diagnostics" || res.CredentialOutcome != "" || len(res.Diagnostics) != 1 || res.Diagnostics[0] != want {
+		t.Fatalf("result = %+v, want one %+v and no store outcome", res, want)
 	}
 	if _, _, _, d := h.credStore.counts(); d != 0 {
 		t.Fatalf("delCalls = %d, want 0", d)
@@ -1288,11 +1265,13 @@ const readBackTargetJSON = `{
   "defaults": {"agent": "m"}
 }`
 
-// Every Set and Delete is read back, so the outcome reports what the store
-// shows rather than what the call returned: go-keyring's Linux Delete ignores
-// a dismissed prompt, and a D-Bus mutation can commit and lose its reply. A
-// delete that found nothing succeeded without changing the store, so it never
-// makes a later no-effect failure partial.
+// Only a Set or Delete the store reported doing is read back, with a quiet
+// Get, and the outcome is what that read shows: go-keyring's Linux Delete
+// reports success when the unlock prompt is dismissed. A failed call is never
+// read back: locked means nothing was done, a timeout's result is unknown,
+// and on Linux go-keyring's Get unlocks first, so a read after a refused call
+// would prompt again. A delete that found nothing changed nothing, so it never
+// makes a later failure partial.
 func TestApplyStoreOpsReadBack(t *testing.T) {
 	acctA, _ := credentialAccountForURL("a", "http://127.0.0.1:11434")
 	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11435")
@@ -1307,76 +1286,76 @@ func TestApplyStoreOpsReadBack(t *testing.T) {
 		setup       func(f *fakeCredentialStore)
 		wantStatus  string
 		wantOutcome string
+		wantGets    int
 	}{
 		{"delete succeeds and the key is gone", []Change{clearA}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
-		}, "applied", credentialOutcomeApplied},
+		}, "applied", credentialOutcomeApplied, 1},
+		// A dismissed Linux prompt and a duplicate item look the same.
 		{"delete reports success but the key stays", []Change{clearA}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
-			f.delFn = func(context.Context, string) error { return nil } // a dismissed prompt
-		}, "diagnostics", credentialOutcomeUnchanged},
+			f.delFn = func(context.Context, string) error { return nil }
+		}, "diagnostics", credentialOutcomeUncertain, 1},
 		{"delete succeeds, read-back fails", []Change{clearA}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
 			f.getFn = errLocked
-		}, "diagnostics", credentialOutcomeUncertain},
-		{"delete fails but the key is gone", []Change{clearA}, func(f *fakeCredentialStore) {
-			f.items[acctA] = "sk-a"
-			f.delFn = func(_ context.Context, account string) error {
-				f.mu.Lock()
-				delete(f.items, account) // committed, reply lost
-				f.mu.Unlock()
-				return ErrCredentialStoreLocked
-			}
-		}, "applied", credentialOutcomeApplied},
-		{"delete fails and the key stays", []Change{clearA}, func(f *fakeCredentialStore) {
+		}, "diagnostics", credentialOutcomeUncertain, 1},
+		{"delete finds nothing", []Change{clearA}, nil, "applied", credentialOutcomeApplied, 0},
+		{"delete locked", []Change{clearA}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
 			f.defaultDelErr = ErrCredentialStoreLocked
-		}, "diagnostics", credentialOutcomeUnchanged},
-		{"delete fails, read-back fails", []Change{clearA}, func(f *fakeCredentialStore) {
+		}, "diagnostics", credentialOutcomeUnchanged, 0},
+		{"delete times out", []Change{clearA}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
-			f.defaultDelErr = ErrCredentialStoreLocked
-			f.getFn = errLocked
-		}, "diagnostics", credentialOutcomeUncertain},
-		{"set fails but the key landed", []Change{setA}, func(f *fakeCredentialStore) {
-			f.setFn = func(_ context.Context, account, secret string) error {
-				f.mu.Lock()
-				f.items[account] = secret // committed, reply lost
-				f.mu.Unlock()
-				return ErrCredentialStoreLocked
-			}
-		}, "applied", credentialOutcomeApplied},
-		{"set fails and another key stays", []Change{setA}, func(f *fakeCredentialStore) {
+			f.defaultDelErr = ErrCredentialStoreTimeout
+		}, "diagnostics", credentialOutcomeUncertain, 0},
+		{"set succeeds", []Change{setA}, nil, "applied", credentialOutcomeApplied, 1},
+		{"set succeeds but another key reads back", []Change{setA}, func(f *fakeCredentialStore) {
+			f.setFn = func(context.Context, string, string) error { return nil }
+			f.items[acctA] = "sk-other"
+		}, "diagnostics", credentialOutcomeUncertain, 1},
+		{"set succeeds but no key reads back", []Change{setA}, func(f *fakeCredentialStore) {
+			f.setFn = func(context.Context, string, string) error { return nil }
+		}, "diagnostics", credentialOutcomeUncertain, 1},
+		{"set locked", []Change{setA}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-other"
 			f.defaultSetErr = ErrCredentialStoreLocked
-		}, "diagnostics", credentialOutcomeUnchanged},
-		{"set fails, read-back fails", []Change{setA}, func(f *fakeCredentialStore) {
-			f.defaultSetErr = ErrCredentialStoreLocked
-			f.getFn = errLocked
-		}, "diagnostics", credentialOutcomeUncertain},
+		}, "diagnostics", credentialOutcomeUnchanged, 0},
+		{"set unavailable", []Change{setA}, func(f *fakeCredentialStore) {
+			f.defaultSetErr = ErrCredentialStoreUnavailable
+		}, "diagnostics", credentialOutcomeUnchanged, 0},
+		{"set times out", []Change{setA}, func(f *fakeCredentialStore) {
+			f.defaultSetErr = ErrCredentialStoreTimeout
+		}, "diagnostics", credentialOutcomeUncertain, 0},
 		{"deleting an absent key, then a set with no effect", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
 			f.setErr = map[string]error{acctB: ErrCredentialStoreLocked}
-		}, "diagnostics", credentialOutcomeUnchanged},
+		}, "diagnostics", credentialOutcomeUnchanged, 0},
 		{"deleting a key, then a set with no effect", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
 			f.setErr = map[string]error{acctB: ErrCredentialStoreLocked}
-		}, "diagnostics", credentialOutcomePartial},
-		// A failed delete that leaves no key may have committed or found none:
-		// neither "nothing changed" nor "something changed" is proven.
-		{"a failed delete leaves no key, then a set with no effect", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
-			f.delFn = func(context.Context, string) error { return ErrCredentialStoreLocked }
-			f.setErr = map[string]error{acctB: ErrCredentialStoreLocked}
-		}, "diagnostics", credentialOutcomeUncertain},
+		}, "diagnostics", credentialOutcomePartial, 1},
+		{"a refused delete stops before the set", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
+			f.items[acctA] = "sk-a"
+			f.defaultDelErr = ErrCredentialStoreLocked
+		}, "diagnostics", credentialOutcomeUnchanged, 0},
+		{"deleting a key, then a set that times out", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
+			f.items[acctA] = "sk-a"
+			f.setErr = map[string]error{acctB: ErrCredentialStoreTimeout}
+		}, "diagnostics", credentialOutcomeUncertain, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newApplyHarness(t, readBackTargetJSON)
-			tc.setup(h.credStore)
+			if tc.setup != nil {
+				tc.setup(h.credStore)
+			}
 			before := h.targetBytes(t)
 			req := h.request(t, tc.changes...)
 			if tc.changes[0].Kind == changeKindProviderKeySet {
 				req.Keys = map[string]string{"a": "sk-new-a"}
 				req.KeyDestination = keyDestinationStore
 			}
-			res, err := h.svc.ApplySettings(req)
+			h.credStore.resetCounts()
+			res, err := h.svc.ApplySettings(req) // no Settings refresh runs, so every Get is a read-back
 			if err != nil {
 				t.Fatalf("ApplySettings: %v", err)
 			}
@@ -1390,31 +1369,56 @@ func TestApplyStoreOpsReadBack(t *testing.T) {
 			if res.Status == "diagnostics" && !bytes.Equal(before, h.targetBytes(t)) {
 				t.Fatal("file bytes changed despite the failed store operation")
 			}
+			if _, got, _, _ := h.credStore.counts(); got != tc.wantGets {
+				t.Fatalf("read-back Gets = %d, want %d", got, tc.wantGets)
+			}
 		})
 	}
 }
 
-// A key clear decided on a store that has since gone away must not report
-// success while the cache last saw the key there (or a locked store that may
-// hold it): the delete would be skipped and the stored key would survive.
-func TestKeyClearRefusedWhenStoreVanishedHoldingKey(t *testing.T) {
+// Clearing a store-read key while the store is unavailable is refused, never
+// applied to the file alone: the stored key would outlive the clear and come
+// back with the store. Whatever the cache last saw does not matter, since a
+// Settings refresh that probes unavailable overwrites a found entry.
+func TestKeyClearRefusedWhenStoreUnavailable(t *testing.T) {
 	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
 	for _, tc := range []struct {
 		name  string
-		prime func(f *fakeCredentialStore)
+		prime func(h *applyHarness)
 	}{
-		{"found", func(f *fakeCredentialStore) { f.items[acctB] = "sk-b" }},
-		{"locked", func(f *fakeCredentialStore) { f.probe = storeLocked }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newApplyHarness(t, keylessAgentBJSON)
-			tc.prime(h.credStore)
+		{"never seen", func(h *applyHarness) {}},
+		{"found", func(h *applyHarness) {
+			h.credStore.items[acctB] = "sk-b"
 			if _, err := h.svc.Settings(); err != nil {
 				t.Fatalf("Settings: %v", err)
 			}
+		}},
+		{"locked", func(h *applyHarness) {
+			h.credStore.probe = storeLocked
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+		}},
+		{"found, then a refresh saw the store gone", func(h *applyHarness) {
+			h.credStore.items[acctB] = "sk-b"
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			h.credStore.mu.Lock()
+			h.credStore.probe = storeUnavailable
+			h.credStore.mu.Unlock()
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, keylessAgentBJSON)
+			tc.prime(h)
 			before := h.targetBytes(t)
 			h.credStore.mu.Lock()
 			h.credStore.probe = storeUnavailable
+			h.credStore.defaultDelErr = ErrCredentialStoreUnavailable
 			h.credStore.mu.Unlock()
 
 			res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}))
@@ -1471,7 +1475,7 @@ func TestRemoveDeleteStoredKeyGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := fmt.Sprintf(bodyFmt, tc.key)
 			stageApplyTarget(t, body)
-			prepared, res, _ := prepareSettingsApply(context.Background(), tc.request(body, stagedTargetRevision(t)), applyModeExisting, storeAvailable, nil)
+			prepared, res, _ := prepareSettingsApply(context.Background(), tc.request(body, stagedTargetRevision(t)), applyModeExisting, storeAvailable)
 			want := Diagnostic{Code: codeInvalidArgument, SubjectKind: "provider", SubjectName: "unused", Blocking: true}
 			if res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0] != want {
 				var ops []storeOp
@@ -1526,7 +1530,7 @@ func TestKeySetEnvReferenceMustResolve(t *testing.T) {
 						setB,
 					}, Keys: keys}
 				}
-				_, res, _ := prepareSettingsApply(context.Background(), req, applyModeExisting, storeAvailable, nil)
+				_, res, _ := prepareSettingsApply(context.Background(), req, applyModeExisting, storeAvailable)
 				if !tc.refused {
 					if res != nil {
 						t.Fatalf("a set reference was refused: %+v", *res)

@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,9 +162,36 @@ func TestKeySetRefusesProviderNameGolemCannotAddress(t *testing.T) {
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeySet, Name: "b\u2028x"}},
 		Keys:    map[string]string{"b\u2028x": "sk-b"}, KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	want := Diagnostic{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: "b\u2028x", Blocking: true}
 	if res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0] != want {
 		t.Fatalf("prepare = %+v, want one %+v", res, want)
+	}
+}
+
+// The projection names every provider golem cannot address with a
+// non-blocking provider_name_invalid notice: such a provider has no store
+// account, so its key can never be stored or read from the store.
+func TestProjectionNoticesProviderNameGolemCannotAddress(t *testing.T) {
+	cfg := projectionConfig()
+	cfg.Providers["b x"] = config.ProviderConfig{BaseURL: "https://b.example.com/v1", APIFormat: "openai-compat"}
+	cfg.Providers["c\x01y"] = config.ProviderConfig{BaseURL: "https://c.example.com/v1", APIFormat: "openai-compat"}
+	p := buildSettingsProjection(loadedAgentConfig{Config: cfg, Origin: originUserConfig, Revision: testSettingsRevision}, nil)
+
+	var got []Diagnostic
+	for _, d := range p.Diagnostics {
+		if d.Code == codeProviderNameInvalid {
+			got = append(got, d)
+		}
+	}
+	want := []Diagnostic{
+		{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: "b x"},
+		{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: "c�y"}, // sanitized like its row
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("provider_name_invalid notices = %+v, want %+v", got, want)
+	}
+	if len(p.Providers) != 3 {
+		t.Fatalf("providers = %+v, want all three still projected", p.Providers)
 	}
 }

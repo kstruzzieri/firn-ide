@@ -138,7 +138,7 @@ type loadedSnapshot struct {
 	lexicalPath   string          // backend-only; Phase 3 apply verification
 	canonicalPath string          // backend-only; per-binding protection input
 	epoch         uint64          // configEpoch; monotonic per process
-	credRows      []credentialRow // per-provider store metadata; no store key bytes
+	credRows      []credentialRow // store metadata for the projected providers and the agent's; no key bytes
 	agentAccount  string          // store account for the active openai-compat agent, if store-eligible
 }
 
@@ -181,6 +181,9 @@ type Service struct {
 	// write side; read under bindingGate's read side in admit and stagedPolicy
 	// so no turn or generation can race with Apply's relock and retirement.
 	applying atomic.Bool
+	// lookupSkippedForApply, nil outside tests, runs when ensureAgentCredential
+	// returns early because applying is set.
+	lookupSkippedForApply func()
 	// challengeMu guards pendingApplies exclusively. It is a LEAF: Call 1
 	// installs while holding bindingGate, so the only nesting is
 	// bindingGate -> challengeMu, and CancelSettingsApply takes it ALONE
@@ -344,6 +347,16 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 				}
 			}
 		}
+		// Every refresh looks up each row, so keep only the providers the
+		// projection shows and the agent's: one over the projection's bounds
+		// shows none and must not cost a store call per provider.
+		shown := make(map[string]bool, len(sn.projection.Providers))
+		for _, p := range sn.projection.Providers {
+			shown[p.Name] = true
+		}
+		sn.credRows = slices.DeleteFunc(sn.credRows, func(r credentialRow) bool {
+			return !shown[r.Provider] && (sn.agentAccount == "" || r.Account != sn.agentAccount)
+		})
 	}
 	s.creds.setAgent(sn.agentAccount)
 	return sn
@@ -822,14 +835,21 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 // credential Retry is how the user unlocks it); a remote agent tries once per
 // turn. Must be called with NO Service lock held.
 func (s *Service) ensureAgentCredential() {
-	if s.isClosing() || s.applying.Load() {
+	if s.isClosing() {
+		return
+	}
+	if s.applying.Load() {
+		if s.lookupSkippedForApply != nil {
+			s.lookupSkippedForApply()
+		}
 		return
 	}
 	s.bindingGate.RLock()
-	if s.isClosing() {
+	if s.isClosing() || s.applying.Load() {
 		s.bindingGate.RUnlock()
 		return
 	}
+	ticket := s.creds.begin()
 	sn := s.snapshotOrBuild()
 	account := sn.agentAccount
 	var row credentialRow
@@ -862,7 +882,7 @@ func (s *Service) ensureAgentCredential() {
 			}
 		}
 	}
-	s.refreshCredentials([]credentialRow{row}, true)
+	s.refreshCredentials([]credentialRow{row}, true, ticket)
 }
 
 // errCredentialNotReady is resolveSendTargetLocked's answer for a remote agent
@@ -1684,10 +1704,11 @@ func (s *Service) Settings() (SettingsProjection, error) {
 	}
 	rows, skipStore := s.credentialRowsLocked()
 	skipStore = skipStore || s.applying.Load()
+	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
-		s.refreshCredentials(rows, false)
+		s.refreshCredentials(rows, false, ticket)
 	}
 
 	s.bindingGate.RLock()
@@ -1711,6 +1732,7 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 	}
 	rows, skipStore := s.credentialRowsLocked()
 	skipStore = skipStore || s.applying.Load()
+	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
@@ -1725,9 +1747,9 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 			}
 		}
 		if len(retryRows) > 0 {
-			s.refreshCredentials(retryRows, true)
+			s.refreshCredentials(retryRows, true, ticket)
 		} else {
-			s.refreshCredentials(nil, false)
+			s.refreshCredentials(nil, false, ticket)
 		}
 	}
 
@@ -1777,12 +1799,13 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 
 	rows := slices.Clone(sn.credRows)
 	skipStore := sn.projection.SourceOrigin == "working_directory"
+	ticket := s.creds.begin()
 
 	s.retireCachedRunners("settings-reload")
 	s.bindingGate.Unlock()
 
 	if !skipStore {
-		s.refreshCredentials(rows, false)
+		s.refreshCredentials(rows, false, ticket)
 	}
 
 	s.emit(EventGolemStatusChanged, nil)
@@ -1979,17 +2002,18 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 }
 
 // runStoreOps runs the pending store operations one at a time and stops at
-// the first failure. Each Set and Delete is read back with a quiet Get, and the
-// outcome is what that read shows, not what the call returned: go-keyring's
-// Linux Delete ignores a dismissed prompt, and a D-Bus mutation can commit and
-// lose its reply. done is every operation that reached its wanted state, for
-// the cache; only the ones the store reported doing count as effects. A delete
-// that found nothing changed nothing, and a failed call whose wanted state the
-// read shows anyway (a lost reply, or a store that already held it) proves no
-// effect either way, so a later no-effect failure after it is uncertain. Must
-// be called with NO Service lock held.
+// the first failure. Only a call the store reported doing is read back, with a
+// quiet Get, and its outcome is what that read shows: go-keyring's Linux Delete
+// reports success when the unlock prompt is dismissed, and a delete whose item
+// is still there cannot be told from a duplicate item, so a read that does not
+// show the wanted state is uncertain. A failed call is never read back:
+// locked means the store did nothing, a timeout's result is unknown, and on
+// Linux go-keyring's Get unlocks first, so the read would prompt again. done is
+// every operation that reached its wanted state, for the cache; a delete that
+// found nothing is done with no effect, so it never makes a later failure
+// partial. Must be called with NO Service lock held.
 func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
-	effects, unproven := 0, false
+	effects := 0
 	for i := range ops {
 		op := ops[i]
 		ctx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
@@ -2004,37 +2028,23 @@ func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, fa
 		case errors.Is(err, ErrCredentialStoreTimeout):
 			return credentialOutcomeUncertain, done, &op
 		case op.Kind == "delete" && errors.Is(err, ErrCredentialNotFound):
-			done = append(done, op) // nothing to delete: done, with no effect
+			done = append(done, op)
 			continue
+		case err != nil && effects > 0:
+			return credentialOutcomePartial, done, &op
+		case err != nil:
+			return credentialOutcomeUnchanged, done, &op
 		}
 
 		getCtx, gcancel := context.WithTimeout(s.storeCtx, storeQuietTimeout)
 		got, gerr := s.credStore.Get(getCtx, op.Account)
 		gcancel()
-		var wanted bool
-		switch {
-		case gerr == nil:
-			wanted = op.Kind == "set" && got == op.Secret
-		case errors.Is(gerr, ErrCredentialNotFound):
-			wanted = op.Kind == "delete"
-		default:
+		wanted := (op.Kind == "set" && gerr == nil && got == op.Secret) ||
+			(op.Kind == "delete" && errors.Is(gerr, ErrCredentialNotFound))
+		if !wanted {
 			return credentialOutcomeUncertain, done, &op
 		}
-		switch {
-		case wanted && err == nil:
-			effects++
-		case wanted:
-			unproven = true
-		case err == nil && op.Kind == "set":
-			// The store said it wrote this key and then shows another.
-			return credentialOutcomeUncertain, done, &op
-		case effects > 0:
-			return credentialOutcomePartial, done, &op
-		case unproven:
-			return credentialOutcomeUncertain, done, &op
-		default:
-			return credentialOutcomeUnchanged, done, &op
-		}
+		effects++
 		done = append(done, op)
 	}
 	return credentialOutcomeApplied, done, nil
@@ -2117,7 +2127,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result, conflictRows := prepareSettingsApply(s.baseCtx, req, mode, storeState, s.creds.heldAccounts())
+	prepared, result, conflictRows := prepareSettingsApply(s.baseCtx, req, mode, storeState)
 	if result != nil {
 		if result.Projection != nil {
 			// The conflict projection reads the cache for the target it reloaded
@@ -2173,11 +2183,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			sn := s.snapshotOrBuild()
 			rows := slices.Clone(sn.credRows)
 			skipStore := sn.projection.SourceOrigin == "working_directory"
+			ticket := s.creds.begin()
 			s.bindingGate.Unlock()
 			gateHeld = false
 
 			if !skipStore {
-				s.refreshCredentials(rows, false)
+				s.refreshCredentials(rows, false, ticket)
 			}
 
 			s.bindingGate.RLock()
@@ -2196,13 +2207,17 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	if mode == applyModeCreate {
 		if refusal := s.prepareCreateTarget(prepared.target.path); refusal != nil {
 			res := withConsentOutcome(refusal, outcome)
-			// No store operation ran, so the form keeps the typed keys.
+			// No store operation ran, so no typed key reached the store. The
+			// form keeps the typed keys for the diagnostics result
+			// (config_save_failed) and drops them for the conflict (something
+			// is already at the target).
 			res.CredentialOutcome = credentialOutcomeUnchanged
 			return *res, nil
 		}
 	}
 
 	s.applying.Store(true)
+	s.creds.openWindow()
 	s.bindingGate.Unlock()
 	gateHeld = false
 
@@ -2253,11 +2268,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			}
 		}
 		skipStore := sn.projection.SourceOrigin == "working_directory"
+		ticket := s.creds.begin()
 		s.bindingGate.Unlock()
 		gateHeld = false
 
 		if !skipStore && len(unsettled) > 0 {
-			s.refreshCredentials(unsettled, false)
+			s.refreshCredentials(unsettled, false, ticket)
 		}
 
 		s.bindingGate.RLock()

@@ -13,9 +13,10 @@ type fakeCredentialStore struct {
 	probe   string
 	items   map[string]string
 
-	getFn func(ctx context.Context, account string) (string, error)
-	setFn func(ctx context.Context, account, secret string) error
-	delFn func(ctx context.Context, account string) error
+	probeFn func(ctx context.Context) string
+	getFn   func(ctx context.Context, account string) (string, error)
+	setFn   func(ctx context.Context, account, secret string) error
+	delFn   func(ctx context.Context, account string) error
 
 	setErr        map[string]error
 	defaultGetErr error
@@ -51,7 +52,11 @@ func (f *fakeCredentialStore) Probe(ctx context.Context) string {
 	f.mu.Lock()
 	f.probeCalls++
 	state := f.probe
+	fn := f.probeFn
 	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
 	if state == "" {
 		return storeAvailable
 	}

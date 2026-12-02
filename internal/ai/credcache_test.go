@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,7 @@ func TestRefreshPassiveProbeLockedMakesNoGet(t *testing.T) {
 		t.Fatal("expected skip == false for GO_LLM_CONFIG origin")
 	}
 
-	svc.refreshCredentials(rows, false)
+	svc.refreshCredentials(rows, false, svc.creds.begin())
 
 	acct, ok := credentialAccountForURL("a", "https://api.example.com/v1")
 	if !ok {
@@ -88,7 +89,7 @@ func TestRefreshPassiveAvailableGetsEachEligibleRow(t *testing.T) {
 		t.Fatalf("agentAccount = %q, want %q", agentAccount, acctA)
 	}
 
-	svc.refreshCredentials(rows, false)
+	svc.refreshCredentials(rows, false, svc.creds.begin())
 
 	entryA, okA := svc.creds.get(acctA)
 	if !okA || entryA.State != credFound || entryA.Key != "sk-stored-a" {
@@ -105,7 +106,7 @@ func TestRefreshPassiveAvailableGetsEachEligibleRow(t *testing.T) {
 	// Moving the agent to b scrubs a's key; b's next lookup keeps its own.
 	fake.items[acctB] = "sk-stored-b"
 	svc.creds.setAgent(acctB)
-	svc.refreshCredentials(rows, false)
+	svc.refreshCredentials(rows, false, svc.creds.begin())
 
 	entryA, _ = svc.creds.get(acctA)
 	if entryA.State != credFound || entryA.Key != "" {
@@ -503,7 +504,7 @@ func TestQuietRefreshStopsAtFirstFailedGet(t *testing.T) {
 	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
 	fake.defaultGetErr = ErrCredentialStoreTimeout
 
-	svc.refreshCredentials(snapshotCredentialRows(svc), false)
+	svc.refreshCredentials(snapshotCredentialRows(svc), false, svc.creds.begin())
 
 	if _, g, _, _ := fake.counts(); g != 1 {
 		t.Fatalf("getCalls = %d, want 1: later Gets would wait on the same busy store", g)
@@ -523,7 +524,7 @@ func TestPromptingRefreshFailureMarksStoreLocked(t *testing.T) {
 	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
 	fake.defaultGetErr = ErrCredentialStoreLocked
 
-	svc.refreshCredentials(snapshotCredentialRows(svc), true)
+	svc.refreshCredentials(snapshotCredentialRows(svc), true, svc.creds.begin())
 
 	if _, g, _, _ := fake.counts(); g != 1 {
 		t.Fatalf("getCalls = %d, want 1", g)
@@ -549,12 +550,12 @@ func TestFailedRefreshKeepsFoundEntry(t *testing.T) {
 			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
 			fake.items[acctA] = "sk-a"
 			rows := snapshotCredentialRows(svc)
-			svc.refreshCredentials(rows, false)
+			svc.refreshCredentials(rows, false, svc.creds.begin())
 
 			fake.mu.Lock()
 			tc.fail(fake)
 			fake.mu.Unlock()
-			svc.refreshCredentials(rows, false)
+			svc.refreshCredentials(rows, false, svc.creds.begin())
 
 			if e, _ := svc.creds.get(acctA); e.State != credFound || e.Key != "sk-a" {
 				t.Fatalf("agent entry = %+v, want found with its key", e)
@@ -572,12 +573,12 @@ func TestProbeUnavailableOverwritesFoundEntry(t *testing.T) {
 	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
 	fake.items[acctA] = "sk-a"
 	rows := snapshotCredentialRows(svc)
-	svc.refreshCredentials(rows, false)
+	svc.refreshCredentials(rows, false, svc.creds.begin())
 
 	fake.mu.Lock()
 	fake.probe = storeUnavailable
 	fake.mu.Unlock()
-	svc.refreshCredentials(rows, false)
+	svc.refreshCredentials(rows, false, svc.creds.begin())
 
 	if e, _ := svc.creds.get(acctA); e.State != credUnavailable || e.Key != "" {
 		t.Fatalf("agent entry = %+v, want unavailable without a key", e)
@@ -616,7 +617,7 @@ func TestLateRefreshKeepsKeyOnlyForCurrentAgent(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		svc.refreshCredentials([]credentialRow{rowA}, false)
+		svc.refreshCredentials([]credentialRow{rowA}, false, svc.creds.begin())
 		close(done)
 	}()
 	<-inGetA
@@ -628,7 +629,7 @@ func TestLateRefreshKeepsKeyOnlyForCurrentAgent(t *testing.T) {
 	svc.snapshot = svc.buildSnapshotLocked()
 	svc.snapshotMu.Unlock()
 	svc.bindingGate.Unlock()
-	svc.refreshCredentials([]credentialRow{rowB}, true)
+	svc.refreshCredentials([]credentialRow{rowB}, true, svc.creds.begin())
 
 	close(releaseA)
 	<-done
@@ -641,30 +642,41 @@ func TestLateRefreshKeepsKeyOnlyForCurrentAgent(t *testing.T) {
 	}
 }
 
-// A refresh records what it read only if no Apply write or forget landed on
-// that account since it read the generation, so a lookup that stalls after its
-// answer can never overwrite the newer entry Apply published.
+// A refresh records what it read only if nothing newer landed on that account
+// and no Apply store window opened after it began, so a lookup that stalls
+// after its answer can never overwrite the newer entry Apply published.
 func TestRefreshWriteLosesToLaterApplyWrite(t *testing.T) {
 	const acct = "acct"
 	c := newCredentialCache()
 	c.setAgent(acct)
 
-	gen := c.gen(acct)
+	ticket := c.begin()
 	c.put(acct, credEntry{State: credFound, Key: "sk-applied"}) // Apply publishes
-	c.putIfGen(acct, gen, credEntry{State: credNotFound}, false)
+	c.publish(acct, ticket, credEntry{State: credNotFound}, false)
 	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-applied" {
 		t.Fatalf("after a stale not_found: %+v, want Apply's found entry", e)
 	}
 
-	gen = c.gen(acct)
+	ticket = c.begin()
 	c.forget(acct) // Apply's failed op
-	c.putIfGen(acct, gen, credEntry{State: credFound, Key: "sk-old"}, false)
+	c.publish(acct, ticket, credEntry{State: credFound, Key: "sk-old"}, false)
 	if e, ok := c.get(acct); ok {
 		t.Fatalf("after a stale found: %+v, want no entry", e)
 	}
 
-	gen = c.gen(acct)
-	c.putIfGen(acct, gen, credEntry{State: credNotFound}, false)
+	ticket = c.begin()
+	c.openWindow() // Apply's store window, touching nothing of acct's
+	c.publish(acct, ticket, credEntry{State: credLocked}, true)
+	c.publishStoreState(ticket, storeLocked)
+	if e, ok := c.get(acct); ok {
+		t.Fatalf("a refresh from before the window = %+v, want no entry", e)
+	}
+	if st := c.storeState(); st != "" {
+		t.Fatalf("a refresh from before the window set the store state to %q", st)
+	}
+
+	ticket = c.begin()
+	c.publish(acct, ticket, credEntry{State: credNotFound}, false)
 	if e, _ := c.get(acct); e.State != credNotFound {
 		t.Fatalf("a current refresh = %+v, want not_found recorded", e)
 	}
@@ -715,5 +727,189 @@ func TestStalledRefreshDoesNotOverwriteApply(t *testing.T) {
 	}
 	if len(proj.Providers) != 1 || proj.Providers[0].CredentialSource != "store" {
 		t.Fatalf("Settings projection = %+v, want b from the store", proj.Providers)
+	}
+}
+
+// A refresh that began earlier must never overwrite what a later one read,
+// whichever publishes last: refresh A sees no store and stalls, refresh B then
+// reads the remote agent's key. If A's "unavailable" landed over B's key, the
+// send path would go out keyless while the store holds the key.
+func TestOlderRefreshNeverOverwritesNewerRead(t *testing.T) {
+	for _, olderPublishesLast := range []bool{true, false} {
+		t.Run(fmt.Sprintf("older publishes last=%v", olderPublishesLast), func(t *testing.T) {
+			svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+			fake.items[acctA] = "sk-a"
+			inProbeA, releaseA := make(chan struct{}), make(chan struct{})
+			inGetB, releaseB := make(chan struct{}), make(chan struct{})
+			var probes, gets atomic.Int32
+			fake.probeFn = func(context.Context) string {
+				if probes.Add(1) == 1 {
+					close(inProbeA)
+					<-releaseA
+					return storeUnavailable
+				}
+				return storeAvailable
+			}
+			fake.getFn = func(_ context.Context, account string) (string, error) {
+				if gets.Add(1) == 1 && !olderPublishesLast {
+					close(inGetB)
+					<-releaseB
+				}
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				if v, ok := fake.items[account]; ok {
+					return v, nil
+				}
+				return "", ErrCredentialNotFound
+			}
+
+			doneA := make(chan struct{})
+			go func() {
+				defer close(doneA)
+				_, _ = svc.Settings()
+			}()
+			<-inProbeA
+			doneB := make(chan struct{})
+			go func() {
+				defer close(doneB)
+				_, _ = svc.Settings()
+			}()
+			if olderPublishesLast {
+				<-doneB
+				close(releaseA)
+				<-doneA
+			} else {
+				<-inGetB
+				close(releaseA)
+				<-doneA
+				close(releaseB)
+				<-doneB
+			}
+
+			if e, _ := svc.creds.get(acctA); e.State != credFound || e.Key != "sk-a" {
+				t.Fatalf("agent entry = %+v, want the newer refresh's found key", e)
+			}
+			if st := svc.creds.storeState(); st != storeAvailable {
+				t.Fatalf("store state = %q, want the newer refresh's available", st)
+			}
+		})
+	}
+}
+
+// A refresh that began before Apply opened its store window, then waited
+// behind Apply's store call and gave up, read nothing: it must not mark
+// locked an account Apply never touched. Settings returns the cache as it
+// stood.
+func TestRefreshBeganBeforeApplyWindowPublishesNothing(t *testing.T) {
+	const body = `{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "b": {"base_url": "https://b.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	h := newApplyHarness(t, body)
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	if _, err := h.svc.Settings(); err != nil { // a and b: not_found
+		t.Fatalf("Settings: %v", err)
+	}
+
+	var armed, setInFlight atomic.Bool
+	inProbe, releaseProbe := make(chan struct{}), make(chan struct{})
+	inSet, releaseSet := make(chan struct{}), make(chan struct{})
+	h.credStore.probeFn = func(context.Context) string {
+		if armed.CompareAndSwap(true, false) {
+			close(inProbe)
+			<-releaseProbe
+		}
+		return storeAvailable
+	}
+	h.credStore.setFn = func(_ context.Context, account, secret string) error {
+		setInFlight.Store(true)
+		close(inSet)
+		<-releaseSet
+		h.credStore.mu.Lock()
+		h.credStore.items[account] = secret
+		h.credStore.mu.Unlock()
+		setInFlight.Store(false)
+		return nil
+	}
+	h.credStore.getFn = func(_ context.Context, account string) (string, error) {
+		if setInFlight.Load() {
+			return "", ErrCredentialStoreLocked // waited for Apply's slot and gave up
+		}
+		h.credStore.mu.Lock()
+		defer h.credStore.mu.Unlock()
+		if v, ok := h.credStore.items[account]; ok {
+			return v, nil
+		}
+		return "", ErrCredentialNotFound
+	}
+
+	armed.Store(true)
+	settingsDone := make(chan SettingsProjection, 1)
+	go func() {
+		p, _ := h.svc.Settings()
+		settingsDone <- p
+	}()
+	<-inProbe // Settings began its refresh
+
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationStore
+	applyDone := make(chan SettingsApplyResult, 1)
+	go func() {
+		res, _ := h.svc.ApplySettings(req)
+		applyDone <- res
+	}()
+	<-inSet // Apply's store window is open and its Set holds the store
+	close(releaseProbe)
+	proj := <-settingsDone
+
+	for _, p := range proj.Providers {
+		if p.CredentialState != "none" {
+			t.Errorf("Settings projected %s as %q, want the cached none", p.Name, p.CredentialState)
+		}
+	}
+	if e, _ := h.svc.creds.get(acctA); e.State != credNotFound {
+		t.Errorf("untouched account a = %+v, want its cached not_found", e)
+	}
+	close(releaseSet)
+	if res := <-applyDone; res.Status != "applied" || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("ApplySettings = %+v, want applied", res)
+	}
+}
+
+// Settings looks up only the providers its projection shows, plus the agent's:
+// a config over the projection's bounds shows none, so it costs one Get, not
+// one per provider.
+func TestSettingsRefreshBoundedByProjection(t *testing.T) {
+	var providers []string
+	for i := 0; i <= maxProjectionEntries; i++ {
+		providers = append(providers, fmt.Sprintf(`"p%03d": {"base_url": "https://p%03d.example.com/v1", "api_format": "openai-compat"}`, i, i))
+	}
+	body := fmt.Sprintf(`{
+  "providers": {%s},
+  "models": {"m": {"name": "m", "provider": "p007", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`, strings.Join(providers, ",\n"))
+	svc, fake := newStoreService(t, body)
+	acct, _ := credentialAccountForURL("p007", "https://p007.example.com/v1")
+	fake.items[acct] = "sk-agent"
+
+	proj, err := svc.Settings()
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if proj.State != "limited" || len(proj.Providers) != 0 {
+		t.Fatalf("projection = %s with %d providers, want limited with none", proj.State, len(proj.Providers))
+	}
+	if _, g, _, _ := fake.counts(); g != 1 {
+		t.Fatalf("getCalls = %d, want 1: only the agent's key", g)
+	}
+	if e, _ := svc.creds.get(acct); e.State != credFound || e.Key != "sk-agent" {
+		t.Fatalf("agent entry = %+v, want found with its key", e)
 	}
 }

@@ -1275,7 +1275,7 @@ func runPrepareCase(t *testing.T, tc prepareCase) {
 	}
 	prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: revision, Source: source, Changes: tc.changes, Keys: keys, KeyDestination: keyDest,
-	}, mode, storeUnavailable, nil)
+	}, mode, storeUnavailable)
 
 	if after, stillThere := readTargetBytes(t, path); stillThere != hadTarget || !bytes.Equal(before, after) {
 		t.Fatal("preparation wrote to the target file")
@@ -1978,7 +1978,7 @@ func TestPrepareProfileSourceRevisionsAreIndependent(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			prepared, result, _ := prepareSettingsApply(context.Background(),
-				profileSourceRequest(tc.target, tc.source, changes, nil), applyModeExisting, storeUnavailable, nil)
+				profileSourceRequest(tc.target, tc.source, changes, nil), applyModeExisting, storeUnavailable)
 			if tc.wantConflict == "" {
 				if result != nil {
 					t.Fatalf("prepare refused a matching pair: %+v", *result)
@@ -2026,7 +2026,7 @@ func TestPrepareProfileApplyClearsCredentialsUnlessReplaced(t *testing.T) {
 		[]Change{{Kind: changeKindProviderKeySet, Name: "literal"}},
 		map[string]string{"literal": replacement})
 	req.KeyDestination = keyDestinationFile
-	prepared, result, _ := prepareSettingsApply(context.Background(), req, applyModeExisting, storeUnavailable, nil)
+	prepared, result, _ := prepareSettingsApply(context.Background(), req, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2075,7 +2075,7 @@ func TestPrepareProfileSourceWithNoChangesPublishesTheScrubbedProfile(t *testing
 	stageUserProfile(t, "staged", keyedProfileJSON)
 
 	prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
-		targetRevision, profileBodyRevision(keyedProfileJSON), nil, nil), applyModeExisting, storeUnavailable, nil)
+		targetRevision, profileBodyRevision(keyedProfileJSON), nil, nil), applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("a zero-change profile apply is a write, not a refusal: %+v", *result)
 	}
@@ -2142,7 +2142,7 @@ func TestPrepareSettingsApplyRejectsZeroChangeProfileWithoutRunnableAgent(t *tes
 			stageUserProfile(t, "staged", tt.profile)
 
 			prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
-				targetRevision, profileBodyRevision(tt.profile), nil, nil), applyModeExisting, storeUnavailable, nil)
+				targetRevision, profileBodyRevision(tt.profile), nil, nil), applyModeExisting, storeUnavailable)
 
 			if prepared != nil {
 				t.Errorf("prepareSettingsApply(%q) prepared a document, want refusal", tt.name)
@@ -2178,7 +2178,7 @@ func TestPrepareRefusesABadKeyValueByItsOwnCode(t *testing.T) {
 				Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "ollama"}},
 				Keys:           map[string]string{"ollama": tc.value},
 				KeyDestination: keyDestinationFile,
-			}, applyModeExisting, storeUnavailable, nil)
+			}, applyModeExisting, storeUnavailable)
 			if prepared != nil {
 				t.Fatal("a refused request must not produce a document")
 			}
@@ -2199,7 +2199,7 @@ func TestPrepareRefusesABadKeyValueByItsOwnCode(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
 		Keys:           map[string]string{"ollama": "sk-stray"},
 		KeyDestination: keyDestinationFile,
-	}, applyModeExisting, storeUnavailable, nil)
+	}, applyModeExisting, storeUnavailable)
 	if result.Diagnostics[0].Code != codeInvalidArgument {
 		t.Fatalf("a stray key entry = %+v, want invalid_argument", *result)
 	}
@@ -2252,7 +2252,7 @@ func TestPrepareProfileSourceStoreUnsafe(t *testing.T) {
 	}
 	prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
 		targetRevision, strings.Repeat("d", 64),
-		[]Change{{Kind: changeKindProviderRemove, Name: "unused"}}, nil), applyModeExisting, storeUnavailable, nil)
+		[]Change{{Kind: changeKindProviderRemove, Name: "unused"}}, nil), applyModeExisting, storeUnavailable)
 	if prepared != nil {
 		t.Fatal("an unsafe store must not produce a document")
 	}
@@ -2458,7 +2458,7 @@ func TestPrepareGeneratesDistinctRoleNames(t *testing.T) {
 			confirmUnknown(routeChange(multibyte, "ollama", "three", "chat", "stream"), multibyte),
 		},
 		Keys: map[string]string{},
-	}, applyModeExisting, storeUnavailable, nil)
+	}, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2517,7 +2517,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 		Changes: []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
 		Keys:    map[string]string{},
 	}
-	prepared, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable, nil)
+	prepared, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2536,7 +2536,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	swapped, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable, nil)
+	swapped, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
 	if swapped != nil || result == nil || result.Status != "conflict" || result.Conflict != "target" {
 		t.Fatalf("swapped source prepared %v with result %+v", swapped != nil, result)
 	}
@@ -4595,7 +4595,7 @@ func TestStagedLiteralKeyGoesToStoreAndClearsFile(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
 		Keys:           map[string]string{"b": "new"},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
@@ -4622,7 +4622,7 @@ func TestStagedLiteralKeyFileFallbackWhenUnavailable(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
 		Keys:           map[string]string{"b": "new"},
 		KeyDestination: keyDestinationFile,
-	}, applyModeExisting, storeUnavailable, nil)
+	}, applyModeExisting, storeUnavailable)
 	if res != nil {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
@@ -4647,7 +4647,7 @@ func TestStagedEnvReferenceGoesToFile(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
 		Keys:           map[string]string{"b": "${FIRN_TEST_STAGED_ENV_REF}"},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
@@ -4672,7 +4672,7 @@ func TestStagedKeyOverStoreLimitRefused(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
 		Keys:           map[string]string{"b": strings.Repeat("k", maxStoreKeyBytes+1)},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if prepared != nil || res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyStoreLimit {
 		t.Fatalf("got (%+v, %+v), want single %q diagnostic", prepared, res, codeKeyStoreLimit)
 	}
@@ -4695,7 +4695,7 @@ func TestStagedKeySetFinalEndpointAccount(t *testing.T) {
 		},
 		Keys:           map[string]string{"b": "sk-new"},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
@@ -4722,7 +4722,7 @@ func TestStagedClearStoreKeyDeletesPriorEndpointAccount(t *testing.T) {
 			{Kind: changeKindProviderKeyClear, Name: "b"},
 		},
 		Keys: map[string]string{},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
@@ -4745,7 +4745,7 @@ func TestStagedClearFileKeyMakesNoStoreOp(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "b"}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
@@ -4770,7 +4770,7 @@ func TestKeySetUnnormalizableEndpointRefused(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
 		Keys:           map[string]string{"b": "sk-new"},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if prepared != nil || res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
 		t.Fatalf("got (%+v, %+v), want single %q diagnostic", prepared, res, codeProviderEndpointInvalid)
 	}
@@ -4800,7 +4800,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "a"}},
 		Keys:           map[string]string{"a": "sk-new"},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
 		t.Fatalf("literal key-set in workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
 	}
 
@@ -4810,7 +4810,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "a"}},
 		Keys:           map[string]string{"a": "${OPENAI_KEY}"},
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
 		t.Fatalf("env key-set in workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
 	}
 
@@ -4826,7 +4826,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 		},
 		Keys:           map[string]string{"a": "sk-new"},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeAvailable, nil); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
 		t.Fatalf("blank key-set into workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
 	}
 
@@ -4836,7 +4836,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "b"}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res != nil || len(prepared.storeOps) != 0 {
 		t.Fatalf("clear file key in workdir = (%+v, %+v), want ok and no ops", prepared, res)
 	}
@@ -4847,7 +4847,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "a"}},
 		Keys:           map[string]string{},
-	}, applyModeExisting, storeAvailable, nil)
+	}, applyModeExisting, storeAvailable)
 	if res2 != nil || len(prepared2.storeOps) != 0 {
 		t.Fatalf("clear keyless provider in workdir = (%+v, %+v), want ok and no ops", prepared2, res2)
 	}
@@ -4866,7 +4866,7 @@ func TestKeyDestinationMismatchRefused(t *testing.T) {
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
 		Keys:           map[string]string{"b": "sk-new"},
 		KeyDestination: keyDestinationStore,
-	}, applyModeExisting, storeUnavailable, nil)
+	}, applyModeExisting, storeUnavailable)
 	if prepared != nil || res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
 		t.Fatalf("got (%+v, %+v), want single %q diagnostic", prepared, res, codeKeyDestinationChanged)
 	}

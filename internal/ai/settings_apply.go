@@ -1255,9 +1255,6 @@ type storeDecision struct {
 	State            string                 // probe result: available | unavailable | locked
 	WorkingDirectory bool                   // target.origin == originWorkingDirectory
 	Authored         map[string]authoredKey // the pre-mutation applied config's kinds (loaded.AuthoredKeys); nil off the applied source
-	// Held is the accounts the credential cache last saw holding a key, or
-	// locked so they may: a key-clear refuses to skip their delete.
-	Held map[string]bool
 }
 
 type storeOp struct {
@@ -1287,11 +1284,10 @@ type preparedSettingsApply struct {
 
 // prepareSettingsApply validates the request and prepares the mutated document
 // without writing anything. storeState is the probe result Apply decides key
-// destinations by, and held the accounts the credential cache last saw holding
-// a key (see storeDecision.Held). On refusal, rows are the credential rows of
+// destinations by. On refusal, rows are the credential rows of
 // the target the refusal reloaded (nil when none was), so a conflict
 // projection overlays the cache for the same document it was built from.
-func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string, held map[string]bool) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
+func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
@@ -1313,7 +1309,6 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	decision := storeDecision{
 		State:            storeState,
 		WorkingDirectory: target.origin == originWorkingDirectory,
-		Held:             held,
 	}
 	if req.Source.Kind == applySourceApplied {
 		decision.Authored = loaded.AuthoredKeys
@@ -1785,9 +1780,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 			return actionDiagnostics(err)
 		}
 		// Only a key the applied config reads from the store is deleted: a
-		// profile or blank draft never deletes the applied config's stored key,
-		// and with no store there is nothing to delete (a delete that cannot run
-		// would fail the whole Apply).
+		// profile or blank draft never deletes the applied config's stored key.
 		authored := store.Authored[change.Name]
 		if req.Source.Kind != applySourceApplied || store.WorkingDirectory ||
 			authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
@@ -1802,16 +1795,15 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 			continue
 		}
 		if store.State == storeUnavailable {
-			// A store last seen holding this key has gone away since: clearing
-			// the file alone would report success and leave the key stored.
-			if store.Held[acct] {
-				return blockingDiagnostics(Diagnostic{
-					Code:        codeKeyDestinationChanged,
-					SubjectKind: "provider",
-					SubjectName: change.Name,
-				})
-			}
-			continue
+			// No store can run the delete, and whether it holds this key is
+			// unknown (a refresh that probes unavailable overwrites what the
+			// cache found): clearing the file alone would report success and
+			// the stored key would come back with the store.
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeKeyDestinationChanged,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
