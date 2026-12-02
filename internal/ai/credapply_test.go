@@ -2003,6 +2003,48 @@ func TestApplyOriginChangeIsAConflictBeforeWorkingDirectoryRules(t *testing.T) {
 	}
 }
 
+// The origin check also comes before a load failure that only the new origin
+// raises: a working-directory copy of a config with a ${NAME} key reference
+// refuses to load there, and that refusal must not stand in for the conflict,
+// or the rest of the draft stays ready to apply without review. A target that
+// did not load carries no projection.
+func TestApplyOriginChangeIsAConflictBeforeTheNewOriginLoadRefusal(t *testing.T) {
+	const body = `{
+  "providers": {
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat"},
+    "e": {"base_url": "https://env.example.com/v1", "api_format": "openai-compat", "api_key": "${FIRN_TEST_ORIGIN_REF}"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	h := newApplyHarness(t, "")
+	t.Setenv("FIRN_TEST_ORIGIN_REF", "sk-env") // the user config loads; the working-directory copy refuses it
+	userPath := mustCreateTargetPath(t)
+	if err := os.MkdirAll(filepath.Dir(userPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.credStore.mu.Lock()
+	h.credStore.probeFn = func(context.Context) string {
+		if err := os.WriteFile("models.json", []byte(body), 0o600); err != nil { // cwd is the harness's temp dir
+			t.Error(err)
+		}
+		return storeAvailable
+	}
+	h.credStore.mu.Unlock()
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.TargetRevision = stringPtr(stagedTargetRevision(t))
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationStore
+
+	res, err := h.svc.ApplySettings(req)
+	if err != nil || res.Status != "conflict" || res.Conflict != "target" || res.Projection != nil {
+		t.Fatalf("ApplySettings = (%+v, %v), want a target conflict without a projection", res, err)
+	}
+}
+
 // A store write can hold Apply's save off for as long as an unlock prompt
 // stays open. If discovery no longer finds the prepared file meanwhile (the
 // GO_LLM_CONFIG link now names another, or the file moved away), the save is

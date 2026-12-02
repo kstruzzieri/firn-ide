@@ -1315,12 +1315,19 @@ func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode
 		return nil, blockingDiagnostics(Diagnostic{Code: code}), nil
 	}
 	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision)
-	if result != nil {
-		return nil, result, buildCredentialRows(loaded)
-	}
-	if probeOrigin != nil && target.origin != *probeOrigin {
+	// Discovery fills Origin even when the load fails, and a failure only the
+	// new origin raises (a working-directory copy refusing a ${NAME} reference)
+	// must not stand in for the conflict. Only a target that loaded carries a
+	// projection.
+	if probeOrigin != nil && loaded.Origin != *probeOrigin {
+		if loaded.Config == nil {
+			return nil, conflictTarget(nil), buildCredentialRows(loaded)
+		}
 		projection := buildSettingsProjection(loaded, nil)
 		return nil, conflictTarget(&projection), buildCredentialRows(loaded)
+	}
+	if result != nil {
+		return nil, result, buildCredentialRows(loaded)
 	}
 	decision := storeDecision{
 		State:            storeState,
