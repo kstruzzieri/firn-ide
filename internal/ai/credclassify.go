@@ -2,7 +2,6 @@ package ai
 
 import (
 	"errors"
-	"io"
 	"net"
 	"os/exec"
 	"slices"
@@ -28,11 +27,18 @@ const (
 	// keychainItemNotFound is /usr/bin/security's exit status for
 	// errSecItemNotFound (-25300).
 	keychainItemNotFound = 44
+	// secretServiceUnlockRefused is the start of go-keyring's own error when
+	// the unlock prompt is dismissed or unlocks the wrong collection; it
+	// comes before any write or delete.
+	secretServiceUnlockRefused = "failed to unlock correct collection"
 )
 
 // classifyKeychainErr maps a macOS go-keyring error. Only "no such item" is
-// not-found; every other failure (locked keychain, denied access, a dismissed
-// dialog, an unexpected exit) is locked, so a key is never silently omitted.
+// not-found. A security process killed by a signal (ExitCode -1) may have
+// finished its write first, so its result is unknown: a timeout. Every other
+// failure (locked keychain, denied access, a dismissed dialog: security
+// reports a refusal with a normal exit status) is locked, so a key is never
+// silently omitted.
 func classifyKeychainErr(err error) error {
 	if err == nil {
 		return nil
@@ -41,21 +47,31 @@ func classifyKeychainErr(err error) error {
 		return ErrCredentialNotFound
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == keychainItemNotFound {
-		return ErrCredentialNotFound
+	if errors.As(err, &exitErr) {
+		switch exitErr.ExitCode() {
+		case keychainItemNotFound:
+			return ErrCredentialNotFound
+		case -1:
+			return ErrCredentialStoreTimeout
+		}
 	}
 	return ErrCredentialStoreLocked
 }
 
 // classifySecretServiceErr maps a Linux go-keyring error. The Linux seam has
 // already confirmed a Secret Service exists before calling go-keyring, and
-// returns ErrCredentialStoreUnavailable itself when it does not. A transport
-// failure (the connection closed, a short read, a socket error) can come after
-// the daemon committed a mutation, so its result is unknown: a timeout. Only a
-// bus reply or go-keyring's own refusal (a dismissed unlock prompt) proves the
-// call did nothing, which is what locked promises, except the bus's own
-// "gave up waiting" replies (the service may still commit after them). A
-// connect that failed sent nothing, so it is locked.
+// returns ErrCredentialStoreUnavailable itself when it does not. Locked
+// promises the call did nothing, so it is kept for refusals identified as
+// coming before any mutation: a bus error reply (except the bus's own "gave up
+// waiting" replies, after which the service may still commit), a failed dial
+// (only a dial is known to have sent nothing), and go-keyring's unlock
+// refusal. Everything else is a timeout (result unknown): a transport failure
+// can follow a committed mutation, an EOF during godbus's auth or Hello is
+// indistinguishable from one, and an answer go-keyring could not decode
+// (godbus's "dbus.Store: length mismatch" when a Delete is answered with an
+// empty body) comes after the service acted. The unlock refusal is matched by
+// its message; if go-keyring rewords it, it degrades to a timeout, the safe
+// direction.
 func classifySecretServiceErr(err error) error {
 	if err == nil {
 		return nil
@@ -80,13 +96,10 @@ func classifySecretServiceErr(err error) error {
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return ErrCredentialStoreLocked
 	}
-	var netErr net.Error
-	var errno syscall.Errno
-	if errors.Is(err, dbus.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.As(err, &netErr) || errors.As(err, &errno) {
-		return ErrCredentialStoreTimeout
+	if strings.HasPrefix(err.Error(), secretServiceUnlockRefused) {
+		return ErrCredentialStoreLocked
 	}
-	return ErrCredentialStoreLocked
+	return ErrCredentialStoreTimeout
 }
 
 // classifyWincredErr maps a Windows go-keyring error.

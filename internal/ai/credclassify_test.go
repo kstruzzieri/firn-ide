@@ -38,14 +38,30 @@ func TestClassifyKeychainErr(t *testing.T) {
 			t.Fatalf("exit %d -> %v, want ErrCredentialStoreLocked", code, got)
 		}
 	}
+	// A security process killed by a signal may have finished its write.
+	killed := exec.Command("sh", "-c", "kill -KILL $$").Run()
+	var ee *exec.ExitError
+	if !errors.As(killed, &ee) || ee.ExitCode() != -1 {
+		t.Fatalf("killed process = %v, want an ExitError with ExitCode -1", killed)
+	}
+	if got := classifyKeychainErr(killed); !errors.Is(got, ErrCredentialStoreTimeout) {
+		t.Fatalf("killed by a signal -> %v, want ErrCredentialStoreTimeout", got)
+	}
 }
 
-// Locked promises nothing was read, written or deleted. A transport failure
-// can come after a mutation committed, so it is a timeout (result unknown);
-// only a bus reply or go-keyring's own refusal proves the call did nothing.
-// The dropped-call errors come from a real godbus connection.
+// Locked promises nothing was read, written or deleted, so only an identified
+// refusal that precedes any mutation is locked: a bus error reply, a failed
+// dial, go-keyring's unlock refusal. Anything else (a transport failure, an
+// answer go-keyring could not decode) can follow a committed mutation, so it
+// is a timeout (result unknown). The dropped-call errors come from a real
+// godbus connection, the length mismatch from godbus's own Store.
 func TestClassifySecretServiceErr(t *testing.T) {
 	dropped, afterClose := droppedBusCallErrs(t)
+	var prompt dbus.ObjectPath
+	emptyReply := dbus.Store(nil, &prompt) // a Delete answered with an empty body
+	if emptyReply == nil {
+		t.Fatal("dbus.Store of an empty body into one value succeeded")
+	}
 	cases := []struct {
 		name string
 		err  error
@@ -67,7 +83,10 @@ func TestClassifySecretServiceErr(t *testing.T) {
 		{"NoReply reply", dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"}, ErrCredentialStoreTimeout},
 		{"Timeout reply", dbus.Error{Name: "org.freedesktop.DBus.Error.Timeout"}, ErrCredentialStoreTimeout},
 		{"Disconnected reply", dbus.Error{Name: "org.freedesktop.DBus.Error.Disconnected"}, ErrCredentialStoreTimeout},
-		{"refused connect sent nothing", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, ErrCredentialStoreLocked},
+		{"refused dial sent nothing", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, ErrCredentialStoreLocked},
+		{"empty reply body after the call", emptyReply, ErrCredentialStoreTimeout},
+		{"unrecognized error", errors.New("something unexpected"), ErrCredentialStoreTimeout},
+		{"reworded unlock refusal degrades to unknown", errors.New("could not unlock collection"), ErrCredentialStoreTimeout},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
