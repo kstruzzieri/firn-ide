@@ -259,7 +259,7 @@ func TestStagedScopeKeepsTheLoadedKey(t *testing.T) {
 			return "", err
 		}
 		defer scope.Release()
-		model, err := scope.Model()
+		model, err := scope.Model(context.Background())
 		if err != nil {
 			return "", err
 		}

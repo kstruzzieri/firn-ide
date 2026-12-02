@@ -70,7 +70,7 @@ func stagedModel(t *testing.T, svc *Service, repo string) *GolemModel {
 	}
 	// Released at once: an unreleased scope is a generation in flight, which
 	// holds the idle barrier (#610). The model's target stays readable.
-	model, err := scope.Model()
+	model, err := scope.Model(context.Background())
 	scope.Release()
 	if err != nil || model == nil {
 		t.Fatalf("Model = (%v, %v), want the model", model, err)

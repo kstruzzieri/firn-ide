@@ -1393,3 +1393,56 @@ func TestGenerateStaged_ConfigSourceChangedDuringCredentialLookupIsProtected(t *
 		t.Fatalf("GenerateStaged() error = %v, want the staged-changes-moved refusal", err)
 	}
 }
+
+// Unstaging one hunk of a staged file while the credential lookup's unlock
+// prompt is open leaves the staged paths as they were, so only a diff read
+// after the lookup can leave the withdrawn hunk out of the request.
+func TestGenerateStaged_HunkUnstagedDuringCredentialLookupIsNotSent(t *testing.T) {
+	requireGit(t)
+	provider := gittest.Start(t, "feat: one hunk", nil)
+	dir := initRepo(t)
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %d", i)
+	}
+	file := func(edits map[int]string) string {
+		edited := slices.Clone(lines)
+		for i, text := range edits {
+			edited[i] = text
+		}
+		return strings.Join(edited, "\n") + "\n"
+	}
+	writeFile(t, dir, "notes.txt", file(nil))
+	gitCmd(t, dir, "add", "notes.txt")
+	gitCmd(t, dir, "commit", "-q", "-m", "notes")
+	const kept, withdrawn = "kept hunk text", "withdrawn hunk text"
+	writeFile(t, dir, "notes.txt", file(map[int]string{2: kept, 26: withdrawn}))
+	gitCmd(t, dir, "add", "notes.txt")
+	svc := newGolemService(t, dir)
+	gen := NewMessageGenerator()
+	gen.SetScopeSource(func(root string) (StagedScope, error) {
+		scope, err := svc.StagedScope(root)
+		model := scope.Model
+		scope.Model = func(ctx context.Context) (*ai.GolemModel, error) {
+			// The user unstages the second hunk while the prompt is open.
+			writeFile(t, dir, "notes.txt", file(map[int]string{2: kept}))
+			gitCmd(t, dir, "add", "notes.txt")
+			writeFile(t, dir, "notes.txt", file(map[int]string{2: kept, 26: withdrawn}))
+			return model(ctx)
+		}
+		return StagedScope(scope), err
+	})
+
+	result, err := gen.GenerateStaged(ctx(), NewService(), dir)
+
+	if err != nil || result.Message != "feat: one hunk" {
+		t.Fatalf("GenerateStaged() = %+v, %v, want a message", result, err)
+	}
+	request := readRequest(t, provider)
+	if !strings.Contains(request.body, kept) {
+		t.Fatal("the request lacks the hunk still staged; the test proves nothing")
+	}
+	if strings.Contains(request.body, withdrawn) {
+		t.Fatal("the request carries the hunk unstaged during the credential lookup")
+	}
+}

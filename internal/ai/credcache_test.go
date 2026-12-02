@@ -36,7 +36,7 @@ func TestRefreshPassiveProbeLockedMakesNoGet(t *testing.T) {
 		t.Fatal("expected skip == false for GO_LLM_CONFIG origin")
 	}
 
-	svc.refreshCredentials(rows, false, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 	acct, ok := credentialAccountForURL("a", "https://api.example.com/v1")
 	if !ok {
@@ -89,7 +89,7 @@ func TestRefreshPassiveAvailableGetsEachEligibleRow(t *testing.T) {
 		t.Fatalf("agentAccount = %q, want %q", agentAccount, acctA)
 	}
 
-	svc.refreshCredentials(rows, false, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 	entryA, okA := svc.creds.get(acctA)
 	if !okA || entryA.State != credFound || entryA.Key != "sk-stored-a" {
@@ -106,7 +106,7 @@ func TestRefreshPassiveAvailableGetsEachEligibleRow(t *testing.T) {
 	// Moving the agent to b scrubs a's key; b's next lookup keeps its own.
 	fake.items[acctB] = "sk-stored-b"
 	svc.creds.setAgent(acctB)
-	svc.refreshCredentials(rows, false, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 	entryA, _ = svc.creds.get(acctA)
 	if entryA.State != credFound || entryA.Key != "" {
@@ -577,7 +577,7 @@ func TestQuietRefreshStopsAtFirstFailedGet(t *testing.T) {
 	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
 	fake.defaultGetErr = ErrCredentialStoreTimeout
 
-	svc.refreshCredentials(snapshotCredentialRows(svc), false, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, snapshotCredentialRows(svc), false, svc.creds.begin())
 
 	if _, g, _, _ := fake.counts(); g != 1 {
 		t.Fatalf("getCalls = %d, want 1: later Gets would wait on the same busy store", g)
@@ -597,7 +597,7 @@ func TestPromptingRefreshFailureMarksStoreLocked(t *testing.T) {
 	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
 	fake.defaultGetErr = ErrCredentialStoreLocked
 
-	svc.refreshCredentials(snapshotCredentialRows(svc), true, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, snapshotCredentialRows(svc), true, svc.creds.begin())
 
 	if _, g, _, _ := fake.counts(); g != 1 {
 		t.Fatalf("getCalls = %d, want 1", g)
@@ -623,12 +623,12 @@ func TestFailedRefreshKeepsFoundEntry(t *testing.T) {
 			acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
 			fake.items[acctA] = "sk-a"
 			rows := snapshotCredentialRows(svc)
-			svc.refreshCredentials(rows, false, svc.creds.begin())
+			svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 			fake.mu.Lock()
 			tc.fail(fake)
 			fake.mu.Unlock()
-			svc.refreshCredentials(rows, false, svc.creds.begin())
+			svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 			if e, _ := svc.creds.get(acctA); e.State != credFound || e.Key != "sk-a" {
 				t.Fatalf("agent entry = %+v, want found with its key", e)
@@ -646,12 +646,12 @@ func TestProbeUnavailableOverwritesFoundEntry(t *testing.T) {
 	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
 	fake.items[acctA] = "sk-a"
 	rows := snapshotCredentialRows(svc)
-	svc.refreshCredentials(rows, false, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 	fake.mu.Lock()
 	fake.probe = storeUnavailable
 	fake.mu.Unlock()
-	svc.refreshCredentials(rows, false, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, rows, false, svc.creds.begin())
 
 	if e, _ := svc.creds.get(acctA); e.State != credUnavailable || e.Key != "" {
 		t.Fatalf("agent entry = %+v, want unavailable without a key", e)
@@ -690,7 +690,7 @@ func TestLateRefreshKeepsKeyOnlyForCurrentAgent(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		svc.refreshCredentials([]credentialRow{rowA}, false, svc.creds.begin())
+		svc.refreshCredentials(svc.storeCtx, []credentialRow{rowA}, false, svc.creds.begin())
 		close(done)
 	}()
 	<-inGetA
@@ -702,7 +702,7 @@ func TestLateRefreshKeepsKeyOnlyForCurrentAgent(t *testing.T) {
 	svc.snapshot = svc.buildSnapshotLocked()
 	svc.snapshotMu.Unlock()
 	svc.bindingGate.Unlock()
-	svc.refreshCredentials([]credentialRow{rowB}, true, svc.creds.begin())
+	svc.refreshCredentials(svc.storeCtx, []credentialRow{rowB}, true, svc.creds.begin())
 
 	close(releaseA)
 	<-done

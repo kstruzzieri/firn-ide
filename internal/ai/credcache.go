@@ -399,9 +399,14 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // the store said it has none (on Linux a Get's unavailable is the seam's own
 // probe). That the store was reached is recorded at once (creds.reached),
 // before the row that showed it is published, so no send relies on an
-// unavailable entry the batch has already disproved.
+// unavailable entry the batch has already disproved. ctx ends the whole
+// refresh: a probe or Get it cuts short is no answer, so neither that row nor
+// any later one is published, and the summary counts only what was answered.
 // Must be called with NO Service lock held.
-func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket uint64) {
+func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, ticket uint64) {
+	if ctx.Err() != nil {
+		return // ended before it began: no store call, nothing published
+	}
 	summary := ""
 	defer func() {
 		if summary != "" {
@@ -409,9 +414,13 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 		}
 	}()
 	if !prompt {
-		probeCtx, cancel := context.WithTimeout(s.storeCtx, storeProbeTimeout)
+		probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 		summary = s.credStore.Probe(probeCtx)
 		cancel()
+		if ctx.Err() != nil {
+			summary = ""
+			return
+		}
 		switch summary {
 		case storeAvailable:
 			s.creds.reached(ticket, summary, nil)
@@ -438,9 +447,12 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 		if !row.StoreEligible {
 			continue
 		}
-		getCtx, cancel := context.WithTimeout(s.storeCtx, timeout)
+		getCtx, cancel := context.WithTimeout(ctx, timeout)
 		val, err := s.credStore.Get(getCtx, row.Account)
 		cancel()
+		if err != nil && ctx.Err() != nil {
+			return // cut short: never not_found, unavailable or locked
+		}
 		// Each answer that reached the store is recorded as such before its row
 		// is published, so no send in between relies on an older unavailable.
 		switch {

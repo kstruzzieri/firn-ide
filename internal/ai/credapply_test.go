@@ -1189,6 +1189,99 @@ func TestCancelApplyStoreWaitReturnsApplyPromptly(t *testing.T) {
 	}
 }
 
+// The first close request also ends Apply's credential refresh after the save,
+// which reads every store-eligible provider in turn: Apply returns its saved
+// result at once, and the refresh leaves each entry it never read as it was
+// (a cancelled read is no answer, not even "locked").
+func TestCancelApplyStoreWaitEndsPostSaveRefresh(t *testing.T) {
+	const twoKeyless = `{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11435", "api_format": "openai-compat"},
+    "b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	epC, fmtOAI := "http://127.0.0.1:11436", "openai-compat"
+	acctA, _ := credentialAccountForURL("a", "http://127.0.0.1:11435")
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	acctC, _ := credentialAccountForURL("c", epC)
+	for _, tc := range []struct {
+		name   string
+		change Change
+		keys   map[string]string
+		wantB  credState // b's entry after Apply: its own Set, or untouched
+	}{
+		{"no store operation", Change{Kind: changeKindProviderAdd, Name: "c", Endpoint: &epC, APIFormat: &fmtOAI}, nil, credNotFound},
+		{"after a store operation", Change{Kind: changeKindProviderKeySet, Name: "b"}, map[string]string{"b": "sk-b"}, credFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, twoKeyless)
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			for _, acct := range []string{acctA, acctB} {
+				if e, _ := h.svc.creds.get(acct); e.State != credNotFound {
+					t.Fatalf("precondition: %s = %+v, want not_found", acct, e)
+				}
+			}
+			inGet := make(chan struct{})
+			var once sync.Once
+			h.credStore.mu.Lock()
+			h.credStore.getFn = func(ctx context.Context, account string) (string, error) {
+				if account == acctB { // the Set's read-back
+					if v, ok := h.credStore.getItem(account); ok {
+						return v, nil
+					}
+					return "", ErrCredentialNotFound
+				}
+				once.Do(func() { close(inGet) })
+				<-ctx.Done() // an unanswered prompt
+				return "", ErrCredentialStoreTimeout
+			}
+			h.credStore.mu.Unlock()
+
+			req := h.request(t, tc.change)
+			if tc.keys != nil {
+				req.Keys = tc.keys
+				req.KeyDestination = keyDestinationStore
+			}
+			done := make(chan SettingsApplyResult, 1)
+			go func() {
+				res, err := h.svc.ApplySettings(req)
+				if err != nil {
+					t.Errorf("ApplySettings: %v", err)
+				}
+				done <- res
+			}()
+			<-inGet
+			h.svc.CancelApplyStoreWait()
+			select {
+			case res := <-done:
+				if res.Status != "applied" {
+					t.Fatalf("ApplySettings = %+v, want the saved result", res)
+				}
+			case <-time.After(storeQuietTimeout / 2):
+				t.Fatal("Apply still waits on its post-save refresh after the cancel")
+			}
+			if tc.change.Kind == changeKindProviderAdd && !strings.Contains(string(h.targetBytes(t)), epC) {
+				t.Fatal("models.json was not saved")
+			}
+			for acct, want := range map[string]credState{acctA: credNotFound, acctB: tc.wantB} {
+				if e, _ := h.svc.creds.get(acct); e.State != want {
+					t.Errorf("%s = %+v, want %s", acct, e, want)
+				}
+			}
+			if e, ok := h.svc.creds.get(acctC); ok {
+				t.Errorf("never-read c = %+v, want no entry", e)
+			}
+			if st := h.svc.creds.storeState(); st != storeAvailable {
+				t.Errorf("store state = %q, want available: a cancelled read saw nothing", st)
+			}
+		})
+	}
+}
+
 // A failed store op whose result is unknown (a timeout, or a read-back that
 // does not show the wanted key) may still land, so the cache must not keep
 // the old key for that account: the next lookup reads the store again. A

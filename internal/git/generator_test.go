@@ -73,7 +73,7 @@ func golemModel(t *testing.T, svc *ai.Service, root string) *ai.GolemModel {
 		t.Fatalf("StagedScope: %v", err)
 	}
 	t.Cleanup(scope.Release)
-	model, err := scope.Model()
+	model, err := scope.Model(context.Background())
 	if err != nil {
 		t.Fatalf("Model: %v", err)
 	}

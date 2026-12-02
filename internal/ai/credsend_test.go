@@ -504,8 +504,74 @@ func TestStagedScopeUsesStoredKey(t *testing.T) {
 	}
 	defer scope.Release()
 
-	if model, err := scope.Model(); err != nil || model.target.apiKey != "sk-commit-msg" {
+	if model, err := scope.Model(context.Background()); err != nil || model.target.apiKey != "sk-commit-msg" {
 		t.Fatalf("StagedScope model = (%v, %v), want target apiKey sk-commit-msg", model, err)
+	}
+}
+
+// The stored-key lookup Model makes ends with the generation that asked for
+// it, or with the service: an unlock prompt left open must not hold the idle
+// barrier past the generation's deadline. The lookup it cut short publishes
+// nothing, and Release gives the barrier back as before.
+func TestStagedScopeModelLookupEndsWithGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(svc *Service, cancel context.CancelFunc)
+	}{
+		{"generation ends", func(_ *Service, cancel context.CancelFunc) { cancel() }},
+		{"service closes", func(svc *Service, _ context.CancelFunc) { go func() { _ = svc.Close(context.Background()) }() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const endpoint = "https://api.example.com/v1"
+			sandboxAgentConfigEnv(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("GO_LLM_CONFIG", writeAgentConfigBody(t, openAICompatConfigJSON("remote", endpoint, "")))
+			svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), nil, "")
+			defer func() { _ = svc.Close(context.Background()) }()
+			fake := newFakeCredentialStore()
+			inGet := make(chan struct{})
+			fake.getFn = func(ctx context.Context, _ string) (string, error) {
+				close(inGet)
+				<-ctx.Done() // an unanswered unlock prompt
+				return "", ErrCredentialStoreTimeout
+			}
+			svc.credStore = fake
+			repo := newRepo(t)
+			if _, _, err := svc.BindRepository(repo); err != nil {
+				t.Fatalf("BindRepository: %v", err)
+			}
+			scope, err := svc.StagedScope(repo)
+			if err != nil {
+				t.Fatalf("StagedScope: %v", err)
+			}
+			genCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := scope.Model(genCtx)
+				done <- err
+			}()
+			<-inGet
+
+			tc.end(svc, cancel)
+
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("Model succeeded with its lookup cut short")
+				}
+			case <-time.After(storeQuietTimeout):
+				t.Fatal("Model still waits on the lookup after the generation ended")
+			}
+			acct, _ := credentialAccountForURL("remote", endpoint)
+			if e, ok := svc.creds.get(acct); ok {
+				t.Errorf("cut-short lookup cached %+v, want no entry", e)
+			}
+			scope.Release()
+			if g := svc.generations.Load(); g != 0 {
+				t.Fatalf("generations after Release = %d, want 0", g)
+			}
+		})
 	}
 }
 
@@ -660,7 +726,7 @@ func TestAdmissionRetriesLookupAfterAgentMoved(t *testing.T) {
 					if err != nil {
 						t.Fatalf("StagedScope: %v", err)
 					}
-					model, err := scope.Model()
+					model, err := scope.Model(context.Background())
 					scope.Release()
 					if g := svc.generations.Load(); g != 0 {
 						t.Fatalf("generations after Release = %d, want 0", g)
@@ -757,7 +823,7 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 					defer mu.Unlock()
 					got <- result{capturedKey, err}
 				case "StagedScope":
-					model, err := scope.Model()
+					model, err := scope.Model(context.Background())
 					if err != nil {
 						got <- result{"", err}
 						return

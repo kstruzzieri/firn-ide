@@ -184,12 +184,12 @@ type Service struct {
 	// lookupSkippedForApply, nil outside tests, runs when ensureAgentCredential
 	// returns early because applying is set.
 	lookupSkippedForApply func()
-	// applyStoreCancel ends the store calls of the Apply in its store window;
-	// nil outside it. applyCancels counts CancelApplyStoreWait calls, so an
-	// Apply already running at one opens its store window cancelled. Both are
+	// applyStoreCtx bounds the store calls of every Apply that starts now, its
+	// post-save refresh included; CancelApplyStoreWait cancels it with
+	// applyStoreCancel and installs a fresh pair for later Applies. Both are
 	// guarded by lifecycleMu.
+	applyStoreCtx    context.Context
 	applyStoreCancel context.CancelFunc
-	applyCancels     uint64
 	// challengeMu guards pendingApplies exclusively. It is a LEAF: Call 1
 	// installs while holding bindingGate, so the only nesting is
 	// bindingGate -> challengeMu, and CancelSettingsApply takes it ALONE
@@ -264,6 +264,7 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		newID:          uuid.NewString,
 		userAgent:      userAgent,
 	}
+	s.applyStoreCtx, s.applyStoreCancel = context.WithCancel(storeCtx)
 	consent, err := OpenConsentStore(fs, consentPath)
 	s.consent = consent
 	s.degraded = err // nil when the store opened cleanly; Remote stays blocked otherwise
@@ -427,8 +428,9 @@ type StagedScope struct {
 	// agent's stored key up first, which may open an unlock prompt, so call it
 	// once, and only when there is content to send. It protects the config
 	// source discovery finds after that lookup too, in Guard and Protected
-	// alike, so check the staged paths again after it.
-	Model func() (*GolemModel, error)
+	// alike, so check the staged paths again after it. ctx is the
+	// generation's: the lookup ends with it.
+	Model func(ctx context.Context) (*GolemModel, error)
 	// Release drops the model's idle connections once generation is done and
 	// gives back the idle barrier the generation holds until then (#610).
 	// Calling it again does nothing.
@@ -526,8 +528,8 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	protectedOutside := func(rel string) bool {
 		return floorDenies(rel) || isConfigSource(filepath.Join(top, filepath.FromSlash(rel)))
 	}
-	model := func() (*GolemModel, error) {
-		target, found, err := s.stagedTarget(policy)
+	model := func(ctx context.Context) (*GolemModel, error) {
+		target, found, err := s.stagedTarget(ctx, policy)
 		mu.Lock()
 		sources = append(sources, found...)
 		matcher = configSourceMatcher(s.fs, sources...)
@@ -679,10 +681,14 @@ func (s *Service) stagedPolicy(configPath string) (policy *ScopePolicy, boundRoo
 // which may prompt for a long time, then discovers the config source again
 // and, under the binding gate's read side, protects it in policy and resolves
 // the send target. A lookup that lost a race with a reload ending is made once
-// more. sources is every config source it found.
-func (s *Service) stagedTarget(policy *ScopePolicy) (target *providerTarget, sources []string, err error) {
+// more. sources is every config source it found. The lookup ends with ctx,
+// the generation's, and so does stagedTarget.
+func (s *Service) stagedTarget(ctx context.Context, policy *ScopePolicy) (target *providerTarget, sources []string, err error) {
 	for range 2 {
-		s.ensureAgentCredential()
+		s.ensureAgentCredentialCtx(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, sources, fmt.Errorf("looking up the agent's stored key: %w", err)
+		}
 		configPath, err := currentConfigSource()
 		if err != nil {
 			return nil, sources, err
@@ -903,7 +909,12 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 // locked entry is settled for a local agent, which sends keyless instead (the
 // credential Retry is how the user unlocks it); a remote agent tries once per
 // turn. Must be called with NO Service lock held.
-func (s *Service) ensureAgentCredential() {
+func (s *Service) ensureAgentCredential() { s.ensureAgentCredentialCtx(s.storeCtx) }
+
+// ensureAgentCredentialCtx is ensureAgentCredential bounded by ctx as well as
+// by the service: the lookup ends with whichever ends first, and one cut short
+// publishes nothing (refreshCredentials).
+func (s *Service) ensureAgentCredentialCtx(ctx context.Context) {
 	if s.isClosing() {
 		return
 	}
@@ -951,7 +962,10 @@ func (s *Service) ensureAgentCredential() {
 			}
 		}
 	}
-	s.refreshCredentials([]credentialRow{row}, true, ticket)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.storeCtx, cancel)()
+	s.refreshCredentials(ctx, []credentialRow{row}, true, ticket)
 }
 
 // errCredentialNotReady is resolveSendTargetLocked's answer for a remote agent
@@ -1777,7 +1791,7 @@ func (s *Service) Settings() (SettingsProjection, error) {
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
-		s.refreshCredentials(rows, false, ticket)
+		s.refreshCredentials(s.storeCtx, rows, false, ticket)
 	}
 
 	s.bindingGate.RLock()
@@ -1816,9 +1830,9 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 			}
 		}
 		if len(retryRows) > 0 {
-			s.refreshCredentials(retryRows, true, ticket)
+			s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
 		} else {
-			s.refreshCredentials(nil, false, ticket)
+			s.refreshCredentials(s.storeCtx, nil, false, ticket)
 		}
 	}
 
@@ -1863,7 +1877,7 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		ticket := s.creds.begin()
 		s.bindingGate.Unlock()
 		if !skipStore {
-			s.refreshCredentials(rows, false, ticket)
+			s.refreshCredentials(s.storeCtx, rows, false, ticket)
 		}
 		cur := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
@@ -1882,7 +1896,7 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	s.bindingGate.Unlock()
 
 	if !skipStore {
-		s.refreshCredentials(rows, false, ticket)
+		s.refreshCredentials(s.storeCtx, rows, false, ticket)
 	}
 
 	s.emit(EventGolemStatusChanged, nil)
@@ -2006,16 +2020,15 @@ func (s *Service) CancelSettingsApply(token string) CancelSettingsApplyResult {
 // quit is not held up by an unanswered unlock prompt: a call still waiting for
 // the store starts nothing, one already open is abandoned, an Apply not yet in
 // its store window opens it cancelled, and Apply returns the outcome
-// runStoreOps reports for that. Turns, Settings and any Apply that starts
-// later are untouched. Takes lifecycleMu alone.
+// runStoreOps reports for that. A post-save credential refresh stops where it
+// is, and Apply returns its saved result. Turns, Settings and any Apply that
+// starts later are untouched. Takes lifecycleMu alone.
 func (s *Service) CancelApplyStoreWait() {
 	s.lifecycleMu.Lock()
-	s.applyCancels++
 	cancel := s.applyStoreCancel
+	s.applyStoreCtx, s.applyStoreCancel = context.WithCancel(s.storeCtx)
 	s.lifecycleMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	cancel()
 }
 
 // takeSettingsChallenge atomically removes and returns the record for token,
@@ -2160,7 +2173,9 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
 	s.wg.Add(1)
-	cancels := s.applyCancels
+	// Every store call of this Apply, the post-save refresh's too, ends when a
+	// quit cancels this context (CancelApplyStoreWait).
+	storeCtx := s.applyStoreCtx
 	s.lifecycleMu.Unlock()
 	defer s.wg.Done()
 
@@ -2295,7 +2310,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			gateHeld = false
 
 			if !skipStore {
-				s.refreshCredentials(rows, false, ticket)
+				s.refreshCredentials(storeCtx, rows, false, ticket)
 			}
 
 			s.bindingGate.RLock()
@@ -2323,26 +2338,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	// The cancel is registered before applying is set, so a quit that sees
-	// the store window open can always end its wait; one that came while this
-	// Apply ran but before its window opens it cancelled.
-	storeCtx, cancelStore := context.WithCancel(s.storeCtx)
-	s.lifecycleMu.Lock()
-	s.applyStoreCancel = cancelStore
-	if s.applyCancels != cancels {
-		cancelStore()
-	}
-	s.lifecycleMu.Unlock()
 	s.applying.Store(true)
 	s.creds.openWindow()
 	s.bindingGate.Unlock()
 	gateHeld = false
 
 	credOutcome, doneOps, failedOp := s.runStoreOps(storeCtx, prepared.storeOps)
-	s.lifecycleMu.Lock()
-	s.applyStoreCancel = nil
-	s.lifecycleMu.Unlock()
-	cancelStore()
 
 	s.bindingGate.Lock()
 	gateHeld = true
@@ -2397,7 +2398,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		gateHeld = false
 
 		if !skipStore && len(unsettled) > 0 {
-			s.refreshCredentials(unsettled, false, ticket)
+			s.refreshCredentials(storeCtx, unsettled, false, ticket)
 		}
 
 		s.bindingGate.RLock()

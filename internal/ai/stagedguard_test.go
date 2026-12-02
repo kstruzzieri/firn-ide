@@ -88,7 +88,7 @@ func TestStagedScope_AppliesTheBoundChatPolicy(t *testing.T) {
 		t.Fatalf("StagedScope: %v", err)
 	}
 	t.Cleanup(scope.Release)
-	if model, err := scope.Model(); err != nil || model.target.model.Name != "wire-model" {
+	if model, err := scope.Model(context.Background()); err != nil || model.target.model.Name != "wire-model" {
 		t.Errorf("model = (%+v, %v), want the loaded configuration's", model, err)
 	}
 	assertDenied(t, scope.Guard, ".env", "keys/deploy.pem", "fixtures/private/customers.csv", "models.json")
