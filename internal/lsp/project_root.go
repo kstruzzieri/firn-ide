@@ -180,13 +180,19 @@ func ProjectKey(workspaceRoot, projectRoot string) (key, absProject string, err 
 // resolveSavedOverrides decodes the state file's relative keys against the
 // cleaned absRoot. Entries with a key that fails filepath.Localize or an empty
 // value are skipped and logged. Localize-valid keys are canonical, so two kept
-// keys never name the same folder and map order cannot change the result.
+// keys never produce the same runtime key and map order cannot change the
+// result. "." is absRoot itself: joining it can add a trailing separator (a
+// bare Windows share root), which would miss the folder's runtime key.
 func resolveSavedOverrides(absRoot string, saved map[string]string) map[string]string {
 	out := make(map[string]string, len(saved))
 	for key, interp := range saved {
 		local, err := filepath.Localize(key)
 		if err != nil || interp == "" {
 			log.Printf("lsp: skipping saved interpreter override %q -> %q: invalid key or empty interpreter", key, interp)
+			continue
+		}
+		if key == "." {
+			out[absRoot] = interp
 			continue
 		}
 		out[filepath.Join(absRoot, local)] = interp

@@ -354,6 +354,20 @@ func TestResolveSavedOverrides(t *testing.T) {
 			t.Errorf("got[%q] = %q, want %q", k, got[k], v)
 		}
 	}
+
+	// "." decodes to the root string itself, the runtime key of the folder. A
+	// joined "." is not always that string: on Windows a bare share root gains
+	// a trailing separator.
+	roots := []string{root}
+	if runtime.GOOS == "windows" {
+		roots = append(roots, `\\host\share`)
+	}
+	for _, r := range roots {
+		got := resolveSavedOverrides(r, map[string]string{".": "py"})
+		if len(got) != 1 || got[r] != "py" {
+			t.Errorf("resolveSavedOverrides(%q, {\".\": py}) = %v, want exactly {%q: py}", r, got, r)
+		}
+	}
 }
 
 func TestProjectKey(t *testing.T) {

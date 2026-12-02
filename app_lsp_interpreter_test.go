@@ -372,7 +372,7 @@ func TestLegacySessionFileAppliesRootChoice(t *testing.T) {
 	f := newInterpreterFixture(t)
 	a, storeDir := newInterpreterTestApp(t, filesystem.NewOS())
 	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
-	main := filepath.Join(f.repo, "main.py")
+	mainPy := filepath.Join(f.repo, "main.py")
 	writeStateRaw(t, storeDir, f.repo, fmt.Sprintf(`{"version":1,"state":{
 		"workspacePath":%s,"workspaceName":"repo","lastOpened":"2026-11-01T00:00:00Z",
 		"layout":{"panelSizes":{"left":240,"right":300,"bottom":200},"leftCollapsed":false,"rightCollapsed":true,"bottomCollapsed":false},
@@ -380,14 +380,14 @@ func TestLegacySessionFileAppliesRootChoice(t *testing.T) {
 		"explorer":{"expandedPaths":[%s],"treeSnapshot":[]},
 		"activeSidebar":"files",
 		"lsp":{"interpreterOverride":%s}}}`,
-		q(f.repo), q(main), q(main), q(f.repo), q(f.py)))
+		q(f.repo), q(mainPy), q(mainPy), q(f.repo), q(f.py)))
 
 	a.SetLSPWorkspaceRoot(f.repo)
 	if got := a.lspManager.Doctor(f.repo).Override; got != f.py {
 		t.Fatalf("Doctor(repo).Override = %q, want the legacy choice %q", got, f.py)
 	}
 
-	session := workspace.State{WorkspacePath: f.repo, WorkspaceName: "repo", Editor: workspace.EditorState{ActiveFilePath: main}}
+	session := workspace.State{WorkspacePath: f.repo, WorkspaceName: "repo", Editor: workspace.EditorState{ActiveFilePath: mainPy}}
 	if err := a.workspaceStore.Save(session); err != nil {
 		t.Fatalf("session Save: %v", err)
 	}
@@ -501,16 +501,49 @@ func TestSetPublishesWithoutSecondCheck(t *testing.T) {
 	fsys := &renameHookFS{OS: filesystem.NewOS()}
 	a, storeDir := newInterpreterTestApp(t, fsys)
 	a.SetLSPWorkspaceRoot(f.repo)
-	fsys.before = func() { _ = os.Remove(f.py) }
+	fsys.before = func() {
+		if err := os.Remove(f.py); err != nil {
+			t.Errorf("removing the interpreter in the rename hook: %v", err)
+		}
+	}
 
 	if err := a.LSPSetInterpreter(f.repo, f.api, f.py); err != nil {
 		t.Fatalf("Set: %v", err)
+	}
+	if _, err := os.Stat(f.py); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("interpreter still present after Set (stat err = %v): the rename hook never ran", err)
 	}
 	if got := a.lspManager.Doctor(f.api).Override; got != f.py {
 		t.Errorf("Doctor(api).Override = %q, want the saved %q", got, f.py)
 	}
 	if got := savedChoices(t, storeDir, f.repo)["services/api"]; got != f.py {
 		t.Errorf("saved services/api = %q, want %q", got, f.py)
+	}
+}
+
+// A relative interpreter path names a file from this process's working
+// directory only; a later launch (from Finder, cwd "/") would resolve it to
+// something else, so it is refused before anything is saved.
+func TestSetRefusesRelativeInterpreter(t *testing.T) {
+	f := newInterpreterFixture(t)
+	a, storeDir := newInterpreterTestApp(t, filesystem.NewOS())
+	a.SetLSPWorkspaceRoot(f.repo)
+	if err := a.LSPSetInterpreter(f.repo, f.api, f.py); err != nil {
+		t.Fatalf("first Set: %v", err)
+	}
+	before := stateBytes(t, storeDir, f.repo)
+	t.Chdir(filepath.Dir(f.py2))
+	rel := filepath.Base(f.py2) // exists from here
+
+	err := a.LSPSetInterpreter(f.repo, f.api, rel)
+	if err == nil || err.Error() != fmt.Sprintf("interpreter path must be absolute: %q", rel) {
+		t.Fatalf("Set(%q) = %v, want the absolute-path refusal", rel, err)
+	}
+	if after := stateBytes(t, storeDir, f.repo); !bytes.Equal(after, before) {
+		t.Errorf("file bytes changed:\nbefore %s\nafter  %s", before, after)
+	}
+	if got := a.lspManager.Doctor(f.api).Override; got != f.py {
+		t.Errorf("Doctor(api).Override = %q, want unchanged %q", got, f.py)
 	}
 }
 

@@ -1820,7 +1820,7 @@ func (a *App) interpreterTarget(openedFolder, projectRoot string) (key, absProje
 func (a *App) saveInterpreterChoice(key, interpreterPath string) error {
 	err := a.workspaceStore.SetLSPInterpreterOverride(a.lspSessionPath, key, interpreterPath)
 	if errors.Is(err, filesystem.ErrDurabilityUncertain) {
-		log.Printf("lsp: interpreter choice for %q in %q is saved but may not survive a crash: %v", key, a.lspSessionPath, err)
+		log.Printf("lsp: interpreter change for %q in %q is written but may not survive a crash: %v", key, a.lspSessionPath, err)
 		return nil
 	}
 	return err

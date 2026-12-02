@@ -2803,7 +2803,8 @@ func TestActivateWorkspaceDropsInvalidInterpreters(t *testing.T) {
 		t.Fatal(err)
 	}
 	pyC := writeInterpFile(t, root, "pyc")
-	m.ActivateWorkspace(root, map[string]string{"a": filepath.Join(root, "missing"), "b": dir, "c": pyC})
+	t.Chdir(root) // "pyc" names a real file from here, and is still relative
+	m.ActivateWorkspace(root, map[string]string{"a": filepath.Join(root, "missing"), "b": dir, "c": pyC, "d": "pyc"})
 	m.overrideMu.RLock()
 	defer m.overrideMu.RUnlock()
 	want := map[string]string{filepath.Join(root, "c"): pyC}
@@ -2884,5 +2885,11 @@ func TestCheckInterpreterPath(t *testing.T) {
 	}
 	if err := CheckInterpreterPath(py); err != nil {
 		t.Errorf("executable: %v", err)
+	}
+	// Names a real file from this working directory, and is still refused: a
+	// launch from another directory would resolve it to something else.
+	t.Chdir(dir)
+	if err := CheckInterpreterPath("py"); err == nil || err.Error() != `interpreter path must be absolute: "py"` {
+		t.Errorf(`CheckInterpreterPath("py") = %v, want the absolute-path refusal`, err)
 	}
 }

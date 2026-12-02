@@ -178,6 +178,8 @@ func (m *Manager) SetProvisioners(p map[string]provision.Provisioner) {
 
 // SetWorkspaceRoot updates the active workspace root path.
 // This does NOT shut down existing servers — call ShutdownAll first if switching workspaces.
+// Folder switches go through ActivateWorkspace: calling SetWorkspaceRoot alone
+// leaves the previous folder's interpreter overrides in place.
 //
 // The stored root is cleaned and made absolute. This invariant lets later
 // boundary comparisons (e.g. pathContains for crash-recovery guards) treat
@@ -214,9 +216,12 @@ func cleanWorkspaceRoot(root string) string {
 // (relative slash keys, "." for the folder); it is decoded against the same
 // cleaned root SetWorkspaceRoot stores, and replaces the whole override map.
 // The overrides land first so nothing can resolve an interpreter against the
-// new root before its choices exist. No restart: ShutdownAll ran first and
-// stopped refuses DidOpen until the root is published. An empty root clears
-// every override and ignores saved.
+// new root before its choices exist. No restart: ShutdownAll ran first. A
+// DidOpen that arrives before the root is published is not refused up front:
+// DidOpen never checks stopped, so it can resolve, spawn and initialize a
+// server, and only the admission check after Initialize turns it away (while
+// the manager is stopped or the file is outside the published root). An empty
+// root clears every override and ignores saved.
 func (m *Manager) ActivateWorkspace(root string, saved map[string]string) {
 	cleaned := cleanWorkspaceRoot(root)
 	var abs map[string]string
@@ -224,13 +229,15 @@ func (m *Manager) ActivateWorkspace(root string, saved map[string]string) {
 		abs = resolveSavedOverrides(cleaned, saved)
 		for project, interp := range abs {
 			if err := CheckInterpreterPath(interp); err != nil {
-				log.Printf("lsp: ignoring persisted interpreter override for %q: %q missing or a directory", project, interp)
+				log.Printf("lsp: ignoring persisted interpreter override for %q: %v", project, err)
 				delete(abs, project)
 			}
 		}
 	}
 	m.replaceInterpreterOverrides(abs)
-	m.SetWorkspaceRoot(root)
+	// The root the overrides were decoded against: resolving root again could
+	// see a different working directory.
+	m.SetWorkspaceRoot(cleaned)
 }
 
 // WorkspaceRoot returns the current workspace root path.
@@ -795,10 +802,16 @@ func (m *Manager) PublishInterpreterOverride(projectRoot, interpreterPath string
 	m.restartRunningFamily("python", projectRoot)
 }
 
-// CheckInterpreterPath reports whether path names an existing, non-directory
-// file. Override paths bypass the discovery layer's stat validation, so the
-// env layer trusts whatever the override map returns: check before storing.
+// CheckInterpreterPath reports whether path is absolute and names an existing,
+// non-directory file. Override paths bypass the discovery layer's stat
+// validation, so the env layer trusts whatever the override map returns: check
+// before storing. A relative path is refused even when it exists: it is
+// resolved against this process's working directory, which a later launch
+// (from Finder, cwd "/") does not share.
 func CheckInterpreterPath(path string) error {
+	if path != "" && !filepath.IsAbs(path) {
+		return fmt.Errorf("interpreter path must be absolute: %q", path)
+	}
 	if path != "" {
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			return nil
