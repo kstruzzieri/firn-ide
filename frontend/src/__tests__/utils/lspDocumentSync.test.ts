@@ -369,6 +369,41 @@ describe('lspDocumentSync', () => {
     expect(trackedLSPDocumentPaths()).toEqual([path]);
   });
 
+  // A close, and any reopen queued behind it, must reach the backend after a
+  // change the closed document has in flight. Otherwise the older change can
+  // land on the reopened document, or on its replay, over newer content.
+  it('orders a close, and the reopen after it, after an in-flight didChange', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    let resolveChange: () => void = () => {};
+    mockDidChange.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveChange = resolve;
+      })
+    );
+    scheduleLSPDocumentChange(path, 'x = 2');
+    const flushing = flushLSPDocumentChange(path);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidChange).toHaveBeenCalledTimes(1);
+
+    const close = closeLSPDocument(path);
+    const reopen = openLSPDocument(path, 'python', 'x = 2');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidClose).not.toHaveBeenCalled();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+    resolveChange();
+    await flushing;
+    await close;
+    await reopen;
+
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
+    expect(mockDidOpen).toHaveBeenCalledTimes(2);
+    expect(mockDidChange.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDidClose.mock.invocationCallOrder[0]
+    );
+  });
+
   // A change the replaced document has in flight must reach the backend before
   // the replay. Otherwise the backend can forward the replay's newer content
   // and then apply the older change over it, while the frontend counts the

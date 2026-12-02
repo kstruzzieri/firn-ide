@@ -215,6 +215,10 @@ async function closeTrackedDocument(
 
   if (!doc.opened) return;
 
+  // Changes still in flight go first: the close orders the path's later opens,
+  // and an older change landing after one of them would overwrite its content.
+  if (doc.sending) await doc.sending;
+
   const nextContent = lastContent ?? doc.pendingContent;
   if (nextContent !== undefined && nextContent !== doc.syncedContent) {
     const change = new lsp.TextDocumentContentChangeEvent({ text: nextContent });
@@ -224,8 +228,8 @@ async function closeTrackedDocument(
   await LSPDidClose(path);
 }
 
-// trackSending records sent as in flight for doc, so a reopen that replaces doc
-// sends its didOpen after it.
+// trackSending records sent as in flight for doc, so that doc's close, or a
+// reopen that replaces it, goes out after it.
 function trackSending(doc: TrackedDocument, sent: Promise<unknown>): void {
   const sending = Promise.allSettled([doc.sending, sent]).then(() => undefined);
   doc.sending = sending;
