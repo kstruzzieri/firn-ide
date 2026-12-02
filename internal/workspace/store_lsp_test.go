@@ -342,8 +342,19 @@ func TestSetLSPInterpreterOverrideRefusesUnreadableFile(t *testing.T) {
 	if readRaw(t, dir, "/ws") != "{not json" {
 		t.Error("file bytes changed")
 	}
+
+	// Repair the file: the refusals below can only come from the latch, not
+	// from reading the corrupt bytes again.
+	repaired := `{"version":1,"state":{"workspacePath":"/ws","workspaceName":"ws"}}`
+	writeRaw(t, dir, "/ws", repaired)
+	if err := store.SetLSPInterpreterOverride("/ws", ".", "/py"); err == nil || !strings.Contains(err.Error(), "workspace saving disabled") {
+		t.Errorf("keyed call after the repair = %v, want the latched refusal", err)
+	}
 	if err := store.Save(sessionWithActive(1)); err == nil || !strings.Contains(err.Error(), "workspace saving disabled") {
-		t.Errorf("Save after the read failure = %v, want the latched refusal", err)
+		t.Errorf("Save after the repair = %v, want the latched refusal", err)
+	}
+	if got := readRaw(t, dir, "/ws"); got != repaired {
+		t.Errorf("repaired file changed to %q", got)
 	}
 }
 

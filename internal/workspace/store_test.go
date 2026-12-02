@@ -584,7 +584,7 @@ func TestSessionSaveCannotWriteTheLSPBlock(t *testing.T) {
 		t.Fatalf("SetLSPInterpreterOverride: %v", err)
 	}
 	stale := testState("/ws", "ws")
-	stale.LSP.InterpreterOverride = "/usr/bin/python3"
+	stale.LSP.InterpreterOverrides = map[string]string{".": "/usr/bin/python3"}
 	if err := store.Save(stale); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -608,7 +608,7 @@ func TestSessionSaveCannotResurrectAClearedOverride(t *testing.T) {
 		t.Fatalf("SetLSPInterpreterOverride clear: %v", err)
 	}
 	stale := testState("/ws", "ws")
-	stale.LSP.InterpreterOverride = "/ws/.venv/bin/python"
+	stale.LSP.InterpreterOverrides = map[string]string{".": "/ws/.venv/bin/python"}
 	if err := store.Save(stale); err != nil {
 		t.Fatalf("Save: %v", err)
 	}

@@ -51,11 +51,11 @@ func NewStore(fsys filesystem.FileSystem, baseDir string) *Store {
 }
 
 // Save persists the session the frontend sends. It sets LastOpened
-// automatically. The lsp block is not part of that session: SetLSPInterpreterOverride
-// owns it, so Save keeps whatever the file holds and ignores any lsp the
-// state carries (#392). It reads the file on every call, as
-// SetLSPInterpreterOverride does, so a file it cannot read is refused rather than rewritten without its
-// override (#290).
+// automatically. The lsp block is not part of that session:
+// SetLSPInterpreterOverride owns it, so Save keeps whatever the file holds and
+// ignores any lsp the state carries (#392). It reads the file on every call,
+// as SetLSPInterpreterOverride does, so a file it cannot read is refused
+// rather than rewritten without its override (#290).
 func (s *Store) Save(state State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,8 +70,8 @@ func (s *Store) Save(state State) error {
 	return s.saveLocked(state)
 }
 
-// saveLocked is Save under s.mu, shared with SetLSPInterpreterOverride so both refuse
-// and write the same way.
+// saveLocked is Save under s.mu, shared with SetLSPInterpreterOverride so
+// both refuse and write the same way.
 func (s *Store) saveLocked(state State) error {
 	if strings.TrimSpace(s.baseDir) == "" {
 		return fmt.Errorf("home directory unavailable: workspace storage is disabled")
