@@ -89,6 +89,9 @@ const openEditor = async (name = 'llama-swap') =>
 
 const stage = async () => await userEvent.click(screen.getByRole('button', { name: 'Done' }));
 
+const PLAINTEXT_HINT =
+  'No credential store is available. This key will be written to models.json in plaintext.';
+
 /**
  * Records exactly what an editor hands to `onStage`, by delegating to the real
  * component with a wrapped callback. Nothing else can see the change a row
@@ -1642,9 +1645,52 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     await userEvent.tripleClick(field);
     await userEvent.paste('sk-literal');
     expect(field).toHaveValue('sk-literal');
-    expect(field).toHaveAccessibleDescription(expect.stringContaining('plaintext'));
+    expect(field).toHaveAccessibleDescription(PLAINTEXT_HINT);
     await stage();
     expect(vault.literalDestinations()).toEqual(new Map([['llama-swap', 'file']]));
+  });
+
+  it('drops the destination a lone `$` took once the reference is typed out, character by character', async () => {
+    const vault = new KeyVault(new Map());
+    const { rerender, props } = renderCard({
+      vault,
+      credentialStore: { backend: 'keychain', state: 'locked' },
+    });
+    await openEditor();
+    const field = screen.getByLabelText('New API key');
+    // `$` alone is a literal, shown going to Keychain; `${` makes it a reference.
+    await userEvent.type(field, '${{MY_KEY}');
+    expect(field).toHaveValue('${MY_KEY}');
+    rerender(
+      <ProvidersCard {...props} credentialStore={{ backend: 'keychain', state: 'unavailable' }} />
+    );
+    await userEvent.tripleClick(field);
+    await userEvent.paste('sk-literal');
+    expect(field).toHaveAccessibleDescription(PLAINTEXT_HINT);
+    await stage();
+    expect(vault.literalDestinations()).toEqual(new Map([['llama-swap', 'file']]));
+  });
+
+  it('announces where a literal goes when it replaces a reference, from a region mounted throughout', async () => {
+    renderCard({ credentialStore: { backend: 'keychain', state: 'unavailable' } });
+    await openEditor();
+    const field = screen.getByLabelText('New API key');
+    const hintId = field.getAttribute('aria-describedby')?.split(' ')[0] ?? '';
+    const hint = document.getElementById(hintId);
+    expect(hint).toHaveAttribute('aria-live', 'polite');
+    expect(hint).toHaveTextContent(PLAINTEXT_HINT);
+
+    await userEvent.click(field);
+    await userEvent.paste('${MY_KEY}');
+    // Hidden while the reference stands, but the same live node stays mounted.
+    expect(hint).toBeInTheDocument();
+    expect(hint).toBeEmptyDOMElement();
+    expect(field).not.toHaveAccessibleDescription(expect.stringContaining('plaintext'));
+
+    await userEvent.tripleClick(field);
+    await userEvent.paste('sk-literal');
+    expect(document.getElementById(hintId)).toBe(hint);
+    expect(hint).toHaveTextContent(PLAINTEXT_HINT);
   });
 
   it('says what Apply does with a key typed before Firn has checked the store', async () => {

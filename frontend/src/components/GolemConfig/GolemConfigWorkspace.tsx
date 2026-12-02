@@ -665,7 +665,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
             : { kind: 'ready', projection: next, busyNotice: false }
         );
         showRetryNotice(
-          next.providers.some((provider) => provider.credentialState === 'store_locked')
+          next.providers.some((row) => row.credentialState === 'store_locked')
             ? `${capitalizeStoreName(next.credentialStore?.backend)} is still locked.`
             : ''
         );

@@ -743,18 +743,22 @@ export function ProviderEditor({
               patch({ keyValue: value });
             }}
           />
-          {showDestination && (
-            <span
-              className={
-                keyInWorkingDirectory || keyDestination === 'file' || destinationMoved
+          {/* Mounted while a reference hides it (out of the layout, still in the
+              accessibility tree), so where a literal typed over the reference
+              goes is announced without moving focus off the field. */}
+          <span
+            className={
+              !showDestination
+                ? styles.srOnly
+                : keyInWorkingDirectory || keyDestination === 'file' || destinationMoved
                   ? styles.fieldCaution
                   : styles.fieldHint
-              }
-              id={`${id}-key-hint`}
-            >
-              {destinationCopy}
-            </span>
-          )}
+            }
+            id={`${id}-key-hint`}
+            aria-live="polite"
+          >
+            {showDestination ? destinationCopy : ''}
+          </span>
           {showStoreNote && (
             <span className={styles.fieldHint} id={`${id}-key-cli`}>
               The golem command-line tool reads keys stored here once it supports the credential

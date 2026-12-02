@@ -127,9 +127,9 @@ export interface ProvidersCardProps {
   credentialStore?: CredentialStoreProjection;
   /**
    * Prompt the OS credential store for locked entries without discarding the
-   * draft. Resolves once the retried projection has been handed back.
+   * draft, reading `provider` first. Resolves once the retried projection has
+   * been handed back.
    */
-  /** Runs the credential Retry, reading `provider` first. */
   onRetryCredentials?: (provider: string) => Promise<void>;
   /**
    * [#550] A load or write in flight (a Retry included). Retry is aria-disabled
