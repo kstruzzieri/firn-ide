@@ -51,6 +51,10 @@ func NewStdioTransport(name string, dir string, args ...string) (*StdioTransport
 	// Capture stderr so crash diagnostics can be included in error messages.
 	stderrBuf := &limitedBuffer{max: maxStderrCapture}
 	cmd.Stderr = stderrBuf
+	// Wait copies stderr until EOF, and a helper the server started can hold
+	// stderr open after the server exits. WaitDelay closes the pipes that long
+	// after exit so Done, and every Close, are not held by that helper.
+	cmd.WaitDelay = processExitTimeout
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()

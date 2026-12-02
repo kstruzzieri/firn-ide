@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,6 +231,32 @@ func TestStdioTransport_CloseReturnsTheExitErrorEveryTime(t *testing.T) {
 	second := tr.Close()
 	if first == nil || second != first {
 		t.Fatalf("Close = %v, then %v; want the same exit error twice", first, second)
+	}
+}
+
+// A helper the server starts can inherit stderr and outlive the server. Wait
+// must not wait for that helper, or Done, and every Close, would too.
+func TestStdioTransport_DoneWhileAGrandchildHoldsStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	tr, err := NewStdioTransport("sh", "", "-c", "sleep 30 & echo $! >&2; exit 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// The helper printed its pid; stop it so it does not outlive the test.
+		if pid, err := strconv.Atoi(strings.TrimSpace(tr.Stderr())); err == nil {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+		}
+		_ = tr.Close()
+	})
+	select {
+	case <-tr.Done():
+	case <-time.After(processExitTimeout + 3*time.Second):
+		t.Fatal("Done still open while a grandchild holds stderr")
 	}
 }
 
