@@ -46,11 +46,11 @@ const (
 
 // Change kinds. The set is closed: an unknown kind is a contract break.
 const (
-	changeKindRoute            = "route"
-	changeKindRouteUnassign    = "route-unassign"
-	changeKindProviderAdd      = "provider-add"
-	changeKindProviderUpdate   = "provider-update"
-	changeKindProviderRemove   = "provider-remove"
+	changeKindRoute              = "route"
+	changeKindRouteUnassign      = "route-unassign"
+	changeKindProviderAdd        = "provider-add"
+	changeKindProviderUpdate     = "provider-update"
+	changeKindProviderRemove     = "provider-remove"
 	changeKindProviderKeySet     = "provider-key-set"
 	changeKindProviderKeyClear   = "provider-key-clear"
 	changeKindProviderKeyMigrate = "provider-key-migrate"
@@ -125,7 +125,7 @@ var (
 	errApplyBounds            = errors.New("settings apply: collection is out of bounds")
 	errApplyDuplicateChange   = errors.New("settings apply: duplicate or contradictory change identity")
 	errApplyKeyCorrespondence = errors.New("settings apply: keys do not correspond 1:1 with key-set changes")
-	errApplyKeyValue          = errors.New("settings apply: key values must be non-empty literals")
+	errApplyKeyValue          = errors.New("settings apply: key values must be non-empty and within the size limit")
 )
 
 // applyMode distinguishes the entry points. Apply targets an existing
@@ -391,16 +391,10 @@ func (f *ModelFacts) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Change is one staged mutation. Only the members its Kind declares are ever
-// populated: UnmarshalJSON decodes each variant through its own strict struct,
-// so a member borrowed from another variant is an unknown field. Required
-// members are enforced at decode time (that is the only place absence and a
-// typed zero are still distinguishable); validateChange then enforces value
-// rules. The backend never sends a Change to the frontend, so there is no
-// matching MarshalJSON.
+// optionalTrue is a wire boolean that may only be absent or true: an explicit
+// false or null is out of contract.
 type optionalTrue struct {
 	Value bool
-	Set   bool
 }
 
 func (o *optionalTrue) UnmarshalJSON(data []byte) error {
@@ -415,10 +409,16 @@ func (o *optionalTrue) UnmarshalJSON(data []byte) error {
 		return errApplyInvalidField
 	}
 	o.Value = true
-	o.Set = true
 	return nil
 }
 
+// Change is one staged mutation. Only the members its Kind declares are ever
+// populated: UnmarshalJSON decodes each variant through its own strict struct,
+// so a member borrowed from another variant is an unknown field. Required
+// members are enforced at decode time (that is the only place absence and a
+// typed zero are still distinguishable); validateChange then enforces value
+// rules. The backend never sends a Change to the frontend, so there is no
+// matching MarshalJSON.
 type Change struct {
 	Kind                   string           `json:"kind"`
 	UseCase                string           `json:"useCase,omitempty"`
@@ -1258,27 +1258,31 @@ type preparedSettingsApply struct {
 	target   settingsWriteTarget
 	prior    *config.Config
 	storeOps []storeOp
-	rows     []credentialRow
 }
 
-func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult) {
+// prepareSettingsApply validates the request and prepares the mutated document
+// without writing anything. storeState is the probe result Apply decides key
+// destinations by. On refusal, rows are the credential rows of the target the
+// refusal reloaded (nil when none was), so a conflict projection overlays the
+// cache for the same document it was built from.
+func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
 		// A bad key VALUE earns its own code. The editor pre-checks the rule, so
 		// a request that still carries one came from a caller that bypassed the
-		// UI, and "API keys must be non-empty literal values" is the answer they
-		// need. Every other boundary break stays the deliberately opaque
+		// UI, and "API keys must be non-empty and at most 4096 bytes" is the
+		// answer they need. Every other boundary break stays the deliberately opaque
 		// invalid_argument: the request is a trust boundary, not a linter.
 		code := codeInvalidArgument
 		if errors.Is(err, errApplyKeyValue) {
 			code = codeKeyValueInvalid
 		}
-		return nil, blockingDiagnostics(Diagnostic{Code: code})
+		return nil, blockingDiagnostics(Diagnostic{Code: code}), nil
 	}
 	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision)
 	if result != nil {
-		return nil, result
+		return nil, result, buildCredentialRows(loaded)
 	}
 	decision := storeDecision{
 		State:            storeState,
@@ -1296,12 +1300,12 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 					Code:        codeKeyWorkingDirectoryRefused,
 					SubjectKind: "provider",
 					SubjectName: change.Name,
-				})
+				}), nil
 			}
 		}
 	}
 	if req.KeyDestination != "" && req.KeyDestination != keyDestinationFor(decision.State) {
-		return nil, blockingDiagnostics(Diagnostic{Code: codeKeyDestinationChanged})
+		return nil, blockingDiagnostics(Diagnostic{Code: codeKeyDestinationChanged}), nil
 	}
 	if keyDestinationFor(decision.State) != keyDestinationStore {
 		for _, change := range req.Changes {
@@ -1311,7 +1315,7 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 					Code:        codeKeyDestinationChanged,
 					SubjectKind: "provider",
 					SubjectName: change.Name,
-				})
+				}), nil
 			}
 		}
 	}
@@ -1321,26 +1325,25 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	}
 	doc, consumed, result := applySourceDocument(ctx, req, active)
 	if result != nil {
-		return nil, result
+		return nil, result, nil
 	}
 	gates, result := deriveApplyGates(ctx, req, active, doc, consumed, decision)
 	if result != nil {
-		return nil, result
+		return nil, result, nil
 	}
 	var ops []storeOp
 	if result := applyStagedChanges(doc, req, consumed, gates, decision, &ops); result != nil {
-		return nil, result
+		return nil, result, nil
 	}
 	if result := checkPreparedDocument(doc, req, gates); result != nil {
-		return nil, result
+		return nil, result, nil
 	}
 	return &preparedSettingsApply{
 		doc:      doc,
 		target:   target,
 		prior:    prior,
 		storeOps: ops,
-		rows:     buildCredentialRows(loaded),
-	}, nil
+	}, nil, nil
 }
 
 // loadApplyTarget freshly loads the active target and compares the caller's
@@ -1748,11 +1751,13 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
 			return actionDiagnostics(err)
 		}
+		// Only a key the applied config reads from the store is deleted: a
+		// profile or blank draft never deletes the applied config's stored key,
+		// and with no store there is nothing to delete (a delete that cannot run
+		// would fail the whole Apply).
 		authored := store.Authored[change.Name]
-		if authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
-			continue
-		}
-		if store.WorkingDirectory {
+		if req.Source.Kind != applySourceApplied || store.State == storeUnavailable || store.WorkingDirectory ||
+			authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
 			continue
 		}
 		if priorProv, ok := base.Providers[change.Name]; ok {

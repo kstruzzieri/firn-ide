@@ -197,7 +197,6 @@ func TestKeylessOpenAICompatWithUnavailableStoreSendsNoAuth(t *testing.T) {
 
 func TestLockedRemoteAgentPromptsOnceThenRefuses(t *testing.T) {
 	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("remote-oai", "https://api.example.com/v1", ""))
-	acct, _ := credentialAccountForURL("remote-oai", "https://api.example.com/v1")
 
 	var mu sync.Mutex
 	var sawPromptDeadline bool
@@ -269,7 +268,6 @@ func TestLockedRemoteAgentPromptsOnceThenRefuses(t *testing.T) {
 	mu.Lock()
 	locked = false
 	mu.Unlock()
-	_ = acct
 
 	req2 := TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hello again"}
 	adm, err := svc.StartTurn(context.Background(), req2)
@@ -288,64 +286,90 @@ func TestLockedRemoteAgentPromptsOnceThenRefuses(t *testing.T) {
 	}
 }
 
-func TestLockedLocalAgentSendsWithoutKeyThenRebuildsRunnerAfterUnlock(t *testing.T) {
-	authCh := make(chan string, 2)
+// A locked store is settled for a local agent: the first turn makes the one
+// prompting lookup and every turn sends keyless, with no lookup on later turns,
+// until the user's Retry reads the key.
+func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) {
+	authCh := make(chan string, 1)
 	srv := openAICompatTestServer(t, authCh)
 
 	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
 	acct, _ := credentialAccountForURL("local-oai", srv.URL)
 	fake.defaultGetErr = ErrCredentialStoreLocked
 
-	id1 := runIdentityFor(id, "project")
-	convID := id1.ConversationID
-	req1 := TurnRequest{
-		Identity: id1,
-		Message:  "turn 1",
-	}
-	adm1, err := svc.StartTurn(context.Background(), req1)
-	if err != nil {
-		t.Fatalf("Turn 1 StartTurn: %v", err)
-	}
-	if adm1.State != "accepted" {
-		t.Fatalf("Turn 1 state = %q, want accepted", adm1.State)
-	}
-	select {
-	case auth := <-authCh:
-		if auth != "" {
-			t.Fatalf("Turn 1 Authorization = %q, want empty", auth)
+	turn := func(n int, wantAuth string) {
+		t.Helper()
+		req := TurnRequest{Identity: runIdentityFor(id, "project"), Message: fmt.Sprintf("turn %d", n)}
+		adm, err := svc.StartTurn(context.Background(), req)
+		if err != nil {
+			t.Fatalf("turn %d StartTurn: %v", n, err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for Turn 1 HTTP request")
+		if adm.State != "accepted" {
+			t.Fatalf("turn %d state = %q, want accepted", n, adm.State)
+		}
+		select {
+		case auth := <-authCh:
+			if auth != wantAuth {
+				t.Fatalf("turn %d Authorization = %q, want %q", n, auth, wantAuth)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for turn %d HTTP request", n)
+		}
+		waitTurnIdle(t, svc, req.Identity.ConversationID)
 	}
-	waitTurnIdle(t, svc, convID)
 
-	// Unlock store without swapping snapshot (same configEpoch).
+	turn(1, "")
+	turn(2, "")
+	if _, g, _, _ := fake.counts(); g != 1 {
+		t.Fatalf("getCalls after two locked turns = %d, want 1", g)
+	}
+
 	fake.mu.Lock()
 	fake.defaultGetErr = nil
 	fake.items[acct] = "sk-local-unlocked"
 	fake.mu.Unlock()
+	if _, err := svc.RetryCredentials(); err != nil {
+		t.Fatalf("RetryCredentials: %v", err)
+	}
+	turn(3, "Bearer sk-local-unlocked")
+}
 
-	id2 := runIdentityFor(id, "project")
-	req2 := TurnRequest{
-		Identity: id2,
-		Message:  "turn 2",
+// A store-eligible agent with no usable cached key sends keyless only to a
+// local destination; a remote send is refused rather than sent without its key.
+func TestSendWithoutCachedKeyFailsClosedForRemote(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+		entry    *credEntry
+		wantErr  bool
+	}{
+		{"remote, no entry", "https://api.example.com/v1", nil, true},
+		{"remote, found without key", "https://api.example.com/v1", &credEntry{State: credFound}, true},
+		{"local, no entry", "http://127.0.0.1:1", nil, false},
+		{"local, found without key", "http://127.0.0.1:1", &credEntry{State: credFound}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", tc.endpoint, ""))
+			acct, _ := credentialAccountForURL("oai", tc.endpoint)
+
+			svc.bindingGate.RLock()
+			defer svc.bindingGate.RUnlock()
+			svc.snapshotOrBuild()
+			if tc.entry != nil {
+				svc.creds.put(acct, *tc.entry)
+			}
+			target, _, err := svc.resolveSendTargetLocked(svc.currentBinding().policy)
+			if tc.wantErr {
+				if !errors.Is(err, ErrAgentCredentialLocked) {
+					t.Fatalf("resolveSendTargetLocked = (%v, %v), want ErrAgentCredentialLocked", target, err)
+				}
+				return
+			}
+			if err != nil || target.apiKey != "" {
+				t.Fatalf("resolveSendTargetLocked = (%v, %v), want a keyless target", target, err)
+			}
+		})
 	}
-	adm2, err := svc.StartTurn(context.Background(), req2)
-	if err != nil {
-		t.Fatalf("Turn 2 StartTurn: %v", err)
-	}
-	if adm2.State != "accepted" {
-		t.Fatalf("Turn 2 state = %q, want accepted", adm2.State)
-	}
-	select {
-	case auth := <-authCh:
-		if auth != "Bearer sk-local-unlocked" {
-			t.Fatalf("Turn 2 Authorization = %q, want %q", auth, "Bearer sk-local-unlocked")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for Turn 2 HTTP request")
-	}
-	waitTurnIdle(t, svc, convID)
 }
 
 func TestRouteSwitchToPreviouslyNonAgentStoredProviderFetchesKey(t *testing.T) {
@@ -422,6 +446,12 @@ func TestRouteSwitchToPreviouslyNonAgentStoredProviderFetchesKey(t *testing.T) {
 
 func TestOllamaAgentNeverTouchesStore(t *testing.T) {
 	h := newServiceHarness(t, "http://127.0.0.1:11434")
+	// Keyless and store-eligible by origin, so only its format keeps it off the store.
+	h.svc.loadConfig = fixtureConfigLoader(t, `{
+  "providers": {"local": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"}},
+  "models": {"agent-m": {"name": "m", "provider": "local", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "agent-m"}
+}`)
 	h.credStore.probe = storeLocked
 	h.credStore.defaultGetErr = ErrCredentialStoreLocked
 	id, _ := h.bind(t)
@@ -507,9 +537,5 @@ func TestSendTargetDoesNotMutateSnapshot(t *testing.T) {
 	st, err := svc.Status(StatusRequest{RepoEpoch: id.RepoEpoch, WorkspaceID: "project"})
 	if err != nil || !st.Available {
 		t.Fatalf("Status = (%+v, %v), want Available=true", st, err)
-	}
-	// Ensure ErrAgentCredentialLocked sentinel exists and sanitizes cleanly.
-	if !errors.Is(ErrAgentCredentialLocked, ErrAgentCredentialLocked) {
-		t.Fatal("ErrAgentCredentialLocked sentinel mismatch")
 	}
 }

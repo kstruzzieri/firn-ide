@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -556,41 +557,113 @@ func TestCloseDuringApplyStoreWindow(t *testing.T) {
 	}
 }
 
+// setApplying sets or clears the flag the way Apply does: under the writer.
+func setApplying(s *Service, on bool) {
+	s.bindingGate.Lock()
+	s.applying.Store(on)
+	s.bindingGate.Unlock()
+}
+
+// The applying refusal is read under bindingGate's read side: a call queued
+// behind Apply's writer sees the flag Apply set before releasing it, and
+// starts nothing. The agent's credential lookup holds the call, lock-free, until
+// the writer is taken, so the call then blocks on the read side that guards
+// the check itself, not on an earlier one.
 func TestApplyingRefusalIsUnderReadLock(t *testing.T) {
+	publicCode := func(err error) string {
+		var pe PublicError
+		if errors.As(err, &pe) {
+			return pe.Code
+		}
+		return SanitizeError(err).Code
+	}
+
+	for _, tc := range []struct {
+		name string
+		call func(svc *Service, id RepositoryIdentity, repo string) error
+	}{
+		{"StartTurn", func(svc *Service, id RepositoryIdentity, _ string) error {
+			_, err := svc.StartTurn(context.Background(), TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hi"})
+			return err
+		}},
+		{"StagedScope", func(svc *Service, _ RepositoryIdentity, repo string) error {
+			scope, err := svc.StagedScope(repo)
+			if err == nil {
+				scope.Release()
+			}
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, keylessAgentBJSON)
+			repo := newRepo(t)
+			id, _, err := h.svc.BindRepository(repo)
+			if err != nil {
+				t.Fatalf("BindRepository: %v", err)
+			}
+			inGet := make(chan struct{})
+			releaseGet := make(chan struct{})
+			h.credStore.getFn = func(context.Context, string) (string, error) {
+				close(inGet)
+				<-releaseGet
+				return "", ErrCredentialNotFound
+			}
+
+			got := make(chan error, 1)
+			go func() { got <- tc.call(h.svc, id, repo) }()
+			<-inGet
+			h.svc.bindingGate.Lock()
+			close(releaseGet)
+			time.Sleep(100 * time.Millisecond) // the call queues behind the writer
+			h.svc.applying.Store(true)
+			h.svc.bindingGate.Unlock()
+			defer setApplying(h.svc, false)
+
+			select {
+			case err := <-got:
+				if code := publicCode(err); code != "settings_applying" {
+					t.Fatalf("%s = %v (code %q), want settings_applying", tc.name, err, code)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s did not return", tc.name)
+			}
+			for _, conv := range h.svc.conversationsSnapshot() {
+				conv.mu.Lock()
+				st := conv.state
+				conv.mu.Unlock()
+				if st != stateIdle {
+					t.Fatalf("conversation %s state = %q, want idle", conv.id, st)
+				}
+			}
+			if g := h.svc.generations.Load(); g != 0 {
+				t.Fatalf("generations = %d, want 0", g)
+			}
+		})
+	}
+}
+
+func TestReloadSettingsWhileApplyingIsBusy(t *testing.T) {
 	h := newApplyHarness(t, credApplyConfigJSON("http://127.0.0.1:11434"))
-	repo := newRepo(t)
-	id, _, err := h.svc.BindRepository(repo)
+	var loads int
+	h.svc.loadConfig = func() (loadedAgentConfig, error) {
+		loads++
+		return loadDefaultAgentConfig()
+	}
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	setApplying(h.svc, true)
+	defer setApplying(h.svc, false)
+
+	res, err := h.svc.ReloadSettings()
 	if err != nil {
-		t.Fatalf("BindRepository: %v", err)
+		t.Fatalf("ReloadSettings: %v", err)
 	}
-
-	h.svc.applying.Store(true)
-	defer h.svc.applying.Store(false)
-
-	turnID := runIdentityFor(id, "project")
-	_, turnErr := h.svc.StartTurn(context.Background(), TurnRequest{
-		Identity: turnID,
-		Message:  "hi",
-	})
-	var pe PublicError
-	if !errors.As(turnErr, &pe) || pe.Code != "settings_applying" {
-		t.Fatalf("StartTurn = %#v, want settings_applying", turnErr)
+	if !res.Busy || res.Projection.State != "ready" {
+		t.Fatalf("ReloadSettings = %+v, want busy with the current projection", res)
 	}
-
-	_, scopeErr := h.svc.StagedScope(repo)
-	if scopeErr == nil || SanitizeError(scopeErr).Code != "settings_applying" {
-		t.Fatalf("StagedScope = %v (sanitized=%+v), want settings_applying", scopeErr, SanitizeError(scopeErr))
-	}
-
-	conv := h.svc.conversationFor(turnID.ConversationID)
-	conv.mu.Lock()
-	st := conv.state
-	conv.mu.Unlock()
-	if st != stateIdle {
-		t.Fatalf("conversation state = %q, want idle", st)
-	}
-	if got := h.svc.generations.Load(); got != 0 {
-		t.Fatalf("generations = %d, want 0", got)
+	if loads != 1 {
+		t.Fatalf("config loads = %d, want 1: a busy reload rebuilds nothing", loads)
 	}
 }
 
@@ -606,7 +679,7 @@ func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
 	rev := stagedTargetRevision(t)
 
 	// Without deleteStoredKey -> no store ops.
-	prepPlain, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepPlain, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
@@ -617,7 +690,7 @@ func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
 	}
 
 	// With DeleteStoredKey: true -> delete op for prior account.
-	prepDel, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepDel, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
@@ -633,7 +706,6 @@ func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
 }
 
 func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
-	rev := testSettingsRevision
 	// On provider-update -> errApplyInvalidField.
 	ep := "http://127.0.0.1:11434"
 	if err := validateChange(Change{Kind: changeKindProviderUpdate, Name: "a", Endpoint: &ep, DeleteStoredKey: true}); !errors.Is(err, errApplyInvalidField) {
@@ -664,7 +736,7 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	wdRev := stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &wdRev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
@@ -683,7 +755,7 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	envRev := stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &envRev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
@@ -702,7 +774,7 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	badRev := stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &badRev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused", DeleteStoredKey: true}},
@@ -710,7 +782,6 @@ func TestDeleteStoredKeyStrictWireRules(t *testing.T) {
 	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
 		t.Fatalf("deleteStoredKey with unnormalizable endpoint = %+v, want %q", res, codeProviderEndpointInvalid)
 	}
-	_ = rev
 }
 
 func TestChallengeForPlainRemoveCannotConfirmDeleteStoredKey(t *testing.T) {
@@ -822,7 +893,7 @@ func TestMigrateRefusals(t *testing.T) {
   "defaults": {"agent": "m"}
 }`, oversize))
 	rev := stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
 	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyStoreLimit {
@@ -840,7 +911,7 @@ func TestMigrateRefusals(t *testing.T) {
 }`)
 	rev = stagedTargetRevision(t)
 	for _, name := range []string{"envp", "nonep"} {
-		if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 			TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 			Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: name}}, Keys: map[string]string{},
 		}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeInvalidArgument {
@@ -860,7 +931,7 @@ func TestMigrateRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	wdRev := stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &wdRev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
 	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
@@ -874,7 +945,7 @@ func TestMigrateRefusals(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev = stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
 	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
@@ -925,13 +996,13 @@ func TestMigrateRefusals(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev = stagedTargetRevision(t)
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
 	}, applyModeExisting, storeUnavailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
 		t.Fatalf("migrate store unavailable = %+v, want %q", res, codeKeyDestinationChanged)
 	}
-	if prep, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if prep, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{{Kind: changeKindProviderKeyMigrate, Name: "b"}}, Keys: map[string]string{},
 	}, applyModeExisting, storeLocked); res != nil || prep == nil || len(prep.storeOps) != 1 {
@@ -980,5 +1051,195 @@ func TestMigrateSaveConflictReportsApplied(t *testing.T) {
 	raw, _ := os.ReadFile(h.path)
 	if !strings.Contains(string(raw), "sk-migrate-conflict") {
 		t.Fatalf("literal disappeared from file on save conflict:\n%s", raw)
+	}
+}
+
+const keylessAgentBJSON = `{
+  "providers": {"b": {"base_url": "http://127.0.0.1:11434", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+
+// An uncertain Set may still land, so the cache must not keep the old key for
+// that account: the next lookup reads the store again.
+func TestFailedStoreOpForgetsCachedEntry(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	h.credStore.items[acctB] = "sk-old"
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if e, _ := h.svc.creds.get(acctB); e.State != credFound || e.Key != "sk-old" {
+		t.Fatalf("precondition: agent entry = %+v, want found with its key", e)
+	}
+	h.credStore.defaultSetErr = ErrCredentialStoreTimeout
+
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-new"}
+	req.KeyDestination = keyDestinationStore
+	res, err := h.svc.ApplySettings(req)
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if res.Status != "diagnostics" || res.CredentialOutcome != credentialOutcomeUncertain {
+		t.Fatalf("result = %+v, want diagnostics / uncertain", res)
+	}
+	if e, ok := h.svc.creds.get(acctB); ok {
+		t.Fatalf("cache still holds %+v for the uncertain account, want no entry", e)
+	}
+}
+
+// The conflict projection's credential overlay comes from the target the
+// conflict reloaded, not from the snapshot the draft was built on.
+func TestConflictProjectionUsesReloadedRows(t *testing.T) {
+	h := newApplyHarness(t, credApplyConfigJSON("http://127.0.0.1:11434"))
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	epC := "http://127.0.0.1:11436"
+	req := h.request(t, Change{Kind: changeKindProviderAdd, Name: "c", Endpoint: &epC})
+	// The file changes under the draft: b's literal now exceeds the store limit.
+	oversize := strings.Repeat("k", maxStoreKeyBytes+1)
+	if err := os.WriteFile(h.path, []byte(strings.Replace(credApplyConfigJSON("http://127.0.0.1:11434"), "old-file-key", oversize, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.credStore.resetCounts()
+
+	res, err := h.svc.ApplySettings(req)
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if res.Status != "conflict" || res.Projection == nil || len(res.Projection.Providers) != 1 {
+		t.Fatalf("result = %+v, want conflict with a projection", res)
+	}
+	if b := res.Projection.Providers[0]; b.CredentialSource != "file" || b.KeyMigratable {
+		t.Fatalf("conflict projection b = %+v, want a file key that is not migratable", b)
+	}
+	if p, g, s, d := h.credStore.counts(); p != 0 || g != 0 || s != 0 || d != 0 {
+		t.Fatalf("conflict made store calls (%d,%d,%d,%d), want all 0", p, g, s, d)
+	}
+}
+
+// A Create refused before the store window ran no store operation, so the
+// result says unchanged and the form keeps the typed keys.
+func TestCreateRefusalBeforeStoreWindowIsUnchanged(t *testing.T) {
+	h := newApplyHarness(t, "")
+	path := mustCreateTargetPath(t)
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o700); err != nil {
+		t.Fatalf("grandparent: %v", err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Dir(path)); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	req := bootstrapRequest()
+	req.Changes = append(req.Changes, Change{Kind: changeKindProviderKeySet, Name: "ollama"})
+	req.Keys = map[string]string{"ollama": "sk-typed"}
+	req.KeyDestination = keyDestinationStore
+
+	res, err := h.svc.CreateSettings(req)
+	if err != nil {
+		t.Fatalf("CreateSettings: %v", err)
+	}
+	if err := validateSettingsApplyResult(res); err != nil {
+		t.Fatalf("invalid result: %v (%+v)", err, res)
+	}
+	if res.Status != "diagnostics" || res.CredentialOutcome != credentialOutcomeUnchanged {
+		t.Fatalf("result = %+v, want diagnostics / credentialOutcome=unchanged", res)
+	}
+	if _, _, s, _ := h.credStore.counts(); s != 0 {
+		t.Fatalf("setCalls = %d, want 0", s)
+	}
+}
+
+// A key clear deletes a stored key only for the applied config with a store
+// that can run the delete; a locked store still queues it (Apply prompts).
+func TestKeyClearStoreDeleteRules(t *testing.T) {
+	const endpoint = "https://api.example.com/v1"
+	body := strings.Replace(keylessAgentBJSON, "http://127.0.0.1:11434", endpoint, 1)
+	acctB, _ := credentialAccountForURL("b", endpoint)
+	clearB := []Change{{Kind: changeKindProviderKeyClear, Name: "b"}}
+	fmtOAI := "openai-compat"
+	ep := endpoint
+
+	for _, tc := range []struct {
+		name    string
+		request func(rev string) SettingsApplyRequest
+		state   string
+		wantOps []storeOp
+	}{
+		{"applied, store locked", func(rev string) SettingsApplyRequest {
+			return SettingsApplyRequest{TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied}, Changes: clearB, Keys: map[string]string{}}
+		}, storeLocked, []storeOp{{Kind: "delete", Provider: "b", Account: acctB}}},
+		{"applied, store unavailable", func(rev string) SettingsApplyRequest {
+			return SettingsApplyRequest{TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied}, Changes: clearB, Keys: map[string]string{}}
+		}, storeUnavailable, nil},
+		{"profile source", func(rev string) SettingsApplyRequest {
+			stageUserProfile(t, "staged", body)
+			return profileSourceRequest(rev, profileBodyRevision(body), clearB, nil)
+		}, storeAvailable, nil},
+		{"blank source", func(rev string) SettingsApplyRequest {
+			return SettingsApplyRequest{TargetRevision: &rev, Source: ApplySource{Kind: applySourceBlank}, Changes: []Change{
+				{Kind: changeKindProviderAdd, Name: "b", Endpoint: &ep, APIFormat: &fmtOAI},
+				routeChange(useCaseAgent, "b", "m", "chat", "stream", "tool_call"),
+				clearB[0],
+			}, Keys: map[string]string{}}
+		}, storeAvailable, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stageApplyTarget(t, body)
+			prepared, res, _ := prepareSettingsApply(context.Background(), tc.request(stagedTargetRevision(t)), applyModeExisting, tc.state)
+			if res != nil {
+				t.Fatalf("prepareSettingsApply refused: %+v", *res)
+			}
+			if !slices.Equal(prepared.storeOps, tc.wantOps) {
+				t.Fatalf("storeOps = %+v, want %+v", prepared.storeOps, tc.wantOps)
+			}
+		})
+	}
+}
+
+// With no store, clearing a store-sourced key edits only the file: no delete
+// runs, so it cannot fail the Apply.
+// A key-clear decides on a fresh probe, not the state cached when the
+// settings were last read: the store going away meanwhile must not turn the
+// clear into a delete that fails the whole Apply.
+func TestKeyClearProbesBeforeDecidingOnDelete(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	h.credStore.probe = storeAvailable
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	h.credStore.probe = storeUnavailable
+	h.credStore.defaultDelErr = ErrCredentialStoreUnavailable
+
+	res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}))
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if res.Status != "applied" || res.CredentialOutcome != "" {
+		t.Fatalf("result = %+v, want applied with no store outcome", res)
+	}
+	if _, _, _, d := h.credStore.counts(); d != 0 {
+		t.Fatalf("delCalls = %d, want 0", d)
+	}
+}
+
+func TestKeyClearWithUnavailableStoreApplies(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	h.credStore.probe = storeUnavailable
+	h.credStore.defaultDelErr = ErrCredentialStoreUnavailable
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+
+	res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindProviderKeyClear, Name: "b"}))
+	if err != nil {
+		t.Fatalf("ApplySettings: %v", err)
+	}
+	if res.Status != "applied" || res.CredentialOutcome != "" {
+		t.Fatalf("result = %+v, want applied with no store outcome", res)
+	}
+	if _, _, _, d := h.credStore.counts(); d != 0 {
+		t.Fatalf("delCalls = %d, want 0", d)
 	}
 }

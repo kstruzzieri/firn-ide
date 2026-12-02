@@ -35,6 +35,7 @@ func newGolemService(t *testing.T, root string) *ai.Service {
 		t.Fatal("point GO_LLM_CONFIG at a fixture first: the developer's own config must never load here")
 	}
 	svc := ai.NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "grants.json"), nil, "")
+	svc.SetCredentialStore(noCredentialStore{})
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -46,6 +47,22 @@ func newGolemService(t *testing.T, root string) *ai.Service {
 		t.Fatalf("BindRepository: %v", err)
 	}
 	return svc
+}
+
+// noCredentialStore keeps these tests off the host credential store: it
+// reports no store, so a keyless provider sends keyless.
+type noCredentialStore struct{}
+
+func (noCredentialStore) Backend() string              { return "none" }
+func (noCredentialStore) Probe(context.Context) string { return "unavailable" }
+func (noCredentialStore) Get(context.Context, string) (string, error) {
+	return "", ai.ErrCredentialStoreUnavailable
+}
+func (noCredentialStore) Set(context.Context, string, string) error {
+	return ai.ErrCredentialStoreUnavailable
+}
+func (noCredentialStore) Delete(context.Context, string) error {
+	return ai.ErrCredentialStoreUnavailable
 }
 
 // golemModel is the Golem model svc hands commit generation for root.

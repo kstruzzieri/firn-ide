@@ -172,6 +172,7 @@ func TestWorkingDirectoryKeyReferenceSendsNoRequest(t *testing.T) {
 				stageWorkdirConfig(t, workdirAgentConfig(endpoint, "${"+workdirSecretName+"}"), form.viaSymlink)
 				svc := NewService(context.Background(), filesystem.NewOS(),
 					filepath.Join(t.TempDir(), "consent", "grants.json"), (&emitRecorder{}).emit, "")
+				svc.credStore = newFakeCredentialStore()
 				t.Cleanup(func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
@@ -260,6 +261,7 @@ func TestWorkingDirectoryKeyReferenceRefusedOnEveryReload(t *testing.T) {
 			_, raw := stageWorkdirConfig(t, workdirAgentConfig("http://127.0.0.1:1", "${"+workdirSecretName+"}"), form.viaSymlink)
 			svc := NewService(context.Background(), filesystem.NewOS(),
 				filepath.Join(t.TempDir(), "consent", "grants.json"), (&emitRecorder{}).emit, "")
+			svc.credStore = newFakeCredentialStore()
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
@@ -327,6 +329,7 @@ func newBoundScopeService(t *testing.T) (*Service, string) {
 	t.Helper()
 	svc := NewService(context.Background(), filesystem.NewOS(),
 		filepath.Join(t.TempDir(), "consent", "grants.json"), (&emitRecorder{}).emit, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

@@ -152,8 +152,10 @@ var ErrRunFailed = errors.New("golem run failed")
 // allowlist case is ordered ahead of the ErrRunFailed catch.
 var ErrAssistantOutputLimit = errors.New("golem assistant output limit exceeded")
 
-// ErrAgentCredentialLocked is returned when the active remote agent's
-// credential store is locked or unavailable due to user denial/timeout.
+// ErrAgentCredentialLocked refuses a send to a remote agent whose key belongs
+// in the credential store but could not be read from it: the store is locked,
+// access was denied, the lookup timed out, or no lookup has settled. A local
+// agent sends keyless instead.
 var ErrAgentCredentialLocked = errors.New("golem: agent API key is in a locked credential store")
 
 // errSettingsApplying is returned when StartTurn or StagedScope arrives while

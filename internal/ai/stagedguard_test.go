@@ -14,6 +14,7 @@ import (
 func newStagedGuardService(t *testing.T) *Service {
 	t.Helper()
 	svc := NewService(context.Background(), filesystem.NewOS(), "", nil, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -246,6 +247,7 @@ func TestStagedScope_UnresolvableConfigIsAnError(t *testing.T) {
 func TestStagedScope_ClosedServiceIsAnError(t *testing.T) {
 	outsideConfig(t)
 	svc := NewService(context.Background(), filesystem.NewOS(), "", nil, "")
+	svc.credStore = newFakeCredentialStore()
 	root := t.TempDir()
 	bindStaged(t, svc, root)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

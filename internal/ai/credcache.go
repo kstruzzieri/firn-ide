@@ -11,7 +11,6 @@ import (
 type credentialRow struct {
 	Provider          string
 	Account           string // "" when the endpoint fails normalization
-	APIFormat         string
 	Kind              authoredKeyKind
 	ExceedsStoreLimit bool
 	StoreEligible     bool // origin != working_directory && Kind == authoredKeyNone && Account != ""
@@ -32,10 +31,13 @@ type credEntry struct {
 	Key   string
 }
 
+// credentialCache holds store results by account. Only the active agent's
+// account keeps key bytes; every other entry keeps presence only.
 type credentialCache struct {
 	mu      sync.Mutex // leaf mutex: never acquire another lock while held
 	entries map[string]credEntry
 	state   string
+	agent   string // the active agent's account, set only by a snapshot build
 }
 
 func newCredentialCache() *credentialCache {
@@ -51,26 +53,42 @@ func (c *credentialCache) get(account string) (credEntry, bool) {
 	return e, ok
 }
 
-func (c *credentialCache) put(account string, e credEntry, agentAccount string) {
+// put records an entry, keeping its key only when account is the agent's.
+func (c *credentialCache) put(account string, e credEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if account == "" || account != agentAccount {
+	if account == "" || account != c.agent {
 		e.Key = ""
 	}
 	c.entries[account] = e
-	for k, existing := range c.entries {
-		if k != agentAccount && existing.Key != "" {
-			existing.Key = ""
-			c.entries[k] = existing
-		}
-	}
 }
 
-func (c *credentialCache) scrubOtherKeys(agentAccount string) {
+// putUnlessFound records a failed lookup without overwriting an entry that
+// already found the key: the key read earlier is still the stored one.
+func (c *credentialCache) putUnlessFound(account string, state credState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.entries[account].State == credFound {
+		return
+	}
+	c.entries[account] = credEntry{State: state}
+}
+
+// forget drops an account's entry so the next lookup reads the store again.
+func (c *credentialCache) forget(account string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, account)
+}
+
+// setAgent makes account the one entry that may keep key bytes and scrubs
+// the key from every other entry.
+func (c *credentialCache) setAgent(account string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.agent = account
 	for k, existing := range c.entries {
-		if k != agentAccount && existing.Key != "" {
+		if k != account && existing.Key != "" {
 			existing.Key = ""
 			c.entries[k] = existing
 		}
@@ -119,7 +137,6 @@ func buildCredentialRows(loaded loadedAgentConfig) []credentialRow {
 		rows = append(rows, credentialRow{
 			Provider:          name,
 			Account:           account,
-			APIFormat:         pc.APIFormat,
 			Kind:              ak.Kind,
 			ExceedsStoreLimit: ak.ExceedsStoreLimit,
 			StoreEligible:     eligible,
@@ -199,93 +216,36 @@ func mergeCredentialProjection(p SettingsProjection, rows []credentialRow, c *cr
 	return p
 }
 
-// mergeConflictProjection overlays cached credential state onto a projection
-// built from a freshly reloaded conflict target without touching the OS store.
-func mergeConflictProjection(p SettingsProjection, snapshotRows []credentialRow, c *credentialCache, backend string) SettingsProjection {
-	exceedsByName := make(map[string]bool, len(snapshotRows))
-	for _, r := range snapshotRows {
-		exceedsByName[r.Provider] = r.ExceedsStoreLimit
-	}
-	st := ""
-	if c != nil {
-		st = c.storeState()
-	}
-	for i := range p.Providers {
-		prov := &p.Providers[i]
-		switch prov.CredentialSource {
-		case "file":
-			prov.KeyMigratable = !exceedsByName[prov.Name] &&
-				prov.Endpoint != "" &&
-				p.SourceOrigin != "working_directory" &&
-				st == storeAvailable
-		case "env":
-			prov.KeyMigratable = false
-		default:
-			prov.KeyMigratable = false
-			if p.SourceOrigin == "working_directory" {
-				prov.CredentialSource = "none"
-				prov.CredentialState = "store_skipped"
-				continue
-			}
-			if prov.Endpoint != "" && c != nil {
-				acct := credentialAccount(prov.Name, prov.Endpoint)
-				if entry, found := c.get(acct); found {
-					switch entry.State {
-					case credFound:
-						prov.CredentialSource = "store"
-						prov.CredentialState = "available"
-					case credUnavailable:
-						prov.CredentialSource = "none"
-						prov.CredentialState = "store_unavailable"
-					case credLocked:
-						prov.CredentialSource = "none"
-						prov.CredentialState = "store_locked"
-					default:
-						prov.CredentialSource = "none"
-						prov.CredentialState = "none"
-					}
-				}
-			}
-		}
-	}
-	if p.SourceOrigin != "working_directory" && st != "" {
-		p.CredentialStore = &CredentialStoreProjection{
-			Backend: backend,
-			State:   st,
-		}
-	} else {
-		p.CredentialStore = nil
-	}
-	return p
-}
-
-// credentialRowsLocked returns a copy of the active snapshot's credential rows,
-// the active agent's store account (if any), and whether the active config's
-// origin skips the credential store. Caller holds bindingGate (R or W).
-func (s *Service) credentialRowsLocked() ([]credentialRow, string, bool) {
+// credentialRowsLocked returns a copy of the active snapshot's credential rows
+// and whether the active config's origin skips the credential store. Caller
+// holds bindingGate (R or W).
+func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 	sn := s.snapshotOrBuild()
-	return slices.Clone(sn.credRows), sn.agentAccount, sn.projection.SourceOrigin == "working_directory"
+	return slices.Clone(sn.credRows), sn.projection.SourceOrigin == "working_directory"
 }
 
-// refreshCredentials queries the OS credential store for eligible rows and
-// updates the service's credential cache. Must be called with NO Service lock held.
-func (s *Service) refreshCredentials(rows []credentialRow, agentAccount string, prompt bool) {
-	s.creds.scrubOtherKeys(agentAccount)
+// refreshCredentials queries the OS credential store for the eligible rows and
+// updates the credential cache. A quiet refresh probes first and makes no Get
+// when the probe reports the store unavailable or locked. The first Get that
+// fails for any other reason than not found or unavailable ends the refresh:
+// every later Get would wait on the same busy store. Must be called with NO
+// Service lock held.
+func (s *Service) refreshCredentials(rows []credentialRow, prompt bool) {
 	if !prompt {
 		probeCtx, cancel := context.WithTimeout(s.storeCtx, storeProbeTimeout)
 		state := s.credStore.Probe(probeCtx)
 		cancel()
 		s.creds.setStoreState(state)
-		if state == storeUnavailable || state == storeLocked {
-			cs := credUnavailable
-			if state == storeLocked {
-				cs = credLocked
-			}
+		switch state {
+		case storeUnavailable:
 			for _, row := range rows {
 				if row.StoreEligible {
-					s.creds.put(row.Account, credEntry{State: cs}, agentAccount)
+					s.creds.put(row.Account, credEntry{State: credUnavailable})
 				}
 			}
+			return
+		case storeLocked:
+			markLocked(s.creds, rows)
 			return
 		}
 	}
@@ -294,34 +254,41 @@ func (s *Service) refreshCredentials(rows []credentialRow, agentAccount string, 
 	if prompt {
 		timeout = storePromptTimeout
 	}
-	for _, row := range rows {
+	for i, row := range rows {
 		if !row.StoreEligible {
 			continue
 		}
 		getCtx, cancel := context.WithTimeout(s.storeCtx, timeout)
 		val, err := s.credStore.Get(getCtx, row.Account)
 		cancel()
+		state := storeAvailable
 		switch {
 		case err == nil:
-			s.creds.put(row.Account, credEntry{State: credFound, Key: val}, agentAccount)
-			if prompt {
-				s.creds.setStoreState(storeAvailable)
-			}
+			s.creds.put(row.Account, credEntry{State: credFound, Key: val})
 		case errors.Is(err, ErrCredentialNotFound):
-			s.creds.put(row.Account, credEntry{State: credNotFound}, agentAccount)
-			if prompt {
-				s.creds.setStoreState(storeAvailable)
-			}
+			s.creds.put(row.Account, credEntry{State: credNotFound})
 		case errors.Is(err, ErrCredentialStoreUnavailable):
-			s.creds.put(row.Account, credEntry{State: credUnavailable}, agentAccount)
-			if prompt {
-				s.creds.setStoreState(storeUnavailable)
-			}
+			s.creds.put(row.Account, credEntry{State: credUnavailable})
+			state = storeUnavailable
 		default:
-			s.creds.put(row.Account, credEntry{State: credLocked}, agentAccount)
 			if prompt {
 				s.creds.setStoreState(storeLocked)
 			}
+			markLocked(s.creds, rows[i:])
+			return
+		}
+		if prompt {
+			s.creds.setStoreState(state)
+		}
+	}
+}
+
+// markLocked records every eligible row as locked, keeping entries that
+// already found their key.
+func markLocked(c *credentialCache, rows []credentialRow) {
+	for _, row := range rows {
+		if row.StoreEligible {
+			c.putUnlessFound(row.Account, credLocked)
 		}
 	}
 }

@@ -146,7 +146,10 @@ type loadedSnapshot struct {
 //
 // Lock order: bindingGate -> conversation admission mutex -> snapshotMu;
 // lifecycleMu as before (taken alone or last, never held while acquiring the
-// others); snapshotMu never wraps another lock.
+// others); snapshotMu wraps only the credential cache's mutex, which is a leaf
+// (taken under any of these, never wrapping another lock). No credential-store
+// call (Probe/Get/Set/Delete) runs while bindingGate, a conversation's mutex,
+// snapshotMu, challengeMu or lifecycleMu is held.
 type Service struct {
 	fs       filesystem.FileSystem
 	emit     func(string, any)
@@ -186,7 +189,8 @@ type Service struct {
 	pendingApplies map[string]*settingsChallengeRecord
 	// snapshotMu guards snapshot and configEpoch exclusively. Lock order:
 	// bindingGate -> conv.mu -> snapshotMu; snapshotMu is also taken alone and
-	// never held while acquiring any other Service lock.
+	// never held while acquiring any other Service lock but the credential
+	// cache's leaf mutex.
 	snapshotMu  sync.Mutex
 	snapshot    *loadedSnapshot
 	configEpoch uint64
@@ -257,9 +261,9 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 	return s
 }
 
-// SetCredentialStore replaces the credential store before settings or runs
-// touch it. Used by cross-package tests to keep runs deterministic without
-// writing to the host OS credential store.
+// SetCredentialStore is a test hook that keeps cross-package tests off the
+// host OS credential store. It replaces the credential cache too, so it must be
+// called before the first Settings, StartTurn or StagedScope.
 func (s *Service) SetCredentialStore(store CredentialStore) {
 	if store == nil {
 		return
@@ -341,9 +345,7 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 			}
 		}
 	}
-	if s.creds != nil {
-		s.creds.scrubOtherKeys(sn.agentAccount)
-	}
+	s.creds.setAgent(sn.agentAccount)
 	return sn
 }
 
@@ -803,9 +805,11 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 	return sn.target, sn.epoch, nil
 }
 
-// ensureAgentCredential populates the credential cache for the active
-// store-eligible openai-compat agent when needed, using a prompting lookup.
-// Must be called with NO Service lock held.
+// ensureAgentCredential makes one prompting lookup for the active
+// store-eligible openai-compat agent when the cache has no usable entry. A
+// locked entry is settled for a local agent, which sends keyless instead (the
+// credential Retry is how the user unlocks it); a remote agent tries once per
+// turn. Must be called with NO Service lock held.
 func (s *Service) ensureAgentCredential() {
 	if s.isClosing() || s.applying.Load() {
 		return
@@ -841,15 +845,21 @@ func (s *Service) ensureAgentCredential() {
 			}
 		case credNotFound, credUnavailable:
 			return
+		case credLocked:
+			if row.Local {
+				return
+			}
 		}
 	}
-	s.refreshCredentials([]credentialRow{row}, account, true)
+	s.refreshCredentials([]credentialRow{row}, true)
 }
 
 // resolveSendTargetLocked resolves the agent target for an actual send (chat
 // or commit generation) and overlays a cached stored key onto a shallow copy
-// of the target, never mutating the shared snapshot target. Caller holds
-// bindingGate (R or W).
+// of the target, never mutating the shared snapshot target. A store-eligible
+// agent without a cached key sends keyless only when the store holds none
+// (not found, or no store) or the destination is local; a remote one is
+// refused with ErrAgentCredentialLocked. Caller holds bindingGate (R or W).
 func (s *Service) resolveSendTargetLocked(policy *ScopePolicy) (*providerTarget, uint64, error) {
 	target, epoch, err := s.resolveTargetLocked(policy)
 	if err != nil {
@@ -859,37 +869,24 @@ func (s *Service) resolveSendTargetLocked(policy *ScopePolicy) (*providerTarget,
 	if sn.agentAccount == "" {
 		return target, epoch, nil
 	}
-	var agentRow credentialRow
-	hasRow := false
-	for _, r := range sn.credRows {
-		if r.Account == sn.agentAccount && r.StoreEligible {
-			agentRow = r
-			hasRow = true
-			break
-		}
-	}
-	if !hasRow {
+	i := slices.IndexFunc(sn.credRows, func(r credentialRow) bool {
+		return r.Account == sn.agentAccount && r.StoreEligible
+	})
+	if i < 0 {
 		return target, epoch, nil
 	}
 	entry, ok := s.creds.get(sn.agentAccount)
-	if !ok {
+	switch {
+	case ok && entry.State == credFound && entry.Key != "":
+		copyTarget := *target
+		copyTarget.apiKey = entry.Key
+		return &copyTarget, epoch, nil
+	case ok && (entry.State == credNotFound || entry.State == credUnavailable):
 		return target, epoch, nil
-	}
-	switch entry.State {
-	case credFound:
-		if entry.Key != "" {
-			copyTarget := *target
-			copyTarget.apiKey = entry.Key
-			return &copyTarget, epoch, nil
-		}
-		return target, epoch, nil
-	case credLocked:
-		if !agentRow.Local {
-			return nil, 0, ErrAgentCredentialLocked
-		}
+	case sn.credRows[i].Local:
 		return target, epoch, nil
 	default:
-		return target, epoch, nil
+		return nil, 0, ErrAgentCredentialLocked
 	}
 }
 
@@ -1654,11 +1651,11 @@ func (s *Service) Settings() (SettingsProjection, error) {
 		s.bindingGate.RUnlock()
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
-	rows, agentAccount, skipStore := s.credentialRowsLocked()
+	rows, skipStore := s.credentialRowsLocked()
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
-		s.refreshCredentials(rows, agentAccount, false)
+		s.refreshCredentials(rows, false)
 	}
 
 	s.bindingGate.RLock()
@@ -1679,7 +1676,7 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 		s.bindingGate.RUnlock()
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
 	}
-	rows, agentAccount, skipStore := s.credentialRowsLocked()
+	rows, skipStore := s.credentialRowsLocked()
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
@@ -1694,9 +1691,9 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 			}
 		}
 		if len(retryRows) > 0 {
-			s.refreshCredentials(retryRows, agentAccount, true)
+			s.refreshCredentials(retryRows, true)
 		} else {
-			s.refreshCredentials(nil, agentAccount, false)
+			s.refreshCredentials(nil, false)
 		}
 	}
 
@@ -1745,14 +1742,13 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	s.snapshotMu.Unlock()
 
 	rows := slices.Clone(sn.credRows)
-	agentAccount := sn.agentAccount
 	skipStore := sn.projection.SourceOrigin == "working_directory"
 
 	s.retireCachedRunners("settings-reload")
 	s.bindingGate.Unlock()
 
 	if !skipStore {
-		s.refreshCredentials(rows, agentAccount, false)
+		s.refreshCredentials(rows, false)
 	}
 
 	s.emit(EventGolemStatusChanged, nil)
@@ -1914,20 +1910,16 @@ func (s *Service) installSettingsChallenge(record *settingsChallengeRecord) stri
 	return token
 }
 
-// writeSettings is the whole write path. token is empty for Call 1 and the
-// challenge token for Call 2; mode is the caller's for Call 1 and the
-// record's for Call 2.
-//
-// The idle barrier is held from the busy check through save, snapshot
-// publication, and runner retirement, so no turn can be admitted against a
-// configuration that is mid-publication. Only a closing service fails the
-// call: every other outcome is a closed §5.6 domain result.
+// needsStoreProbe reports whether the request can write the store or carries
+// a key destination, so Apply probes the store before deciding. A key-clear
+// counts: whether it also deletes a stored key depends on the store's state.
 func needsStoreProbe(req SettingsApplyRequest) bool {
 	if req.KeyDestination != "" {
 		return true
 	}
 	for _, c := range req.Changes {
 		if c.Kind == changeKindProviderKeySet ||
+			c.Kind == changeKindProviderKeyClear ||
 			c.Kind == changeKindProviderKeyMigrate ||
 			(c.Kind == changeKindProviderRemove && c.DeleteStoredKey) {
 			return true
@@ -1936,31 +1928,15 @@ func needsStoreProbe(req SettingsApplyRequest) bool {
 	return false
 }
 
-func (s *Service) snapshotRowsIfLoaded() []credentialRow {
-	s.snapshotMu.Lock()
-	defer s.snapshotMu.Unlock()
-	if s.snapshot == nil {
-		return nil
-	}
-	return slices.Clone(s.snapshot.credRows)
-}
-
-func (s *Service) currentAgentAccount() string {
-	s.snapshotMu.Lock()
-	defer s.snapshotMu.Unlock()
-	if s.snapshot == nil {
-		return ""
-	}
-	return s.snapshot.agentAccount
-}
-
-func (s *Service) applyDoneStoreOpsToCache(done []storeOp, agentAccount string) {
+// applyDoneStoreOpsToCache records the store operations that succeeded, with
+// no extra store read.
+func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 	for _, op := range done {
 		switch op.Kind {
 		case "set":
-			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret}, agentAccount)
+			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
 		case "delete":
-			s.creds.put(op.Account, credEntry{State: credNotFound}, agentAccount)
+			s.creds.put(op.Account, credEntry{State: credNotFound})
 		}
 	}
 	if len(done) > 0 {
@@ -1968,6 +1944,9 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp, agentAccount string) 
 	}
 }
 
+// runStoreOps runs the pending store operations one at a time, each Set read
+// back, and stops at the first failure. Must be called with NO Service lock
+// held.
 func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
 	for i := range ops {
 		op := ops[i]
@@ -2011,6 +1990,14 @@ func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, fa
 	return credentialOutcomeApplied, done, nil
 }
 
+// writeSettings is the whole write path. token is empty for Call 1 and the
+// challenge token for Call 2; mode is the caller's for Call 1 and the
+// record's for Call 2.
+//
+// The idle barrier is held from the busy check through save, snapshot
+// publication, and runner retirement, so no turn can be admitted against a
+// configuration that is mid-publication. Only a closing service fails the
+// call: every other outcome is a closed §5.6 domain result.
 func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode applyMode) (SettingsApplyResult, error) {
 	const op = "settings-write"
 	s.lifecycleMu.Lock()
@@ -2080,10 +2067,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result := prepareSettingsApply(s.baseCtx, req, mode, storeState)
+	prepared, result, conflictRows := prepareSettingsApply(s.baseCtx, req, mode, storeState)
 	if result != nil {
 		if result.Projection != nil {
-			merged := mergeConflictProjection(*result.Projection, s.snapshotRowsIfLoaded(), s.creds, s.credStore.Backend())
+			// The conflict projection reads the cache for the target it reloaded
+			// and makes no store call.
+			merged := mergeCredentialProjection(*result.Projection, conflictRows, s.creds, s.credStore.Backend())
 			result.Projection = &merged
 		}
 		return *result, nil
@@ -2133,13 +2122,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		if res.Status == "applied" {
 			sn := s.snapshotOrBuild()
 			rows := slices.Clone(sn.credRows)
-			agentAccount := sn.agentAccount
 			skipStore := sn.projection.SourceOrigin == "working_directory"
 			s.bindingGate.Unlock()
 			gateHeld = false
 
 			if !skipStore {
-				s.refreshCredentials(rows, agentAccount, false)
+				s.refreshCredentials(rows, false)
 			}
 
 			s.bindingGate.RLock()
@@ -2149,9 +2137,6 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 				res.Projection = &merged
 			}
 			s.bindingGate.RUnlock()
-		} else if res.Projection != nil {
-			merged := mergeConflictProjection(*res.Projection, s.snapshotRowsIfLoaded(), s.creds, s.credStore.Backend())
-			res.Projection = &merged
 		}
 		return res, nil
 	}
@@ -2160,7 +2145,10 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	// unlocked store window so Create races never touch the store.
 	if mode == applyModeCreate {
 		if refusal := s.prepareCreateTarget(prepared.target.path); refusal != nil {
-			return *withConsentOutcome(refusal, outcome), nil
+			res := withConsentOutcome(refusal, outcome)
+			// No store operation ran, so the form keeps the typed keys.
+			res.CredentialOutcome = credentialOutcomeUnchanged
+			return *res, nil
 		}
 	}
 
@@ -2174,12 +2162,19 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	gateHeld = true
 	s.applying.Store(false)
 
+	if failedOp != nil {
+		s.applyDoneStoreOpsToCache(doneOps)
+		// The failed operation may still have changed the store (an uncertain
+		// Set can land later), so the next lookup reads it again.
+		s.creds.forget(failedOp.Account)
+	}
+
 	if s.isClosing() {
+		// The app is shutting down: no UI is left to act on the store outcome.
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
 
 	if failedOp != nil {
-		s.applyDoneStoreOpsToCache(doneOps, s.currentAgentAccount())
 		res := withConsentOutcome(
 			blockingDiagnostics(Diagnostic{
 				Code:        codeCredentialStoreFailed,
@@ -2196,7 +2191,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	res.CredentialOutcome = credOutcome
 	if res.Status == "applied" {
 		sn := s.snapshotOrBuild()
-		s.applyDoneStoreOpsToCache(doneOps, sn.agentAccount)
+		s.applyDoneStoreOpsToCache(doneOps)
 		doneAccounts := make(map[string]bool, len(doneOps))
 		for _, op := range doneOps {
 			doneAccounts[op.Account] = true
@@ -2208,12 +2203,11 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			}
 		}
 		skipStore := sn.projection.SourceOrigin == "working_directory"
-		agentAccount := sn.agentAccount
 		s.bindingGate.Unlock()
 		gateHeld = false
 
 		if !skipStore && len(unsettled) > 0 {
-			s.refreshCredentials(unsettled, agentAccount, false)
+			s.refreshCredentials(unsettled, false)
 		}
 
 		s.bindingGate.RLock()
@@ -2224,11 +2218,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 		s.bindingGate.RUnlock()
 	} else {
-		s.applyDoneStoreOpsToCache(doneOps, s.currentAgentAccount())
-		if res.Projection != nil {
-			merged := mergeConflictProjection(*res.Projection, s.snapshotRowsIfLoaded(), s.creds, s.credStore.Backend())
-			res.Projection = &merged
-		}
+		s.applyDoneStoreOpsToCache(doneOps)
 	}
 	return res, nil
 }

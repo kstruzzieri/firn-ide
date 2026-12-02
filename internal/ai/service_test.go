@@ -1109,6 +1109,7 @@ func TestServiceReloadPolicyHoldsBindingGateThroughRead(t *testing.T) {
 		release:    make(chan struct{}),
 	}
 	svc := NewService(context.Background(), fsys, "", nil, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1159,6 +1160,7 @@ func TestServiceReloadPolicySerializesSnapshots(t *testing.T) {
 		release:    make(chan struct{}),
 	}
 	svc := NewService(context.Background(), fsys, "", nil, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1757,6 +1759,7 @@ func TestServiceZeroEgressWithProductionRunnerFactory(t *testing.T) {
 	rec := &emitRecorder{}
 	svc := NewService(context.Background(), filesystem.NewOS(),
 		filepath.Join(t.TempDir(), "consent", "grants.json"), rec.emit, "")
+	svc.credStore = newFakeCredentialStore()
 	svc.loadConfig = fixtureConfigLoader(t, agentConfigJSON(endpoint))
 	var constructed int32
 	production := svc.newRunner // NewService's closure over NewGolemRunner
@@ -4082,6 +4085,7 @@ func TestServiceProcessResetSemantics(t *testing.T) {
 		t.Helper()
 		rec := &emitRecorder{}
 		svc := NewService(context.Background(), filesystem.NewOS(), cpath, rec.emit, "")
+		svc.credStore = newFakeCredentialStore()
 		svc.loadConfig = fixtureConfigLoader(t, agentConfigJSON(endpoint))
 		f := &fakeFactory{}
 		svc.newRunner = f.factory()
@@ -4164,6 +4168,7 @@ func TestServiceRepoLocalConfigSourceProtected(t *testing.T) {
 
 	rec := &emitRecorder{}
 	svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), rec.emit, "")
+	svc.credStore = newFakeCredentialStore()
 	// Production loadConfig stays installed: discovery must resolve the
 	// repo-local $GO_LLM_CONFIG source.
 	f := &fakeFactory{}
@@ -4244,6 +4249,7 @@ func TestServiceConfigSourceDeletionKeepsWorkspaceAvailable(t *testing.T) {
 
 	rec := &emitRecorder{}
 	svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), rec.emit, "")
+	svc.credStore = newFakeCredentialStore()
 	f := &fakeFactory{}
 	svc.newRunner = f.factory()
 	t.Cleanup(func() {
@@ -4302,6 +4308,7 @@ func TestServiceRepoLocalConfigSourceProtectedOnFirstStartTurn(t *testing.T) {
 
 	rec := &emitRecorder{}
 	svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), rec.emit, "")
+	svc.credStore = newFakeCredentialStore()
 	f := &fakeFactory{} // production loadConfig stays installed
 	svc.newRunner = f.factory()
 	t.Cleanup(func() {
@@ -4425,6 +4432,7 @@ func TestSettingsSnapshotProtectedPerBinding(t *testing.T) {
 
 	rec := &emitRecorder{}
 	svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), rec.emit, "")
+	svc.credStore = newFakeCredentialStore()
 	// Production loadConfig stays installed: discovery resolves the repo-local
 	// $GO_LLM_CONFIG source.
 	f := &fakeFactory{}
@@ -4725,6 +4733,7 @@ func TestSettingsReadBlocksDuringReload(t *testing.T) {
 func TestReloadSettingsVersusClose(t *testing.T) {
 	rec := &emitRecorder{}
 	svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), rec.emit, "")
+	svc.credStore = newFakeCredentialStore()
 	svc.loadConfig = fixtureConfigLoader(t, agentConfigJSON("http://localhost:8080"))
 	svc.newRunner = (&fakeFactory{}).factory()
 	h := &svcHarness{svc: svc, rec: rec}

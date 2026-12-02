@@ -13,14 +13,10 @@ type fakeCredentialStore struct {
 	probe   string
 	items   map[string]string
 
-	probeFn func(ctx context.Context) string
-	getFn   func(ctx context.Context, account string) (string, error)
-	setFn   func(ctx context.Context, account, secret string) error
-	delFn   func(ctx context.Context, account string) error
+	getFn func(ctx context.Context, account string) (string, error)
+	setFn func(ctx context.Context, account, secret string) error
 
-	getErr        map[string]error
 	setErr        map[string]error
-	delErr        map[string]error
 	defaultGetErr error
 	defaultSetErr error
 	defaultDelErr error
@@ -53,12 +49,8 @@ func (f *fakeCredentialStore) Backend() string {
 func (f *fakeCredentialStore) Probe(ctx context.Context) string {
 	f.mu.Lock()
 	f.probeCalls++
-	fn := f.probeFn
 	state := f.probe
 	f.mu.Unlock()
-	if fn != nil {
-		return fn(ctx)
-	}
 	if state == "" {
 		return storeAvailable
 	}
@@ -93,9 +85,6 @@ func (f *fakeCredentialStore) Get(ctx context.Context, account string) (string, 
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.getErr[account]; err != nil {
-		return "", err
-	}
 	if f.defaultGetErr != nil {
 		return "", f.defaultGetErr
 	}
@@ -138,22 +127,15 @@ func (f *fakeCredentialStore) Set(ctx context.Context, account, secret string) e
 func (f *fakeCredentialStore) Delete(ctx context.Context, account string) error {
 	f.mu.Lock()
 	f.delCalls++
-	fn := f.delFn
 	hang := f.hang
 	f.mu.Unlock()
 
 	if err := f.waitHang(ctx, hang); err != nil {
 		return err
 	}
-	if fn != nil {
-		return fn(ctx, account)
-	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.delErr[account]; err != nil {
-		return err
-	}
 	if f.defaultDelErr != nil {
 		return f.defaultDelErr
 	}

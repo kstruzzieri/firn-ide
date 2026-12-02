@@ -1039,6 +1039,7 @@ func stageWorkdirGeneration(t *testing.T, body string, viaSymlink bool) (string,
 	}
 	t.Chdir(dir)
 	svc := ai.NewService(ctx(), filesystem.NewOS(), filepath.Join(t.TempDir(), "grants.json"), nil, "")
+	svc.SetCredentialStore(noCredentialStore{})
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

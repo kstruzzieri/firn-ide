@@ -1273,7 +1273,7 @@ func runPrepareCase(t *testing.T, tc prepareCase) {
 			break
 		}
 	}
-	prepared, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: revision, Source: source, Changes: tc.changes, Keys: keys, KeyDestination: keyDest,
 	}, mode, storeUnavailable)
 
@@ -1977,7 +1977,7 @@ func TestPrepareProfileSourceRevisionsAreIndependent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			prepared, result := prepareSettingsApply(context.Background(),
+			prepared, result, _ := prepareSettingsApply(context.Background(),
 				profileSourceRequest(tc.target, tc.source, changes, nil), applyModeExisting, storeUnavailable)
 			if tc.wantConflict == "" {
 				if result != nil {
@@ -2026,7 +2026,7 @@ func TestPrepareProfileApplyClearsCredentialsUnlessReplaced(t *testing.T) {
 		[]Change{{Kind: changeKindProviderKeySet, Name: "literal"}},
 		map[string]string{"literal": replacement})
 	req.KeyDestination = keyDestinationFile
-	prepared, result := prepareSettingsApply(context.Background(), req, applyModeExisting, storeUnavailable)
+	prepared, result, _ := prepareSettingsApply(context.Background(), req, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2074,7 +2074,7 @@ func TestPrepareProfileSourceWithNoChangesPublishesTheScrubbedProfile(t *testing
 	unsetenv(t, profileUnsetEnvName)
 	stageUserProfile(t, "staged", keyedProfileJSON)
 
-	prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
+	prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
 		targetRevision, profileBodyRevision(keyedProfileJSON), nil, nil), applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("a zero-change profile apply is a write, not a refusal: %+v", *result)
@@ -2141,7 +2141,7 @@ func TestPrepareSettingsApplyRejectsZeroChangeProfileWithoutRunnableAgent(t *tes
 			targetRevision := stagedTargetRevision(t)
 			stageUserProfile(t, "staged", tt.profile)
 
-			prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
+			prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
 				targetRevision, profileBodyRevision(tt.profile), nil, nil), applyModeExisting, storeUnavailable)
 
 			if prepared != nil {
@@ -2172,7 +2172,7 @@ func TestPrepareRefusesABadKeyValueByItsOwnCode(t *testing.T) {
 		{"empty", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prepared, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+			prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 				TargetRevision: stringPtr(targetRevision),
 				Source:         ApplySource{Kind: applySourceApplied},
 				Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "ollama"}},
@@ -2193,7 +2193,7 @@ func TestPrepareRefusesABadKeyValueByItsOwnCode(t *testing.T) {
 	}
 
 	// Every other boundary break stays deliberately opaque.
-	_, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	_, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: stringPtr(targetRevision),
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
@@ -2250,7 +2250,7 @@ func TestPrepareProfileSourceStoreUnsafe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "profiles"), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
+	prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
 		targetRevision, strings.Repeat("d", 64),
 		[]Change{{Kind: changeKindProviderRemove, Name: "unused"}}, nil), applyModeExisting, storeUnavailable)
 	if prepared != nil {
@@ -2450,7 +2450,7 @@ func TestPrepareGeneratesDistinctRoleNames(t *testing.T) {
 
 	stageApplyTarget(t, applyTargetConfigJSON)
 	revision := stagedTargetRevision(t)
-	prepared, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &revision, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{
 			confirmUnknown(routeChange(first, "ollama", "one", "chat", "stream"), first),
@@ -2517,7 +2517,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 		Changes: []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
 		Keys:    map[string]string{},
 	}
-	prepared, result := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
+	prepared, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2536,7 +2536,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	swapped, result := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
+	swapped, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
 	if swapped != nil || result == nil || result.Status != "conflict" || result.Conflict != "target" {
 		t.Fatalf("swapped source prepared %v with result %+v", swapped != nil, result)
 	}
@@ -4589,7 +4589,7 @@ func TestStagedLiteralKeyGoesToStoreAndClearsFile(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
@@ -4616,7 +4616,7 @@ func TestStagedLiteralKeyFileFallbackWhenUnavailable(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
@@ -4642,7 +4642,7 @@ func TestStagedEnvReferenceGoesToFile(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
@@ -4666,7 +4666,7 @@ func TestStagedKeyOverStoreLimitRefused(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
@@ -4686,7 +4686,7 @@ func TestStagedKeySetFinalEndpointAccount(t *testing.T) {
 }`)
 	rev := stagedTargetRevision(t)
 	newURL := "https://new.example.com/v2/"
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes: []Change{
@@ -4714,7 +4714,7 @@ func TestStagedClearStoreKeyDeletesPriorEndpointAccount(t *testing.T) {
 }`)
 	rev := stagedTargetRevision(t)
 	newURL := "https://new.example.com/v2"
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes: []Change{
@@ -4740,7 +4740,7 @@ func TestStagedClearFileKeyMakesNoStoreOp(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "b"}},
@@ -4764,7 +4764,7 @@ func TestKeySetUnnormalizableEndpointRefused(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
@@ -4794,7 +4794,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 	rev := stagedTargetRevision(t)
 
 	// Literal key-set refused.
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "a"}},
@@ -4805,7 +4805,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 	}
 
 	// ${ENV} key-set refused.
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "a"}},
@@ -4817,7 +4817,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 	// Blank source targeting workdir also refused for key-set.
 	ep := "https://a.example.com/v1"
 	fmtOAI := "openai-compat"
-	if _, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceBlank},
 		Changes: []Change{
@@ -4831,7 +4831,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 	}
 
 	// key-clear on file key succeeds with zero storeOps.
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "b"}},
@@ -4842,7 +4842,7 @@ func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
 	}
 
 	// key-clear on keyless provider in workdir also queues NO store delete op.
-	prepared2, res2 := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared2, res2, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "a"}},
@@ -4860,7 +4860,7 @@ func TestKeyDestinationMismatchRefused(t *testing.T) {
   "defaults": {"agent": "m"}
 }`)
 	rev := stagedTargetRevision(t)
-	prepared, res := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &rev,
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
