@@ -1709,8 +1709,8 @@ func (a *App) SetLSPWorkspaceRoot(workspacePath string) {
 	// load error also latches saving off for this workspace for the session
 	// (see workspace.Store.Load), which is the right call: a file this
 	// session could not read must not be overwritten.
-	if st, err := a.workspaceStore.Load(workspacePath); err == nil && st != nil && st.LSP.InterpreterOverride != "" {
-		a.lspManager.SeedInterpreterOverride(workspacePath, st.LSP.InterpreterOverride)
+	if st, err := a.workspaceStore.Load(workspacePath); err == nil && st != nil && st.LSP.InterpreterOverrides["."] != "" {
+		a.lspManager.SeedInterpreterOverride(workspacePath, st.LSP.InterpreterOverrides["."])
 	}
 }
 
