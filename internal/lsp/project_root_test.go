@@ -456,18 +456,23 @@ func TestBareShareRoot(t *testing.T) {
 	}
 	const share = `\\host\share`
 
-	var key, abs string
-	var err error
-	returnsWithin(t, 2*time.Second, func() { key, abs, err = ProjectKey(share, share+`\`) })
-	if err != nil || key != "." || abs != share {
-		t.Errorf("ProjectKey = %q, %q, %v; want \".\", %q, nil", key, abs, err, share)
+	// Either argument may carry the trailing separator.
+	for _, c := range []struct{ ws, proj string }{{share, share + `\`}, {share + `\`, share}} {
+		var key, abs string
+		var err error
+		returnsWithin(t, 2*time.Second, func() { key, abs, err = ProjectKey(c.ws, c.proj) })
+		if want, _ := absClean(c.ws); err != nil || key != "." || abs != want {
+			t.Errorf("ProjectKey(%q, %q) = %q, %q, %v; want \".\", %q, nil", c.ws, c.proj, key, abs, err, want)
+		}
 	}
 
-	// The marker probe stats the share, and resolving a host that does not
-	// exist can take seconds, so this deadline is looser than the one above.
+	// Windows refuses a name with a NUL byte before any system call, so this
+	// marker is never found and never sends a lookup to the fake host. The
+	// walk still runs its root comparison and skip-segment check.
 	var root string
-	returnsWithin(t, 30*time.Second, func() {
-		root, err = ResolveProjectRoot(share+`\main.py`, share, []string{"pyproject.toml"}, []string{"node_modules"})
+	var err error
+	returnsWithin(t, 2*time.Second, func() {
+		root, err = ResolveProjectRoot(share+`\main.py`, share, []string{"marker\x00"}, []string{"node_modules"})
 	})
 	if err != nil || root != share {
 		t.Errorf("ResolveProjectRoot = %q, %v; want %q", root, err, share)

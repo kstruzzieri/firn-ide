@@ -182,14 +182,15 @@ func ProjectKey(workspaceRoot, projectRoot string) (key, absProject string, err 
 	if err != nil {
 		return "", "", err
 	}
-	if !pathContains(absRoot, absProject) {
-		return "", "", ErrPathOutsideWorkspace
-	}
 	// filepath.Rel never returns for a bare share root spelled with and
 	// without its trailing separator (its element loop stops advancing), so
-	// the folder itself is answered here.
+	// the folder itself is answered here. This comes before pathContains,
+	// which refuses the root with the separator against the project without.
 	if sameDir(absProject, absRoot) {
 		return ".", absRoot, nil
+	}
+	if !pathContains(absRoot, absProject) {
+		return "", "", ErrPathOutsideWorkspace
 	}
 	rel, err := filepath.Rel(absRoot, absProject)
 	if err != nil {
