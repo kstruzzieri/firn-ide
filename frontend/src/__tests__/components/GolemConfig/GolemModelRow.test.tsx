@@ -1086,4 +1086,41 @@ describe('#435: Use model while a credential Retry is in flight', () => {
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
     expect(lastApply().changes[0].modelFacts.model).toBe('gemma4:31b');
   });
+
+  it('leaves the pick staged when another editor took unstaged input while the Retry ran', async () => {
+    const reload = hybrid();
+    reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
+    const providers = reload.projection.providers as Array<Record<string, unknown>>;
+    reload.projection.providers = providers.map((provider) =>
+      provider.name === 'commandcode'
+        ? { ...provider, credentialSource: 'none', credentialState: 'store_locked' }
+        : provider
+    );
+    let settleRetry: (value: unknown) => void = () => {};
+    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleRetry = resolve;
+      })
+    );
+    await mount(reload);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry provider commandcode' }));
+    const fold = await openPicker();
+    await userEvent.click(
+      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
+    );
+    await tickApplyAnywayIfAsked(fold);
+    await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
+    // While the pick waits, the user starts typing in a provider editor.
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider llamacpp' }));
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'http://127.0.0.1:8091');
+
+    await act(async () => settleRetry(reload.projection));
+    expect(ApplyGolemSettings).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Endpoint')).toHaveValue('http://127.0.0.1:8091');
+    expect(screen.getByLabelText('Endpoint')).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
+  });
 });

@@ -1509,16 +1509,18 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     if (!golemApplyPending || retrying) return;
     setGolemApplyPending(false);
     // Checked again on the committed draft: exactly the picker's one change,
-    // or nothing is sent and the page's Apply takes it from here.
+    // and no editor opened meanwhile holds unstaged input (an Apply would
+    // remount it), or nothing is sent and the page's Apply takes it from here.
     const { changes, source } = draftRef.current;
     if (
       source.kind !== 'applied' ||
       changes.length !== 1 ||
-      changeStableID(changes[0]) !== `route:${GOLEM_USE_CASE}`
+      changeStableID(changes[0]) !== `route:${GOLEM_USE_CASE}` ||
+      [...unstagedEditors].some((key) => key !== GOLEM_ROW_KEY)
     )
       return;
     applyRef.current('golem');
-  }, [golemApplyPending, retrying]);
+  }, [golemApplyPending, retrying, unstagedEditors]);
 
   /**
    * Opens the editor a change belongs to. Route and defined-model rows live
