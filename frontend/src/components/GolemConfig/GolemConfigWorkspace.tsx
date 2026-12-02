@@ -286,11 +286,12 @@ const promptLead = (intent: ConsentPromptIntent, count: number): string => {
 };
 
 /**
- * Scoped to the draft: a destination approval Confirm already saved is not part
- * of it, so "nothing has been written" would not hold after one.
+ * Says only what discarding does. Whether the draft reached disk is not always
+ * known: Confirm can save a destination approval before Apply is cancelled, and
+ * a lost Apply reply keeps the draft for review though the file may be saved.
  */
 const DISCARD_BODY =
-  'The staged changes and any API key you entered are dropped. None of them has been written, and the file on disk does not change.';
+  'The staged changes and any API key you entered are dropped, and models.json does not change.';
 const CHALLENGE_CANCELLED_FIRST = 'The pending destination approval is cancelled first.';
 const DISCARD_BODY_CHALLENGED = `${DISCARD_BODY} ${CHALLENGE_CANCELLED_FIRST}`;
 /** #435: a kept result already changed the store, so "nothing has been written" would be false. */
@@ -308,7 +309,7 @@ const discardBodyStoreChanged = (sName: string): string =>
  * changes and an API key are dropped would be a lie. It says what actually goes.
  */
 const SOURCE_ONLY_BODY =
-  'This draft only replaces the source; switching drops that replacement. It has not been written, and the file on disk does not change.';
+  'This draft only replaces the source; switching drops that replacement, and models.json does not change.';
 /** #435: a result dropped the key edits it wrote to the store and kept only the source. */
 const sourceOnlyBodyStoreChanged = (sName: string): string =>
   `This draft only replaces the source; switching drops that replacement, and models.json does not change. Key changes ${sName} already made stay.`;

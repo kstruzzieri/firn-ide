@@ -1833,6 +1833,18 @@ describe('outcome-unknown recovery', () => {
     expect(
       within(screen.getByTestId('provider-row-hosted')).getByText('Needs review')
     ).toBeInTheDocument();
+
+    // #435: the lost Apply may have saved the retained change, so quitting
+    // cannot claim it was never written; only that discarding writes nothing.
+    const pending = confirmConfigClose('quit');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(
+      within(dialog).getByText(
+        'The staged changes and any API key you entered are dropped, and models.json does not change.'
+      )
+    ).toBeVisible();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    await expect(pending).resolves.toBe(false);
   });
 
   it('keeps the recovery state while the reload is busy', async () => {
@@ -2044,7 +2056,6 @@ describe('unsaved-work transitions', () => {
     expect(
       within(dialog).getByText(/Key changes the credential store already made stay\./)
     ).toBeVisible();
-    expect(within(dialog).queryByText(/None of them has been written/)).not.toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
     await expect(pending).resolves.toBe(false);
   });
@@ -3932,8 +3943,8 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
   });
 
-  const DRAFT_NOT_WRITTEN =
-    'The staged changes and any API key you entered are dropped. None of them has been written, and the file on disk does not change.';
+  const DISCARD_WRITES_NOTHING =
+    'The staged changes and any API key you entered are dropped, and models.json does not change.';
   it.each([
     [
       'a result that changed the store',
@@ -3941,10 +3952,10 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
       'applied',
       'The staged changes and any API key you entered are dropped, and models.json does not change. Key changes Keychain already made stay.',
     ],
-    ['a result that did not', 'unchanged', 'unchanged', DRAFT_NOT_WRITTEN],
+    ['a result that did not', 'unchanged', 'unchanged', DISCARD_WRITES_NOTHING],
     // #435: Confirm saved the destination approval before the store call was
-    // cancelled. "Nothing has been written" would be false; the draft was not.
-    ['a result that recorded an approval', 'recorded', 'unchanged', DRAFT_NOT_WRITTEN],
+    // cancelled, so the copy cannot claim nothing has been written.
+    ['a result that recorded an approval', 'recorded', 'unchanged', DISCARD_WRITES_NOTHING],
   ] as const)(
     'says what Discard keeps after %s',
     async (_case, consentOutcome, credentialOutcome, body) => {
@@ -3979,7 +3990,7 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
       await stageEndpoint();
       await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
       dialog = await screen.findByRole('alertdialog');
-      expect(within(dialog).getByText(DRAFT_NOT_WRITTEN)).toBeVisible();
+      expect(within(dialog).getByText(DISCARD_WRITES_NOTHING)).toBeVisible();
     }
   );
 

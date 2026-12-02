@@ -411,7 +411,7 @@ describe('masthead profile select', () => {
     await pickSource(user, /mine/, 'Yours');
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent(
-      'This draft only replaces the source; switching drops that replacement. It has not been written, and the file on disk does not change.'
+      'This draft only replaces the source; switching drops that replacement, and models.json does not change.'
     );
     expect(dialog).not.toHaveTextContent(/API key/);
 
@@ -423,7 +423,7 @@ describe('masthead profile select', () => {
     await user.click(screen.getByRole('button', { name: 'Done' }));
     await pickSource(user, /mine/, 'Yours');
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'The staged changes and any API key you entered are dropped.'
+      'The staged changes and any API key you entered are dropped, and models.json does not change.'
     );
   });
 
