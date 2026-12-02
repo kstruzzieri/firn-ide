@@ -2044,7 +2044,7 @@ describe('unsaved-work transitions', () => {
     expect(
       within(dialog).getByText(/Key changes the credential store already made stay\./)
     ).toBeVisible();
-    expect(within(dialog).queryByText(/Nothing has been written/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/None of them has been written/)).not.toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
     await expect(pending).resolves.toBe(false);
   });
@@ -3901,50 +3901,56 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
   });
 
+  const DRAFT_NOT_WRITTEN =
+    'The staged changes and any API key you entered are dropped. None of them has been written, and the file on disk does not change.';
   it.each([
     [
       'a result that changed the store',
+      'unchanged',
       'applied',
       'The staged changes and any API key you entered are dropped, and models.json does not change. Key changes Keychain already made stay.',
     ],
-    [
-      'a result that did not',
-      'unchanged',
-      'The staged changes and any API key you entered are dropped. Nothing has been written, and the file on disk does not change.',
-    ],
-  ] as const)('says what Discard keeps after %s', async (_case, credentialOutcome, body) => {
-    reload({ ...readyProjection, credentialStore: keychain('available') });
-    applyReturns({
-      status: 'diagnostics',
-      consentOutcome: 'unchanged',
-      credentialOutcome,
-      diagnostics: [
-        { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
-      ],
-    });
-    await mountWorkspace();
-    await stageEndpoint();
-    await stageKey();
-    await clickApply();
-    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
-    await screen.findByText(/models.json was not changed|Nothing was applied/, { selector: 'p' });
+    ['a result that did not', 'unchanged', 'unchanged', DRAFT_NOT_WRITTEN],
+    // #435: Confirm saved the destination approval before the store call was
+    // cancelled. "Nothing has been written" would be false; the draft was not.
+    ['a result that recorded an approval', 'recorded', 'unchanged', DRAFT_NOT_WRITTEN],
+  ] as const)(
+    'says what Discard keeps after %s',
+    async (_case, consentOutcome, credentialOutcome, body) => {
+      reload({ ...readyProjection, credentialStore: keychain('available') });
+      applyReturns({
+        status: 'diagnostics',
+        consentOutcome,
+        credentialOutcome,
+        diagnostics: [
+          { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+        ],
+      });
+      await mountWorkspace();
+      await stageEndpoint();
+      await stageKey();
+      await clickApply();
+      await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+      await screen.findByText(
+        /models.json was not changed|Nothing was applied|configuration not applied/,
+        {
+          selector: 'p',
+        }
+      );
 
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    let dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByText(body)).toBeVisible();
+      await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      let dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText(body)).toBeVisible();
 
-    // Discarded: the next draft carries no store change.
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard & reload' }));
-    await waitFor(() => expect(screen.queryByTestId('golem-config-draft')).toBeNull());
-    await stageEndpoint();
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    dialog = await screen.findByRole('alertdialog');
-    expect(
-      within(dialog).getByText(
-        'The staged changes and any API key you entered are dropped. Nothing has been written, and the file on disk does not change.'
-      )
-    ).toBeVisible();
-  });
+      // Discarded: the next draft carries no store change.
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Discard & reload' }));
+      await waitFor(() => expect(screen.queryByTestId('golem-config-draft')).toBeNull());
+      await stageEndpoint();
+      await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText(DRAFT_NOT_WRITTEN)).toBeVisible();
+    }
+  );
 
   it('keeps an Apply notice when a Retry adds its line, and takes back only that line', async () => {
     const locked = (over: Record<string, unknown> = {}) => ({

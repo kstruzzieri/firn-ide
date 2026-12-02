@@ -411,7 +411,7 @@ describe('masthead profile select', () => {
     await pickSource(user, /mine/, 'Yours');
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent(
-      'This draft only replaces the source; switching drops that replacement. Nothing has been written, and the file on disk does not change.'
+      'This draft only replaces the source; switching drops that replacement. It has not been written, and the file on disk does not change.'
     );
     expect(dialog).not.toHaveTextContent(/API key/);
 
@@ -428,7 +428,7 @@ describe('masthead profile select', () => {
   });
 
   // #435: the store took the key, the file save conflicted, and the result kept
-  // only the replacement source. "Nothing has been written" would be false.
+  // only the replacement source. The plain copy would hide that the store changed.
   it('says key changes the store already made stay when only the source is left to drop', async () => {
     (LoadGolemProfile as jest.Mock).mockResolvedValueOnce(profileLoadResult('curated/local'));
     (ApplyGolemSettings as jest.Mock).mockResolvedValueOnce({
