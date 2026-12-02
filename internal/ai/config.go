@@ -127,7 +127,11 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 	loaded.SourcePath = resolved
 	doc, authoredKeys, err := loadConfigDocument(resolved, origin)
 	if err != nil {
-		if d, ok := config.DiagnosticOf(err); ok {
+		d, ok := config.DiagnosticOf(err)
+		if !ok && errors.Is(err, errConfigUnreadable) {
+			d, ok = config.Diagnostic{Code: config.CodeIO}, true // go-llm's own read diagnostic
+		}
+		if ok {
 			loaded.ConfigDiagnostic = d
 			loaded.HasConfigDiagnostic = true
 			log.Printf("ai: agent config load failed: code=%s", d.Code)
@@ -184,6 +188,13 @@ func classifyAuthoredKeys(data []byte) map[string]authoredKey {
 	return out
 }
 
+// readConfigSource reads a canonical config source; a test seam.
+var readConfigSource = os.ReadFile
+
+// errConfigUnreadable is a failed read of the config source, which
+// loadAgentConfigDocument reports with go-llm's io diagnostic.
+var errConfigUnreadable = errors.New("config source unreadable")
+
 // loadConfigDocument loads a canonical config source once and classifies each
 // provider's authored api_key from the same bytes. A working-directory source
 // is parsed with an environment lookup that finds nothing, for the load and
@@ -192,12 +203,12 @@ func classifyAuthoredKeys(data []byte) map[string]authoredKey {
 // errWorkingDirectoryKeyReference. Any other source loads with default options.
 // Both keep LoadDocument's origin, so identity and revision do not change.
 func loadConfigDocument(path string, origin sourceOrigin) (*config.Document, map[string]authoredKey, error) {
-	data, err := os.ReadFile(path)
+	data, err := readConfigSource(path)
 	if err != nil {
-		if _, loadErr := config.LoadDocument(path); loadErr != nil {
-			return nil, nil, loadErr
-		}
-		return nil, nil, err
+		// Not config.LoadDocument for its coded error: it reads again, and a
+		// file that became readable meanwhile would be parsed with Firn's
+		// environment, which a working-directory source must never see.
+		return nil, nil, fmt.Errorf("%w: %w", errConfigUnreadable, err)
 	}
 	var doc *config.Document
 	if origin == originWorkingDirectory {
