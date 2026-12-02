@@ -84,7 +84,11 @@ func TestKeychainRoundTripAndCLIInterop(t *testing.T) {
 func TestKeychainMaxSizeKey(t *testing.T) {
 	store := newKeychainCredentialStore(testKeychainService)
 
+	// The longest real account: a full slug, "-", and 64 hex digits. go-keyring
+	// passes service, account and secret on one security(1) command line, so
+	// the size limit only holds if it holds with the longest account.
 	acct := uniqueTestAccount(t, "maxsize")
+	acct += strings.Repeat("x", maxCredentialSlugBytes+1+64-len(acct))
 	cleanupKeychainAccount(t, store, acct)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

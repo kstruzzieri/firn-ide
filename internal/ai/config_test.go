@@ -1021,6 +1021,9 @@ func TestLoadAgentConfigUnreadableFileStaysConfigInvalid(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected load error for unreadable file")
 	}
+	if !loaded.HasConfigDiagnostic || loaded.ConfigDiagnostic.Code != config.CodeIO {
+		t.Fatalf("ConfigDiagnostic = %+v (has %v), want code %q", loaded.ConfigDiagnostic, loaded.HasConfigDiagnostic, config.CodeIO)
+	}
 	proj := buildSettingsProjection(loaded, err)
 	found := false
 	for _, d := range proj.Diagnostics {

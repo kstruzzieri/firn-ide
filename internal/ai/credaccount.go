@@ -5,10 +5,13 @@ import "strings"
 const (
 	credentialService = "io.github.kstruzzieri.go-llm.provider-api-key.v1"
 	maxStoreKeyBytes  = 2560
+	// maxCredentialSlugBytes caps the readable prefix of an account name.
+	maxCredentialSlugBytes = 24
 )
 
-// credentialSlug produces a readable 1-24 ASCII byte label from providerName
-// following the #435 / go-llm#690 naming scheme (defined over UTF-8 bytes, not runes).
+// credentialSlug produces a readable 1-24 ASCII byte label from the provider
+// name, following the #435 / go-llm#690 naming scheme (defined over UTF-8
+// bytes, not runes).
 func credentialSlug(name string) string {
 	var b strings.Builder
 	b.Grow(len(name))
@@ -30,8 +33,8 @@ func credentialSlug(name string) string {
 		}
 	}
 	slug := strings.Trim(b.String(), "-")
-	if len(slug) > 24 {
-		slug = strings.TrimRight(slug[:24], "-")
+	if len(slug) > maxCredentialSlugBytes {
+		slug = strings.TrimRight(slug[:maxCredentialSlugBytes], "-")
 	}
 	if slug == "" {
 		return "provider"

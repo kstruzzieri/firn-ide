@@ -4,15 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 )
 
-// CredentialStore is the narrow seam wrapping OS credential storage.
+// CredentialStore is the narrow seam wrapping OS credential storage. Every
+// method returns one of the sentinel errors below (or nil), never a raw
+// platform error, so no caller can leak a store's own message.
 type CredentialStore interface {
+	// Backend names the platform store: keychain, credential_manager,
+	// secret_service or none.
 	Backend() string
+	// Probe reports available, unavailable or locked without prompting.
 	Probe(ctx context.Context) string
+	// Get reads one account's secret.
 	Get(ctx context.Context, account string) (string, error)
+	// Set writes one account's secret, refusing more than maxStoreKeyBytes.
 	Set(ctx context.Context, account, secret string) error
+	// Delete removes one account's secret.
 	Delete(ctx context.Context, account string) error
 }
 
@@ -32,12 +41,28 @@ const (
 )
 
 var (
-	ErrCredentialNotFound         = errors.New("credential not found")
+	// ErrCredentialNotFound means the store answered and holds no item.
+	ErrCredentialNotFound = errors.New("credential not found")
+	// ErrCredentialStoreUnavailable means there is confirmed to be no store.
 	ErrCredentialStoreUnavailable = errors.New("credential store unavailable")
-	ErrCredentialStoreLocked      = errors.New("credential store locked")
-	ErrCredentialStoreTimeout     = errors.New("credential store timed out")
+	// ErrCredentialStoreLocked means the store did not do the call: locked,
+	// access denied, a prompt dismissed, or the caller stopped waiting before
+	// the call could start. Nothing was read, written or deleted.
+	ErrCredentialStoreLocked = errors.New("credential store locked")
+	// ErrCredentialStoreTimeout means the caller stopped waiting after the call
+	// started; it may still complete in the background.
+	ErrCredentialStoreTimeout = errors.New("credential store timed out")
+	// errCredentialTooLarge refuses a secret over maxStoreKeyBytes before any
+	// store call.
+	errCredentialTooLarge = fmt.Errorf("credential exceeds %d byte store limit", maxStoreKeyBytes)
 )
 
+// keyringStore runs go-keyring calls one at a time. go-keyring takes no
+// context, so a call cannot be cancelled: a caller that stops waiting gets
+// ErrCredentialStoreTimeout while the abandoned call keeps the slot until it
+// returns. Later calls wait for the slot under their own context and report
+// ErrCredentialStoreLocked if it ends first, having started nothing. At most
+// one goroutine is ever abandoned.
 type keyringStore struct {
 	backend  string
 	get      func(account string) (string, error)
@@ -72,33 +97,41 @@ func (k *keyringStore) Backend() string {
 }
 
 func (k *keyringStore) Probe(ctx context.Context) string {
-	if k.probe == nil {
-		return storeUnavailable
-	}
 	return k.probe(ctx)
 }
 
-func (k *keyringStore) tryAcquireSlot() bool {
-	select {
-	case k.slot <- struct{}{}:
-		return true
-	default:
-		return false
-	}
+func (k *keyringStore) Get(ctx context.Context, account string) (string, error) {
+	return k.call(ctx, func() (string, error) { return k.get(account) })
 }
 
-func (k *keyringStore) classifyErr(err error) error {
-	if err == nil {
-		return nil
+func (k *keyringStore) Set(ctx context.Context, account, secret string) error {
+	if len(secret) > maxStoreKeyBytes {
+		return errCredentialTooLarge
 	}
-	if k.classify != nil {
-		return k.classify(err)
-	}
+	_, err := k.call(ctx, func() (string, error) { return "", k.set(account, secret) })
 	return err
 }
 
-func (k *keyringStore) Get(ctx context.Context, account string) (string, error) {
-	if !k.tryAcquireSlot() {
+func (k *keyringStore) Delete(ctx context.Context, account string) error {
+	_, err := k.call(ctx, func() (string, error) { return "", k.del(account) })
+	return err
+}
+
+// call runs op in the slot. A context that ends before the slot is free
+// starts nothing, so no store call (or unlock dialog) begins after Close. The
+// slot is freed before the result is handed back, so a caller's next call
+// never finds its own finished call still holding it. A panic inside
+// go-keyring (a bus that drops while a prompt is open) is reported as locked
+// instead of ending the process. Failures are logged by error type only:
+// a platform message can quote the item it was handling.
+func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (string, error) {
+	select {
+	case k.slot <- struct{}{}:
+	case <-ctx.Done():
+		return "", ErrCredentialStoreLocked
+	}
+	if ctx.Err() != nil { // select picks at random when both were ready
+		<-k.slot
 		return "", ErrCredentialStoreLocked
 	}
 	type result struct {
@@ -107,54 +140,29 @@ func (k *keyringStore) Get(ctx context.Context, account string) (string, error) 
 	}
 	ch := make(chan result, 1)
 	go func() {
-		defer func() { <-k.slot }()
-		val, err := k.get(account)
-		ch <- result{val: val, err: err}
+		res := result{err: ErrCredentialStoreLocked}
+		defer func() {
+			if recover() != nil {
+				log.Print("ai: credential store call panicked")
+				res = result{err: ErrCredentialStoreLocked}
+			}
+			<-k.slot
+			ch <- res
+		}()
+		val, err := op()
+		if err != nil {
+			res = result{err: k.classify(err)}
+			if !errors.Is(res.err, ErrCredentialNotFound) {
+				log.Printf("ai: %s store call failed (%T): %v", k.backend, err, res.err)
+			}
+			return
+		}
+		res = result{val: val}
 	}()
 	select {
 	case res := <-ch:
-		if res.err != nil {
-			return "", k.classifyErr(res.err)
-		}
-		return res.val, nil
+		return res.val, res.err
 	case <-ctx.Done():
 		return "", ErrCredentialStoreTimeout
-	}
-}
-
-func (k *keyringStore) Set(ctx context.Context, account, secret string) error {
-	if len(secret) > maxStoreKeyBytes {
-		return fmt.Errorf("credential exceeds %d byte store limit", maxStoreKeyBytes)
-	}
-	if !k.tryAcquireSlot() {
-		return ErrCredentialStoreLocked
-	}
-	ch := make(chan error, 1)
-	go func() {
-		defer func() { <-k.slot }()
-		ch <- k.set(account, secret)
-	}()
-	select {
-	case err := <-ch:
-		return k.classifyErr(err)
-	case <-ctx.Done():
-		return ErrCredentialStoreTimeout
-	}
-}
-
-func (k *keyringStore) Delete(ctx context.Context, account string) error {
-	if !k.tryAcquireSlot() {
-		return ErrCredentialStoreLocked
-	}
-	ch := make(chan error, 1)
-	go func() {
-		defer func() { <-k.slot }()
-		ch <- k.del(account)
-	}()
-	select {
-	case err := <-ch:
-		return k.classifyErr(err)
-	case <-ctx.Done():
-		return ErrCredentialStoreTimeout
 	}
 }

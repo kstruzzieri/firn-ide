@@ -14,29 +14,65 @@ import (
 func newPlatformCredentialStore() CredentialStore {
 	return newKeyringStore(
 		storeBackendSecretService,
-		func(account string) (string, error) { return keyring.Get(credentialService, account) },
-		func(account, secret string) error { return keyring.Set(credentialService, account, secret) },
-		func(account string) error { return keyring.Delete(credentialService, account) },
+		func(account string) (string, error) {
+			if err := requireSecretService(); err != nil {
+				return "", err
+			}
+			return keyring.Get(credentialService, account)
+		},
+		func(account, secret string) error {
+			if err := requireSecretService(); err != nil {
+				return err
+			}
+			return keyring.Set(credentialService, account, secret)
+		},
+		func(account string) error {
+			if err := requireSecretService(); err != nil {
+				return err
+			}
+			return keyring.Delete(credentialService, account)
+		},
 		classifySecretServiceErr,
 		probeLinuxSecretService,
 	)
 }
 
+// requireSecretService probes before every go-keyring call. go-keyring dials
+// with dbus.SessionBus, which runs dbus-launch when no bus exists, and reports
+// a missing bus or a missing collection as plain errors that would classify as
+// locked; probing first turns those confirmed absences into
+// ErrCredentialStoreUnavailable and never starts a bus. A locked answer lets
+// the call run, so it can still raise the unlock prompt.
+func requireSecretService() error {
+	if probeLinuxSecretService(context.Background()) == storeUnavailable {
+		return ErrCredentialStoreUnavailable
+	}
+	return nil
+}
+
+// probeLinuxSecretService uses its own private connection, never the shared
+// session bus Wails and go-keyring use, and never starts a bus.
+//
+// ponytail: storeProbeTimeout bounds the handshake and every call, but not
+// the dial itself (godbus applies WithContext after connecting); a tcp: bus
+// address that never answers can hold the probe longer. Dial under a context
+// if that ever shows up.
 func probeLinuxSecretService(ctx context.Context) string {
 	probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 	defer cancel()
 
 	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(probeCtx))
 	if err != nil {
-		return storeUnavailable
+		return storeUnavailable // no session bus: nothing can hold a Secret Service
 	}
 	defer func() { _ = conn.Close() }()
 
+	// The bus exists from here, so a failure is not a confirmed absence.
 	if err := conn.Auth(nil); err != nil {
-		return storeUnavailable
+		return storeLocked
 	}
 	if err := conn.Hello(); err != nil {
-		return storeUnavailable
+		return storeLocked
 	}
 
 	return probeSecretService(&dbusSecretBus{ctx: probeCtx, conn: conn})

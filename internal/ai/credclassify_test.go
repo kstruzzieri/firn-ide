@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -100,71 +101,113 @@ func (b *fakeSecretBus) DefaultAlias() (string, error) {
 }
 
 func TestProbeSecretService(t *testing.T) {
-	t.Run("no owner and not activatable -> unavailable", func(t *testing.T) {
-		bus := &fakeSecretBus{hasOwner: false, activatable: false}
-		if got := probeSecretService(bus); got != storeUnavailable {
-			t.Fatalf("got %q, want %q", got, storeUnavailable)
-		}
-	})
-
-	t.Run("HasOwner error -> unavailable", func(t *testing.T) {
-		bus := &fakeSecretBus{hasOwnerErr: errors.New("bus down")}
-		if got := probeSecretService(bus); got != storeUnavailable {
-			t.Fatalf("got %q, want %q", got, storeUnavailable)
-		}
-	})
-
-	t.Run("login collection locked wins over unlocked default alias", func(t *testing.T) {
-		bus := &fakeSecretBus{
-			hasOwner:     true,
-			collections:  []string{"/org/freedesktop/secrets/collection/login"},
-			defaultAlias: "/org/freedesktop/secrets/collection/other",
-			locked: map[string]bool{
-				"/org/freedesktop/secrets/collection/login":   true,
-				"/org/freedesktop/secrets/aliases/default":    false,
+	const (
+		login   = "/org/freedesktop/secrets/collection/login"
+		session = "/org/freedesktop/secrets/collection/session"
+		alias   = "/org/freedesktop/secrets/aliases/default"
+		name    = "org.freedesktop.secrets"
+	)
+	busDown := errors.New("bus down")
+	cases := []struct {
+		name  string
+		bus   fakeSecretBus
+		want  string
+		calls []string
+	}{
+		{
+			name:  "not owned and not activatable -> unavailable",
+			bus:   fakeSecretBus{},
+			want:  storeUnavailable,
+			calls: []string{"HasOwner:" + name, "Activatable:" + name},
+		},
+		{
+			name:  "HasOwner error -> locked",
+			bus:   fakeSecretBus{hasOwnerErr: busDown},
+			want:  storeLocked,
+			calls: []string{"HasOwner:" + name},
+		},
+		{
+			name:  "Activatable error -> locked",
+			bus:   fakeSecretBus{activatableErr: busDown},
+			want:  storeLocked,
+			calls: []string{"HasOwner:" + name, "Activatable:" + name},
+		},
+		{
+			name:  "Collections error -> locked",
+			bus:   fakeSecretBus{hasOwner: true, collectionsErr: busDown},
+			want:  storeLocked,
+			calls: []string{"HasOwner:" + name, "Collections"},
+		},
+		{
+			name: "login locked wins over an unlocked default alias",
+			bus: fakeSecretBus{
+				hasOwner:     true,
+				collections:  []string{login},
+				defaultAlias: "/org/freedesktop/secrets/collection/other",
+				locked:       map[string]bool{login: true, alias: false},
 			},
-		}
-		if got := probeSecretService(bus); got != storeLocked {
-			t.Fatalf("got %q, want %q", got, storeLocked)
-		}
-	})
-
-	t.Run("login absent, DefaultAlias set, default alias unlocked -> available", func(t *testing.T) {
-		bus := &fakeSecretBus{
-			hasOwner:     true,
-			collections:  []string{"/org/freedesktop/secrets/collection/session"},
-			defaultAlias: "/org/freedesktop/secrets/collection/kdewallet",
-			locked: map[string]bool{
-				"/org/freedesktop/secrets/aliases/default": false,
+			want:  storeLocked,
+			calls: []string{"HasOwner:" + name, "Collections", "CollectionLocked:" + login},
+		},
+		{
+			name: "activatable, login unlocked -> available",
+			bus: fakeSecretBus{
+				activatable: true,
+				collections: []string{login},
+				locked:      map[string]bool{login: false},
 			},
-		}
-		if got := probeSecretService(bus); got != storeAvailable {
-			t.Fatalf("got %q, want %q", got, storeAvailable)
-		}
-	})
-
-	t.Run("login absent and DefaultAlias is / -> unavailable", func(t *testing.T) {
-		bus := &fakeSecretBus{
-			hasOwner:     true,
-			collections:  []string{"/org/freedesktop/secrets/collection/session"},
-			defaultAlias: "/",
-		}
-		if got := probeSecretService(bus); got != storeUnavailable {
-			t.Fatalf("got %q, want %q", got, storeUnavailable)
-		}
-	})
-
-	t.Run("activatable when not owned -> checks collections", func(t *testing.T) {
-		bus := &fakeSecretBus{
-			hasOwner:    false,
-			activatable: true,
-			collections: []string{"/org/freedesktop/secrets/collection/login"},
-			locked: map[string]bool{
-				"/org/freedesktop/secrets/collection/login": false,
+			want:  storeAvailable,
+			calls: []string{"HasOwner:" + name, "Activatable:" + name, "Collections", "CollectionLocked:" + login},
+		},
+		{
+			name: "login absent, default alias set and unlocked -> available",
+			bus: fakeSecretBus{
+				hasOwner:     true,
+				collections:  []string{session},
+				defaultAlias: "/org/freedesktop/secrets/collection/kdewallet",
+				locked:       map[string]bool{alias: false},
 			},
-		}
-		if got := probeSecretService(bus); got != storeAvailable {
-			t.Fatalf("got %q, want %q", got, storeAvailable)
-		}
-	})
+			want:  storeAvailable,
+			calls: []string{"HasOwner:" + name, "Collections", "DefaultAlias", "CollectionLocked:" + alias},
+		},
+		{
+			name:  "login absent and default alias is / -> unavailable",
+			bus:   fakeSecretBus{hasOwner: true, collections: []string{session}, defaultAlias: "/"},
+			want:  storeUnavailable,
+			calls: []string{"HasOwner:" + name, "Collections", "DefaultAlias"},
+		},
+		{
+			name:  "no collections and no default alias -> unavailable",
+			bus:   fakeSecretBus{hasOwner: true},
+			want:  storeUnavailable,
+			calls: []string{"HasOwner:" + name, "Collections", "DefaultAlias"},
+		},
+		{
+			name:  "DefaultAlias error -> locked",
+			bus:   fakeSecretBus{hasOwner: true, collections: []string{session}, defaultAliasErr: busDown},
+			want:  storeLocked,
+			calls: []string{"HasOwner:" + name, "Collections", "DefaultAlias"},
+		},
+		{
+			name: "CollectionLocked error -> locked",
+			bus: fakeSecretBus{
+				hasOwner:    true,
+				collections: []string{login},
+				lockedErr:   map[string]error{login: busDown},
+			},
+			want:  storeLocked,
+			calls: []string{"HasOwner:" + name, "Collections", "CollectionLocked:" + login},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bus := tc.bus
+			if got := probeSecretService(&bus); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if !slices.Equal(bus.calls, tc.calls) {
+				t.Fatalf("calls = %v, want %v", bus.calls, tc.calls)
+			}
+		})
+	}
 }
