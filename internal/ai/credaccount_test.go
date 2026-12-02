@@ -1,9 +1,12 @@
 package ai
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/kstruzzieri/go-llm/config"
 )
 
 func TestCredentialAccountVectors(t *testing.T) {
@@ -116,5 +119,51 @@ func TestCredentialAccountForURLRejectsUnnormalizable(t *testing.T) {
 	got, ok := credentialAccountForURL("p", "https://user@host/")
 	if ok || got != "" {
 		t.Fatalf("credentialAccountForURL(p, https://user@host/) = (%q, %v), want (\"\", false)", got, ok)
+	}
+}
+
+// A provider name go-llm's provider.NewDestination refuses (a line or
+// paragraph separator, a control rune, a slash) names an item the golem CLI
+// could never address, so it has no store account and is not store-eligible.
+func TestCredentialAccountRefusesNamesGolemCannotAddress(t *testing.T) {
+	const endpoint = "https://api.example.com/v1"
+	for _, name := range []string{"a\u2028b", "a\u2029b", "a\x01b", "a/b"} {
+		if got, ok := credentialAccountForURL(name, endpoint); ok || got != "" {
+			t.Errorf("credentialAccountForURL(%q) = (%q, %v), want (\"\", false)", name, got, ok)
+		}
+		rows := buildCredentialRows(loadedAgentConfig{
+			Config:       &config.Config{Providers: map[string]config.ProviderConfig{name: {BaseURL: endpoint}}},
+			AuthoredKeys: map[string]authoredKey{name: {Kind: authoredKeyNone}},
+		})
+		if len(rows) != 1 || rows[0].Account != "" || rows[0].StoreEligible {
+			t.Errorf("buildCredentialRows(%q) = %+v, want one row with no account", name, rows)
+		}
+	}
+	if _, ok := credentialAccountForURL("a\u200bb", endpoint); !ok {
+		t.Error("a name NewDestination accepts lost its account")
+	}
+}
+
+// A key set for such a provider is refused as an invalid name, not as an
+// invalid endpoint: the endpoint is fine.
+func TestKeySetRefusesProviderNameGolemCannotAddress(t *testing.T) {
+	body := `{
+  "providers": {
+    "a": {"base_url": "http://127.0.0.1:11434", "api_format": "ollama"},
+    "b\u2028x": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	stageApplyTarget(t, body)
+	rev := stagedTargetRevision(t)
+	_, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied},
+		Changes: []Change{{Kind: changeKindProviderKeySet, Name: "b\u2028x"}},
+		Keys:    map[string]string{"b\u2028x": "sk-b"}, KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable, nil)
+	want := Diagnostic{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: "b\u2028x", Blocking: true}
+	if res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0] != want {
+		t.Fatalf("prepare = %+v, want one %+v", res, want)
 	}
 }

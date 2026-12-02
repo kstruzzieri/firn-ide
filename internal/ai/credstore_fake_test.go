@@ -15,6 +15,7 @@ type fakeCredentialStore struct {
 
 	getFn func(ctx context.Context, account string) (string, error)
 	setFn func(ctx context.Context, account, secret string) error
+	delFn func(ctx context.Context, account string) error
 
 	setErr        map[string]error
 	defaultGetErr error
@@ -127,11 +128,15 @@ func (f *fakeCredentialStore) Set(ctx context.Context, account, secret string) e
 func (f *fakeCredentialStore) Delete(ctx context.Context, account string) error {
 	f.mu.Lock()
 	f.delCalls++
+	fn := f.delFn
 	hang := f.hang
 	f.mu.Unlock()
 
 	if err := f.waitHang(ctx, hang); err != nil {
 		return err
+	}
+	if fn != nil {
+		return fn(ctx, account)
 	}
 
 	f.mu.Lock()
@@ -166,4 +171,18 @@ func (f *fakeCredentialStore) getItem(account string) (string, bool) {
 	defer f.mu.Unlock()
 	v, ok := f.items[account]
 	return v, ok
+}
+
+// slotted wraps the fake in the real keyringStore, so its calls queue on the
+// one-call slot the way the platform store's do.
+func (f *fakeCredentialStore) slotted() *keyringStore {
+	ctx := context.Background()
+	return newKeyringStore(
+		f.Backend(),
+		func(account string) (string, error) { return f.Get(ctx, account) },
+		func(account, secret string) error { return f.Set(ctx, account, secret) },
+		func(account string) error { return f.Delete(ctx, account) },
+		func(err error) error { return err },
+		f.Probe,
+	)
 }

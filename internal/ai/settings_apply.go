@@ -688,6 +688,28 @@ type GolemProfileLoadResult struct {
 // go-llm rejects them before the lookup runs.
 const profileEnvSentinel = "firn-profile-env-sentinel"
 
+// keyReferenceUnset reports whether value has a ${NAME} reference to a
+// variable that is unset or empty now, go-llm's rule for an unavailable one.
+// Only presence is checked and no value is kept. A malformed reference is
+// left to go-llm, which refuses it before this runs.
+func keyReferenceUnset(value string) bool {
+	for rest := value; ; {
+		i := strings.Index(rest, "${")
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+2:]
+		j := strings.IndexByte(rest, '}')
+		if j < 0 {
+			return false
+		}
+		if v, ok := os.LookupEnv(rest[:j]); !ok || v == "" {
+			return true
+		}
+		rest = rest[j+1:]
+	}
+}
+
 // profileStoreOptions is the §5.3 sanitization seam threaded into every profile
 // Document the store parses.
 func profileStoreOptions() config.DocumentOptions {
@@ -1232,7 +1254,10 @@ func createTargetPath() (string, error) {
 type storeDecision struct {
 	State            string                 // probe result: available | unavailable | locked
 	WorkingDirectory bool                   // target.origin == originWorkingDirectory
-	Authored         map[string]authoredKey // the mutated document's authored kinds; nil = all none
+	Authored         map[string]authoredKey // the pre-mutation applied config's kinds (loaded.AuthoredKeys); nil off the applied source
+	// Held is the accounts the credential cache last saw holding a key, or
+	// locked so they may: a key-clear refuses to skip their delete.
+	Held map[string]bool
 }
 
 type storeOp struct {
@@ -1262,10 +1287,11 @@ type preparedSettingsApply struct {
 
 // prepareSettingsApply validates the request and prepares the mutated document
 // without writing anything. storeState is the probe result Apply decides key
-// destinations by. On refusal, rows are the credential rows of the target the
-// refusal reloaded (nil when none was), so a conflict projection overlays the
-// cache for the same document it was built from.
-func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
+// destinations by, and held the accounts the credential cache last saw holding
+// a key (see storeDecision.Held). On refusal, rows are the credential rows of
+// the target the refusal reloaded (nil when none was), so a conflict
+// projection overlays the cache for the same document it was built from.
+func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string, held map[string]bool) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
@@ -1287,6 +1313,7 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	decision := storeDecision{
 		State:            storeState,
 		WorkingDirectory: target.origin == originWorkingDirectory,
+		Held:             held,
 	}
 	if req.Source.Kind == applySourceApplied {
 		decision.Authored = loaded.AuthoredKeys
@@ -1714,6 +1741,16 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 			if err := doc.SetProviderAPIKey(change.Name, val); err != nil {
 				return actionDiagnostics(err)
 			}
+			// A profile document's LookupEnv says every variable exists, so
+			// the real environment decides whether the saved reference will
+			// load: the applied source's own parse refuses the same way.
+			if keyReferenceUnset(val) {
+				return blockingDiagnostics(Diagnostic{
+					Code:        codeKeyReferenceUnavailable,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
 			continue
 		}
 		if len(val) > maxStoreKeyBytes {
@@ -1729,11 +1766,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		acct, ok := credentialAccountForURL(change.Name, spec.BaseURL)
 		if !ok {
-			return blockingDiagnostics(Diagnostic{
-				Code:        codeProviderEndpointInvalid,
-				SubjectKind: "provider",
-				SubjectName: change.Name,
-			})
+			return noAccountRefusal(change.Name)
 		}
 		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
 			return actionDiagnostics(err)
@@ -1756,18 +1789,36 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		// and with no store there is nothing to delete (a delete that cannot run
 		// would fail the whole Apply).
 		authored := store.Authored[change.Name]
-		if req.Source.Kind != applySourceApplied || store.State == storeUnavailable || store.WorkingDirectory ||
+		if req.Source.Kind != applySourceApplied || store.WorkingDirectory ||
 			authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
 			continue
 		}
-		if priorProv, ok := base.Providers[change.Name]; ok {
-			if acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL); ok && ops != nil {
-				*ops = append(*ops, storeOp{
-					Kind:     "delete",
-					Provider: change.Name,
-					Account:  acct,
+		priorProv, ok := base.Providers[change.Name]
+		if !ok {
+			continue
+		}
+		acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
+		if !ok {
+			continue
+		}
+		if store.State == storeUnavailable {
+			// A store last seen holding this key has gone away since: clearing
+			// the file alone would report success and leave the key stored.
+			if store.Held[acct] {
+				return blockingDiagnostics(Diagnostic{
+					Code:        codeKeyDestinationChanged,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
 				})
 			}
+			continue
+		}
+		if ops != nil {
+			*ops = append(*ops, storeOp{
+				Kind:     "delete",
+				Provider: change.Name,
+				Account:  acct,
+			})
 		}
 	}
 	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeyMigrate) {
@@ -1796,11 +1847,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
 		if !ok {
-			return blockingDiagnostics(Diagnostic{
-				Code:        codeProviderEndpointInvalid,
-				SubjectKind: "provider",
-				SubjectName: change.Name,
-			})
+			return noAccountRefusal(change.Name)
 		}
 		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
 			return actionDiagnostics(err)
@@ -1847,17 +1894,23 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 			return actionDiagnostics(err)
 		}
 		if change.DeleteStoredKey {
+			// key-migrate's guard: only the applied config's own store-read key.
+			authored := store.Authored[change.Name]
+			if req.Source.Kind != applySourceApplied ||
+				authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
+				return blockingDiagnostics(Diagnostic{
+					Code:        codeInvalidArgument,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
 			priorProv, ok := base.Providers[change.Name]
 			if !ok {
 				continue
 			}
 			acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
 			if !ok {
-				return blockingDiagnostics(Diagnostic{
-					Code:        codeProviderEndpointInvalid,
-					SubjectKind: "provider",
-					SubjectName: change.Name,
-				})
+				return noAccountRefusal(change.Name)
 			}
 			if ops != nil {
 				*ops = append(*ops, storeOp{
@@ -1869,6 +1922,17 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 	}
 	return nil
+}
+
+// noAccountRefusal refuses a store operation for a provider with no store
+// account: a name the golem CLI cannot address, or an endpoint that does not
+// normalize.
+func noAccountRefusal(name string) *SettingsApplyResult {
+	code := codeProviderEndpointInvalid
+	if !golemAddressable(name) {
+		code = codeProviderNameInvalid
+	}
+	return blockingDiagnostics(Diagnostic{Code: code, SubjectKind: "provider", SubjectName: name})
 }
 
 // dropRedundantListBeforeRemoval clears, on a role about to be removed, an

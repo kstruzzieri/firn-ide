@@ -503,8 +503,7 @@ func checkExposedAfter(t *testing.T, request SettingsApplyRequest, doc *config.D
 	if result != nil {
 		t.Fatalf("scratchSourceDocument = %+v", result)
 	}
-	var dryOps []storeOp
-	if result := applyStagedChanges(scratch, request, nil, &applyGates{dry: true, wrote: map[modelSelector]bool{}}, storeDecision{State: storeUnavailable}, &dryOps); result != nil {
+	if result := applyStagedChanges(scratch, request, nil, &applyGates{dry: true, wrote: map[modelSelector]bool{}}, storeDecision{State: storeUnavailable}, nil); result != nil {
 		t.Fatalf("dry run = %+v", result)
 	}
 	after := scratch.Config()

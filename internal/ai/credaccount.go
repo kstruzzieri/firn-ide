@@ -1,6 +1,10 @@
 package ai
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/kstruzzieri/go-llm/provider"
+)
 
 const (
 	credentialService = "io.github.kstruzzieri.go-llm.provider-api-key.v1"
@@ -49,11 +53,21 @@ func credentialAccount(providerName, canonicalEndpoint string) string {
 }
 
 // credentialAccountForURL normalizes rawBaseURL and returns the OS credential
-// store account identifier, or ("", false) when the URL cannot be normalized.
+// store account identifier, or ("", false) when the URL cannot be normalized
+// or the name is one the golem CLI cannot address.
 func credentialAccountForURL(providerName, rawBaseURL string) (string, bool) {
 	canonical, _, err := NormalizeEndpoint(rawBaseURL)
-	if err != nil {
+	if err != nil || !golemAddressable(providerName) {
 		return "", false
 	}
 	return credentialAccount(providerName, canonical), true
+}
+
+// golemAddressable reports whether go-llm's provider.NewDestination accepts
+// providerName, the rule the golem CLI resolves stored keys by: no "/" and no
+// control or line-breaking rune. The fixed endpoint is always valid, so only
+// the name can fail.
+func golemAddressable(providerName string) bool {
+	_, err := provider.NewDestination(providerName, "http://localhost")
+	return err == nil
 }

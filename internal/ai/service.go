@@ -436,6 +436,17 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 		s.ensureAgentCredential()
 	}
 	guard, boundRoot, target, loadedSource, warningsChanged, err := s.stagedPolicy(configPath)
+	if errors.Is(err, errCredentialNotReady) {
+		// The lookup above lost a race with an Apply or a reload ending: look
+		// again with no lock held and admit once more.
+		s.ensureAgentCredential()
+		var changed bool
+		guard, boundRoot, target, loadedSource, changed, err = s.stagedPolicy(configPath)
+		warningsChanged = warningsChanged || changed
+		if errors.Is(err, errCredentialNotReady) {
+			err = ErrAgentCredentialLocked
+		}
+	}
 	// A successful stagedPolicy counted this generation. Every exit before the
 	// scope is issued, a panic in the status emit included, gives the count
 	// back, so nothing can leave Refresh and Apply refused as busy (#610).
@@ -854,12 +865,20 @@ func (s *Service) ensureAgentCredential() {
 	s.refreshCredentials([]credentialRow{row}, true)
 }
 
+// errCredentialNotReady is resolveSendTargetLocked's answer for a remote agent
+// whose cache entry is missing or holds no key bytes: the lookup lost a race
+// with an Apply or a reload ending, not a locked store. StartTurn and
+// StagedScope look again with no lock held and retry admission once; it never
+// leaves the package.
+var errCredentialNotReady = errors.New("agent credential not looked up yet")
+
 // resolveSendTargetLocked resolves the agent target for an actual send (chat
 // or commit generation) and overlays a cached stored key onto a shallow copy
 // of the target, never mutating the shared snapshot target. A store-eligible
 // agent without a cached key sends keyless only when the store holds none
-// (not found, or no store) or the destination is local; a remote one is
-// refused with ErrAgentCredentialLocked. Caller holds bindingGate (R or W).
+// (not found, or no store) or the destination is local. A remote one is
+// refused: with ErrAgentCredentialLocked when the store is locked, else with
+// errCredentialNotReady. Caller holds bindingGate (R or W).
 func (s *Service) resolveSendTargetLocked(policy *ScopePolicy) (*providerTarget, uint64, error) {
 	target, epoch, err := s.resolveTargetLocked(policy)
 	if err != nil {
@@ -885,8 +904,10 @@ func (s *Service) resolveSendTargetLocked(policy *ScopePolicy) (*providerTarget,
 		return target, epoch, nil
 	case sn.credRows[i].Local:
 		return target, epoch, nil
-	default:
+	case ok && entry.State == credLocked:
 		return nil, 0, ErrAgentCredentialLocked
+	default:
+		return nil, 0, errCredentialNotReady
 	}
 }
 
@@ -1034,6 +1055,14 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (TurnAdmission
 	launched := false
 	var after []func()
 	adm, err := s.admit(ctx, req, &launched, &after)
+	if errors.Is(err, errCredentialNotReady) {
+		// The agent's lookup lost a race with an Apply or a reload ending.
+		// admit has released every lock, and its first step looks again.
+		adm, err = s.admit(ctx, req, &launched, &after)
+		if errors.Is(err, errCredentialNotReady) {
+			err = ErrAgentCredentialLocked
+		}
+	}
 	if !launched {
 		s.wg.Done() // every pre-launch return balances the unit
 	}
@@ -1644,7 +1673,9 @@ func (s *Service) ReloadPolicy(absChangedPath string) bool {
 // rechecks closing under it. No per-binding source protection runs here: no
 // target is published and the projection carries no path or key material. It
 // may briefly block behind a reload or bind writer; Status polls share the
-// same gate, so this adds no new stall class.
+// same gate, so this adds no new stall class. While Apply is in its store
+// window the cache is projected as it stands: a lookup would queue behind
+// Apply's prompt, and Apply refreshes the cache itself when it ends.
 func (s *Service) Settings() (SettingsProjection, error) {
 	s.bindingGate.RLock()
 	if s.isClosing() {
@@ -1652,6 +1683,7 @@ func (s *Service) Settings() (SettingsProjection, error) {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
 	rows, skipStore := s.credentialRowsLocked()
+	skipStore = skipStore || s.applying.Load()
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
@@ -1670,6 +1702,7 @@ func (s *Service) Settings() (SettingsProjection, error) {
 // RetryCredentials prompts the OS credential store for any store-eligible
 // provider rows currently locked (or not yet queried), without reloading
 // models.json or swapping the snapshot, and returns the merged projection.
+// Like Settings, it leaves the store alone while Apply is in its store window.
 func (s *Service) RetryCredentials() (SettingsProjection, error) {
 	s.bindingGate.RLock()
 	if s.isClosing() {
@@ -1677,6 +1710,7 @@ func (s *Service) RetryCredentials() (SettingsProjection, error) {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
 	}
 	rows, skipStore := s.credentialRowsLocked()
+	skipStore = skipStore || s.applying.Load()
 	s.bindingGate.RUnlock()
 
 	if !skipStore {
@@ -1944,48 +1978,64 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 	}
 }
 
-// runStoreOps runs the pending store operations one at a time, each Set read
-// back, and stops at the first failure. Must be called with NO Service lock
-// held.
+// runStoreOps runs the pending store operations one at a time and stops at
+// the first failure. Each Set and Delete is read back with a quiet Get, and the
+// outcome is what that read shows, not what the call returned: go-keyring's
+// Linux Delete ignores a dismissed prompt, and a D-Bus mutation can commit and
+// lose its reply. done is every operation that reached its wanted state, for
+// the cache; only the ones the store reported doing count as effects. A delete
+// that found nothing changed nothing, and a failed call whose wanted state the
+// read shows anyway (a lost reply, or a store that already held it) proves no
+// effect either way, so a later no-effect failure after it is uncertain. Must
+// be called with NO Service lock held.
 func (s *Service) runStoreOps(ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
+	effects, unproven := 0, false
 	for i := range ops {
 		op := ops[i]
-		switch op.Kind {
-		case "set":
-			setCtx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
-			err := s.credStore.Set(setCtx, op.Account, op.Secret)
-			cancel()
-			if err != nil {
-				if errors.Is(err, ErrCredentialStoreTimeout) {
-					return credentialOutcomeUncertain, done, &op
-				}
-				if len(done) == 0 {
-					return credentialOutcomeUnchanged, done, &op
-				}
-				return credentialOutcomePartial, done, &op
-			}
-			getCtx, gcancel := context.WithTimeout(s.storeCtx, storeQuietTimeout)
-			got, gerr := s.credStore.Get(getCtx, op.Account)
-			gcancel()
-			if gerr != nil || got != op.Secret {
-				return credentialOutcomeUncertain, done, &op
-			}
-			done = append(done, op)
-		case "delete":
-			delCtx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
-			err := s.credStore.Delete(delCtx, op.Account)
-			cancel()
-			if err != nil && !errors.Is(err, ErrCredentialNotFound) {
-				if errors.Is(err, ErrCredentialStoreTimeout) {
-					return credentialOutcomeUncertain, done, &op
-				}
-				if len(done) == 0 {
-					return credentialOutcomeUnchanged, done, &op
-				}
-				return credentialOutcomePartial, done, &op
-			}
-			done = append(done, op)
+		ctx, cancel := context.WithTimeout(s.storeCtx, storePromptTimeout)
+		var err error
+		if op.Kind == "set" {
+			err = s.credStore.Set(ctx, op.Account, op.Secret)
+		} else {
+			err = s.credStore.Delete(ctx, op.Account)
 		}
+		cancel()
+		switch {
+		case errors.Is(err, ErrCredentialStoreTimeout):
+			return credentialOutcomeUncertain, done, &op
+		case op.Kind == "delete" && errors.Is(err, ErrCredentialNotFound):
+			done = append(done, op) // nothing to delete: done, with no effect
+			continue
+		}
+
+		getCtx, gcancel := context.WithTimeout(s.storeCtx, storeQuietTimeout)
+		got, gerr := s.credStore.Get(getCtx, op.Account)
+		gcancel()
+		var wanted bool
+		switch {
+		case gerr == nil:
+			wanted = op.Kind == "set" && got == op.Secret
+		case errors.Is(gerr, ErrCredentialNotFound):
+			wanted = op.Kind == "delete"
+		default:
+			return credentialOutcomeUncertain, done, &op
+		}
+		switch {
+		case wanted && err == nil:
+			effects++
+		case wanted:
+			unproven = true
+		case err == nil && op.Kind == "set":
+			// The store said it wrote this key and then shows another.
+			return credentialOutcomeUncertain, done, &op
+		case effects > 0:
+			return credentialOutcomePartial, done, &op
+		case unproven:
+			return credentialOutcomeUncertain, done, &op
+		default:
+			return credentialOutcomeUnchanged, done, &op
+		}
+		done = append(done, op)
 	}
 	return credentialOutcomeApplied, done, nil
 }
@@ -2067,7 +2117,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result, conflictRows := prepareSettingsApply(s.baseCtx, req, mode, storeState)
+	prepared, result, conflictRows := prepareSettingsApply(s.baseCtx, req, mode, storeState, s.creds.heldAccounts())
 	if result != nil {
 		if result.Projection != nil {
 			// The conflict projection reads the cache for the target it reloaded

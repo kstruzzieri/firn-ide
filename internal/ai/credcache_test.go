@@ -640,3 +640,80 @@ func TestLateRefreshKeepsKeyOnlyForCurrentAgent(t *testing.T) {
 		t.Fatalf("old agent a = %+v, want found without key bytes", e)
 	}
 }
+
+// A refresh records what it read only if no Apply write or forget landed on
+// that account since it read the generation, so a lookup that stalls after its
+// answer can never overwrite the newer entry Apply published.
+func TestRefreshWriteLosesToLaterApplyWrite(t *testing.T) {
+	const acct = "acct"
+	c := newCredentialCache()
+	c.setAgent(acct)
+
+	gen := c.gen(acct)
+	c.put(acct, credEntry{State: credFound, Key: "sk-applied"}) // Apply publishes
+	c.putIfGen(acct, gen, credEntry{State: credNotFound}, false)
+	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-applied" {
+		t.Fatalf("after a stale not_found: %+v, want Apply's found entry", e)
+	}
+
+	gen = c.gen(acct)
+	c.forget(acct) // Apply's failed op
+	c.putIfGen(acct, gen, credEntry{State: credFound, Key: "sk-old"}, false)
+	if e, ok := c.get(acct); ok {
+		t.Fatalf("after a stale found: %+v, want no entry", e)
+	}
+
+	gen = c.gen(acct)
+	c.putIfGen(acct, gen, credEntry{State: credNotFound}, false)
+	if e, _ := c.get(acct); e.State != credNotFound {
+		t.Fatalf("a current refresh = %+v, want not_found recorded", e)
+	}
+}
+
+// The same race through the Service: Settings' quiet Get answers, then stalls
+// before recording it while Apply stores the key; the stale not_found must not
+// land, or a remote send would go out keyless.
+func TestStalledRefreshDoesNotOverwriteApply(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+	var calls atomic.Int32
+	inGet := make(chan struct{})
+	release := make(chan struct{})
+	h.credStore.getFn = func(_ context.Context, account string) (string, error) {
+		h.credStore.mu.Lock()
+		v, ok := h.credStore.items[account]
+		h.credStore.mu.Unlock()
+		if calls.Add(1) == 1 {
+			close(inGet)
+			<-release // answered, not yet recorded
+		}
+		if !ok {
+			return "", ErrCredentialNotFound
+		}
+		return v, nil
+	}
+
+	settingsDone := make(chan SettingsProjection, 1)
+	go func() {
+		p, _ := h.svc.Settings()
+		settingsDone <- p
+	}()
+	<-inGet
+
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-applied"}
+	req.KeyDestination = keyDestinationStore
+	res, err := h.svc.ApplySettings(req)
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("ApplySettings = (%+v, %v), want applied", res, err)
+	}
+	close(release)
+	proj := <-settingsDone
+
+	if e, _ := h.svc.creds.get(acctB); e.State != credFound || e.Key != "sk-applied" {
+		t.Fatalf("cache = %+v, want Apply's found entry with its key", e)
+	}
+	if len(proj.Providers) != 1 || proj.Providers[0].CredentialSource != "store" {
+		t.Fatalf("Settings projection = %+v, want b from the store", proj.Providers)
+	}
+}

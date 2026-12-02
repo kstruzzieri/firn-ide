@@ -97,8 +97,7 @@ func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc
 		return nil, result
 	}
 	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}}
-	var dryOps []storeOp
-	if result := applyStagedChanges(scratch, req, consumed, dry, store, &dryOps); result != nil {
+	if result := applyStagedChanges(scratch, req, consumed, dry, store, nil); result != nil {
 		return nil, result
 	}
 	before, after := doc.Config(), scratch.Config()

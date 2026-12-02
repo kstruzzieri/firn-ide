@@ -335,18 +335,21 @@ func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) 
 }
 
 // A store-eligible agent with no usable cached key sends keyless only to a
-// local destination; a remote send is refused rather than sent without its key.
+// local destination; a remote send is never sent without its key. A remote
+// agent with no entry yet (or one without key bytes) is not ready, which
+// admission answers by looking the key up again; a locked one is refused.
 func TestSendWithoutCachedKeyFailsClosedForRemote(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		endpoint string
 		entry    *credEntry
-		wantErr  bool
+		wantErr  error
 	}{
-		{"remote, no entry", "https://api.example.com/v1", nil, true},
-		{"remote, found without key", "https://api.example.com/v1", &credEntry{State: credFound}, true},
-		{"local, no entry", "http://127.0.0.1:1", nil, false},
-		{"local, found without key", "http://127.0.0.1:1", &credEntry{State: credFound}, false},
+		{"remote, no entry", "https://api.example.com/v1", nil, errCredentialNotReady},
+		{"remote, found without key", "https://api.example.com/v1", &credEntry{State: credFound}, errCredentialNotReady},
+		{"remote, locked", "https://api.example.com/v1", &credEntry{State: credLocked}, ErrAgentCredentialLocked},
+		{"local, no entry", "http://127.0.0.1:1", nil, nil},
+		{"local, found without key", "http://127.0.0.1:1", &credEntry{State: credFound}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", tc.endpoint, ""))
@@ -359,9 +362,9 @@ func TestSendWithoutCachedKeyFailsClosedForRemote(t *testing.T) {
 				svc.creds.put(acct, *tc.entry)
 			}
 			target, _, err := svc.resolveSendTargetLocked(svc.currentBinding().policy)
-			if tc.wantErr {
-				if !errors.Is(err, ErrAgentCredentialLocked) {
-					t.Fatalf("resolveSendTargetLocked = (%v, %v), want ErrAgentCredentialLocked", target, err)
+			if tc.wantErr != nil {
+				if err != tc.wantErr {
+					t.Fatalf("resolveSendTargetLocked = (%v, %v), want %v", target, err, tc.wantErr)
 				}
 				return
 			}
@@ -537,5 +540,230 @@ func TestSendTargetDoesNotMutateSnapshot(t *testing.T) {
 	st, err := svc.Status(StatusRequest{RepoEpoch: id.RepoEpoch, WorkspaceID: "project"})
 	if err != nil || !st.Available {
 		t.Fatalf("Status = (%+v, %v), want Available=true", st, err)
+	}
+}
+
+// twoRemoteAgentsJSON routes the agent to provider a or b; both are remote and
+// read their keys from the store.
+func twoRemoteAgentsJSON(agent string) string {
+	return fmt.Sprintf(`{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "b": {"base_url": "https://b.example.com/v1", "api_format": "openai-compat"}
+  },
+  "models": {
+    "ma": {"name": "ma", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]},
+    "mb": {"name": "mb", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}
+  },
+  "defaults": {"agent": "m%s"}
+}`, agent)
+}
+
+// A turn or commit generation whose credential lookup raced a reload that
+// moved the agent finds no usable entry for the new agent. That is not a
+// locked store, so admission looks the key up again with no lock held and
+// tries once more; only a second miss is refused as locked.
+func TestAdmissionRetriesLookupAfterAgentMoved(t *testing.T) {
+	for _, entry := range []string{"StartTurn", "StagedScope"} {
+		for _, tc := range []struct {
+			name      string
+			moveEvery bool // move the agent on every lookup, not just the first
+			wantKey   string
+		}{
+			{"moved once", false, "sk-b"},
+			{"moved on every lookup", true, ""},
+		} {
+			t.Run(entry+"/"+tc.name, func(t *testing.T) {
+				sandboxAgentConfigEnv(t)
+				t.Chdir(t.TempDir())
+				cfgPath := writeAgentConfigBody(t, twoRemoteAgentsJSON("a"))
+				t.Setenv("GO_LLM_CONFIG", cfgPath)
+				svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), nil, "")
+				t.Cleanup(func() { _ = svc.Close(context.Background()) })
+				fake := newFakeCredentialStore()
+				acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+				acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+				fake.items[acctA] = "sk-a"
+				fake.items[acctB] = "sk-b"
+				svc.credStore = fake
+				repo := newRepo(t)
+				id, _, err := svc.BindRepository(repo)
+				if err != nil {
+					t.Fatalf("BindRepository: %v", err)
+				}
+
+				var mu sync.Mutex
+				agent, moves := "a", 0
+				var capturedKey string
+				// publish reloads the config the way ReloadSettings does and
+				// approves the new agent's destination, so only the key decides.
+				publish := func() {
+					svc.bindingGate.Lock()
+					svc.snapshotMu.Lock()
+					svc.snapshot = svc.buildSnapshotLocked()
+					dest := svc.snapshot.target.destination
+					svc.snapshotMu.Unlock()
+					svc.bindingGate.Unlock()
+					if err := svc.consent.Grant(dest); err != nil {
+						t.Errorf("Grant: %v", err)
+					}
+				}
+				publish()
+				fake.getFn = func(_ context.Context, account string) (string, error) {
+					mu.Lock()
+					move := moves == 0 || tc.moveEvery // a reload lands mid-lookup
+					if move {
+						moves++
+						agent = map[string]string{"a": "b", "b": "a"}[agent]
+					}
+					next := agent
+					mu.Unlock()
+					if move {
+						if err := os.WriteFile(cfgPath, []byte(twoRemoteAgentsJSON(next)), 0o600); err != nil {
+							t.Errorf("rewrite config: %v", err)
+						}
+						publish()
+					}
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					return fake.items[account], nil
+				}
+				svc.newRunner = func(ctx context.Context, root string, target providerTarget, guard agenttools.ScopeGuard, sessions sessionStore) (Runner, error) {
+					mu.Lock()
+					capturedKey = target.apiKey
+					mu.Unlock()
+					return (&fakeFactory{}).factory()(ctx, root, target, guard, sessions)
+				}
+
+				var gotKey string
+				switch entry {
+				case "StartTurn":
+					req := TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hello"}
+					adm, err := svc.StartTurn(context.Background(), req)
+					if tc.wantKey == "" {
+						var pe PublicError
+						if !errors.As(err, &pe) || pe.Code != "credential_store_locked" {
+							t.Fatalf("StartTurn = (%+v, %v), want credential_store_locked", adm, err)
+						}
+						return
+					}
+					if err != nil || adm.State != "accepted" {
+						t.Fatalf("StartTurn = (%+v, %v), want accepted", adm, err)
+					}
+					waitTurnIdle(t, svc, req.Identity.ConversationID)
+					mu.Lock()
+					gotKey = capturedKey
+					mu.Unlock()
+				case "StagedScope":
+					scope, err := svc.StagedScope(repo)
+					if tc.wantKey == "" {
+						if !errors.Is(err, ErrAgentCredentialLocked) {
+							t.Fatalf("StagedScope error = %v, want ErrAgentCredentialLocked", err)
+						}
+						if g := svc.generations.Load(); g != 0 {
+							t.Fatalf("generations = %d, want 0", g)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatalf("StagedScope: %v", err)
+					}
+					gotKey = scope.Model.target.apiKey
+					scope.Release()
+				}
+				if gotKey != tc.wantKey {
+					t.Fatalf("sent key = %q, want %q", gotKey, tc.wantKey)
+				}
+			})
+		}
+	}
+}
+
+// The other race: the lookup sees Apply's store window and returns at once,
+// then Apply ends before admission takes the read side. The entry is still
+// missing, which is not a locked store: admission looks again and sends with
+// the key.
+func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
+	for _, entry := range []string{"StartTurn", "StagedScope"} {
+		t.Run(entry, func(t *testing.T) {
+			sandboxAgentConfigEnv(t)
+			t.Chdir(t.TempDir())
+			cfgPath := writeAgentConfigBody(t, twoRemoteAgentsJSON("b"))
+			t.Setenv("GO_LLM_CONFIG", cfgPath)
+			svc := NewService(context.Background(), filesystem.NewOS(), filepath.Join(t.TempDir(), "consent", "grants.json"), nil, "")
+			t.Cleanup(func() { _ = svc.Close(context.Background()) })
+			fake := newFakeCredentialStore()
+			acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+			fake.items[acctB] = "sk-b"
+			svc.credStore = fake
+			repo := newRepo(t)
+			id, _, err := svc.BindRepository(repo)
+			if err != nil {
+				t.Fatalf("BindRepository: %v", err)
+			}
+			svc.bindingGate.RLock()
+			dest := svc.snapshotOrBuild().target.destination
+			svc.bindingGate.RUnlock()
+			if err := svc.consent.Grant(dest); err != nil {
+				t.Fatalf("Grant: %v", err)
+			}
+			var mu sync.Mutex
+			var capturedKey string
+			svc.newRunner = func(ctx context.Context, root string, target providerTarget, guard agenttools.ScopeGuard, sessions sessionStore) (Runner, error) {
+				mu.Lock()
+				capturedKey = target.apiKey
+				mu.Unlock()
+				return (&fakeFactory{}).factory()(ctx, root, target, guard, sessions)
+			}
+
+			// Apply is in its store window: the lookup returns without a Get,
+			// and the call queues behind Apply's writer.
+			svc.bindingGate.Lock()
+			svc.applying.Store(true)
+			type result struct {
+				key string
+				err error
+			}
+			got := make(chan result, 1)
+			go func() {
+				switch entry {
+				case "StartTurn":
+					req := TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hello"}
+					adm, err := svc.StartTurn(context.Background(), req)
+					if err == nil && adm.State != "accepted" {
+						err = fmt.Errorf("state %q", adm.State)
+					}
+					if err == nil {
+						waitTurnIdle(t, svc, req.Identity.ConversationID)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					got <- result{capturedKey, err}
+				case "StagedScope":
+					scope, err := svc.StagedScope(repo)
+					if err != nil {
+						got <- result{"", err}
+						return
+					}
+					got <- result{scope.Model.target.apiKey, nil}
+					scope.Release()
+				}
+			}()
+			time.Sleep(100 * time.Millisecond)
+			if _, g, _, _ := fake.counts(); g != 0 {
+				t.Fatalf("lookup ran %d Gets during Apply's store window, want 0", g)
+			}
+			svc.applying.Store(false) // Apply ends with the agent's entry unsettled
+			svc.bindingGate.Unlock()
+
+			select {
+			case r := <-got:
+				if r.err != nil || r.key != "sk-b" {
+					t.Fatalf("%s = (key %q, %v), want sent with sk-b", entry, r.key, r.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s did not return", entry)
+			}
+		})
 	}
 }
