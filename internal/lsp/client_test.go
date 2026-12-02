@@ -494,3 +494,34 @@ func TestClient_UnknownServerRequest_MethodNotFound(t *testing.T) {
 		t.Fatal("timed out waiting for -32601 response")
 	}
 }
+
+// A server that stops reading stdin leaves the shutdown request's write
+// blocked where the context cannot reach it. Shutdown must still return once
+// its deadline passes, by closing the transport.
+func TestClient_ShutdownClosesTransportWhenSendBlocksPastDeadline(t *testing.T) {
+	transport := newFakeTransport()
+	client := NewClient(transport, nil)
+	t.Cleanup(func() { _ = transport.Close() })
+
+	initErr := make(chan error, 1)
+	go func() { initErr <- client.Initialize(context.Background(), "file:///tmp/test", nil) }()
+	req := <-transport.outgoing
+	transport.incoming <- &JSONRPCMessage{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"capabilities":{}}`)}
+	if err := <-initErr; err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	// Fill the server's inbox so the next Send blocks until Close.
+	for len(transport.outgoing) < cap(transport.outgoing) {
+		transport.outgoing <- &JSONRPCMessage{JSONRPC: "2.0"}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	returnsWithin(t, 2*time.Second, func() { _ = client.Shutdown(ctx) })
+	select {
+	case <-transport.closed:
+	default:
+		t.Error("transport not closed")
+	}
+}

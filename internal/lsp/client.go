@@ -163,6 +163,14 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	c.state = ClientStateShuttingDown
 	c.stateMu.Unlock()
 
+	// A server that stops reading stdin can leave a write blocked where ctx
+	// cannot reach it. Closing the transport at the deadline fails that write:
+	// closing stdin cancels the pending pipe write, and a process still alive
+	// after processExitTimeout is killed. The final Close below is a no-op
+	// repeat (Close runs once).
+	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close() })
+	defer stop()
+
 	// Send shutdown request
 	if err := c.call(ctx, "shutdown", nil, nil); err != nil {
 		// Even if shutdown request fails, send exit to clean up
