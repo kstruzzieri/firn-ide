@@ -356,6 +356,9 @@ func TestClassifyBusDialErr(t *testing.T) {
 		dial("socket path does not exist", missing, storeUnavailable),
 		dial("connection refused", "unix:path="+stale, storeLocked),
 		dial("several addresses, all missing", missing+";"+missing, storeLocked),
+		// A bare socket path, missing its "unix:path=" prefix, is a session
+		// that has a bus Firn cannot parse, not a confirmed absence.
+		dial("malformed configured address", filepath.Join(dir, "bus"), storeLocked),
 		{"permission denied", missing, dialErr("unix", os.NewSyscallError("connect", syscall.EACCES)), storeLocked},
 		{"too many open files", missing, dialErr("unix", os.NewSyscallError("socket", syscall.EMFILE)), storeLocked},
 		{"tcp timeout", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.ErrDeadlineExceeded), storeLocked},

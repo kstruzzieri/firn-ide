@@ -2395,11 +2395,25 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	if failedOp != nil {
 		s.applyDoneStoreOpsToCache(doneOps)
 		// An operation whose result is unknown may still have changed the
-		// store (an uncertain Set can land later), so the next lookup reads it
-		// again. A refusal did nothing: the cached entry still holds.
-		if credOutcome == credentialOutcomeUncertain {
-			s.creds.forget(failedOp.Account)
+		// store (an uncertain Set can land later), so the next lookup reads
+		// its account again. One refused or never reached left the store as
+		// it was: its window is released, so the refresh answer it dropped
+		// lands after all instead of the entry outliving the store.
+		settled := make(map[string]bool, len(doneOps))
+		for _, op := range doneOps {
+			settled[op.Account] = true
 		}
+		var unchanged []string
+		for _, op := range prepared.storeOps {
+			switch {
+			case settled[op.Account]:
+			case credOutcome == credentialOutcomeUncertain && op.Account == failedOp.Account:
+				s.creds.forget(op.Account)
+			default:
+				unchanged = append(unchanged, op.Account)
+			}
+		}
+		s.creds.releaseWindow(unchanged)
 	}
 
 	if s.isClosing() {

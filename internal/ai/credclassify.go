@@ -126,13 +126,13 @@ func classifyWincredErr(err error) error {
 }
 
 // classifyBusDialErr maps a failed session-bus dial to the address it used.
-// Only a confirmed absence is unavailable: godbus found no usable address (its
-// error carries no OS cause), or the one address is a unix socket that does
-// not exist. A bus that is there but refused the dial (ECONNREFUSED while dbus
-// restarts, EACCES, EMFILE, a tcp timeout), a failure after the connect (a
-// nonce-tcp nonce file), and any failure among several addresses (godbus
-// reports only the last one's) are locked, so a remote send still tries the
-// store instead of going out keyless.
+// Only a confirmed absence is unavailable: godbus found no address at all, or
+// the one address is a unix socket that does not exist. A bus that is there
+// but refused the dial (ECONNREFUSED while dbus restarts, EACCES, EMFILE, a
+// tcp timeout), a failure after the connect (a nonce-tcp nonce file), any
+// failure among several addresses (godbus reports only the last one's), and
+// an address godbus cannot parse (a bare socket path) are locked, so a remote
+// send still tries the store instead of going out keyless.
 func classifyBusDialErr(err error, address string) string {
 	if strings.Contains(address, ";") {
 		return storeLocked
@@ -143,7 +143,7 @@ func classifyBusDialErr(err error, address string) string {
 	}
 	var errno syscall.Errno
 	var netErr net.Error
-	if errors.As(err, &errno) || errors.As(err, &netErr) {
+	if address != "" || errors.As(err, &errno) || errors.As(err, &netErr) {
 		return storeLocked
 	}
 	return storeUnavailable

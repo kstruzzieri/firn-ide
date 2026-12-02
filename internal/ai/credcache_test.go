@@ -1481,6 +1481,98 @@ func TestRefreshSummaryKeepsItsOwnLaterUnavailableRows(t *testing.T) {
 	}
 }
 
+// A Settings probe that finds the store there (locked) after a turn's read
+// overlapping it saw no store invalidates that unavailable: otherwise the
+// probe's older ticket loses to it, and remote turns would keep sending
+// keyless with a store present.
+func TestProbeFindingTheStoreDropsAnOverlappingUnavailable(t *testing.T) {
+	svc, fake := newStoreService(t, remoteAgentAJSON)
+	acct, _ := credentialAccountForURL("a", "https://api.example.com/v1")
+	fake.getFn = func(context.Context, string) (string, error) {
+		return "", ErrCredentialStoreUnavailable
+	}
+	fake.probeFn = func(context.Context) string {
+		svc.ensureAgentCredential() // a turn's read while the probe connects
+		if e, _ := svc.creds.get(acct); e.State != credUnavailable {
+			t.Errorf("precondition: the turn's read = %+v, want unavailable", e)
+		}
+		return storeLocked // the service came up, its collection locked
+	}
+	if _, err := svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if e, ok := svc.creds.get(acct); ok && e.State == credUnavailable {
+		t.Fatalf("agent entry = %+v, want the unavailable dropped so the next send looks again", e)
+	}
+}
+
+// An Apply for a whose write is refused leaves a unchanged, so a refresh
+// read of a that its window dropped is not lost: the next lookup reads the
+// store again instead of trusting the not_found from before, whether the read
+// came back during the refused write or after it.
+func TestRefusedApplyRereadsTheAccountItLeftUnchanged(t *testing.T) {
+	for _, readDuringWrite := range []bool{true, false} {
+		t.Run(fmt.Sprintf("read during write %v", readDuringWrite), func(t *testing.T) {
+			h := newApplyHarness(t, remoteAgentAJSON)
+			acct, _ := credentialAccountForURL("a", "https://api.example.com/v1")
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			if e, _ := h.svc.creds.get(acct); e.State != credNotFound {
+				t.Fatalf("precondition: a = %+v, want not_found", e)
+			}
+			h.credStore.mu.Lock()
+			h.credStore.items[acct] = "sk-other" // added in another app
+			h.credStore.mu.Unlock()
+
+			inGet, releaseGet := make(chan struct{}), make(chan struct{})
+			settingsDone := make(chan struct{})
+			var once sync.Once
+			h.credStore.mu.Lock()
+			h.credStore.getFn = func(_ context.Context, account string) (string, error) {
+				once.Do(func() {
+					close(inGet)
+					<-releaseGet
+				})
+				if v, ok := h.credStore.getItem(account); ok {
+					return v, nil
+				}
+				return "", ErrCredentialNotFound
+			}
+			h.credStore.setFn = func(context.Context, string, string) error {
+				if readDuringWrite {
+					close(releaseGet)
+					<-settingsDone
+				}
+				return ErrCredentialStoreLocked // the user denies the write
+			}
+			h.credStore.mu.Unlock()
+
+			go func() {
+				defer close(settingsDone)
+				_, _ = h.svc.Settings()
+			}()
+			<-inGet
+			req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "a"})
+			req.Keys = map[string]string{"a": "sk-a"}
+			req.KeyDestination = keyDestinationStore
+			res, err := h.svc.ApplySettings(req)
+			if err != nil || res.CredentialOutcome != credentialOutcomeUnchanged {
+				t.Fatalf("ApplySettings = (%+v, %v), want the write refused, nothing changed", res, err)
+			}
+			if !readDuringWrite {
+				close(releaseGet)
+			}
+			<-settingsDone
+
+			h.svc.ensureAgentCredential() // the next turn's lookup
+			if e, _ := h.svc.creds.get(acct); e.State != credFound || e.Key != "sk-other" {
+				t.Fatalf("agent entry = %+v, want the key the store holds", e)
+			}
+		})
+	}
+}
+
 // An Apply that can change only provider b must not throw away what a
 // refresh read for provider a while b's write was pending: if b's write is
 // refused, nothing else reads a again, and the remote agent would send

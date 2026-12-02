@@ -1989,6 +1989,25 @@ func TestApplyStoreOnlyKeyChangeKeepsFileBytes(t *testing.T) {
 		})
 	}
 
+	t.Run("moved away meanwhile", func(t *testing.T) {
+		h := newApplyHarness(t, handFormatted)
+		h.credStore.mu.Lock()
+		h.credStore.setFn = func(_ context.Context, account, secret string) error {
+			if err := os.Rename(h.path, h.path+".moved"); err != nil {
+				t.Error(err)
+			}
+			h.credStore.mu.Lock()
+			h.credStore.items[account] = secret
+			h.credStore.mu.Unlock()
+			return nil
+		}
+		h.credStore.mu.Unlock()
+		res, err := h.svc.ApplySettings(keySet(h, "sk-v1"))
+		if err != nil || res.Status != "conflict" || res.Conflict != "target" {
+			t.Fatalf("ApplySettings = (%+v, %v), want a target conflict", res, err)
+		}
+	})
+
 	t.Run("edited outside Firn meanwhile", func(t *testing.T) {
 		h := newApplyHarness(t, handFormatted)
 		edited := []byte(strings.Replace(handFormatted, "\"m\"}\n}", "\"m\"}, \"note\": 1\n}", 1))

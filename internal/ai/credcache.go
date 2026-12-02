@@ -65,12 +65,14 @@ type credentialCache struct {
 	mu         sync.Mutex // leaf mutex: never acquire another lock while held
 	entries    map[string]credEntry
 	clock      uint64
-	written    map[string]uint64 // per account, the ticket of the last write that landed
-	definitive map[string]uint64 // per account, the newest ticket of an answer other than locked, landed or not
-	foundAt    map[string]uint64 // per account, the ticket of the read or Apply write the found entry came from
-	window     uint64            // the ticket of the most recent Apply store-window opening
-	windows    map[string]uint64 // per account, the ticket of the last window of an Apply that could change it
-	present    uint64            // the newest ticket of an observation that the store exists
+	written    map[string]uint64     // per account, the ticket of the last write that landed
+	definitive map[string]uint64     // per account, the newest ticket of an answer other than locked, landed or not
+	foundAt    map[string]uint64     // per account, the ticket of the read or Apply write the found entry came from
+	window     uint64                // the ticket of the most recent Apply store-window opening
+	windows    map[string]uint64     // per account, the ticket of the last window of an Apply that could change it
+	windowPrev map[string]uint64     // per account, windows' value before that window opened
+	held       map[string]heldAnswer // per account, the newest refresh answer that window dropped
+	present    uint64                // the newest ticket of an observation that the store exists
 	state      string
 	stateAt    uint64 // the ticket of the write that set state
 	agent      string // the active agent's account, set only by a snapshot build
@@ -85,7 +87,17 @@ func newCredentialCache() *credentialCache {
 		definitive: make(map[string]uint64),
 		foundAt:    make(map[string]uint64),
 		windows:    make(map[string]uint64),
+		windowPrev: make(map[string]uint64),
+		held:       make(map[string]heldAnswer),
 	}
+}
+
+// heldAnswer is a refresh answer an Apply window dropped, kept so an Apply
+// that leaves its account unchanged can let it land (releaseWindow).
+type heldAnswer struct {
+	batch, read uint64
+	e           credEntry
+	keepFound   bool
 }
 
 func (c *credentialCache) get(account string) (credEntry, bool) {
@@ -122,7 +134,28 @@ func (c *credentialCache) openWindow(accounts []string) {
 	defer c.mu.Unlock()
 	c.window = c.tick()
 	for _, account := range accounts {
-		c.windows[account] = c.window
+		if c.windows[account] != c.window { // once per account
+			c.windowPrev[account], c.windows[account] = c.windows[account], c.window
+			delete(c.held, account)
+		}
+	}
+}
+
+// releaseWindow undoes Apply's window for accounts it left unchanged (their
+// operation was refused or never ran), so the store holds what it held
+// before: the newest refresh answer the window dropped for each lands now
+// under publish's usual order, and later ones are no longer dropped.
+// Otherwise nothing re-reads them, and an entry the store has outgrown (a key
+// added elsewhere) would stay.
+func (c *credentialCache) releaseWindow(accounts []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, account := range accounts {
+		c.windows[account] = c.windowPrev[account]
+		if h, ok := c.held[account]; ok {
+			delete(c.held, account)
+			c.publishLocked(account, h.batch, h.read, h.e, h.keepFound)
+		}
 	}
 }
 
@@ -142,7 +175,9 @@ func (c *credentialCache) put(account string, e credEntry) {
 // publish records the answer a refresh begun at batch read at read, unless a
 // newer write landed on account, an Apply window that could change account
 // (or, for locked, any window) opened since batch, or it is an unavailable
-// older than an observation that the store exists. A found result lands over
+// older than an observation that the store exists. An answer such a window
+// drops is held: if the Apply leaves account unchanged, it lands then
+// (releaseWindow). A found result lands over
 // a locked entry whatever its ticket, unless a definitive answer for the
 // account was read after it. Every answer other than locked counts as
 // definitive even when it does not land: a not_found that lost to a newer
@@ -172,8 +207,13 @@ func (c *credentialCache) publishLocked(account string, batch, read uint64, e cr
 	if e.State != credLocked {
 		c.definitive[account] = max(c.definitive[account], read)
 	}
-	windowed := batch <= c.windows[account] || (e.State == credLocked && batch <= c.window)
-	if windowed || (read <= c.written[account] && !unlocks && !supersedes) ||
+	if batch <= c.windows[account] {
+		if h, ok := c.held[account]; !ok || read > h.read {
+			c.held[account] = heldAnswer{batch: batch, read: read, e: e, keepFound: keepFound}
+		}
+		return
+	}
+	if (e.State == credLocked && batch <= c.window) || (read <= c.written[account] && !unlocks && !supersedes) ||
 		(e.State == credUnavailable && read < c.present) {
 		return
 	}
@@ -435,9 +475,12 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			summary = ""
 			return
 		}
+		// The probe saw the store at some point before it returned, perhaps
+		// after another caller's read overlapping it saw none: that
+		// unavailable is dropped too (one more read, never a keyless send).
 		switch summary {
 		case storeAvailable:
-			s.creds.reached(at, summary)
+			s.creds.reached(s.creds.begin(), summary)
 		case storeUnavailable:
 			for _, row := range rows {
 				if row.StoreEligible {
@@ -446,7 +489,7 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			}
 			return
 		case storeLocked:
-			s.creds.reached(at, summary)
+			s.creds.reached(s.creds.begin(), summary)
 			markLocked(s.creds, rows, batch, at)
 			return
 		}

@@ -1399,8 +1399,12 @@ func documentUnchanged(req SettingsApplyRequest, mode applyMode, store storeDeci
 
 // verifyTargetRevision checks that the target file still has the revision the
 // request was prepared from, as a save would, for a write with nothing to save.
+// A target moved away meanwhile is a conflict too.
 func verifyTargetRevision(target settingsWriteTarget) error {
 	raw, err := readConfigSource(target.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return config.ErrRevisionConflict
+	}
 	if err != nil {
 		return err
 	}
