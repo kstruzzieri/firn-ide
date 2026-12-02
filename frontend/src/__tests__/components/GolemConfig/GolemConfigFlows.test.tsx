@@ -3099,7 +3099,7 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     await clickApply();
     expect(
       await screen.findByText(
-        'Keychain did not make the change. Nothing was changed; try Apply again.',
+        'Keychain did not make the change, and models.json was not changed; try Apply again.',
         { selector: 'p' }
       )
     ).toBeVisible();
@@ -3141,9 +3141,12 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     });
     await clickApply();
     expect(
-      await screen.findByText('Keychain was updated, but models.json was not changed.', {
-        selector: 'p',
-      })
+      await screen.findByText(
+        'Keychain finished the key changes, but models.json was not changed.',
+        {
+          selector: 'p',
+        }
+      )
     ).toBeVisible();
   });
 
@@ -3169,7 +3172,7 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     await clickApply();
     expect(
       await screen.findByText(
-        'The credential store may or may not have made the change. Check the API key column, then Apply again.',
+        'The credential store may or may not have made the change; models.json was not changed. Apply again to finish.',
         { selector: 'p' }
       )
     ).toBeVisible();
@@ -3418,7 +3421,8 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     await stageKey();
     await clickApply();
 
-    const text = 'Keychain was updated, but models.json was not changed. Apply again to finish.';
+    const text =
+      'Keychain finished the key changes, but models.json was not changed. Apply again to finish.';
     expect(await screen.findByText(text, { selector: 'p' })).toBeVisible();
     await waitFor(() => expect(announcement()).toHaveTextContent(text));
     await waitFor(() =>
@@ -3616,7 +3620,8 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     [
       'one problem without a subject',
       [{ code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true }],
-      'Nothing was applied. 1 problem is shown with its setting.',
+      // Its own sentence: a subjectless one is listed with the page's diagnostics, not a setting.
+      'Nothing was applied. Configuration could not be saved.',
     ],
     [
       'several problems',
@@ -3624,7 +3629,7 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
         { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
         { code: 'provider_in_use', subjectKind: 'provider', subjectName: 'hosted', blocking: true },
       ],
-      'Nothing was applied. 2 problems are shown with their settings.',
+      'Nothing was applied: 2 problems were found.',
     ],
   ])(
     'shows and announces a diagnostics result that says nothing else: %s',

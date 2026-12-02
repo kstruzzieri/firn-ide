@@ -64,7 +64,7 @@ function renderCard(over: Partial<ProvidersCardProps> = {}) {
     ...over,
   };
   const view = render(<ProvidersCard {...props} />);
-  return { ...view, keys, onStage, onUnstagedChange };
+  return { ...view, keys, onStage, onUnstagedChange, props };
 }
 
 // jsdom ships <dialog> without its modal methods, and the workspace's §4.6a
@@ -1204,10 +1204,10 @@ describe('#435 key field: destination, notes and their descriptions', () => {
   };
 
   it('confirms clearing a key in a locked store with the stored-key copy, as the checkbox description', async () => {
-    // A locked stored key projects as source none; Apply still deletes it after an unlock prompt.
+    // A key found before the store re-locked keeps source store; Apply deletes it after an unlock prompt.
     renderCard({
       providers: [
-        provider({ ...stored, credentialState: 'store_locked', credentialSource: 'none' }),
+        provider({ ...stored, credentialState: 'store_locked', credentialSource: 'store' }),
       ],
       credentialStore: { backend: 'keychain', state: 'locked' },
     });
@@ -1345,7 +1345,7 @@ describe('#435 key field: destination, notes and their descriptions', () => {
   });
 
   it('keeps a staged stored-key delete visible while the store is unavailable, so it can be unchecked', async () => {
-    const { onStage } = renderCard({
+    const { onStage, rerender, props } = renderCard({
       providers: [stored],
       changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
       credentialStore: { backend: 'keychain', state: 'unavailable' },
@@ -1358,6 +1358,11 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     expect(onStage).toHaveBeenLastCalledWith(
       [{ kind: 'provider-remove', name: 'hosted' }],
       ['provider-key:hosted']
+    );
+    // The draft now holds the removal without the delete.
+    rerender(<ProvidersCard {...props} changes={[{ kind: 'provider-remove', name: 'hosted' }]} />);
+    expect(screen.getByRole('checkbox', { name: /Also delete the stored key from Keychain/ })).toBe(
+      box
     );
     expect(box).toHaveFocus();
     expect(box).not.toBeChecked();
@@ -1421,7 +1426,7 @@ describe('#435 key field: destination, notes and their descriptions', () => {
 
   it.each([
     ['in the store', { credentialState: 'available', credentialSource: 'store' }, 'available'],
-    ['in a locked store', { credentialState: 'store_locked', credentialSource: 'none' }, 'locked'],
+    ['in a locked store', { credentialState: 'store_locked', credentialSource: 'store' }, 'locked'],
   ] as const)(
     'offers Clear for a key known to be %s, with the stored-key confirmation',
     async (_where, credential, state) => {
@@ -1446,6 +1451,8 @@ describe('#435 key field: destination, notes and their descriptions', () => {
   it.each([
     ['the store is unavailable', { credentialState: 'store_unavailable' }, 'unavailable'],
     ['no key was found', { credentialState: 'none' }, 'available'],
+    // A locked store is projected from a probe, without a read: no key is known.
+    ['the store is locked and no key was read', { credentialState: 'store_locked' }, 'locked'],
   ] as const)(
     'offers no Clear for a provider with no file or reference key when %s',
     async (_when, credential, state) => {
@@ -1466,6 +1473,99 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     });
     await openEditor('hosted');
     expect(screen.getByLabelText('Clear the stored API key')).toBeChecked();
+  });
+
+  it('keeps a staged Clear reachable on a locked store with no key read, with no stored-key claim', async () => {
+    const { onStage } = renderCard({
+      providers: [
+        provider({ ...stored, credentialSource: 'none', credentialState: 'store_locked' }),
+      ],
+      changes: [{ kind: 'provider-key-clear', name: 'hosted' }],
+      credentialStore: { backend: 'keychain', state: 'locked' },
+    });
+    await openEditor('hosted');
+    const clear = screen.getByLabelText('Clear the stored API key');
+    expect(clear).toBeChecked();
+    expect(clear).not.toHaveAccessibleDescription(/deletes the key from Keychain/);
+
+    await userEvent.click(clear);
+    await stage();
+    expect(onStage).toHaveBeenLastCalledWith([], ['provider:hosted', 'provider-key:hosted']);
+  });
+
+  it('keeps a checked, focused Clear across a repaint that no longer finds the key, and Done sends it', async () => {
+    const { onStage, rerender, props } = renderCard({
+      providers: [stored],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const clear = screen.getByLabelText('Clear the stored API key');
+    await userEvent.click(clear);
+
+    // A credential-column refresh: the store now reads unavailable.
+    rerender(
+      <ProvidersCard
+        {...props}
+        providers={[
+          provider({ ...stored, credentialSource: 'none', credentialState: 'store_unavailable' }),
+        ]}
+        credentialStore={{ backend: 'keychain', state: 'unavailable' }}
+      />
+    );
+    expect(screen.getByLabelText('Clear the stored API key')).toBe(clear);
+    expect(clear).toHaveFocus();
+    expect(clear).toBeChecked();
+
+    await stage();
+    expect(onStage).toHaveBeenLastCalledWith(
+      [{ kind: 'provider-key-clear', name: 'hosted' }],
+      ['provider:hosted']
+    );
+  });
+
+  it('keeps a ticked stored-key delete across a repaint that reads the store unavailable, and Remove sends it', async () => {
+    const { onStage, rerender, props } = renderCard({
+      providers: [stored],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const box = screen.getByRole('checkbox', { name: /Also delete the stored key from Keychain/ });
+    await userEvent.click(box);
+
+    rerender(
+      <ProvidersCard
+        {...props}
+        providers={[
+          provider({ ...stored, credentialSource: 'none', credentialState: 'store_unavailable' }),
+        ]}
+        credentialStore={{ backend: 'keychain', state: 'unavailable' }}
+      />
+    );
+    expect(screen.getByRole('checkbox', { name: /Also delete the stored key from Keychain/ })).toBe(
+      box
+    );
+    expect(box).toHaveFocus();
+    expect(box).toBeChecked();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove provider' }));
+    expect(onStage).toHaveBeenLastCalledWith(
+      [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+      ['provider-key:hosted']
+    );
+  });
+
+  it('confirms clearing a key from a working-directory models.json without naming the store as a fallback', async () => {
+    renderCard({
+      providers: [hosted],
+      sourceOrigin: 'working_directory',
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const clear = screen.getByLabelText('Clear the stored API key');
+    await userEvent.click(clear);
+    expect(clear).toHaveAccessibleDescription(
+      'This removes the key from models.json. A models.json in the folder Firn was started from never uses Keychain, so this provider has no key afterwards.'
+    );
   });
 
   it('records whether each literal was staged while the store was the destination shown', async () => {

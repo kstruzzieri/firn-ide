@@ -254,12 +254,16 @@ export function ProviderEditor({
     staged?.kind === 'provider-remove' && staged.deleteStoredKey === true
   );
   /**
-   * The removal this editor opened on already asks to delete the stored key.
-   * Its box stays for the editor's life, whatever the store's state, so the
-   * user can take that back; it is fixed at mount so unchecking never hides
-   * the box under focus.
+   * #435: the Remove footer's delete box and the Clear box, once shown, stay
+   * for the editor's life. A same-revision repaint (a column refresh, a Retry)
+   * can turn an offer's live condition off; the box must not vanish under
+   * focus, and Done and Remove send exactly what it shows. A stored-key change
+   * the store cannot carry out is refused by the backend, and the draft keeps
+   * it for the user to undo. State, not a ref: a render React discards must
+   * not latch an offer nobody saw.
    */
-  const [stagedDelete] = useState(deleteStoredKey);
+  const [deleteOffered, setDeleteOffered] = useState(false);
+  const [clearOffered, setClearOffered] = useState(false);
   const adding = provider === null;
   const stagedRemoval = staged?.kind === 'provider-remove';
   /**
@@ -373,17 +377,23 @@ export function ProviderEditor({
   const isEnvRef = fields.keyValue.includes('${');
   /** `sk-${SUFFIX}`: a reference with literal text around it, which models.json holds as typed. */
   const mixedEnvRef = !keyInWorkingDirectory && isEnvRef && !ONLY_ENV_REFS.test(fields.keyValue);
-  /** The Remove footer offers deleting the stored key; nothing hidden is ever sent. */
-  const offerStoredKeyDelete =
-    stagedDelete ||
+  /**
+   * The Remove footer offers deleting the stored key, or taking back a delete
+   * already staged whatever the store's state; nothing hidden is ever sent.
+   */
+  const liveDeleteOffer =
+    (staged?.kind === 'provider-remove' && staged.deleteStoredKey === true) ||
     (provider !== null &&
       provider.credentialSource === 'store' &&
       !keyInWorkingDirectory &&
       credentialStore?.state !== 'unavailable');
+  if (liveDeleteOffer && !deleteOffered) setDeleteOffered(true);
+  const offerStoredKeyDelete = liveDeleteOffer || deleteOffered;
   /**
-   * A key held in the store, readable or not: a locked store projects its key
-   * as source `none` + `store_locked`, and Apply still reaches it (after an
-   * unlock prompt), so every note about a stored key covers both.
+   * A key that is, or may be, held in the store: a locked store projects
+   * source `none` + `store_locked` whether or not it holds one, and Apply
+   * still reaches it (after an unlock prompt), so every caution about a stored
+   * key covers both. Clear, which deletes, needs a key actually read.
    */
   const storedKey =
     provider !== null &&
@@ -400,15 +410,19 @@ export function ProviderEditor({
     fields.endpoint !== committed.endpoint;
   /**
    * Clear needs a key to clear: one in models.json (literal or `${NAME}`), or
-   * one known to be in the store. A provider with neither (store unavailable,
-   * nothing found) is not offered it, except to take back a Clear already staged.
+   * one actually read from the store (a found key keeps source `store` after
+   * the store re-locks). A locked store's `store_locked` comes from a probe, not
+   * a read, so it proves no key. A provider with neither is not offered Clear,
+   * except to take back a Clear already staged.
    */
-  const offerClear =
+  const liveClearOffer =
     provider !== null &&
     (provider.credentialSource === 'file' ||
       provider.credentialSource === 'env' ||
-      storedKey ||
+      provider.credentialSource === 'store' ||
       stagedKey?.kind === 'provider-key-clear');
+  if (liveClearOffer && !clearOffered) setClearOffered(true);
+  const offerClear = liveClearOffer || clearOffered;
   /**
    * A `${NAME}` reference is written to models.json wherever the store is, so
    * the store/file destination line (and the store's CLI note) would mislead;
@@ -444,7 +458,12 @@ export function ProviderEditor({
     setProblems(found);
     if (found.name !== undefined || found.endpoint !== undefined || found.key !== undefined) return;
 
-    const { changes, drop } = providerChanges(provider, fields, stagedKey, committed.endpoint);
+    const { changes, drop } = providerChanges(
+      provider,
+      { ...fields, clearKey: fields.clearKey && offerClear },
+      stagedKey,
+      committed.endpoint
+    );
     // Recorded per key, so Apply can tell whether the user saw the plaintext warning (#435).
     if (fields.keyValue !== '')
       vault.set(name, fields.keyValue, typedUnderStore.current || storeShown);
@@ -489,10 +508,12 @@ export function ProviderEditor({
         : `Saved in ${sName}, not in models.json.`;
   const clearConfirmationCopy =
     !adding && fields.clearKey && provider !== null
-      ? storedKey
+      ? provider.credentialSource === 'store'
         ? `This deletes the key from ${sName}. Any configuration using this provider and endpoint loses it.`
         : provider.credentialSource === 'file' || provider.credentialSource === 'env'
-          ? `This removes the key from models.json. If ${sName} holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.`
+          ? keyInWorkingDirectory
+            ? `This removes the key from models.json. A models.json in the folder Firn was started from never uses ${sName}, so this provider has no key afterwards.`
+            : `This removes the key from models.json. If ${sName} holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.`
           : undefined
       : undefined;
 

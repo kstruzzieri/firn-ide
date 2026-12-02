@@ -380,19 +380,18 @@ function bootstrapComplete(changes: readonly Change[]): boolean {
 
 /**
  * #435: a diagnostics result with nothing else to say still says, aloud, that
- * nothing was applied and where the reasons are: row diagnostics are not a
- * live region.
+ * nothing was applied and why: row diagnostics are not a live region. A
+ * subjectless one is listed with the page's (or the picker's) diagnostics,
+ * not with a setting, so its own sentence is said here.
  */
 function nothingApplied(diagnostics: readonly SettingsDiagnostic[]): string {
-  const only = diagnostics.length === 1 ? diagnostics[0] : undefined;
-  const subject =
-    only === undefined
-      ? ''
-      : formatSettingsDiagnostic(only.code, only.subjectKind, only.subjectName).subject;
-  if (subject !== '') return `Nothing was applied. The reason is shown with ${subject}.`;
-  return diagnostics.length === 1
-    ? 'Nothing was applied. 1 problem is shown with its setting.'
-    : `Nothing was applied. ${diagnostics.length} problems are shown with their settings.`;
+  if (diagnostics.length !== 1)
+    return `Nothing was applied: ${diagnostics.length} problems were found.`;
+  const [only] = diagnostics;
+  const { text, subject } = formatSettingsDiagnostic(only.code, only.subjectKind, only.subjectName);
+  return subject === ''
+    ? `Nothing was applied. ${text}`
+    : `Nothing was applied. The reason is shown with ${subject}.`;
 }
 
 /** §5.6: `recorded` and `uncertain` both prepend their own sentence. */
@@ -1147,28 +1146,31 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     // The store operations may have been saves, deletes, or both: the copy names neither.
     if (result.status === 'conflict') {
       if (result.credentialOutcome === 'applied') {
-        return `${sNameCap} was updated, but models.json was not changed.`;
+        return `${sNameCap} finished the key changes, but models.json was not changed.`;
       }
       return '';
     }
     if (result.status === 'diagnostics') {
       // The draft keeps its keys and changes (retainsKeys), so Apply finishes the job.
+      // "finished", not "updated": a repeated delete of an absent key changes nothing.
       if (result.credentialOutcome === 'applied') {
-        return `${sNameCap} was updated, but models.json was not changed. Apply again to finish.`;
+        return `${sNameCap} finished the key changes, but models.json was not changed. Apply again to finish.`;
       }
       if (result.credentialOutcome === 'partial') {
         return `${sNameCap} made some of the key changes before it stopped; models.json was not changed. Apply again to finish.`;
       }
-      // Never "open Settings again": closing Settings discards the kept keys.
+      // Never "open Settings again": closing Settings discards the kept keys. Nor
+      // "check the API key column": a kept key change shows "Key staged" there.
       if (result.credentialOutcome === 'uncertain') {
-        return `${sNameCap} may or may not have made the change. Check the API key column, then Apply again.`;
+        return `${sNameCap} may or may not have made the change; models.json was not changed. Apply again to finish.`;
       }
       if (
         result.credentialOutcome === 'unchanged' &&
         result.diagnostics.some((d) => d.code === 'credential_store_failed')
       ) {
         // The failed operation may have been a save or a delete; the result cannot tell.
-        return `${sNameCap} did not make the change. Nothing was changed; try Apply again.`;
+        // Scoped to the store and models.json: a destination approval may still have been saved.
+        return `${sNameCap} did not make the change, and models.json was not changed; try Apply again.`;
       }
     }
     return '';
