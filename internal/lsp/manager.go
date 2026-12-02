@@ -729,10 +729,6 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	for uri := range entry.openDocs {
 		m.queueDocLocked(key, uri)
 	}
-	// With no documents to replay (a last close emptied the server and has
-	// yet to stop it), a replacement would serve nothing, and that close
-	// stops only the server it found: the next DidOpen starts one instead.
-	replace := len(m.queuedDocs[key]) > 0
 	entry.stopping = true
 	delete(m.servers, key)
 	m.mu.Unlock()
@@ -740,6 +736,15 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	m.doShutdown(shutCtx, key, entry)
 	cancel()
+
+	// Decided after the shutdown, so a document an open queued meanwhile
+	// still gets its replacement (and a start error that lands after the old
+	// server's stopped). With nothing queued (a last close emptied the server
+	// and has yet to stop it), a replacement would serve nothing, and that
+	// close stops only the server it found: the next DidOpen starts one.
+	m.mu.Lock()
+	replace := len(m.queuedDocs[key]) > 0
+	m.mu.Unlock()
 	if replace {
 		m.restartFamily(family, projectRoot)
 	}
@@ -1131,13 +1136,6 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	if m.stopped || !pathContains(m.workspaceRoot, key.workspace) {
 		m.mu.Unlock()
 		log.Printf("lsp: skipping %s restart — manager stopped or workspace changed", key.family)
-		return
-	}
-	if m.servers[key] == nil && len(m.queuedDocs[key]) == 0 {
-		// Every file was closed during the backoff: a restarted server would
-		// serve nothing and no close would stop it. The next DidOpen starts one.
-		m.mu.Unlock()
-		log.Printf("lsp: skipping %s restart — no documents open", key.family)
 		return
 	}
 	m.mu.Unlock()

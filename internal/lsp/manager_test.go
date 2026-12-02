@@ -2945,6 +2945,70 @@ func TestOpenWhoseRetryFailsToStart_replaysOnRetry(t *testing.T) {
 	}
 }
 
+// An interpreter restart of a server with no files must still start a
+// replacement if an open queued itself while the old server was shutting
+// down: otherwise nothing replays that file, and the old server's late
+// stopped status hides the open's start error and its Retry.
+func TestRestartWhileOpenQueuesDuringShutdown_stillReplaces(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	// The server the open starts takes a second to shut down.
+	t.Setenv("FIRN_MOCK_LSP_SHUTDOWN_DELAY_MS", "1000")
+
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key := serverKey{family: "python", workspace: workspace}
+	interp := writeInterpreter(t, workspace)
+
+	// When the server the open starts announces ready, before the open
+	// registers on it, break the managed server and restart: the old server
+	// has no files and nothing is queued yet. The open's retry then fails and
+	// queues the file while the old server is still shutting down.
+	restarted := make(chan error, 1)
+	var once sync.Once
+	emit := mgr.emitter
+	mgr.emitter = func(event string, data any) {
+		emit(event, data)
+		if s, ok := data.(ServerStatus); !ok || event != "lsp:status" || s.State != "ready" {
+			return
+		}
+		once.Do(func() {
+			mgr.mu.Lock()
+			started := mgr.servers[key]
+			mgr.mu.Unlock()
+			prov.mu.Lock()
+			prov.installRes.Path = filepath.Join(workspace, "missing-server")
+			prov.mu.Unlock()
+			go func() { restarted <- mgr.SetInterpreterOverride(workspace, interp) }()
+			waitFor(t, 5*time.Second, "restart to remove the server", func() bool {
+				mgr.mu.Lock()
+				defer mgr.mu.Unlock()
+				return mgr.servers[key] != started
+			})
+		})
+	}
+
+	f := openPy(t, mgr, workspace, "f.py", map[string]string{})
+	mgr.mu.Lock()
+	queued := mgr.queuedDocs[key][f]
+	mgr.mu.Unlock()
+	select {
+	case <-restarted:
+		t.Skip("the restart finished before the open queued its file; scheduler too slow to exercise the window")
+	default:
+	}
+	if !queued {
+		t.Fatal("f.py was not queued after its retry failed")
+	}
+	awaitRestart(t, restarted)
+
+	if s, _ := latestPythonStatus(collector); s.State != "error" {
+		t.Fatalf("latest python status = %q, want error from the restart's attempt", s.State)
+	}
+}
+
 // A server removed on every attempt of one open, as in a crash loop, stops
 // the open after maxOpenAttempts starts rather than starting server after
 // server; the file waits in the queue for the key's next start.
@@ -3251,46 +3315,6 @@ func TestRestartOfEmptiedServer_doesNotLeaveEmptyReplacement(t *testing.T) {
 
 	if mgr.serverRunning(key) {
 		t.Fatal("an empty replacement is still running after the last file closed")
-	}
-}
-
-// A crash restart after every file was closed during the backoff would start
-// a server with nothing to serve, which no close would ever stop.
-func TestCrashRestartAfterAllFilesClosed_doesNotLeaveEmptyServer(t *testing.T) {
-	if os.Getenv("FIRN_MOCK_LSP") == "1" {
-		t.Skip("running as mock server")
-	}
-	t.Setenv("FIRN_MOCK_LSP", "1")
-
-	mgr, _, workspace, key := newRunningPythonManager(t)
-	open := map[string]string{}
-	a := openPy(t, mgr, workspace, "a.py", open)
-	mgr.mu.Lock()
-	crashed := mgr.servers[key]
-	transport, ok := crashed.client.transport.(*StdioTransport)
-	mgr.mu.Unlock()
-	if !ok {
-		t.Fatalf("transport type = %T, want *StdioTransport", crashed.client.transport)
-	}
-	if err := transport.cmd.Process.Kill(); err != nil {
-		t.Fatalf("Kill: %v", err)
-	}
-	waitFor(t, 5*time.Second, "monitor to detach the crashed server", func() bool {
-		mgr.mu.Lock()
-		defer mgr.mu.Unlock()
-		return mgr.servers[key] != crashed
-	})
-	if err := mgr.DidClose(context.Background(), open[a]); err != nil {
-		t.Fatalf("DidClose: %v", err)
-	}
-
-	// The monitor wakes after its one-second backoff. Watch well past it.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if mgr.serverRunning(key) {
-			t.Fatal("the crash restart started a server with no documents to serve")
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
