@@ -738,8 +738,9 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	cancel()
 	// Always start the replacement, even with nothing queued: an open that
 	// resolved the old server can queue its file at any point during this
-	// restart, and only this start then replays it, or reports its start
-	// error after the old server's stopped status.
+	// restart, and unless another open brings a server up first, this start
+	// is what replays it, or reports its start error after the old server's
+	// stopped status.
 	m.restartFamily(family, projectRoot)
 }
 

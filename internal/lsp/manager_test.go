@@ -3255,16 +3255,31 @@ func TestLastCloseShutdown_sparesReplacement(t *testing.T) {
 
 	mgr, _, workspace, key := newRunningPythonManager(t)
 	open := map[string]string{}
-	openPy(t, mgr, workspace, "a.py", open)
+	a := openPy(t, mgr, workspace, "a.py", open)
+	b := openPy(t, mgr, workspace, "b.py", open)
 	interp := writeInterpreter(t, workspace)
+
+	// The locked half of DidClose for a.py; b.py has yet to close. Then the
+	// locked half for b.py, the last document: the server is now empty, and
+	// the close will stop it once it has sent didClose.
 	mgr.mu.Lock()
 	closed := mgr.servers[key]
+	delete(closed.openDocs, a)
+	delete(mgr.docKeys, a)
 	mgr.mu.Unlock()
 
-	// A restart replaces the server; its replay of a.py goes unanswered, so the
-	// replacement has no documents yet.
+	// In between, a restart replaces the server. b.py, still open on it, is
+	// queued and replayed; the replay goes unanswered, so the replacement has
+	// no documents yet.
 	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
 		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	mgr.mu.Lock()
+	delete(closed.openDocs, b)
+	empty := len(closed.openDocs) == 0
+	mgr.mu.Unlock()
+	if !empty {
+		t.Fatal("the closed server still has documents")
 	}
 	mgr.mu.Lock()
 	replacement := mgr.servers[key]
