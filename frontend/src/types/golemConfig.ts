@@ -1373,20 +1373,36 @@ export type DraftEvent =
   | { kind: 'rejected' };
 
 /**
- * The three nonterminal results, and only those, keep key refs alive: each one
- * is answered by resending the same request. Everything else — applied,
- * conflict, diagnostics, limited, expiry, cancel, Discard, teardown, and a
- * transport rejection — is terminal for keys.
+ * The three nonterminal results keep key refs alive: each one is answered by
+ * resending the same request.
  */
 const KEY_RETAINING_STATUSES = ['consent_required', 'drop_confirmation_required', 'busy'] as const;
 
-export const retainsKeys = (event: DraftEvent): boolean =>
-  event.kind === 'result' &&
-  (isOneOf(event.result.status, KEY_RETAINING_STATUSES) ||
-    (event.result.status === 'diagnostics' &&
-      (event.result.credentialOutcome === 'unchanged' ||
-        event.result.credentialOutcome === 'partial' ||
-        event.result.credentialOutcome === 'uncertain')));
+/**
+ * #435: a diagnostics result keeps the keys AND every change (provider-key-*
+ * included) whenever Apply can be retried safely:
+ * - it carries a credentialOutcome, so the store was reached: whatever it did,
+ *   resending the same request finishes the job (a set or delete repeats
+ *   harmlessly) and the user never has to retype a key the store may hold;
+ * - or the store's loss stopped one provider's move or stored-key delete
+ *   (key_destination_changed naming that provider): no key was refused, and the
+ *   user can undo that one change or Apply once the store is back.
+ * A request-wide key_destination_changed still drops the keys: they were typed
+ * under the store's copy, and must be retyped under the plaintext warning.
+ * Everything else — applied, conflict, other diagnostics, limited, expiry,
+ * cancel, Discard, teardown, and a transport rejection — is terminal for keys.
+ */
+export const retainsKeys = (event: DraftEvent): boolean => {
+  if (event.kind !== 'result') return false;
+  const result = event.result;
+  if (isOneOf(result.status, KEY_RETAINING_STATUSES)) return true;
+  if (result.status !== 'diagnostics') return false;
+  const destinationChanged = result.diagnostics.filter(
+    (diagnostic) => diagnostic.code === 'key_destination_changed'
+  );
+  if (destinationChanged.some((diagnostic) => diagnostic.subjectName === '')) return false;
+  return result.credentialOutcome !== undefined || destinationChanged.length > 0;
+};
 
 function retainNonKeyChanges(draft: Draft, review: boolean): Draft {
   const changes = draft.changes.filter(
@@ -1432,8 +1448,8 @@ export function settleDraft(draft: Draft, event: DraftEvent, vault: KeyVault): D
           // supplies the new revision through setTargetRevision.
           return retainNonKeyChanges(draft, true);
         default:
-          // diagnostics and limited: nothing was written, and the staged rows
-          // are still what the user meant.
+          // diagnostics (the ones retainsKeys does not keep whole) and limited:
+          // nothing was written, and the staged rows are still what the user meant.
           return retainNonKeyChanges(draft, false);
       }
   }

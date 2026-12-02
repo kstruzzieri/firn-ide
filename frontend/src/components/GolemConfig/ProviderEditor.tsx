@@ -253,6 +253,13 @@ export function ProviderEditor({
   const [deleteStoredKey, setDeleteStoredKey] = useState(
     staged?.kind === 'provider-remove' && staged.deleteStoredKey === true
   );
+  /**
+   * The removal this editor opened on already asks to delete the stored key.
+   * Its box stays for the editor's life, whatever the store's state, so the
+   * user can take that back; it is fixed at mount so unchecking never hides
+   * the box under focus.
+   */
+  const [stagedDelete] = useState(deleteStoredKey);
   const adding = provider === null;
   const stagedRemoval = staged?.kind === 'provider-remove';
   /**
@@ -368,10 +375,11 @@ export function ProviderEditor({
   const mixedEnvRef = !keyInWorkingDirectory && isEnvRef && !ONLY_ENV_REFS.test(fields.keyValue);
   /** The Remove footer offers deleting the stored key; nothing hidden is ever sent. */
   const offerStoredKeyDelete =
-    provider !== null &&
-    provider.credentialSource === 'store' &&
-    !keyInWorkingDirectory &&
-    credentialStore?.state !== 'unavailable';
+    stagedDelete ||
+    (provider !== null &&
+      provider.credentialSource === 'store' &&
+      !keyInWorkingDirectory &&
+      credentialStore?.state !== 'unavailable');
   /**
    * A key held in the store, readable or not: a locked store projects its key
    * as source `none` + `store_locked`, and Apply still reaches it (after an
@@ -388,7 +396,19 @@ export function ProviderEditor({
   const stagedKeyDropped =
     stagedKey?.kind === 'provider-key-set' &&
     fields.keyValue === '' &&
+    !fields.clearKey &&
     fields.endpoint !== committed.endpoint;
+  /**
+   * Clear needs a key to clear: one in models.json (literal or `${NAME}`), or
+   * one known to be in the store. A provider with neither (store unavailable,
+   * nothing found) is not offered it, except to take back a Clear already staged.
+   */
+  const offerClear =
+    provider !== null &&
+    (provider.credentialSource === 'file' ||
+      provider.credentialSource === 'env' ||
+      storedKey ||
+      stagedKey?.kind === 'provider-key-clear');
   /**
    * A `${NAME}` reference is written to models.json wherever the store is, so
    * the store/file destination line (and the store's CLI note) would mislead;
@@ -704,7 +724,7 @@ export function ProviderEditor({
               {problems.key}
             </span>
           )}
-          {!adding && (
+          {offerClear && (
             <label className={styles.checkbox}>
               <input
                 className={styles.checkboxInput}

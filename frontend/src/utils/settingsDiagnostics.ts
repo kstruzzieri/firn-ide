@@ -87,7 +87,7 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
  * request-wide refusal.
  */
 const PROVIDER_KEY_DESTINATION_CHANGED =
-  'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Unstage the change, or Apply again once the store is back.';
+  'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back.';
 
 const SUBJECT_KIND_LABEL: Record<Exclude<DiagnosticSubjectKind, ''>, string> = {
   role: 'role',

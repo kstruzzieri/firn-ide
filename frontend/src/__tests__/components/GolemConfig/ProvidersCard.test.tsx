@@ -404,44 +404,43 @@ describe('#435 credential source column and Move to store', () => {
     );
   });
 
-  it.each(['provider_endpoint_unsupported', 'provider_endpoint_invalid'] as const)(
-    'offers no Move and no length reason for a file key whose endpoint has %s',
-    (code) => {
-      const fileKey: ProviderProjection = {
-        ...provider,
-        credentialState: 'available',
-        credentialSource: 'file',
-        keyMigratable: false,
-      };
-      const { rerender } = render(
-        <ProvidersCard
-          {...cardProps({
-            providers: [fileKey],
-            diagnostics: [
-              { code, subjectKind: 'provider', subjectName: 'llama-swap', blocking: false },
-            ],
-            credentialStore: { backend: 'keychain', state: 'available' },
-          })}
-        />
-      );
-      expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
-      expect(screen.queryByText(/longer than Keychain allows/)).toBeNull();
+  it.each([
+    'provider_endpoint_unsupported',
+    'provider_endpoint_invalid',
+    'provider_name_invalid',
+  ] as const)('offers no Move and no length reason for a file key whose row has %s', (code) => {
+    const fileKey: ProviderProjection = {
+      ...provider,
+      credentialState: 'available',
+      credentialSource: 'file',
+      keyMigratable: false,
+    };
+    const { rerender } = render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [fileKey],
+          diagnostics: [
+            { code, subjectKind: 'provider', subjectName: 'llama-swap', blocking: false },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+        })}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(screen.queryByText(/longer than Keychain allows/)).toBeNull();
 
-      // A diagnostic about another provider says nothing about this one's key.
-      rerender(
-        <ProvidersCard
-          {...cardProps({
-            providers: [fileKey],
-            diagnostics: [{ code, subjectKind: 'provider', subjectName: 'other', blocking: false }],
-            credentialStore: { backend: 'keychain', state: 'available' },
-          })}
-        />
-      );
-      expect(
-        screen.getByText('This key is longer than Keychain allows (2560 bytes).')
-      ).toBeVisible();
-    }
-  );
+    // A diagnostic about another provider says nothing about this one's key.
+    rerender(
+      <ProvidersCard
+        {...cardProps({
+          providers: [fileKey],
+          diagnostics: [{ code, subjectKind: 'provider', subjectName: 'other', blocking: false }],
+          credentialStore: { backend: 'keychain', state: 'available' },
+        })}
+      />
+    );
+    expect(screen.getByText('This key is longer than Keychain allows (2560 bytes).')).toBeVisible();
+  });
 
   it('names Retry and Move after their provider, as Edit and Unstage are', () => {
     render(

@@ -501,6 +501,7 @@ describe('ProviderEditor', () => {
 
   it('disables key entry for a provider already staged for removal', async () => {
     renderCard({
+      providers: [provider({ credentialState: 'available', credentialSource: 'file' })],
       changes: [{ kind: 'provider-remove', name: 'llama-swap' }],
       rows: new Map([
         ['llama-swap', { modified: true, keyStaged: false, needsReview: false, affected: false }],
@@ -1343,10 +1344,28 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     expect(key).not.toHaveAccessibleDescription(/The text outside/);
   });
 
-  it('sends no stored-key delete once the checkbox is gone', async () => {
+  it('keeps a staged stored-key delete visible while the store is unavailable, so it can be unchecked', async () => {
     const { onStage } = renderCard({
       providers: [stored],
       changes: [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
+      credentialStore: { backend: 'keychain', state: 'unavailable' },
+    });
+    await openEditor('hosted');
+    const box = screen.getByRole('checkbox', { name: /Also delete the stored key from Keychain/ });
+    expect(box).toBeChecked();
+
+    await userEvent.click(box);
+    expect(onStage).toHaveBeenLastCalledWith(
+      [{ kind: 'provider-remove', name: 'hosted' }],
+      ['provider-key:hosted']
+    );
+    expect(box).toHaveFocus();
+    expect(box).not.toBeChecked();
+  });
+
+  it('offers no stored-key delete on a removal while the store is unavailable', async () => {
+    const { onStage } = renderCard({
+      providers: [stored],
       credentialStore: { backend: 'keychain', state: 'unavailable' },
     });
     await openEditor('hosted');
@@ -1379,6 +1398,74 @@ describe('#435 key field: destination, notes and their descriptions', () => {
       [{ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true }],
       ['provider-key:hosted']
     );
+  });
+
+  it('says nothing about a dropped key while Clear is checked', async () => {
+    renderCard({
+      providers: [hosted],
+      changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://api2.example.com/v1');
+    const caution =
+      'Changing the endpoint drops the key you typed. Type it again for the new endpoint.';
+    expect(screen.getByText(caution)).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    expect(screen.queryByText(caution)).toBeNull();
+    expect(endpoint).not.toHaveAccessibleDescription(/drops the key you typed/);
+  });
+
+  it.each([
+    ['in the store', { credentialState: 'available', credentialSource: 'store' }, 'available'],
+    ['in a locked store', { credentialState: 'store_locked', credentialSource: 'none' }, 'locked'],
+  ] as const)(
+    'offers Clear for a key known to be %s, with the stored-key confirmation',
+    async (_where, credential, state) => {
+      const { onStage } = renderCard({
+        providers: [provider({ ...stored, ...credential })],
+        credentialStore: { backend: 'keychain', state },
+      });
+      await openEditor('hosted');
+      const clear = screen.getByLabelText('Clear the stored API key');
+      await userEvent.click(clear);
+      expect(clear).toHaveAccessibleDescription(
+        'This deletes the key from Keychain. Any configuration using this provider and endpoint loses it.'
+      );
+      await stage();
+      expect(onStage).toHaveBeenLastCalledWith(
+        [{ kind: 'provider-key-clear', name: 'hosted' }],
+        ['provider:hosted']
+      );
+    }
+  );
+
+  it.each([
+    ['the store is unavailable', { credentialState: 'store_unavailable' }, 'unavailable'],
+    ['no key was found', { credentialState: 'none' }, 'available'],
+  ] as const)(
+    'offers no Clear for a provider with no file or reference key when %s',
+    async (_when, credential, state) => {
+      renderCard({
+        providers: [provider({ ...stored, credentialSource: 'none', ...credential })],
+        credentialStore: { backend: 'keychain', state },
+      });
+      await openEditor('hosted');
+      expect(screen.queryByLabelText('Clear the stored API key')).toBeNull();
+    }
+  );
+
+  it('keeps a staged Clear reachable on a provider whose key is no longer known', async () => {
+    renderCard({
+      providers: [provider({ ...stored, credentialSource: 'none', credentialState: 'none' })],
+      changes: [{ kind: 'provider-key-clear', name: 'hosted' }],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    expect(screen.getByLabelText('Clear the stored API key')).toBeChecked();
   });
 
   it('records whether each literal was staged while the store was the destination shown', async () => {

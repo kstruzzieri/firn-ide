@@ -453,13 +453,17 @@ export function ProvidersCard({
                           </button>
                         )}
                         {/* keyMigratable is also false for an endpoint that cannot be
-                            normalized; that row's own diagnostic says why, and no
-                            length reason may claim otherwise. */}
+                            normalized or a name golem cannot address; that row's own
+                            diagnostic says why, and no length reason may claim otherwise. */}
                         {movable &&
                           !provider.keyMigratable &&
                           provider.credentialSource === 'file' &&
                           provider.endpoint !== '' &&
-                          !notices.some((notice) => notice.code.startsWith('provider_endpoint')) &&
+                          !notices.some(
+                            (notice) =>
+                              notice.code.startsWith('provider_endpoint') ||
+                              notice.code === 'provider_name_invalid'
+                          ) &&
                           credentialStore?.state === 'available' &&
                           sourceOrigin !== 'working_directory' && (
                             <>

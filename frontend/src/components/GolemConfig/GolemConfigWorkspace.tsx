@@ -94,7 +94,6 @@ import {
   capitalizeStoreName,
   formatProfileDiagnostic,
   formatSettingsDiagnostic,
-  storeName,
 } from '../../utils/settingsDiagnostics';
 import { ApplyBar, type EditorFocusRequest } from './ApplyBar';
 import { SaveProfileButton, type AcquireRevisionOutcome } from './SaveProfileButton';
@@ -196,7 +195,7 @@ const REVIEW_GATE =
   'Apply is unavailable until every change marked Needs review is re-staged or discarded.';
 /** A `target` or `profile_source` conflict: a document moved under the draft. */
 const DOCUMENT_CONFLICT =
-  'The configuration moved while this draft was open, so nothing was written. Reload and re-stage each retained change against the fresh document, or discard the draft.';
+  'The configuration moved while this draft was open, so models.json was not written. Reload and re-stage each retained change against the fresh document, or discard the draft.';
 /**
  * A `challenge` conflict is a different animal: nothing moved, the approval
  * simply no longer matches the request it was granted for. The token is spent
@@ -379,6 +378,23 @@ function bootstrapComplete(changes: readonly Change[]): boolean {
   return agent?.kind === 'route' && meetsUseCaseFloor('agent', agent.exposedCaps);
 }
 
+/**
+ * #435: a diagnostics result with nothing else to say still says, aloud, that
+ * nothing was applied and where the reasons are: row diagnostics are not a
+ * live region.
+ */
+function nothingApplied(diagnostics: readonly SettingsDiagnostic[]): string {
+  const only = diagnostics.length === 1 ? diagnostics[0] : undefined;
+  const subject =
+    only === undefined
+      ? ''
+      : formatSettingsDiagnostic(only.code, only.subjectKind, only.subjectName).subject;
+  if (subject !== '') return `Nothing was applied. The reason is shown with ${subject}.`;
+  return diagnostics.length === 1
+    ? 'Nothing was applied. 1 problem is shown with its setting.'
+    : `Nothing was applied. ${diagnostics.length} problems are shown with their settings.`;
+}
+
 /** §5.6: `recorded` and `uncertain` both prepend their own sentence. */
 const consentCopy = (outcome: 'unchanged' | 'recorded' | 'uncertain'): string =>
   outcome === 'recorded' ? CONSENT_RECORDED : outcome === 'uncertain' ? CONSENT_UNCERTAIN : '';
@@ -388,6 +404,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const [inFlight, setInFlight] = useState(false);
   const [sourceLoading, setSourceLoading] = useState(false);
   const generation = useRef(0);
+  /**
+   * #435: bumped by every credential Retry. A column repaint started before
+   * one is dropped; `generation` is not reused, as a Retry must not cancel a load.
+   */
+  const credentialEpoch = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   // The draft and the pending key VALUES live here and nowhere else (§3.2):
@@ -606,6 +627,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const retryCredentials = useCallback(async (): Promise<void> => {
     if (sendingRef.current) return;
     sendingRef.current = true;
+    // A column repaint already on its way would land older than this answer.
+    credentialEpoch.current += 1;
     setRetrying(true);
     try {
       const next = parseSettingsProjection(await RetryGolemCredentials());
@@ -1120,7 +1143,6 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const credentialOutcomeNotice = (result: SettingsApplyResult): string => {
     const backend = phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined;
-    const sName = storeName(backend);
     const sNameCap = capitalizeStoreName(backend);
     // The store operations may have been saves, deletes, or both: the copy names neither.
     if (result.status === 'conflict') {
@@ -1130,14 +1152,16 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       return '';
     }
     if (result.status === 'diagnostics') {
+      // The draft keeps its keys and changes (retainsKeys), so Apply finishes the job.
       if (result.credentialOutcome === 'applied') {
-        return `${sNameCap} was updated, but models.json was not changed.`;
+        return `${sNameCap} was updated, but models.json was not changed. Apply again to finish.`;
       }
       if (result.credentialOutcome === 'partial') {
-        return `Some changes were made in ${sName} before an error; models.json was not changed. Apply again to finish.`;
+        return `${sNameCap} made some of the key changes before it stopped; models.json was not changed. Apply again to finish.`;
       }
+      // Never "open Settings again": closing Settings discards the kept keys.
       if (result.credentialOutcome === 'uncertain') {
-        return `${sNameCap} did not answer in time. The key may or may not be saved; open Settings again to check.`;
+        return `${sNameCap} may or may not have made the change. Check the API key column, then Apply again.`;
       }
       if (
         result.credentialOutcome === 'unchanged' &&
@@ -1159,9 +1183,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const refreshCredentialColumns = async (): Promise<void> => {
     const gen = generation.current;
+    const epoch = credentialEpoch.current;
     try {
       const next = parseSettingsProjection(await GetGolemSettings());
-      if (gen !== generation.current) return; // a reload or a later result owns the phase
+      // A reload or a later result owns the phase; a later Retry painted newer columns.
+      if (gen !== generation.current || epoch !== credentialEpoch.current) return;
       setPhase((current) =>
         current.kind === 'ready' && current.projection.revision === next.revision
           ? { ...current, projection: next }
@@ -1212,22 +1238,26 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         const requestRefused = result.diagnostics.some(
           (d) => d.code === 'key_destination_changed' && d.subjectName === ''
         );
+        const diagnostics = result.diagnostics.filter(
+          (d) => d.code !== 'key_destination_changed' || d.subjectName !== ''
+        );
         settle(
           { kind: 'result', result },
           {
-            diagnostics: result.diagnostics.filter(
-              (d) => d.code !== 'key_destination_changed' || d.subjectName !== ''
-            ),
-            notice: joinNotices(
-              requestRefused ? KEY_DESTINATION_CHANGED : '',
-              credentialOutcomeNotice(result),
-              consentCopy(result.consentOutcome)
-            ),
+            diagnostics,
+            notice:
+              joinNotices(
+                requestRefused ? KEY_DESTINATION_CHANGED : '',
+                credentialOutcomeNotice(result),
+                consentCopy(result.consentOutcome)
+              ) || nothingApplied(diagnostics),
           }
         );
         setResultFocusPending(applyOriginRef.current === 'page');
-        if (destinationChanged) void load();
-        if (storeMayHaveChanged(result.credentialOutcome)) void refreshCredentialColumns();
+        // Same revision only: a reload could adopt settings another editor moved,
+        // and a kept stored-key delete would then reach a different endpoint's key.
+        if (destinationChanged || storeMayHaveChanged(result.credentialOutcome))
+          void refreshCredentialColumns();
         return;
       }
       case 'busy':

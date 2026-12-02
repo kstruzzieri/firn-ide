@@ -52,7 +52,7 @@ describe('formatSettingsDiagnostic: key_destination_changed (#435)', () => {
     );
     expect(subject).toBe('provider hosted');
     expect(text).toBe(
-      'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Unstage the change, or Apply again once the store is back.'
+      'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back.'
     );
   });
 

@@ -58,7 +58,6 @@ import {
   type DraftBaseProjection,
   type DraftEvent,
   type RouteChange,
-  type SettingsApplyResult,
   editReachFor,
   reachOf,
   withReach,
@@ -3438,14 +3437,17 @@ describe('#435 credential store wire contract and reducer', () => {
     expect(projected.providerRows.get('hosted')?.keyStaged).toBe(true);
   });
 
-  it('retainsKeys and settleDraft preserve the vault for diagnostics whose credentialOutcome is unchanged, partial or uncertain, whatever the diagnostic code', () => {
+  it('retainsKeys and settleDraft keep the vault and every change for diagnostics carrying any credentialOutcome, whatever the diagnostic code', () => {
     for (const code of ['credential_store_failed', 'config_save_failed'] as const)
-      for (const outcome of ['unchanged', 'partial', 'uncertain'] as const) {
+      for (const outcome of ['unchanged', 'applied', 'partial', 'uncertain'] as const) {
         const vault = new KeyVault(new Map());
         vault.set('hosted', 'sk-keep', true);
-        const draft = stageChange(
-          cleanDraft(rev),
-          { kind: 'provider-key-set', name: 'hosted' },
+        const draft = stage(
+          [
+            { kind: 'provider-key-set', name: 'hosted' },
+            { kind: 'provider-key-migrate', name: 'spare' },
+            { kind: 'provider-key-clear', name: 'third' },
+          ],
           vault
         );
         const event: DraftEvent = {
@@ -3487,34 +3489,59 @@ describe('#435 credential store wire contract and reducer', () => {
     expect(settled2.changes).toEqual([]);
   });
 
-  it.each<[string, SettingsApplyResult]>([
-    [
-      'diagnostics',
-      {
+  it('keeps keys and every change when the store’s loss stopped one provider’s change, and drops keys when it stopped the whole request', () => {
+    const keyed = (vault: KeyVault): Draft => {
+      vault.set('hosted', 'sk-keep', false);
+      return stage(
+        [
+          { kind: 'provider-key-set', name: 'hosted' },
+          { kind: 'provider-key-migrate', name: 'spare' },
+        ],
+        vault
+      );
+    };
+    const refusal = (subjectKind: 'provider' | '', subjectName: string): DraftEvent => ({
+      kind: 'result',
+      result: {
         status: 'diagnostics',
         consentOutcome: 'unchanged',
-        credentialOutcome: 'applied',
         diagnostics: [
-          { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+          { code: 'key_destination_changed', subjectKind, subjectName, blocking: true },
         ],
       },
-    ],
-    [
-      'conflict',
-      {
+    });
+
+    const vault = new KeyVault(new Map());
+    const draft = keyed(vault);
+    const provider = refusal('provider', 'spare');
+    expect(retainsKeys(provider)).toBe(true);
+    expect(settleDraft(draft, provider, vault).changes).toEqual(draft.changes);
+    expect(vault.has('hosted')).toBe(true);
+
+    const vault2 = new KeyVault(new Map());
+    const draft2 = keyed(vault2);
+    const requestWide = refusal('', '');
+    expect(retainsKeys(requestWide)).toBe(false);
+    expect(
+      settleDraft(draft2, requestWide, vault2).changes.some((change) =>
+        changeStableID(change).startsWith('provider-key:')
+      )
+    ).toBe(false);
+    expect(vault2.has('hosted')).toBe(false);
+  });
+
+  it('drops the vault on a conflict whose keys already reached the store (credentialOutcome applied)', () => {
+    const event: DraftEvent = {
+      kind: 'result',
+      result: {
         status: 'conflict',
         conflict: 'target',
         consentOutcome: 'unchanged',
         credentialOutcome: 'applied',
       },
-    ],
-  ])(
-    'drops the vault on %s whose keys already reached the store (credentialOutcome applied)',
-    (_name, result) => {
-      const event: DraftEvent = { kind: 'result', result };
-      expect(retainsKeys(event)).toBe(false);
-    }
-  );
+    };
+    expect(retainsKeys(event)).toBe(false);
+  });
 
   it('answers anyStagedForStore for literal keys staged under the store destination only', () => {
     const vault = new KeyVault(new Map());
