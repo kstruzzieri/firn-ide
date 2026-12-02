@@ -69,6 +69,7 @@ type credentialCache struct {
 	definitive map[string]uint64     // per account, the newest ticket of an answer other than locked, landed or not
 	foundAt    map[string]uint64     // per account, the ticket of the read or Apply write the found entry came from
 	window     uint64                // the ticket of the most recent Apply store-window opening
+	windowWas  uint64                // window's value before that opening
 	windows    map[string]uint64     // per account, the ticket of the last window of an Apply that could change it
 	windowPrev map[string]uint64     // per account, windows' value before that window opened
 	held       map[string]heldAnswer // per account, the answer its open window dropped that a release would replay
@@ -134,7 +135,7 @@ func (c *credentialCache) tick() uint64 {
 func (c *credentialCache) openWindow(accounts []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.window = c.tick()
+	c.windowWas, c.window = c.window, c.tick()
 	for _, account := range accounts {
 		if c.windows[account] != c.window { // once per account
 			c.windowPrev[account], c.windows[account] = c.windows[account], c.window
@@ -153,6 +154,19 @@ func (c *credentialCache) openWindow(accounts []string) {
 func (c *credentialCache) settleWindow(accounts, unchanged []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	left := make(map[string]bool, len(unchanged))
+	for _, account := range unchanged {
+		left[account] = true
+	}
+	changedAny := false
+	for _, account := range accounts {
+		changedAny = changedAny || !left[account]
+	}
+	if len(accounts) > 0 && !changedAny {
+		// Nothing changed, so nothing was unlocked either: a locked answer
+		// from before the window lands again, held or arriving later.
+		c.window = c.windowWas
+	}
 	for _, account := range unchanged {
 		c.windows[account] = c.windowPrev[account]
 		if h, ok := c.held[account]; ok {
@@ -179,9 +193,10 @@ func (c *credentialCache) put(account string, e credEntry) {
 }
 
 // publish records the answer a refresh begun at batch read at read, unless a
-// newer write landed on account, an Apply window that could change account
-// (or, for locked, any window) opened since batch, or it is an unavailable
-// older than an observation that the store exists. An answer such a window
+// newer write landed on account, an open Apply window that could change
+// account opened since batch, a locked answer's refresh began before an Apply
+// window that was not undone (settleWindow), or it is an unavailable older
+// than an observation that the store exists. An answer such a window
 // drops is held: if the Apply leaves account unchanged, it lands then
 // (settleWindow). A found result lands over
 // a locked entry whatever its ticket, unless a definitive answer for the
@@ -219,13 +234,16 @@ func (c *credentialCache) publishLocked(account string, batch, read uint64, e cr
 	if e.State != credLocked {
 		c.definitive[account] = max(c.definitive[account], read)
 	}
-	if batch <= c.windows[account] {
-		// Held only while the window is open, with key bytes only for the
-		// agent's account (as store keeps them), the newest definitive answer
-		// first: a locked one says nothing about the key.
+	// Held only while the window is open. Once it settled, the usual order
+	// decides: the settled write or forget carries a newer ticket than any read
+	// from before it, and a read after it sees the store as it is now.
+	if c.inWindow[account] && batch <= c.windows[account] {
+		// With key bytes only for the agent's account (as store keeps them),
+		// the newest definitive answer first: a locked one says nothing about
+		// the key.
 		h, ok := c.held[account]
 		heldLocked, locked := h.e.State == credLocked, e.State == credLocked
-		if c.inWindow[account] && (!ok || (heldLocked && !locked) || (heldLocked == locked && read > h.read)) {
+		if !ok || (heldLocked && !locked) || (heldLocked == locked && read > h.read) {
 			if account != c.agent {
 				e.Key = ""
 			}

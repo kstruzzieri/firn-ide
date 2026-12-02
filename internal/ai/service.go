@@ -2231,10 +2231,11 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	// is no answer: Apply is busy below.
 	storeState := s.creds.storeState()
 	storeBound := false
-	var probeOrigin sourceOrigin
+	var probeOrigin *sourceOrigin
 	if needsStoreProbe(req) {
-		_, probeOrigin, _ = discoverAgentConfigSource()
-		storeBound = probeOrigin != originWorkingDirectory
+		_, origin, _ := discoverAgentConfigSource()
+		probeOrigin = &origin
+		storeBound = origin != originWorkingDirectory
 	}
 	if storeBound && storeCtx.Err() == nil {
 		var ticket uint64
@@ -2298,7 +2299,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result, conflictRows := prepareSettingsApply(s.baseCtx, req, mode, storeState)
+	prepared, result, conflictRows := prepareSettingsApplyFor(s.baseCtx, req, mode, storeState, probeOrigin)
 	if result != nil {
 		if result.Projection != nil {
 			// The conflict projection reads the cache for the target it reloaded
@@ -2307,12 +2308,6 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			result.Projection = &merged
 		}
 		return *result, nil
-	}
-	if needsStoreProbe(req) && prepared.target.origin != probeOrigin {
-		// Discovery moved between the probe decision and preparation: the key
-		// destination was settled for another target (a skipped probe, say,
-		// for a working-directory file that is gone).
-		return *conflictTarget(nil), nil
 	}
 	// Both destination sets come from the freshly prepared documents, never
 	// from a draft or a cached snapshot.

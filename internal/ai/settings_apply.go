@@ -1291,6 +1291,15 @@ type preparedSettingsApply struct {
 // the target the refusal reloaded (nil when none was), so a conflict
 // projection overlays the cache for the same document it was built from.
 func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
+	return prepareSettingsApplyFor(ctx, req, mode, storeState, nil)
+}
+
+// prepareSettingsApplyFor is prepareSettingsApply for an Apply that decided
+// its store probe by the origin discovery gave then (nil when it needed no
+// probe). A target loaded under another origin is a conflict before any rule
+// of that origin applies: the key destination was settled for another file,
+// and the draft is reviewed against the one now active.
+func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string, probeOrigin *sourceOrigin) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
@@ -1308,6 +1317,10 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision)
 	if result != nil {
 		return nil, result, buildCredentialRows(loaded)
+	}
+	if probeOrigin != nil && target.origin != *probeOrigin {
+		projection := buildSettingsProjection(loaded, nil)
+		return nil, conflictTarget(&projection), buildCredentialRows(loaded)
 	}
 	decision := storeDecision{
 		State:            storeState,

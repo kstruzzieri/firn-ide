@@ -1626,6 +1626,46 @@ func TestReplayedLockedReplacesAStaleNotFound(t *testing.T) {
 	}
 }
 
+// An Apply that changed nothing undoes its window for every answer, not only
+// the ones it held: a locked a refresh begun before it reports just after the
+// write was refused lands too, so a stale not_found does not let the remote
+// agent send keyless without asking.
+func TestLateLockedAfterARefusedApplyReplacesAStaleNotFound(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("a")
+	c.put("a", credEntry{State: credNotFound})
+	refresh := c.begin()
+	c.openWindow([]string{"a"})
+	c.settleWindow([]string{"a"}, []string{"a"}) // the write was refused
+	c.publish("a", refresh, c.begin(), credEntry{State: credLocked}, true)
+
+	if e, _ := c.get("a"); e.State != credLocked {
+		t.Fatalf("a = %+v, want locked so the next turn asks the store", e)
+	}
+}
+
+// A read that ran after Apply settled its write reads the store as it is
+// now: a key rotated or deleted elsewhere since lands even when the refresh
+// that read it began before the Apply. A read that ran before the write was
+// recorded still does not.
+func TestReadAfterASettledWriteLands(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("a")
+	refresh := c.begin()
+	c.openWindow([]string{"a"})
+	early := c.begin() // read while the write was pending
+	c.settleWindow([]string{"a"}, nil)
+	c.put("a", credEntry{State: credFound, Key: "sk-new"}) // written and read back
+	c.publish("a", refresh, early, credEntry{State: credNotFound}, false)
+	if e, _ := c.get("a"); e.State != credFound || e.Key != "sk-new" {
+		t.Fatalf("a = %+v, want the written key over a read from before it", e)
+	}
+	c.publish("a", refresh, c.begin(), credEntry{State: credNotFound}, false) // deleted elsewhere since
+	if e, _ := c.get("a"); e.State != credNotFound {
+		t.Fatalf("a = %+v, want the deletion read after the write", e)
+	}
+}
+
 // The window holds no key bytes for an account other than the agent's (the
 // cache keeps those for no one), holds nothing once the Apply settled, and
 // keeps nothing for accounts the Apply changed.
