@@ -2,8 +2,11 @@ package ai
 
 import (
 	"errors"
+	"io/fs"
+	"net"
 	"os/exec"
 	"slices"
+	"syscall"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/zalando/go-keyring"
@@ -67,6 +70,25 @@ func classifyWincredErr(err error) error {
 		return ErrCredentialNotFound
 	}
 	return ErrCredentialStoreLocked
+}
+
+// classifyBusDialErr maps a failed session-bus dial. Only a confirmed absence
+// is unavailable: no address resolves, or the unix socket it names does not
+// exist (ENOENT). godbus v5 reports a missing or unparseable address with an
+// error that carries no OS cause; every error that does carry one is a bus
+// that is there but refused the dial (ECONNREFUSED while dbus restarts,
+// EACCES, EMFILE, a tcp timeout), so it is locked and a remote send still
+// tries the store instead of going out keyless.
+func classifyBusDialErr(err error) string {
+	var errno syscall.Errno
+	var netErr net.Error
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return storeUnavailable
+	case errors.As(err, &errno), errors.As(err, &netErr):
+		return storeLocked
+	}
+	return storeUnavailable
 }
 
 // secretBus is the read-only slice of the session bus the probe uses.

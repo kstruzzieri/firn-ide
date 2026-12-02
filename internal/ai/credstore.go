@@ -49,8 +49,9 @@ var (
 	// access denied, a prompt dismissed, or the caller stopped waiting before
 	// the call could start. Nothing was read, written or deleted.
 	ErrCredentialStoreLocked = errors.New("credential store locked")
-	// ErrCredentialStoreTimeout means the caller stopped waiting after the call
-	// started; it may still complete in the background.
+	// ErrCredentialStoreTimeout means the call started and its result is
+	// unknown: the caller stopped waiting (it may still complete in the
+	// background), or it failed mid-call.
 	ErrCredentialStoreTimeout = errors.New("credential store timed out")
 	// errCredentialTooLarge refuses a secret over maxStoreKeyBytes before any
 	// store call.
@@ -121,9 +122,10 @@ func (k *keyringStore) Delete(ctx context.Context, account string) error {
 // starts nothing, so no store call (or unlock dialog) begins after Close. The
 // slot is freed before the result is handed back, so a caller's next call
 // never finds its own finished call still holding it. A panic inside
-// go-keyring (a bus that drops while a prompt is open) is reported as locked
-// instead of ending the process. Failures are logged by error type only:
-// a platform message can quote the item it was handling.
+// go-keyring (a bus that drops while a prompt is open) is reported as a
+// timeout instead of ending the process: the call may have reached the store
+// before it failed. Failures are logged by error type only: a platform message
+// can quote the item it was handling.
 func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (string, error) {
 	select {
 	case k.slot <- struct{}{}:
@@ -140,11 +142,11 @@ func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (str
 	}
 	ch := make(chan result, 1)
 	go func() {
-		res := result{err: ErrCredentialStoreLocked}
+		res := result{err: ErrCredentialStoreTimeout}
 		defer func() {
 			if recover() != nil {
 				log.Print("ai: credential store call panicked")
-				res = result{err: ErrCredentialStoreLocked}
+				res = result{err: ErrCredentialStoreTimeout}
 			}
 			<-k.slot
 			ch <- res

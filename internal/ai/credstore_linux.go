@@ -63,7 +63,7 @@ func probeLinuxSecretService(ctx context.Context) string {
 
 	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(probeCtx))
 	if err != nil {
-		return storeUnavailable // no session bus: nothing can hold a Secret Service
+		return classifyBusDialErr(err)
 	}
 	defer func() { _ = conn.Close() }()
 

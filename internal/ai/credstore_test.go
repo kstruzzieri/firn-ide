@@ -206,7 +206,9 @@ func TestKeyringStoreClassifiesSetAndDeleteErrors(t *testing.T) {
 	}
 }
 
-func TestKeyringStorePanicIsLockedAndFreesSlot(t *testing.T) {
+// A panic can come mid-call, after the operation reached the store, so its
+// result is unknown, never "nothing was done".
+func TestKeyringStorePanicIsTimeoutAndFreesSlot(t *testing.T) {
 	var calls atomic.Int32
 	store := newTestKeyringStore(keyringFuncs{get: func(string) (string, error) {
 		if calls.Add(1) == 1 {
@@ -215,8 +217,8 @@ func TestKeyringStorePanicIsLockedAndFreesSlot(t *testing.T) {
 		return "k", nil
 	}})
 
-	if _, err := store.Get(context.Background(), "a"); !errors.Is(err, ErrCredentialStoreLocked) {
-		t.Fatalf("panicking Get: %v, want ErrCredentialStoreLocked", err)
+	if _, err := store.Get(context.Background(), "a"); !errors.Is(err, ErrCredentialStoreTimeout) {
+		t.Fatalf("panicking Get: %v, want ErrCredentialStoreTimeout", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

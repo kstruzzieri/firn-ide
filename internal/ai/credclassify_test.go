@@ -3,9 +3,13 @@ package ai
 import (
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -207,6 +211,68 @@ func TestProbeSecretService(t *testing.T) {
 			}
 			if !slices.Equal(bus.calls, tc.calls) {
 				t.Fatalf("calls = %v, want %v", bus.calls, tc.calls)
+			}
+		})
+	}
+}
+
+// Only a bus that is confirmed absent reads as no store: no address resolves,
+// or the socket it names does not exist. A bus that is there but refused the
+// dial is locked, so a remote send still tries the store instead of going out
+// keyless. The real cases dial through godbus itself, so the test pins the
+// shapes godbus v5 actually returns.
+func TestClassifyBusDialErr(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bus") // short: a unix socket path is length-limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	missing := filepath.Join(dir, "missing")
+	_, missingErr := dbus.Dial("unix:path=" + missing)
+	_, noTransportErr := dbus.Dial("")
+
+	stale := filepath.Join(dir, "stale")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false) // the socket file stays, with nothing listening
+	_ = ln.Close()
+	_, refusedErr := dbus.Dial("unix:path=" + stale)
+
+	dialErr := func(network string, cause error) error {
+		return &net.OpError{Op: "dial", Net: network, Err: cause}
+	}
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no session bus address", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
+		{"address names no transport", noTransportErr, storeUnavailable},
+		{"socket path does not exist", missingErr, storeUnavailable},
+		{"connection refused", refusedErr, storeLocked},
+		{"permission denied", dialErr("unix", os.NewSyscallError("connect", syscall.EACCES)), storeLocked},
+		{"too many open files", dialErr("unix", os.NewSyscallError("socket", syscall.EMFILE)), storeLocked},
+		{"tcp timeout", dialErr("tcp", os.ErrDeadlineExceeded), storeLocked},
+	}
+	if runtime.GOOS == "darwin" { // godbus discovers no address of its own there
+		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+		_, err := dbus.SessionBusPrivateNoAutoStartup()
+		cases = append(cases, struct {
+			name string
+			err  error
+			want string
+		}{"godbus finds no address", err, storeUnavailable})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("dial unexpectedly succeeded")
+			}
+			if got := classifyBusDialErr(tc.err); got != tc.want {
+				t.Fatalf("classifyBusDialErr(%v) = %q, want %q", tc.err, got, tc.want)
 			}
 		})
 	}
