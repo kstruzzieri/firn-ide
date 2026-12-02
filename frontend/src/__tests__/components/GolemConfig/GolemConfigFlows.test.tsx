@@ -2078,12 +2078,43 @@ describe('blank draft source panel', () => {
   };
 
   it('says Apply replaces the active configuration when one exists', async () => {
+    reload({ ...readyProjection, credentialStore: { backend: 'keychain', state: 'available' } });
     await mountWorkspace();
     await openBlankSourcePanel();
 
-    expect(screen.getByText(/Applying it replaces the active configuration/)).toBeInTheDocument();
-    expect(screen.getByText(/providers, routes and API keys are not kept/)).toBeInTheDocument();
+    // #435: a recreated provider with the same name and endpoint still finds its stored key.
+    expect(
+      screen.getByText(
+        'This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and the API keys saved in models.json are not kept. A provider with the same name and endpoint can still use a key Keychain holds. The rows below are all pending.'
+      )
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Applying it creates the file/)).not.toBeInTheDocument();
+  });
+
+  it('says a profile drops the keys saved in models.json, not a key the store holds', async () => {
+    reload({ ...readyProjection, credentialStore: { backend: 'keychain', state: 'available' } });
+    (LoadGolemProfile as jest.Mock).mockResolvedValueOnce(loadedProfile);
+    await mountWorkspace();
+    await pickSource('local', 'Curated');
+    await userEvent.click(await screen.findByRole('button', { name: 'source → curated/local' }));
+
+    expect(
+      screen.getByText(
+        `This draft comes from profile curated/local at revision ${profileRevision.slice(0, 12)}. Applying it replaces the active configuration, and the API keys saved in models.json are not kept. A provider with the same name and endpoint can still use a key Keychain holds.`
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('names no stored key where no credential store is in use', async () => {
+    reload({ ...readyProjection, credentialStore: { backend: 'none', state: 'unavailable' } });
+    await mountWorkspace();
+    await openBlankSourcePanel();
+
+    expect(
+      screen.getByText(
+        'This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and the API keys saved in models.json are not kept. The rows below are all pending.'
+      )
+    ).toBeInTheDocument();
   });
 
   it('says Apply creates the file when no configuration exists', async () => {

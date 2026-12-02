@@ -297,6 +297,9 @@ const discardBodyStoreChanged = (sName: string): string =>
  */
 const SOURCE_ONLY_BODY =
   'This draft only replaces the source; switching drops that replacement. Nothing has been written, and the file on disk does not change.';
+/** #435: a result dropped the key edits it wrote to the store and kept only the source. */
+const sourceOnlyBodyStoreChanged = (sName: string): string =>
+  `This draft only replaces the source; switching drops that replacement, and models.json does not change. Key changes ${sName} already made stay.`;
 const CANCEL_GRANT_TITLE = 'Cancel the pending approval?';
 const CANCEL_GRANT_BODY = 'The destination approval is cancelled. Nothing staged is dropped.';
 const CANCEL_GRANT_CONFIRM = 'Cancel approval';
@@ -881,17 +884,17 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       draft.changes.length === 0 &&
       unstagedEditors.size === 0 &&
       draft.source.kind !== 'applied';
-    const storeChangedBody = storeChanged
-      ? discardBodyStoreChanged(
-          storeName(phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined)
-        )
-      : '';
+    const sName = storeName(
+      phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined
+    );
     const discardBody = sourceOnly
-      ? SOURCE_ONLY_BODY
+      ? storeChanged
+        ? sourceOnlyBodyStoreChanged(sName)
+        : SOURCE_ONLY_BODY
       : storeChanged
         ? challenge === null
-          ? storeChangedBody
-          : `${storeChangedBody} ${CHALLENGE_CANCELLED_FIRST}`
+          ? discardBodyStoreChanged(sName)
+          : `${discardBodyStoreChanged(sName)} ${CHALLENGE_CANCELLED_FIRST}`
         : challenge === null
           ? DISCARD_BODY
           : DISCARD_BODY_CHALLENGED;
@@ -1144,6 +1147,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const projection = phase.kind === 'ready' ? phase.projection : null;
   const body: Body | null = preview ?? projection;
+  const store = projection?.credentialStore;
+  const storedKeyNote =
+    store === undefined || store.backend === 'none'
+      ? ''
+      : ` A provider with the same name and endpoint can still use a key ${storeName(store.backend)} holds.`;
   const mode: ApplyMode = projection?.state === 'missing' ? 'create' : 'apply';
 
   const projected = useMemo(
@@ -2437,11 +2445,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 <p className={styles.panelText}>
                   {/* A blank draft is offered over a Ready configuration too, where
                       Apply runs in `apply` mode and the result replaces the file. */}
+                  {/* #435: a stored key is not in the file, so a provider recreated
+                      with the same name and endpoint still finds it. The projection
+                      omits the store for ./models.json, which never uses it. */}
                   {draft.source.kind === 'blank'
                     ? mode === 'create'
                       ? 'This draft builds a new configuration from nothing. Applying it creates the file; the rows below are all pending.'
-                      : 'This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and API keys are not kept. The rows below are all pending.'
-                    : `This draft comes from profile ${draft.source.profileId} at revision ${draft.source.sourceRevision.slice(0, REVISION_HEAD)}. Applying it replaces the active configuration, and every provider key it carries is cleared unless you stage a replacement.`}
+                      : `This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and the API keys saved in models.json are not kept.${storedKeyNote} The rows below are all pending.`
+                    : `This draft comes from profile ${draft.source.profileId} at revision ${draft.source.sourceRevision.slice(0, REVISION_HEAD)}. Applying it replaces the active configuration, and the API keys saved in models.json are not kept.${storedKeyNote}`}
                 </p>
               </div>
             )}

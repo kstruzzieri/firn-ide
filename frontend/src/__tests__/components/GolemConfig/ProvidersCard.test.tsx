@@ -1,9 +1,9 @@
-import type { ComponentProps } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ProvidersCard } from '../../../components/GolemConfig/ProvidersCard';
 import type { ProviderProjection } from '../../../types/golem';
-import { KeyVault, type Change } from '../../../types/golemConfig';
+import { KeyVault, changeStableID, type Change } from '../../../types/golemConfig';
 import { expectSpansMatchHeaders, headerLabels } from '../../helpers/tableHeaders';
 
 const provider: ProviderProjection = {
@@ -547,6 +547,96 @@ describe('#435 credential source column and Move to store', () => {
     expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
     await act(async () => finish());
     expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
+  });
+
+  // React matched the "Key staged" cell to the credential cell by position and
+  // reused the focused Undo <button> as Retry: focus stayed on a button, the
+  // row handoff skipped, and the next Enter could start an OS unlock prompt.
+  it('lands focus on the row, never on Retry, when Undo takes a staged key off a locked row', async () => {
+    const onRetryCredentials = jest.fn(async () => {});
+    function Staging() {
+      const [changes, setChanges] = useState<Change[]>([
+        { kind: 'provider-key-set', name: 'llama-swap' },
+      ]);
+      return (
+        <ProvidersCard
+          {...cardProps({
+            providers: [{ ...provider, credentialState: 'store_locked', credentialSource: 'none' }],
+            changes,
+            rows: new Map(
+              changes.length > 0
+                ? [['llama-swap', { modified: false, keyStaged: true, needsReview: false }]]
+                : []
+            ),
+            credentialStore: { backend: 'keychain', state: 'locked' },
+            onRetryCredentials,
+            onStage: (_add, drop) =>
+              setChanges((current) =>
+                current.filter((change) => !drop.includes(changeStableID(change)))
+              ),
+          })}
+        />
+      );
+    }
+    render(<Staging />);
+    act(() =>
+      screen.getByRole('button', { name: 'Undo key change for provider llama-swap' }).focus()
+    );
+    await userEvent.keyboard('{Enter}');
+
+    expect(screen.getByRole('button', { name: 'Retry provider llama-swap' })).not.toHaveFocus();
+    expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(onRetryCredentials).not.toHaveBeenCalled();
+  });
+
+  // A background column refresh repaints every row: a Move it takes away from
+  // under focus hands focus to its row, not to <body>.
+  it('lands focus on the row when a repaint takes away its focused Move', () => {
+    const props = (keyMigratable: boolean) =>
+      cardProps({
+        providers: [
+          provider,
+          {
+            ...provider,
+            name: 'hosted',
+            credentialState: 'available',
+            credentialSource: 'file',
+            keyMigratable,
+          },
+        ],
+        credentialStore: {
+          backend: 'keychain',
+          state: keyMigratable ? 'available' : 'unavailable',
+        },
+      });
+    const { rerender } = render(<ProvidersCard {...props(true)} />);
+    act(() => screen.getByRole('button', { name: 'Move to Keychain provider hosted' }).focus());
+
+    rerender(<ProvidersCard {...props(false)} />);
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(screen.getByTestId('provider-row-hosted')).toHaveFocus();
+  });
+
+  it('leaves focus where the user moved it when a repaint takes away a Move', () => {
+    const props = (keyMigratable: boolean) =>
+      cardProps({
+        providers: [
+          { ...provider, credentialState: 'available', credentialSource: 'file', keyMigratable },
+        ],
+        credentialStore: {
+          backend: 'keychain',
+          state: keyMigratable ? 'available' : 'unavailable',
+        },
+      });
+    const { rerender } = render(<ProvidersCard {...props(true)} />);
+    act(() => screen.getByRole('button', { name: 'Move to Keychain provider llama-swap' }).focus());
+    const edit = screen.getByRole('button', { name: 'Edit provider llama-swap' });
+    act(() => edit.focus());
+
+    rerender(<ProvidersCard {...props(false)} />);
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(edit).toHaveFocus();
   });
 
   it.each([

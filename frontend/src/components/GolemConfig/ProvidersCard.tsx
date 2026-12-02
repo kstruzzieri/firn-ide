@@ -11,7 +11,7 @@
  * vault, and every staged change live at the workspace root (spec §3.2).
  */
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type {
   CredentialStoreProjection,
   ProviderProjection,
@@ -298,13 +298,32 @@ export function ProvidersCard({
       provider,
       applied: provider,
       editorId: appliedEditorID(index),
+      identity: `applied:${provider.name}`,
     })),
     ...stagedProviders.map((provider, index) => ({
       provider,
       applied: null,
       editorId: stagedEditorID(index),
+      identity: `staged:${provider.name}`,
     })),
   ];
+
+  /**
+   * #435: a repaint (an Apply result, a background column refresh, Retry) can
+   * take an API key action away while it holds focus. Focus would fall to
+   * <body>; that action's row takes it instead. Cleared when focus moves to
+   * another element, so it never takes focus from where the user moved it.
+   * The row is looked up by identity: an index-derived id can shift.
+   */
+  const focusedKeyAction = useRef<{ element: Element; identity: string } | null>(null);
+  useEffect(() => {
+    const held = focusedKeyAction.current;
+    if (held === null || held.element.isConnected) return;
+    focusedKeyAction.current = null;
+    const strip = strips.find((entry) => entry.identity === held.identity);
+    if (strip !== undefined && document.activeElement === document.body)
+      document.getElementById(`${strip.editorId}-row`)?.focus();
+  });
 
   return (
     <section className={styles.card} aria-labelledby={PROVIDERS_HEADING_ID}>
@@ -342,14 +361,13 @@ export function ProvidersCard({
             aria-label="Providers"
           >
             <HeadRow columns={COLUMNS} />
-            {strips.map(({ provider, applied, editorId }) => {
+            {strips.map(({ provider, applied, editorId, identity }) => {
               // [N2] React identity is the LIST + NAME, never the positional
               // `editorId`: unstaging one staged add shifts every later index, and an
               // index-keyed strip is remounted — silently discarding the unstaged edits
               // in its open editor (§4.6a). Names are unique within each list
               // (`takenNames` refuses a collision), and the list half keeps an applied
               // strip apart from a staged add of the same name [K6].
-              const identity = `${applied === null ? 'staged' : 'applied'}:${provider.name}`;
               const credential = credentialLabel(provider, credentialStore);
               const markers = rows.get(provider.name);
               const expanded = open.has(provider.name);
@@ -416,9 +434,22 @@ export function ProvidersCard({
                     <span className={styles.metaSub}>{apiFormat}</span>
                     {wasFormat !== null && <Was value={wasFormat} />}
                   </Cell>
-                  <Cell label="API key" className={styles.metaCell}>
+                  <Cell
+                    label="API key"
+                    className={styles.metaCell}
+                    onFocus={(event) => {
+                      focusedKeyAction.current = { element: event.target, identity };
+                    }}
+                    onBlur={(event) => {
+                      // A removed element's blur, where a webview fires one, has no
+                      // relatedTarget; focus moving to another element does.
+                      if (event.relatedTarget !== null) focusedKeyAction.current = null;
+                    }}
+                  >
+                    {/* Keyed branches: matched by position, React reused a focused
+                        Undo <button> as Retry, and focus stayed on it. */}
                     {markers?.keyStaged === true ? (
-                      <>
+                      <Fragment key="staged">
                         <StatusText tone="warn">Key staged</StatusText>
                         {/* #435: a refused move or stored-key delete says "Undo that
                             change"; this is that undo, store or no store. It only
@@ -442,9 +473,9 @@ export function ProvidersCard({
                               >{` key change for provider ${provider.name}`}</span>
                             </button>
                           )}
-                      </>
+                      </Fragment>
                     ) : (
-                      <>
+                      <Fragment key="credential">
                         <StatusText tone={credential.tone}>{credential.label}</StatusText>
                         {provider.credentialState === 'store_locked' &&
                           onRetryCredentials !== undefined && (
@@ -507,7 +538,7 @@ export function ProvidersCard({
                               </span>
                             </>
                           )}
-                      </>
+                      </Fragment>
                     )}
                   </Cell>
                   <Cell className={styles.actionsCell}>
