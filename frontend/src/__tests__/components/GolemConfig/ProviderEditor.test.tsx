@@ -1151,3 +1151,164 @@ describe('the key field’s wording (#322)', () => {
     );
   });
 });
+
+describe('#435 key field: destination, notes and their descriptions', () => {
+  const stored = provider({
+    name: 'hosted',
+    endpoint: 'https://api.example.com/v1',
+    classification: 'remote',
+    credentialState: 'available',
+    credentialSource: 'store',
+  });
+  const typeKey = async (value: string) => {
+    const key = screen.getByLabelText('New API key');
+    await userEvent.click(key);
+    await userEvent.paste(value);
+    return key;
+  };
+
+  it('confirms clearing a key in a locked store with the stored-key copy, as the checkbox description', async () => {
+    // A locked stored key projects as source none; Apply still deletes it after an unlock prompt.
+    renderCard({
+      providers: [
+        provider({ ...stored, credentialState: 'store_locked', credentialSource: 'none' }),
+      ],
+      credentialStore: { backend: 'keychain', state: 'locked' },
+    });
+    await openEditor('hosted');
+    const clear = screen.getByLabelText('Clear the stored API key');
+    await userEvent.click(clear);
+    const copy =
+      'This deletes the key from Keychain. Any configuration using this provider and endpoint loses it.';
+    expect(screen.getByText(copy)).toBeVisible();
+    expect(clear).toHaveAccessibleDescription(copy);
+  });
+
+  it.each([
+    ['available' as const, 'Saved in Keychain, not in models.json.'],
+    [
+      'unavailable' as const,
+      'No credential store is available. This key will be written to models.json in plaintext.',
+    ],
+  ])('drops the %s destination line while a ${NAME} reference is typed', async (state, line) => {
+    renderCard({ providers: [hosted], credentialStore: { backend: 'keychain', state } });
+    await openEditor('hosted');
+    expect(screen.getByText(line)).toBeVisible();
+
+    const key = await typeKey('${OPENAI_API_KEY}');
+    expect(screen.queryByText(line)).toBeNull();
+    expect(screen.queryByText(/go-llm#690/)).toBeNull();
+    expect(key).toHaveAccessibleDescription(
+      /^A \$\{NAME\} reference is read from Firn's environment\./
+    );
+  });
+
+  it('describes the key input with the reference and precedence notes', async () => {
+    renderCard({
+      providers: [stored],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const key = await typeKey('${OPENAI_API_KEY}');
+    expect(key).toHaveAccessibleDescription(/Firn may not see a variable your terminal has/);
+    expect(key).toHaveAccessibleDescription(
+      /The reference takes precedence; the key stored in Keychain is not deleted\./
+    );
+  });
+
+  it('describes the endpoint input with the stored-key caution', async () => {
+    renderCard({
+      providers: [stored],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://api2.example.com/v1');
+    expect(endpoint).toHaveAccessibleDescription(
+      /A stored key belongs to one endpoint\. Add the key again for the new endpoint\./
+    );
+  });
+
+  it('says an endpoint edit cancels a staged move to the store', async () => {
+    const { onStage } = renderCard({
+      providers: [provider({ ...hosted, keyMigratable: true })],
+      changes: [{ kind: 'provider-key-migrate', name: 'hosted' }],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const hint = 'Changing the endpoint cancels the move to Keychain.';
+    expect(screen.queryByText(hint)).toBeNull();
+
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://api2.example.com/v1');
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(endpoint).toHaveAccessibleDescription(new RegExp(hint.replace(/\./g, '\\.')));
+
+    await stage();
+    expect(onStage).toHaveBeenCalledWith(
+      [{ kind: 'provider-update', name: 'hosted', endpoint: 'https://api2.example.com/v1' }],
+      ['provider-key:hosted']
+    );
+  });
+
+  it('counts bytes, not characters: a 2562-byte multibyte key is refused for the store and kept for the file', async () => {
+    const value = 'é'.repeat(1281); // 1281 characters, 2562 UTF-8 bytes
+    const storeRender = renderCard({
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor();
+    const key = await typeKey(value);
+    await stage();
+    expect(key).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('This key is longer than Keychain allows (2560 bytes).')).toBeVisible();
+    expect(storeRender.keys.size).toBe(0);
+    storeRender.unmount();
+
+    const fileRender = renderCard({
+      credentialStore: { backend: 'keychain', state: 'unavailable' },
+    });
+    await openEditor();
+    await typeKey(value);
+    await stage();
+    expect(fileRender.keys.get('llama-swap')).toBe(value);
+  });
+
+  it('refuses a ${NAME} reference in a working-directory config too', async () => {
+    const { onStage, keys } = renderCard({
+      sourceOrigin: 'working_directory',
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor();
+    const key = await typeKey('${OPENAI_API_KEY}');
+    await stage();
+    expect(key).toHaveAttribute('aria-invalid', 'true');
+    expect(keys.size).toBe(0);
+    expect(onStage).not.toHaveBeenCalled();
+  });
+
+  it('records whether each literal was staged while the store was the destination shown', async () => {
+    const storeVault = new KeyVault(new Map());
+    const storeRender = renderCard({
+      vault: storeVault,
+      credentialStore: { backend: 'keychain', state: 'locked' },
+    });
+    await openEditor();
+    await typeKey('sk-literal');
+    await stage();
+    expect(storeVault.anyStagedForStore()).toBe(true);
+    storeRender.unmount();
+
+    const fileVault = new KeyVault(new Map());
+    renderCard({
+      vault: fileVault,
+      credentialStore: { backend: 'keychain', state: 'unavailable' },
+    });
+    await openEditor();
+    await typeKey('sk-literal');
+    await stage();
+    expect(fileVault.has('llama-swap')).toBe(true);
+    expect(fileVault.anyStagedForStore()).toBe(false);
+  });
+});

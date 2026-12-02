@@ -13,7 +13,7 @@ import type {
   DiagnosticSubjectKind,
   SettingsDiagnosticCode,
 } from '../types/golem';
-import type { ProfileDiagnostic } from '../types/golemConfig';
+import { MAX_STORE_KEY_BYTES, type ProfileDiagnostic } from '../types/golemConfig';
 
 export function storeName(
   backend?: CredentialStoreProjection['backend']
@@ -69,13 +69,13 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   provider_in_use: 'This provider is still used by a model.',
   eligibility_ineligible: 'This model does not meet every affected use-case requirement.',
   eligibility_unknown: 'Model eligibility is still unverified.',
-  key_value_invalid: 'API keys must be non-empty literal values.',
+  key_value_invalid: 'API keys must be non-empty and at most 4096 bytes.',
   profile_source_unavailable: 'The selected profile could not be loaded.',
   consent_store_failed: 'Destination approval may have been saved; configuration was not applied.',
   config_save_failed: 'Configuration could not be saved.',
-  key_store_limit: 'This API key is longer than the credential store allows (2560 bytes).',
+  key_store_limit: `This API key is longer than the credential store allows (${MAX_STORE_KEY_BYTES} bytes).`,
   key_destination_changed:
-    'Credential store availability changed before Apply; review the key destination and try again.',
+    'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.',
   key_working_directory_refused:
     "Keys can't be added to a models.json in Firn's working directory; set GO_LLM_CONFIG to its path instead.",
   credential_store_failed: 'The credential store could not save or delete the API key.',

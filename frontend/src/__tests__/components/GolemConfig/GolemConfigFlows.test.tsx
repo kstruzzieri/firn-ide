@@ -3024,7 +3024,7 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     await stageEndpoint();
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retry provider hosted' }));
     await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
     await screen.findByText('Keychain');
     // Dirty draft survived Retry.
@@ -3095,7 +3095,7 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     await clickApply();
     expect(
       await screen.findByText(
-        'Keychain did not save the key. Nothing was changed; try Apply again.',
+        'Keychain did not make the change. Nothing was changed; try Apply again.',
         { selector: 'p' }
       )
     ).toBeVisible();
@@ -3166,7 +3166,15 @@ describe('busy buttons keep keyboard focus (#550)', () => {
       )
     ).toBeVisible();
 
-    // key_destination_changed triggers ReloadGolemSettings AFTER settle.
+    // key_destination_changed reloads AFTER settle: settle's invalidateLoads()
+    // would discard a reload started before it, leaving the stale store state.
+    (ReloadGolemSettings as jest.Mock).mockResolvedValueOnce({
+      busy: false,
+      projection: {
+        ...readyProjection,
+        credentialStore: { backend: 'keychain', state: 'unavailable' },
+      },
+    });
     applyReturns({
       status: 'diagnostics',
       consentOutcome: 'unchanged',
@@ -3181,5 +3189,152 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     });
     await clickApply();
     await waitFor(() => expect(ReloadGolemSettings).toHaveBeenCalledTimes(reloadsBefore + 1));
+    expect(
+      await screen.findByText(
+        'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.'
+      )
+    ).toBeVisible();
+    await openProvider();
+    expect(
+      await screen.findByText(
+        'No credential store is available. This key will be written to models.json in plaintext.'
+      )
+    ).toBeVisible();
+  });
+});
+
+describe('#435 credential Retry and the key destination Apply sends', () => {
+  const keychain = (state: 'available' | 'locked' | 'unavailable') => ({
+    backend: 'keychain' as const,
+    state,
+  });
+  /** `hosted` holds a stored key the locked store cannot read; `spare` keeps a Retry row. */
+  const lockedProjection = (over: Record<string, unknown> = {}) => ({
+    ...readyProjection,
+    credentialStore: keychain('locked'),
+    providers: [
+      hosted({ credentialState: 'store_locked', credentialSource: 'none' }),
+      hosted({
+        name: 'spare',
+        endpoint: 'https://spare.example.com/v1',
+        credentialState: 'store_locked',
+        credentialSource: 'none',
+      }),
+    ],
+    ...over,
+  });
+  const retryButton = (name = 'hosted') =>
+    screen.getByRole('button', { name: `Retry provider ${name}` });
+  const announcement = () => screen.getByTestId('golem-config-notice-announcement');
+
+  it('shows and announces a Retry that fails', async () => {
+    reload(lockedProjection());
+    (RetryGolemCredentials as jest.Mock).mockRejectedValueOnce(
+      new Error('Keychain did not answer.')
+    );
+    await mountWorkspace();
+    await userEvent.click(retryButton());
+
+    expect(await screen.findByText('Keychain did not answer.', { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent('Keychain did not answer.'));
+  });
+
+  it('says the store is still locked after a Retry that leaves it locked, and takes that back once it opens', async () => {
+    reload(lockedProjection());
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(lockedProjection());
+    await mountWorkspace();
+    await userEvent.click(retryButton());
+
+    expect(await screen.findByText('Keychain is still locked.', { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent('Keychain is still locked.'));
+
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ credentialState: 'available', credentialSource: 'store' })],
+    });
+    await userEvent.click(retryButton());
+    await waitFor(() =>
+      expect(screen.queryByText('Keychain is still locked.', { selector: 'p' })).toBeNull()
+    );
+  });
+
+  it('keeps focus on Retry and an open editor’s unstaged input while the store stays locked', async () => {
+    const retry = pending();
+    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(retry.promise);
+    reload(lockedProjection());
+    await mountWorkspace();
+    await openProvider('spare');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.type(endpoint, '-draft');
+
+    const button = retryButton();
+    pressKeepingFocus(button);
+    expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
+    // [#550] In flight it is inert, never natively disabled, so focus stays.
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+
+    await act(async () => retry.settle(lockedProjection()));
+    expect(retryButton()).toBe(button);
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByLabelText('Endpoint')).toBe(endpoint);
+    expect(endpoint).toHaveValue('https://spare.example.com/v1-draft');
+  });
+
+  it('lands focus on the row when Retry unlocks it', async () => {
+    reload(lockedProjection());
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      lockedProjection({
+        credentialStore: keychain('available'),
+        providers: [
+          hosted({ credentialState: 'available', credentialSource: 'store' }),
+          hosted({
+            name: 'spare',
+            endpoint: 'https://spare.example.com/v1',
+            credentialState: 'store_locked',
+            credentialSource: 'none',
+          }),
+        ],
+      })
+    );
+    await mountWorkspace();
+    await userEvent.click(retryButton());
+    await waitFor(() => expect(screen.getByTestId('provider-row-hosted')).toHaveFocus());
+  });
+
+  it('sends keyDestination "store" for a key typed under the store destination after the store goes away', async () => {
+    reload(lockedProjection());
+    applyReturns({
+      status: 'applied',
+      projection: { ...readyProjection, revision: movedRevision },
+    });
+    await mountWorkspace();
+    await stageKey(); // typed while "Saved in Keychain" was shown
+    // Retry repaints the store as gone without touching the draft.
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      lockedProjection({ credentialStore: keychain('unavailable') })
+    );
+    await userEvent.click(retryButton('spare'));
+    await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(retryButton('spare')).not.toHaveAttribute('aria-disabled', 'true'));
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'store' });
+  });
+
+  it('sends keyDestination "file" for a key typed under the plaintext warning', async () => {
+    reload({ ...readyProjection, credentialStore: keychain('unavailable') });
+    applyReturns({
+      status: 'applied',
+      projection: { ...readyProjection, revision: movedRevision },
+    });
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
   });
 });

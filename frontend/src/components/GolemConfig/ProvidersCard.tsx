@@ -19,6 +19,7 @@ import type {
   SettingsSourceOrigin,
 } from '../../types/golem';
 import {
+  MAX_STORE_KEY_BYTES,
   changeStableID,
   type Change,
   type KeyVault,
@@ -29,7 +30,6 @@ import {
   formatSettingsDiagnostic,
   storeName,
 } from '../../utils/settingsDiagnostics';
-export { storeName, capitalizeStoreName };
 import type { EditorFocusRequest } from './ApplyBar';
 import { Cell, HeadRow, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
@@ -51,7 +51,7 @@ const CLASSIFICATION_LABEL: Record<ProviderProjection['classification'], string>
   unknown: 'Unknown',
 };
 
-export function credentialLabel(
+function credentialLabel(
   provider: ProviderProjection,
   store?: CredentialStoreProjection
 ): { label: string; tone: StatusTone } {
@@ -120,8 +120,21 @@ export interface ProvidersCardProps {
   sourceOrigin: SettingsSourceOrigin;
   /** Host OS credential store backend and last-probed state, if applicable. */
   credentialStore?: CredentialStoreProjection;
-  /** Prompt the OS credential store for locked entries without discarding the draft. */
-  onRetryCredentials?: () => void;
+  /**
+   * Prompt the OS credential store for locked entries without discarding the
+   * draft. Resolves once the retried projection has been handed back.
+   */
+  onRetryCredentials?: () => Promise<void>;
+  /**
+   * [#550] A load or write in flight (a Retry included). Retry is aria-disabled
+   * and its press ignored, never natively disabled, so it keeps keyboard focus.
+   */
+  busy?: boolean;
+  /**
+   * Retry cannot run: an approval, a result panel, a busy result or recovery
+   * holds the surface (or anything `busy` covers), so it is disabled.
+   */
+  locked?: boolean;
   /** The Apply bar asking for one of this card's editors (§3.3 chips). */
   focusRequest?: EditorFocusRequest | null;
   onStage: (changes: Change[], drop: string[]) => void;
@@ -141,6 +154,8 @@ export function ProvidersCard({
   sourceOrigin,
   credentialStore,
   onRetryCredentials,
+  busy = false,
+  locked = false,
   focusRequest = null,
   onStage,
   onUnstagedChange,
@@ -151,7 +166,11 @@ export function ProvidersCard({
    * a plain element id, not an editor id: [C22] closing a row hands focus back to
    * that row's Edit button, so one effect serves both directions.
    */
-  const [pendingFocus, setPendingFocus] = useState<{ elementId: string } | null>(null);
+  const [pendingFocus, setPendingFocus] = useState<{
+    elementId: string;
+    /** Only when focus was lost to <body>: never take it from where the user moved it. */
+    ifLost?: boolean;
+  } | null>(null);
   /**
    * The provider a jump just landed on, for ~1.4s (ruling 7). [K4] The nonce rides
    * along because a SECOND jump to the same row inside the flash window is an
@@ -235,9 +254,21 @@ export function ProvidersCard({
 
   useEffect(() => {
     if (pendingFocus === null) return;
-    document.getElementById(pendingFocus.elementId)?.focus();
+    if (!pendingFocus.ifLost || document.activeElement === document.body)
+      document.getElementById(pendingFocus.elementId)?.focus();
     setPendingFocus(null);
   }, [pendingFocus]);
+
+  /**
+   * Retry never remounts this card, so its button keeps focus while the row is
+   * still locked. A row it unlocks loses the button, and focus with it; the
+   * row (focusable for exactly this) takes it back.
+   */
+  const retry = (editorId: string) => {
+    void onRetryCredentials?.().then(() =>
+      setPendingFocus({ elementId: `${editorId}-row`, ifLost: true })
+    );
+  };
 
   const stagedFor = (identity: string): Change | undefined =>
     changes.find((change) => changeStableID(change) === identity);
@@ -324,6 +355,13 @@ export function ProvidersCard({
               const stagedUpdate = stagedFor(`provider:${provider.name}`);
               // The row shows what is WAITING for Apply, as the routing card already does.
               const update = stagedUpdate?.kind === 'provider-update' ? stagedUpdate : undefined;
+              // A move cannot share an Apply with a removal or an endpoint edit
+              // (the request builder refuses both), so neither row offers one.
+              const movable =
+                editable &&
+                applied !== null &&
+                stagedUpdate?.kind !== 'provider-remove' &&
+                update?.endpoint === undefined;
               const endpoint = update?.endpoint ?? provider.endpoint;
               const apiFormat = update?.apiFormat ?? provider.apiFormat;
               // Ruling 7: a `WAS` line per field whose DRAFT BASE value differs [A2].
@@ -346,6 +384,7 @@ export function ProvidersCard({
                   key={`row:${identity}`}
                   id={`${editorId}-row`}
                   role="row"
+                  tabIndex={-1}
                   data-testid={`provider-row-${provider.name}`}
                   className={styles.row}
                   data-expanded={expanded || undefined}
@@ -385,28 +424,29 @@ export function ProvidersCard({
                             <button
                               type="button"
                               className={`${styles.button} ${styles.small} ${styles.quiet}`}
-                              onClick={onRetryCredentials}
+                              // [#550] the busy/locked ladder Refresh and Apply use.
+                              disabled={locked && !busy}
+                              aria-disabled={busy}
+                              title={busy ? 'Wait for the current operation to finish.' : undefined}
+                              onClick={busy ? undefined : () => retry(editorId)}
                             >
                               Retry
+                              <span className={styles.srOnly}>{` provider ${provider.name}`}</span>
                             </button>
                           )}
-                        {editable &&
-                          applied !== null &&
-                          update?.endpoint === undefined &&
-                          provider.keyMigratable && (
-                            <button
-                              type="button"
-                              className={`${styles.button} ${styles.small} ${styles.quiet}`}
-                              onClick={() =>
-                                onStage([{ kind: 'provider-key-migrate', name: provider.name }], [])
-                              }
-                            >
-                              {`Move to ${storeName(credentialStore?.backend)}`}
-                            </button>
-                          )}
-                        {editable &&
-                          applied !== null &&
-                          update?.endpoint === undefined &&
+                        {movable && provider.keyMigratable && (
+                          <button
+                            type="button"
+                            className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                            onClick={() =>
+                              onStage([{ kind: 'provider-key-migrate', name: provider.name }], [])
+                            }
+                          >
+                            {`Move to ${storeName(credentialStore?.backend)}`}
+                            <span className={styles.srOnly}>{` provider ${provider.name}`}</span>
+                          </button>
+                        )}
+                        {movable &&
                           !provider.keyMigratable &&
                           provider.credentialSource === 'file' &&
                           provider.endpoint !== '' &&
@@ -417,11 +457,15 @@ export function ProvidersCard({
                                 type="button"
                                 className={`${styles.button} ${styles.small} ${styles.quiet}`}
                                 disabled
+                                aria-describedby={`${editorId}-move-reason`}
                               >
                                 {`Move to ${storeName(credentialStore.backend)}`}
+                                <span
+                                  className={styles.srOnly}
+                                >{` provider ${provider.name}`}</span>
                               </button>
-                              <span className={styles.metaSub}>
-                                {`This key is longer than ${storeName(credentialStore.backend)} allows (2560 bytes).`}
+                              <span className={styles.metaSub} id={`${editorId}-move-reason`}>
+                                {`This key is longer than ${storeName(credentialStore.backend)} allows (${MAX_STORE_KEY_BYTES} bytes).`}
                               </span>
                             </>
                           )}

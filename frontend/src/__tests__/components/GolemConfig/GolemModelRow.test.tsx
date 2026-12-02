@@ -32,6 +32,7 @@ import {
   ListGolemProfiles,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RetryGolemCredentials,
 } from '../../../wails/bindings';
 
 const fixtureDir = path.resolve(__dirname, '../../../../../internal/ai/testdata/golem_model_row');
@@ -1045,5 +1046,44 @@ describe('passive selector updates in the Golem picker', () => {
     const fold = await openPicker();
     expect(within(fold).getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(within(fold).queryByRole('button', { name: 'Done' })).toBeNull();
+  });
+});
+
+describe('#435: Use model while a credential Retry is in flight', () => {
+  it('applies the picked model once the Retry finishes instead of dropping it', async () => {
+    const reload = hybrid();
+    reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
+    const providers = reload.projection.providers as Array<Record<string, unknown>>;
+    reload.projection.providers = providers.map((provider) =>
+      provider.name === 'commandcode'
+        ? { ...provider, credentialSource: 'none', credentialState: 'store_locked' }
+        : provider
+    );
+    let settleRetry: (value: unknown) => void = () => {};
+    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleRetry = resolve;
+      })
+    );
+    (ApplyGolemSettings as jest.Mock).mockResolvedValue({
+      status: 'diagnostics',
+      diagnostics: [],
+      consentOutcome: 'unchanged',
+    });
+    await mount(reload);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry provider commandcode' }));
+    expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
+    const fold = await openPicker();
+    await userEvent.click(
+      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
+    );
+    await tickApplyAnywayIfAsked(fold);
+    await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
+    expect(ApplyGolemSettings).not.toHaveBeenCalled();
+
+    await act(async () => settleRetry(reload.projection));
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply().changes[0].modelFacts.model).toBe('gemma4:31b');
   });
 });

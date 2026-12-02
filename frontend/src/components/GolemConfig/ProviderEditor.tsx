@@ -28,7 +28,12 @@ import {
   type ProviderProjection,
   type SettingsSourceOrigin,
 } from '../../types/golem';
-import { isKeyValue, type Change, type KeyVault } from '../../types/golemConfig';
+import {
+  MAX_STORE_KEY_BYTES,
+  isKeyValue,
+  type Change,
+  type KeyVault,
+} from '../../types/golemConfig';
 import { formatSettingsDiagnostic, storeName } from '../../utils/settingsDiagnostics';
 import styles from './GolemConfig.module.css';
 import { CUSTOM_PRESET_ID, PROVIDER_PRESETS, keyLine, listingLine } from './providerPresets';
@@ -134,7 +139,6 @@ const endpointProblem = (value: string): string | undefined => {
   return undefined;
 };
 
-const MAX_STORE_KEY_BYTES = 2560;
 const ENV_REF_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function hasValidEnvRefs(value: string): boolean {
@@ -155,7 +159,7 @@ function hasValidEnvRefs(value: string): boolean {
  * Amendment 12: the vault stores whatever it is handed, so a value is checked
  * HERE, before it is handed over, and a refusal is shown at the input.
  */
-export const keyProblem = (
+const keyProblem = (
   value: string,
   opts: {
     workingDirectory: boolean;
@@ -209,7 +213,7 @@ export interface ProviderEditorProps {
   /** True while a model still references this provider. */
   inUse: boolean;
   vault: KeyVault;
-  /** Where the loaded configuration came from; Apply writes the key there. */
+  /** Where the loaded configuration came from: a working-directory config takes no key. */
   sourceOrigin: SettingsSourceOrigin;
   /** Host OS credential store backend and last-probed state, if applicable. */
   credentialStore?: CredentialStoreProjection;
@@ -340,10 +344,25 @@ export function ProviderEditor({
     credentialStore?.state === 'unavailable' ? 'file' : 'store';
   const sName = storeName(credentialStore?.backend);
   const isEnvRef = fields.keyValue.includes('${');
-  const endpointEditedOnStored =
+  /**
+   * A key held in the store, readable or not: a locked store projects its key
+   * as source `none` + `store_locked`, and Apply still reaches it (after an
+   * unlock prompt), so every note about a stored key covers both.
+   */
+  const storedKey =
     provider !== null &&
-    provider.credentialSource === 'store' &&
-    fields.endpoint !== provider.endpoint;
+    (provider.credentialSource === 'store' || provider.credentialState === 'store_locked');
+  const endpointEdited = provider !== null && fields.endpoint !== provider.endpoint;
+  const endpointEditedOnStored = storedKey && endpointEdited;
+  /** `providerChanges` drops a staged move when the endpoint changes; say so. */
+  const moveCancelled = endpointEdited && stagedKey?.kind === 'provider-key-migrate';
+  /**
+   * A `${NAME}` reference is written to models.json wherever the store is, so
+   * the store/file destination line (and the store's CLI note) would mislead;
+   * the reference note says where it is read from instead.
+   */
+  const showDestination = keyInWorkingDirectory || !isEnvRef;
+  const showStoreNote = !keyInWorkingDirectory && !isEnvRef && keyDestination === 'store';
 
   const submit = () => {
     // A name this editor already staged is not a collision with itself.
@@ -373,7 +392,9 @@ export function ProviderEditor({
     if (found.name !== undefined || found.endpoint !== undefined || found.key !== undefined) return;
 
     const { changes, drop } = providerChanges(provider, fields, stagedKey);
-    if (fields.keyValue !== '') vault.set(name, fields.keyValue);
+    // Recorded per key, so Apply can tell whether the user saw the plaintext warning (#435).
+    if (fields.keyValue !== '')
+      vault.set(name, fields.keyValue, !keyInWorkingDirectory && keyDestination === 'store');
     onStage(changes, drop);
 
     const next = { ...fields, keyValue: '' };
@@ -411,7 +432,7 @@ export function ProviderEditor({
         : `Saved in ${sName}, not in models.json.`;
   const clearConfirmationCopy =
     !adding && fields.clearKey && provider !== null
-      ? provider.credentialSource === 'store'
+      ? storedKey
         ? `This deletes the key from ${sName}. Any configuration using this provider and endpoint loses it.`
         : provider.credentialSource === 'file' || provider.credentialSource === 'env'
           ? `This removes the key from models.json. If ${sName} holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.`
@@ -525,6 +546,8 @@ export function ProviderEditor({
             aria-describedby={ids(
               presetMarkId('endpoint'),
               `${id}-endpoint-hint`,
+              endpointEditedOnStored && `${id}-endpoint-caution`,
+              moveCancelled && `${id}-endpoint-move`,
               errorId('endpoint')
             )}
             value={fields.endpoint}
@@ -535,8 +558,13 @@ export function ProviderEditor({
             apply.
           </span>
           {endpointEditedOnStored && (
-            <span className={styles.fieldCaution}>
+            <span className={styles.fieldCaution} id={`${id}-endpoint-caution`}>
               A stored key belongs to one endpoint. Add the key again for the new endpoint.
+            </span>
+          )}
+          {moveCancelled && (
+            <span className={styles.fieldCaution} id={`${id}-endpoint-move`}>
+              {`Changing the endpoint cancels the move to ${sName}.`}
             </span>
           )}
           {problems.endpoint !== undefined && (
@@ -580,38 +608,42 @@ export function ProviderEditor({
             disabled={keyLocked || fields.clearKey}
             aria-invalid={problems.key === undefined ? undefined : true}
             aria-describedby={ids(
-              `${id}-key-hint`,
-              !keyInWorkingDirectory && keyDestination === 'store' && `${id}-key-cli`,
+              showDestination && `${id}-key-hint`,
+              showStoreNote && `${id}-key-cli`,
+              !keyInWorkingDirectory && isEnvRef && `${id}-key-reference`,
+              !keyInWorkingDirectory && isEnvRef && storedKey && `${id}-key-precedence`,
               errorId('key')
             )}
             value={fields.keyValue}
             onChange={(event) => patch({ keyValue: event.target.value })}
           />
-          <span
-            className={
-              keyInWorkingDirectory || credentialStore?.state === 'unavailable'
-                ? styles.fieldCaution
-                : styles.fieldHint
-            }
-            id={`${id}-key-hint`}
-          >
-            {destinationCopy}
-          </span>
-          {!keyInWorkingDirectory && keyDestination === 'store' && (
+          {showDestination && (
+            <span
+              className={
+                keyInWorkingDirectory || credentialStore?.state === 'unavailable'
+                  ? styles.fieldCaution
+                  : styles.fieldHint
+              }
+              id={`${id}-key-hint`}
+            >
+              {destinationCopy}
+            </span>
+          )}
+          {showStoreNote && (
             <span className={styles.fieldHint} id={`${id}-key-cli`}>
               The golem command-line tool reads keys stored here once it supports the credential
               store (go-llm#690); file and environment keys work there today.
             </span>
           )}
           {!keyInWorkingDirectory && isEnvRef && (
-            <span className={styles.fieldHint}>
+            <span className={styles.fieldHint} id={`${id}-key-reference`}>
               {
                 "A ${NAME} reference is read from Firn's environment. Opened from the Dock or Finder, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
               }
             </span>
           )}
-          {!keyInWorkingDirectory && isEnvRef && provider?.credentialSource === 'store' && (
-            <span className={styles.fieldCaution}>
+          {!keyInWorkingDirectory && isEnvRef && storedKey && (
+            <span className={styles.fieldCaution} id={`${id}-key-precedence`}>
               {`The reference takes precedence; the key stored in ${sName} is not deleted.`}
             </span>
           )}
@@ -626,6 +658,9 @@ export function ProviderEditor({
                 className={styles.checkboxInput}
                 type="checkbox"
                 disabled={keyLocked}
+                aria-describedby={
+                  clearConfirmationCopy === undefined ? undefined : `${id}-clear-confirm`
+                }
                 checked={fields.clearKey}
                 onChange={(event) => patch({ clearKey: event.target.checked, keyValue: '' })}
               />
@@ -634,7 +669,9 @@ export function ProviderEditor({
             </label>
           )}
           {clearConfirmationCopy !== undefined && (
-            <span className={styles.fieldCaution}>{clearConfirmationCopy}</span>
+            <span className={styles.fieldCaution} id={`${id}-clear-confirm`}>
+              {clearConfirmationCopy}
+            </span>
           )}
           {keyLocked && (
             <span className={styles.fieldHint}>

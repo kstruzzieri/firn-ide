@@ -54,8 +54,10 @@ import {
   type ThinkMode,
 } from './golem';
 
-/** §5.6: key values are 1..4096 UTF-8 bytes, literal-only. */
+/** §5.6: key values (a literal or a `${NAME}` reference) are 1..4096 UTF-8 bytes. */
 const MAX_KEY_VALUE_BYTES = 4096;
+/** #435: the most UTF-8 bytes of a literal key the OS credential store accepts. */
+export const MAX_STORE_KEY_BYTES = 2560;
 /** §5.6: the consent challenge token is opaque, 1..256 UTF-8 bytes. */
 const MAX_CHALLENGE_TOKEN_BYTES = 256;
 /**
@@ -1213,32 +1215,52 @@ export const meetsUseCaseFloor = (useCase: string, caps: readonly CapabilityName
 /**
  * Dumb storage plus lifecycle over the caller's `useRef<Map<string,string>>`.
  *
- * The vault validates NOTHING and never silently drops an entry: non-empty,
- * literal-only, `${`-free is enforced in ProviderEditor before `set`, and the
- * rejection is surfaced at the input. `extractForApply` never clears, because
- * Confirm resends the complete request; the ONLY clearing path is
- * `settleDraft`'s terminal table below.
+ * The vault validates NOTHING and never silently drops an entry: a non-empty,
+ * bounded literal or well-formed `${NAME}` reference is enforced in
+ * ProviderEditor before `set`, and the rejection is surfaced at the input.
+ * `extractForApply` never clears, because Confirm resends the complete request;
+ * the ONLY clearing path is `settleDraft`'s terminal table below.
  *
  * A stray entry is never skipped: `extractForApply` hands the whole map to
  * `parseSettingsApplyRequest`, whose exact 1:1 rule fails the Apply loudly.
+ *
+ * #435: each entry also records whether it was staged while the editor showed
+ * the credential store as its destination. A literal may be written to the file
+ * only if the user saw the plaintext warning, so Apply asks for the store when
+ * any literal was typed under the store's copy (`anyStagedForStore`).
  */
 export class KeyVault {
+  /** Names whose value was staged while the store was the destination shown. */
+  private readonly sawStore = new Set<string>();
+
   constructor(private readonly entries: Map<string, string>) {}
 
-  set(name: string, value: string): void {
+  set(name: string, value: string, sawStore: boolean): void {
     this.entries.set(name, value);
+    if (sawStore) this.sawStore.add(name);
+    else this.sawStore.delete(name);
   }
 
   delete(name: string): void {
     this.entries.delete(name);
+    this.sawStore.delete(name);
   }
 
   clear(): void {
     this.entries.clear();
+    this.sawStore.clear();
   }
 
   has(name: string): boolean {
     return this.entries.has(name);
+  }
+
+  /** True when a staged LITERAL was typed under the store destination; a reference goes to models.json. */
+  anyStagedForStore(): boolean {
+    return [...this.sawStore].some((name) => {
+      const value = this.entries.get(name);
+      return value !== undefined && !value.includes('${');
+    });
   }
 
   /**

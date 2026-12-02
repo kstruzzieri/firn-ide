@@ -58,6 +58,7 @@ import {
   type DraftBaseProjection,
   type DraftEvent,
   type RouteChange,
+  type SettingsApplyResult,
   editReachFor,
   reachOf,
   withReach,
@@ -560,7 +561,7 @@ describe('draft reducer', () => {
 
   it('keeps a provider add and its key set as independent identities', () => {
     const vault = vaultOf();
-    vault.set('hosted', 'sk-literal');
+    vault.set('hosted', 'sk-literal', true);
     const draft = stage(
       [
         { kind: 'provider-add', name: 'hosted', endpoint: 'https://api.example.com' },
@@ -574,7 +575,7 @@ describe('draft reducer', () => {
 
   it('evicts a staged key change and its vault entry when the provider is removed', () => {
     const vault = vaultOf();
-    vault.set('hosted', 'sk-literal');
+    vault.set('hosted', 'sk-literal', true);
     const staged = stage([{ kind: 'provider-key-set', name: 'hosted' }], vault);
     const removed = stageChange(staged, { kind: 'provider-remove', name: 'hosted' }, vault);
     expect(removed.changes.map(changeStableID)).toEqual(['provider:hosted']);
@@ -593,7 +594,7 @@ describe('draft reducer', () => {
 
   it('unstaging a key set drops its vault entry', () => {
     const vault = vaultOf();
-    vault.set('hosted', 'sk-literal');
+    vault.set('hosted', 'sk-literal', true);
     const draft = unstageChange(
       stage([{ kind: 'provider-key-set', name: 'hosted' }], vault),
       'provider-key:hosted',
@@ -823,7 +824,7 @@ describe('buildApplyRequest', () => {
 
 describe('key lifecycle', () => {
   const keyedDraft = (vault: KeyVault): Draft => {
-    vault.set('hosted', 'sk-literal');
+    vault.set('hosted', 'sk-literal', true);
     return stage(
       [
         { kind: 'provider-add', name: 'hosted', endpoint: 'https://api.example.com' },
@@ -960,8 +961,8 @@ describe('key lifecycle', () => {
 
   it('never validates or drops what the vault is given', () => {
     const vault = vaultOf();
-    vault.set('hosted', '');
-    vault.set('other', '${OPENAI_API_KEY}');
+    vault.set('hosted', '', true);
+    vault.set('other', '${OPENAI_API_KEY}', true);
     expect(vault.extractForApply()).toEqual({ hosted: '', other: '${OPENAI_API_KEY}' });
   });
 });
@@ -3426,7 +3427,7 @@ describe('#435 credential store wire contract and reducer', () => {
 
   it('stageChange evicts vault on provider-key-migrate and projectDraft marks keyStaged', () => {
     const vault = new KeyVault(new Map());
-    vault.set('hosted', 'sk-temp');
+    vault.set('hosted', 'sk-temp', true);
     let draft = cleanDraft(rev);
     draft = stageChange(draft, { kind: 'provider-key-set', name: 'hosted' }, vault);
     draft = stageChange(draft, { kind: 'provider-key-migrate', name: 'hosted' }, vault);
@@ -3440,7 +3441,7 @@ describe('#435 credential store wire contract and reducer', () => {
   it('retainsKeys and settleDraft preserve vault on credential_store_failed outcomes only', () => {
     for (const outcome of ['unchanged', 'partial', 'uncertain'] as const) {
       const vault = new KeyVault(new Map());
-      vault.set('hosted', 'sk-keep');
+      vault.set('hosted', 'sk-keep', true);
       const draft = stageChange(
         cleanDraft(rev),
         { kind: 'provider-key-set', name: 'hosted' },
@@ -3470,7 +3471,7 @@ describe('#435 credential store wire contract and reducer', () => {
 
     // Ordinary diagnostics still clears vault and key changes.
     const vault2 = new KeyVault(new Map());
-    vault2.set('hosted', 'sk-drop');
+    vault2.set('hosted', 'sk-drop', true);
     const draft2 = stageChange(
       cleanDraft(rev),
       { kind: 'provider-key-set', name: 'hosted' },
@@ -3490,5 +3491,64 @@ describe('#435 credential store wire contract and reducer', () => {
     const settled2 = settleDraft(draft2, ordinary, vault2);
     expect(vault2.has('hosted')).toBe(false);
     expect(settled2.changes).toEqual([]);
+  });
+
+  it.each<[string, SettingsApplyResult]>([
+    [
+      'diagnostics',
+      {
+        status: 'diagnostics',
+        consentOutcome: 'unchanged',
+        credentialOutcome: 'applied',
+        diagnostics: [
+          { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+        ],
+      },
+    ],
+    [
+      'conflict',
+      {
+        status: 'conflict',
+        conflict: 'target',
+        consentOutcome: 'unchanged',
+        credentialOutcome: 'applied',
+      },
+    ],
+  ])(
+    'drops the vault on %s whose keys already reached the store (credentialOutcome applied)',
+    (_name, result) => {
+      const event: DraftEvent = { kind: 'result', result };
+      expect(retainsKeys(event)).toBe(false);
+    }
+  );
+
+  it('answers anyStagedForStore for literal keys staged under the store destination only', () => {
+    const vault = new KeyVault(new Map());
+    expect(vault.anyStagedForStore()).toBe(false);
+
+    vault.set('file-key', 'sk-file', false);
+    expect(vault.anyStagedForStore()).toBe(false);
+
+    // A reference goes to models.json wherever the store is, so it never binds.
+    vault.set('ref', '${OPENAI_API_KEY}', true);
+    expect(vault.anyStagedForStore()).toBe(false);
+
+    vault.set('store-key', 'sk-store', true);
+    expect(vault.anyStagedForStore()).toBe(true);
+
+    // Restaging under the file warning replaces the record.
+    vault.set('store-key', 'sk-store', false);
+    expect(vault.anyStagedForStore()).toBe(false);
+
+    vault.set('store-key', 'sk-store', true);
+    vault.delete('store-key');
+    expect(vault.anyStagedForStore()).toBe(false);
+
+    vault.set('store-key', 'sk-store', true);
+    vault.clear();
+    expect(vault.anyStagedForStore()).toBe(false);
+    // The record goes with the value: a later file-warned set of the same name stays file.
+    vault.set('store-key', 'sk-store', false);
+    expect(vault.anyStagedForStore()).toBe(false);
   });
 });

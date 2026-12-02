@@ -386,8 +386,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // The draft and the pending key VALUES live here and nowhere else (§3.2):
   // the values in a plain ref, reachable only through the KeyVault facade, so
   // they never enter React state, a store, or anything serializable.
-  const keyRefs = useRef(new Map<string, string>());
-  const vault = useMemo(() => new KeyVault(keyRefs.current), []);
+  // The vault itself lives in a ref, not useMemo: it also records which keys
+  // were typed under the credential store's copy, which a recomputed memo
+  // would forget.
+  const vaultRef = useRef<KeyVault | null>(null);
+  vaultRef.current ??= new KeyVault(new Map<string, string>());
+  const vault = vaultRef.current;
   const [draft, setDraft] = useState(cleanDraft);
   /** Editors holding fields the user has not staged (§4.2: Apply is blocked). */
   const [unstagedEditors, setUnstagedEditors] = useState<ReadonlySet<string>>(new Set());
@@ -459,6 +463,15 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   /** True while an Apply/Confirm/Cancel owns the surface (§3.3). */
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  /**
+   * #435: a credential Retry in flight. It holds `sendingRef` — one store
+   * prompt or write at a time — but never `sending`: Retry leaves the draft
+   * alone, and `locked` would remount the providers card under the very button
+   * that was pressed, dropping its focus and any open editor's unstaged input.
+   */
+  const [retrying, setRetrying] = useState(false);
+  /** The notice the last Retry showed, so a later one can take back only its own line. */
+  const retryNoticeRef = useRef('');
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [focusRequest, setFocusRequest] = useState<EditorFocusRequest | null>(null);
   /**
@@ -567,8 +580,31 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     }
   }, [announce]);
 
-  const retryCredentials = useCallback(async () => {
-    if (!beginOperation()) return;
+  /**
+   * The result is the outcome notice, as `cancelChallenge`'s failure is: the
+   * announcement retires once its notice leaves the screen, so an announce
+   * alone would say nothing. A Retry that unlocks everything needs no notice,
+   * and takes back the line an earlier Retry left.
+   */
+  const showRetryNotice = useCallback(
+    (notice: string): void => {
+      const previous = retryNoticeRef.current;
+      retryNoticeRef.current = notice;
+      // An empty result takes back only the line an earlier Retry left.
+      setOutcome((current) =>
+        current.notice === notice || (notice === '' && current.notice !== previous)
+          ? current
+          : { ...current, notice }
+      );
+      announce(notice);
+    },
+    [announce]
+  );
+
+  const retryCredentials = useCallback(async (): Promise<void> => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setRetrying(true);
     try {
       const next = parseSettingsProjection(await RetryGolemCredentials());
       setPhase((current) =>
@@ -576,12 +612,18 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           ? { ...current, projection: next }
           : { kind: 'ready', projection: next, busyNotice: false }
       );
+      showRetryNotice(
+        next.providers.some((provider) => provider.credentialState === 'store_locked')
+          ? `${capitalizeStoreName(next.credentialStore?.backend)} is still locked.`
+          : ''
+      );
     } catch (err) {
-      announce(boundedGolemMessage(err));
+      showRetryNotice(boundedGolemMessage(err));
     } finally {
-      endOperation();
+      sendingRef.current = false;
+      setRetrying(false);
     }
-  }, [announce]);
+  }, [showRetryNotice]);
 
   useEffect(() => {
     void load();
@@ -1098,7 +1140,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         result.credentialOutcome === 'unchanged' &&
         result.diagnostics.some((d) => d.code === 'credential_store_failed')
       ) {
-        return `${sNameCap} did not save the key. Nothing was changed; try Apply again.`;
+        // The failed operation may have been a save or a delete; the result cannot tell.
+        return `${sNameCap} did not make the change. Nothing was changed; try Apply again.`;
       }
     }
     return '';
@@ -1220,10 +1263,13 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     setApplyOrigin(origin);
     let request: SettingsApplyRequest;
     try {
-      const keyDestination =
-        phase.kind === 'ready' && phase.projection.credentialStore?.state === 'unavailable'
-          ? 'file'
-          : 'store';
+      // #435: a literal may reach the file only if the user saw the plaintext
+      // warning when typing it. A key typed under the store's copy still asks for
+      // the store; if the store has gone, the backend refuses rather than writing
+      // it in plaintext, and the reload shows the warning before it is retyped.
+      const storeShown =
+        phase.kind !== 'ready' || phase.projection.credentialStore?.state !== 'unavailable';
+      const keyDestination = vault.anyStagedForStore() || storeShown ? 'store' : 'file';
       request = buildApplyRequest(
         { routes: body.routes, models: body.models },
         draft,
@@ -1337,8 +1383,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // after that draft commits. The ref reads this render's `apply`.
   const applyRef = useRef(apply);
   applyRef.current = apply;
+  // A credential Retry holds the write gate for a moment; the pick waits for
+  // it rather than being dropped (#435).
   useEffect(() => {
-    if (!golemApplyPending) return;
+    if (!golemApplyPending || retrying) return;
     setGolemApplyPending(false);
     // Checked again on the committed draft: exactly the picker's one change,
     // or nothing is sent and the page's Apply takes it from here.
@@ -1350,7 +1398,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     )
       return;
     applyRef.current('golem');
-  }, [golemApplyPending]);
+  }, [golemApplyPending, retrying]);
 
   /**
    * Opens the editor a change belongs to. Route and defined-model rows live
@@ -1491,7 +1539,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * so every button that runs one of these would drop the user who pressed it.
    * Native `disabled` stays for what cannot be done at all.
    */
-  const busy = inFlight || sourceLoading || sending;
+  const busy = inFlight || sourceLoading || sending || retrying;
 
   /**
    * [#550] An approval opened by a press makes that button impossible (natively
@@ -2378,9 +2426,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   editable={canEdit}
                   sourceOrigin={projection.sourceOrigin}
                   credentialStore={projection.credentialStore}
-                  onRetryCredentials={() => {
-                    void retryCredentials();
-                  }}
+                  onRetryCredentials={retryCredentials}
+                  busy={busy}
+                  // Retry's result takes the outcome's notice line, so it also waits
+                  // out a drop review or conflict panel, as Check destinations does.
+                  locked={locked || outcome.drops !== null || outcome.conflict !== null}
                   focusRequest={focusRequest}
                   onStage={stage}
                   onUnstagedChange={noteUnstaged}
