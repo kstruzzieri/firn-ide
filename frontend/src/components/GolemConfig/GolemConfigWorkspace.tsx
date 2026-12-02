@@ -648,31 +648,36 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     [announce]
   );
 
-  const retryCredentials = useCallback(async (): Promise<void> => {
-    if (sendingRef.current) return;
-    sendingRef.current = true;
-    // A column repaint already on its way would land older than this answer.
-    credentialEpoch.current += 1;
-    setRetrying(true);
-    try {
-      const next = parseSettingsProjection(await RetryGolemCredentials());
-      setPhase((current) =>
-        current.kind === 'ready'
-          ? { ...current, projection: next }
-          : { kind: 'ready', projection: next, busyNotice: false }
-      );
-      showRetryNotice(
-        next.providers.some((provider) => provider.credentialState === 'store_locked')
-          ? `${capitalizeStoreName(next.credentialStore?.backend)} is still locked.`
-          : ''
-      );
-    } catch (err) {
-      showRetryNotice(boundedGolemMessage(err));
-    } finally {
-      sendingRef.current = false;
-      setRetrying(false);
-    }
-  }, [showRetryNotice]);
+  const retryCredentials = useCallback(
+    async (provider: string): Promise<void> => {
+      if (sendingRef.current) return;
+      sendingRef.current = true;
+      // A column repaint already on its way would land older than this answer.
+      credentialEpoch.current += 1;
+      setRetrying(true);
+      try {
+        // The provider asked about is read first: a prompt denied for another
+        // one ends the retry before later rows are read.
+        const next = parseSettingsProjection(await RetryGolemCredentials(provider));
+        setPhase((current) =>
+          current.kind === 'ready'
+            ? { ...current, projection: next }
+            : { kind: 'ready', projection: next, busyNotice: false }
+        );
+        showRetryNotice(
+          next.providers.some((provider) => provider.credentialState === 'store_locked')
+            ? `${capitalizeStoreName(next.credentialStore?.backend)} is still locked.`
+            : ''
+        );
+      } catch (err) {
+        showRetryNotice(boundedGolemMessage(err));
+      } finally {
+        sendingRef.current = false;
+        setRetrying(false);
+      }
+    },
+    [showRetryNotice]
+  );
 
   useEffect(() => {
     void load();

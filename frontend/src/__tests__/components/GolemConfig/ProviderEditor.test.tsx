@@ -1628,6 +1628,25 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     expect(vault.literalDestinations()).toEqual(new Map([['llama-swap', 'file']]));
   });
 
+  it('gives a literal pasted over a reference the destination shown then, not the one shown when the reference was typed', async () => {
+    const vault = new KeyVault(new Map());
+    const { rerender, props } = renderCard({
+      vault,
+      credentialStore: { backend: 'keychain', state: 'locked' },
+    });
+    await openEditor();
+    const field = await typeKey('${MY_KEY}');
+    rerender(
+      <ProvidersCard {...props} credentialStore={{ backend: 'keychain', state: 'unavailable' }} />
+    );
+    await userEvent.tripleClick(field);
+    await userEvent.paste('sk-literal');
+    expect(field).toHaveValue('sk-literal');
+    expect(field).toHaveAccessibleDescription(expect.stringContaining('plaintext'));
+    await stage();
+    expect(vault.literalDestinations()).toEqual(new Map([['llama-swap', 'file']]));
+  });
+
   it('says what Apply does with a key typed before Firn has checked the store', async () => {
     renderCard({
       providers: [

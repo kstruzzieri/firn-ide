@@ -109,7 +109,7 @@ describe('adapter routing', () => {
     ['LoadGolemProfile', ['profile-id']],
     ['PrepareGolemDestinationGrants', []],
     ['ReloadGolemSettings', []],
-    ['RetryGolemCredentials', []],
+    ['RetryGolemCredentials', ['llama-swap']],
     ['RunGolemTurn', [{ request: 'turn' }]],
     ['SaveGolemProfileAs', [{ request: 'save-as' }]],
   ];

@@ -129,7 +129,8 @@ export interface ProvidersCardProps {
    * Prompt the OS credential store for locked entries without discarding the
    * draft. Resolves once the retried projection has been handed back.
    */
-  onRetryCredentials?: () => Promise<void>;
+  /** Runs the credential Retry, reading `provider` first. */
+  onRetryCredentials?: (provider: string) => Promise<void>;
   /**
    * [#550] A load or write in flight (a Retry included). Retry is aria-disabled
    * and its press ignored, never natively disabled, so it keeps keyboard focus.
@@ -483,7 +484,9 @@ export function ProvidersCard({
                               disabled={locked && !busy}
                               aria-disabled={busy}
                               title={busy ? 'Wait for the current operation to finish.' : undefined}
-                              onClick={busy ? undefined : () => void onRetryCredentials()}
+                              onClick={
+                                busy ? undefined : () => void onRetryCredentials(provider.name)
+                              }
                             >
                               {provider.credentialState === 'store_locked' ? (
                                 <>

@@ -4120,6 +4120,7 @@ describe('#435 review: where a staged key goes, and Check', () => {
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Retry provider spare' })).toBeNull()
     );
+    expect(RetryGolemCredentials).toHaveBeenCalledWith('spare');
     expect(screen.queryByText(PLAINTEXT)).toBeNull();
     const pinned =
       'Firn now finds Secret Service unavailable. This key still goes to Secret Service, as shown when you typed it: if Secret Service is still unavailable when you Apply, Apply stops without saving anything, and you enter this key again. To write it to models.json in plaintext instead, clear this field and type it again.';
@@ -4165,6 +4166,7 @@ describe('#435 review: where a staged key goes, and Check', () => {
       within(row).getByRole('button', { name: 'Check stored key for provider hosted' })
     );
     expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
+    expect(RetryGolemCredentials).toHaveBeenCalledWith('hosted');
     expect(await within(row).findByText('Secret Service')).toBeVisible();
     await waitFor(() => expect(row).toHaveFocus());
   });

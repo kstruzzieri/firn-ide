@@ -518,7 +518,9 @@ describe('#435 credential source column and Move to store', () => {
       />
     );
     await userEvent.click(screen.getByRole('button', { name: 'Retry provider llama-swap' }));
+    // The row's provider is read first (#435).
     expect(onRetryCredentials).toHaveBeenCalledTimes(1);
+    expect(onRetryCredentials).toHaveBeenCalledWith('llama-swap');
   });
 
   it('lands focus on the row when Retry unlocks it and its button goes', async () => {

@@ -306,10 +306,12 @@ export function ProviderEditor({
   /** #322: only a brand-new provider starts from a preset. */
   const [presetId, setPresetId] = useState(CUSTOM_PRESET_ID);
   /**
-   * #435: the destination shown when the key now in the field was first typed;
-   * null while the field is empty. The hint, the size check and the vault entry
-   * all follow it, so a Retry or refresh that changes the store's state under a
-   * typed key never sends it somewhere the user was not told.
+   * #435: the destination shown when the literal key now in the field was
+   * first typed; null while the field is empty or holds a `${NAME}` reference,
+   * which models.json holds wherever the store is. The hint, the size check and
+   * the vault entry all follow it, so a Retry or refresh that changes the
+   * store's state under a typed key never sends it somewhere the user was not
+   * told.
    */
   const [pinnedDestination, setPinnedDestination] = useState<KeyDestination | null>(null);
   const [fromPreset, setFromPreset] = useState<ReadonlySet<PresetField>>(new Set());
@@ -733,8 +735,12 @@ export function ProviderEditor({
             )}
             value={fields.keyValue}
             onChange={(event) => {
-              if (pinnedDestination === null) setPinnedDestination(liveDestination);
-              patch({ keyValue: event.target.value });
+              const value = event.target.value;
+              // A literal takes the destination shown when it is entered, also
+              // when it replaces a reference.
+              if (value === '' || value.includes('${')) setPinnedDestination(null);
+              else if (pinnedDestination === null) setPinnedDestination(liveDestination);
+              patch({ keyValue: value });
             }}
           />
           {showDestination && (
