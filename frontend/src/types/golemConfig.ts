@@ -1225,9 +1225,9 @@ export const meetsUseCaseFloor = (useCase: string, caps: readonly CapabilityName
  * `parseSettingsApplyRequest`, whose exact 1:1 rule fails the Apply loudly.
  *
  * #435: each entry also records whether it was staged while the editor showed
- * the credential store as its destination. A literal may be written to the file
- * only if the user saw the plaintext warning, so Apply asks for the store when
- * any literal was typed under the store's copy (`anyStagedForStore`).
+ * the credential store as its destination. A literal goes only where the user
+ * was told it would go, so Apply's destination comes from these records
+ * (`literalDestinations`), never from the store's state at Apply.
  */
 export class KeyVault {
   /** Names whose value was staged while the store was the destination shown. */
@@ -1255,12 +1255,16 @@ export class KeyVault {
     return this.entries.has(name);
   }
 
-  /** True when a staged LITERAL was typed under the store destination; a reference goes to models.json. */
-  anyStagedForStore(): boolean {
-    return [...this.sawStore].some((name) => {
-      const value = this.entries.get(name);
-      return value !== undefined && !value.includes('${');
-    });
+  /**
+   * Each staged LITERAL and the destination shown when it was staged; a
+   * reference goes to models.json wherever the store is, so it is not listed.
+   */
+  literalDestinations(): Map<string, KeyDestination> {
+    return new Map(
+      [...this.entries]
+        .filter(([, value]) => !value.includes('${'))
+        .map(([name]) => [name, this.sawStore.has(name) ? 'store' : 'file'])
+    );
   }
 
   /**

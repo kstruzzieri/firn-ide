@@ -565,10 +565,13 @@ export type CredentialState =
   | 'reference_unavailable'
   | 'store_unavailable'
   | 'store_locked'
-  | 'store_skipped';
+  | 'store_skipped'
+  /** #435: source `none`; Firn has not looked up this provider's stored key yet. */
+  | 'store_unchecked';
 export type CredentialSource = 'none' | 'store' | 'file' | 'env';
 export type CredentialStoreBackend = 'keychain' | 'credential_manager' | 'secret_service' | 'none';
-export type CredentialStoreState = 'available' | 'unavailable' | 'locked';
+/** #435: `unchecked` — Firn has not checked the store yet. */
+export type CredentialStoreState = 'available' | 'unavailable' | 'locked' | 'unchecked';
 export interface CredentialStoreProjection {
   backend: CredentialStoreBackend;
   state: CredentialStoreState;
@@ -740,6 +743,7 @@ const CREDENTIAL_STATES: readonly CredentialState[] = [
   'store_unavailable',
   'store_locked',
   'store_skipped',
+  'store_unchecked',
 ];
 const CREDENTIAL_SOURCES: readonly CredentialSource[] = ['none', 'store', 'file', 'env'];
 const CREDENTIAL_STORE_BACKENDS: readonly CredentialStoreBackend[] = [
@@ -752,6 +756,7 @@ const CREDENTIAL_STORE_STATES: readonly CredentialStoreState[] = [
   'available',
   'unavailable',
   'locked',
+  'unchecked',
 ];
 const SUBJECT_KINDS: readonly DiagnosticSubjectKind[] = [
   '',

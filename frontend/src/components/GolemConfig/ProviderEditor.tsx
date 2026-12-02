@@ -520,7 +520,11 @@ export function ProviderEditor({
       ? 'No credential store is available. This key will be written to models.json in plaintext.'
       : credentialStore?.state === 'locked'
         ? `Saved in ${sName}. Your system may ask you to unlock it.`
-        : `Saved in ${sName}, not in models.json.`;
+        : credentialStore?.state === 'unchecked'
+          ? // The key is staged for the store; a store gone by Apply is a
+            // request-wide refusal, which drops the typed keys (retainsKeys).
+            `Firn has not checked ${sName} yet. If it is not available when you Apply, Apply stops without saving anything, and you enter this key again.`
+          : `Saved in ${sName}, not in models.json.`;
   const clearConfirmationCopy =
     !adding && fields.clearKey && provider !== null
       ? provider.credentialSource === 'store'

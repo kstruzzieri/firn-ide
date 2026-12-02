@@ -1593,27 +1593,55 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     );
   });
 
-  it('records whether each literal was staged while the store was the destination shown', async () => {
-    const storeVault = new KeyVault(new Map());
-    const storeRender = renderCard({
-      vault: storeVault,
-      credentialStore: { backend: 'keychain', state: 'locked' },
-    });
-    await openEditor();
-    await typeKey('sk-literal');
-    await stage();
-    expect(storeVault.anyStagedForStore()).toBe(true);
-    storeRender.unmount();
+  it.each([
+    ['locked' as const, 'store'],
+    // Unchecked shows the store as the destination, so Apply asks for the store.
+    ['unchecked' as const, 'store'],
+    ['unavailable' as const, 'file'],
+  ])(
+    'records the destination shown when a literal is staged while the store is %s',
+    async (state, destination) => {
+      const vault = new KeyVault(new Map());
+      renderCard({ vault, credentialStore: { backend: 'keychain', state } });
+      await openEditor();
+      await typeKey('sk-literal');
+      await stage();
+      expect(vault.literalDestinations()).toEqual(new Map([['llama-swap', destination]]));
+    }
+  );
 
-    const fileVault = new KeyVault(new Map());
+  it('says what Apply does with a key typed before Firn has checked the store', async () => {
     renderCard({
-      vault: fileVault,
-      credentialStore: { backend: 'keychain', state: 'unavailable' },
+      providers: [
+        provider({ ...stored, credentialState: 'store_unchecked', credentialSource: 'none' }),
+      ],
+      credentialStore: { backend: 'secret_service', state: 'unchecked' },
     });
-    await openEditor();
-    await typeKey('sk-literal');
-    await stage();
-    expect(fileVault.has('llama-swap')).toBe(true);
-    expect(fileVault.anyStagedForStore()).toBe(false);
+    await openEditor('hosted');
+    const copy =
+      'Firn has not checked Secret Service yet. If it is not available when you Apply, Apply stops without saving anything, and you enter this key again.';
+    expect(screen.getByText(copy)).toBeVisible();
+    const escaped = copy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    expect(screen.getByLabelText('New API key')).toHaveAccessibleDescription(
+      new RegExp(`^${escaped}`)
+    );
+  });
+
+  it('offers no Clear and claims no stored key for a provider whose stored key Firn has not looked up', async () => {
+    renderCard({
+      providers: [
+        provider({ ...stored, credentialState: 'store_unchecked', credentialSource: 'none' }),
+      ],
+      credentialStore: { backend: 'keychain', state: 'unchecked' },
+    });
+    await openEditor('hosted');
+    expect(screen.queryByLabelText('Clear the stored API key')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /Also delete the stored key/ })).toBeNull();
+
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.type(endpoint, '-moved');
+    await typeKey('${OPENAI_API_KEY}');
+    expect(screen.queryByText(/stored key belongs to one endpoint/)).toBeNull();
+    expect(screen.queryByText(/key stored in Keychain/)).toBeNull();
   });
 });

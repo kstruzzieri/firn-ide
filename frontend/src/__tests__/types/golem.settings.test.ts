@@ -115,6 +115,18 @@ describe('parseSettingsProjection', () => {
     expect(parseSettingsProjection(value).models[0].fallbacks).toEqual(['pro-m', 'mimo-m']);
   });
 
+  it('accepts a store Firn has not checked yet, and a provider whose stored key it has not looked up', () => {
+    // #435: the Go side projects these before its first store probe.
+    const value = validProjection();
+    value.credentialStore = { backend: 'secret_service', state: 'unchecked' };
+    const row = (value.providers as Record<string, unknown>[])[0];
+    row.credentialState = 'store_unchecked';
+    row.credentialSource = 'none';
+    const p = parseSettingsProjection(value);
+    expect(p.credentialStore).toEqual({ backend: 'secret_service', state: 'unchecked' });
+    expect(p.providers[0].credentialState).toBe('store_unchecked');
+  });
+
   it.each([
     [
       'unknown state',

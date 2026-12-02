@@ -86,6 +86,7 @@ import {
   type DestinationGrantsStatus,
   type DraftEvent,
   type GolemProfileSaveResult,
+  type KeyDestination,
   type ProfileDraftProjection,
   type SettingsApplyRequest,
   type SettingsApplyResult,
@@ -219,6 +220,13 @@ const SHARED_BLOCKED_BY_GOLEM =
   'The Golem model picker has a model chosen but not used. Use it or cancel it under Golem model first.';
 const BOOTSTRAP_GATE =
   'A blank configuration needs one provider and an agent route that meets chat, stream, and tool_call.';
+/** #435: staged literals were shown going to different places; one request sends one destination. */
+const mixedKeysGate = (sName: string, retype: readonly string[]): string =>
+  `Apply is unavailable: some staged API keys were entered for ${sName}, others for models.json in plaintext. ${
+    retype.length === 1
+      ? `Enter the API key for provider ${retype[0]} again.`
+      : `Enter the API keys for providers ${retype.join(', ')} again.`
+  }`;
 
 /**
  * The grant-only approval (spec D13, I15). It approves destinations for the
@@ -435,6 +443,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const [storeChanged, setStoreChanged] = useState(false);
   if (storeChanged && !isDraftDirty(draft)) setStoreChanged(false);
+  /** #435: the mixed-destination gate last announced, so it is announced once as it appears. */
+  const [spokenKeyGate, setSpokenKeyGate] = useState<string | null>(null);
   /** Editors holding fields the user has not staged (§4.2: Apply is blocked). */
   const [unstagedEditors, setUnstagedEditors] = useState<ReadonlySet<string>>(new Set());
   /** Bumped by every draft reset, to remount the cards and their editors. */
@@ -1368,13 +1378,13 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     setApplyOrigin(origin);
     let request: SettingsApplyRequest;
     try {
-      // #435: a literal may reach the file only if the user saw the plaintext
-      // warning when typing it. A key typed under the store's copy still asks for
-      // the store; if the store has gone, the backend refuses rather than writing
-      // it in plaintext, and the reload shows the warning before it is retyped.
-      const storeShown =
-        phase.kind !== 'ready' || phase.projection.credentialStore?.state !== 'unavailable';
-      const keyDestination = vault.anyStagedForStore() || storeShown ? 'store' : 'file';
+      // #435: a literal goes only where its editor said it would when it was
+      // staged, whatever the store's state now. If the store has since come or
+      // gone, the backend refuses rather than writing it elsewhere. Literals
+      // shown going to different places never share a request (`keyGate`).
+      const destinations = new Set(vault.literalDestinations().values());
+      if (destinations.size > 1) return;
+      const keyDestination: KeyDestination = destinations.has('file') ? 'file' : 'store';
       request = buildApplyRequest(
         { routes: body.routes, models: body.models },
         draft,
@@ -1607,6 +1617,25 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const recovery = outcome.unknown;
   /**
+   * #435: staged literals the editors showed going to different places (one
+   * typed under the plaintext warning, one under the store's copy) cannot share
+   * a request, so Apply waits until the keys whose destination has changed since
+   * are typed again under what the editor shows now.
+   */
+  const literalDestinations = vault.literalDestinations();
+  const shownNow: KeyDestination = store?.state === 'unavailable' ? 'file' : 'store';
+  const keyGate =
+    new Set(literalDestinations.values()).size > 1
+      ? mixedKeysGate(
+          storeName(store?.backend),
+          [...literalDestinations].filter(([, shown]) => shown !== shownNow).map(([name]) => name)
+        )
+      : null;
+  if (keyGate !== spokenKeyGate) {
+    setSpokenKeyGate(keyGate);
+    announce(keyGate ?? '');
+  }
+  /**
    * An announcement is retired as soon as its notice leaves the screen, so it
    * cannot be read back later, and a notice that returns without a new result
    * (a failed reload recovering under a standing outcome) is not announced again.
@@ -1616,6 +1645,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     phase.kind === 'ready' && phase.busyNotice ? REFRESH_BUSY : '',
     projection ? outcome.notice : '',
     projection ? outcome.retryNotice : '',
+    keyGate ?? '',
   ];
   if (announcement.text !== '' && !visibleNotices.includes(announcement.text)) {
     setAnnouncement({ text: '' });
@@ -1811,13 +1841,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // A profile source with no row changes is a complete write on its own — the
   // loaded, scrubbed profile document is the change — so nothing gates it here.
   const blocked =
-    unstagedEditors.size > 0
+    keyGate ??
+    (unstagedEditors.size > 0
       ? UNSTAGED_GATE
       : draft.needsReview.length > 0
         ? REVIEW_GATE
         : draft.source.kind === 'blank' && !bootstrapComplete(projected.changes)
           ? BOOTSTRAP_GATE
-          : null;
+          : null);
 
   // Hoisted out of the masthead JSX (was an inline IIFE) so the description
   // it carries can render on its own full-width line beneath `.controls`,

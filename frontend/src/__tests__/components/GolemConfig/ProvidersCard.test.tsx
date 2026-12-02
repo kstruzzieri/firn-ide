@@ -549,6 +549,110 @@ describe('#435 credential source column and Move to store', () => {
     expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
   });
 
+  // The Retry started on one row; the user tabbed to another row's Retry before
+  // it finished. Both rows unlock in the same repaint: the row that held focus
+  // takes it, not the row the Retry started from.
+  it('lands focus on the row whose Retry held focus when one Retry unlocks several rows', async () => {
+    let finish!: () => void;
+    const onRetryCredentials = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const props = (credentialState: ProviderProjection['credentialState']) =>
+      cardProps({
+        providers: ['llama-swap', 'hosted'].map((name) => ({
+          ...provider,
+          name,
+          credentialState,
+          credentialSource: credentialState === 'available' ? 'store' : 'none',
+        })),
+        credentialStore: { backend: 'keychain', state: 'available' },
+        onRetryCredentials,
+        busy: false,
+      });
+    const { rerender } = render(<ProvidersCard {...props('store_locked')} />);
+    const first = screen.getByRole('button', { name: 'Retry provider llama-swap' });
+    act(() => first.focus());
+    await userEvent.keyboard('{Enter}');
+    act(() => screen.getByRole('button', { name: 'Retry provider hosted' }).focus());
+
+    await act(async () => {
+      rerender(<ProvidersCard {...props('available')} />);
+      finish();
+    });
+    expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
+    expect(screen.getByTestId('provider-row-hosted')).toHaveFocus();
+  });
+
+  it('labels a provider whose stored key Firn has not looked up "Not checked" and offers Check', async () => {
+    const onRetryCredentials = jest.fn(async () => {});
+    const unchecked: ProviderProjection = {
+      ...provider,
+      credentialState: 'store_unchecked',
+      credentialSource: 'none',
+    };
+    const props = (busy: boolean, locked: boolean) =>
+      cardProps({
+        providers: [unchecked],
+        credentialStore: { backend: 'keychain', state: 'unchecked' },
+        onRetryCredentials,
+        busy,
+        locked,
+      });
+    const { rerender } = render(<ProvidersCard {...props(true, true)} />);
+    const row = screen.getByTestId('provider-row-llama-swap');
+    expect(within(row).getByText('Not checked')).toBeVisible();
+    const check = within(row).getByRole('button', {
+      name: 'Check stored key for provider llama-swap',
+    });
+    expect(check).toHaveTextContent(/^Check/);
+    // [#550] Busy: focusable but inert. Locked: disabled.
+    expect(check).toBeEnabled();
+    expect(check).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(check);
+    expect(onRetryCredentials).not.toHaveBeenCalled();
+    rerender(<ProvidersCard {...props(false, true)} />);
+    expect(check).toBeDisabled();
+
+    rerender(<ProvidersCard {...props(false, false)} />);
+    await userEvent.click(check);
+    expect(onRetryCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  it('lands focus on the row when Check answers and its button goes', async () => {
+    let finish!: () => void;
+    const onRetryCredentials = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const props = (credentialState: ProviderProjection['credentialState']) =>
+      cardProps({
+        providers: [
+          {
+            ...provider,
+            credentialState,
+            credentialSource: credentialState === 'available' ? 'store' : 'none',
+          },
+        ],
+        credentialStore: {
+          backend: 'keychain',
+          state: credentialState === 'available' ? 'available' : 'unchecked',
+        },
+        onRetryCredentials,
+      });
+    const { rerender } = render(<ProvidersCard {...props('store_unchecked')} />);
+    const check = screen.getByRole('button', { name: 'Check stored key for provider llama-swap' });
+    act(() => check.focus());
+    await userEvent.keyboard('{Enter}');
+
+    await act(async () => {
+      rerender(<ProvidersCard {...props('available')} />);
+      finish();
+    });
+    expect(screen.queryByRole('button', { name: /Check/ })).toBeNull();
+    expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
+  });
+
   // React matched the "Key staged" cell to the credential cell by position and
   // reused the focused Undo <button> as Retry: focus stayed on a button, the
   // row handoff skipped, and the next Enter could start an OS unlock prompt.

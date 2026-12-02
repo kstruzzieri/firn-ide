@@ -3543,33 +3543,34 @@ describe('#435 credential store wire contract and reducer', () => {
     expect(retainsKeys(event)).toBe(false);
   });
 
-  it('answers anyStagedForStore for literal keys staged under the store destination only', () => {
+  it('answers, per staged literal, the destination shown when it was staged', () => {
     const vault = new KeyVault(new Map());
-    expect(vault.anyStagedForStore()).toBe(false);
+    expect(vault.literalDestinations()).toEqual(new Map());
 
     vault.set('file-key', 'sk-file', false);
-    expect(vault.anyStagedForStore()).toBe(false);
-
-    // A reference goes to models.json wherever the store is, so it never binds.
+    // A reference goes to models.json wherever the store is, so it is not a literal.
     vault.set('ref', '${OPENAI_API_KEY}', true);
-    expect(vault.anyStagedForStore()).toBe(false);
-
     vault.set('store-key', 'sk-store', true);
-    expect(vault.anyStagedForStore()).toBe(true);
+    expect(vault.literalDestinations()).toEqual(
+      new Map([
+        ['file-key', 'file'],
+        ['store-key', 'store'],
+      ])
+    );
 
     // Restaging under the file warning replaces the record.
     vault.set('store-key', 'sk-store', false);
-    expect(vault.anyStagedForStore()).toBe(false);
+    expect(vault.literalDestinations().get('store-key')).toBe('file');
 
     vault.set('store-key', 'sk-store', true);
     vault.delete('store-key');
-    expect(vault.anyStagedForStore()).toBe(false);
+    expect(vault.literalDestinations().has('store-key')).toBe(false);
 
     vault.set('store-key', 'sk-store', true);
     vault.clear();
-    expect(vault.anyStagedForStore()).toBe(false);
+    expect(vault.literalDestinations()).toEqual(new Map());
     // The record goes with the value: a later file-warned set of the same name stays file.
     vault.set('store-key', 'sk-store', false);
-    expect(vault.anyStagedForStore()).toBe(false);
+    expect(vault.literalDestinations().get('store-key')).toBe('file');
   });
 });

@@ -71,6 +71,8 @@ function credentialLabel(
       return { label: 'No key (no credential store)', tone: 'dim' };
     case 'store_skipped':
       return { label: 'No key (store not used for ./models.json)', tone: 'dim' };
+    case 'store_unchecked':
+      return { label: 'Not checked', tone: 'dim' };
     case 'reference_unavailable':
       return { label: 'Key reference unavailable', tone: 'bad' };
     default:
@@ -261,17 +263,6 @@ export function ProvidersCard({
       document.getElementById(pendingFocus.elementId)?.focus();
     setPendingFocus(null);
   }, [pendingFocus]);
-
-  /**
-   * Retry never remounts this card, so its button keeps focus while the row is
-   * still locked. A row it unlocks loses the button, and focus with it; the
-   * row (focusable for exactly this) takes it back.
-   */
-  const retry = (editorId: string) => {
-    void onRetryCredentials?.().then(() =>
-      setPendingFocus({ elementId: `${editorId}-row`, ifLost: true })
-    );
-  };
 
   const stagedFor = (identity: string): Change | undefined =>
     changes.find((change) => changeStableID(change) === identity);
@@ -477,7 +468,13 @@ export function ProvidersCard({
                     ) : (
                       <Fragment key="credential">
                         <StatusText tone={credential.tone}>{credential.label}</StatusText>
-                        {provider.credentialState === 'store_locked' &&
+                        {/* Retry and Check run the same credential retry. Neither
+                            remounts this card, so a button keeps focus while its row
+                            is unchanged; a row the answer repaints loses the button,
+                            and `focusedKeyAction` hands focus to the row that held
+                            it, which need not be the row the press came from. */}
+                        {(provider.credentialState === 'store_locked' ||
+                          provider.credentialState === 'store_unchecked') &&
                           onRetryCredentials !== undefined && (
                             <button
                               type="button"
@@ -486,10 +483,23 @@ export function ProvidersCard({
                               disabled={locked && !busy}
                               aria-disabled={busy}
                               title={busy ? 'Wait for the current operation to finish.' : undefined}
-                              onClick={busy ? undefined : () => retry(editorId)}
+                              onClick={busy ? undefined : () => void onRetryCredentials()}
                             >
-                              Retry
-                              <span className={styles.srOnly}>{` provider ${provider.name}`}</span>
+                              {provider.credentialState === 'store_locked' ? (
+                                <>
+                                  Retry
+                                  <span
+                                    className={styles.srOnly}
+                                  >{` provider ${provider.name}`}</span>
+                                </>
+                              ) : (
+                                <>
+                                  Check
+                                  <span
+                                    className={styles.srOnly}
+                                  >{` stored key for provider ${provider.name}`}</span>
+                                </>
+                              )}
                             </button>
                           )}
                         {movable && provider.keyMigratable && (

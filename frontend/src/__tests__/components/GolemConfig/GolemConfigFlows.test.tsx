@@ -3976,3 +3976,133 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     });
   });
 });
+
+describe('#435 review: where a staged key goes, and Check', () => {
+  const secretService = (state: 'available' | 'unavailable' | 'unchecked') => ({
+    backend: 'secret_service' as const,
+    state,
+  });
+  const spare = (over: Partial<ProviderProjection> = {}) =>
+    hosted({ name: 'spare', endpoint: 'https://spare.example.com/v1', ...over });
+  const third = hosted({
+    name: 'third',
+    endpoint: 'https://third.example.com/v1',
+    credentialState: 'none',
+    credentialSource: 'none',
+  });
+  const settings = (state: 'available' | 'unavailable', spareSource: 'store' | 'none') => ({
+    ...readyProjection,
+    credentialStore: secretService(state),
+    providers: [
+      hosted(),
+      spare({
+        credentialSource: spareSource,
+        credentialState: spareSource === 'store' ? 'available' : 'store_unavailable',
+      }),
+      third,
+    ],
+  });
+  const PLAINTEXT =
+    'No credential store is available. This key will be written to models.json in plaintext.';
+  const STORE_SHOWN = 'Saved in Secret Service, not in models.json.';
+  const MIXED =
+    'Apply is unavailable: some staged API keys were entered for Secret Service, others for models.json in plaintext. Enter the API key for provider hosted again.';
+  const announcement = () => screen.getByTestId('golem-config-notice-announcement');
+
+  async function typeKeyFor(name: string, shown: string, value = KEY): Promise<void> {
+    await openProvider(name);
+    expect(await screen.findByText(shown)).toBeVisible();
+    await userEvent.type(screen.getByLabelText('New API key'), value);
+    await stage();
+    await cancelEditor();
+  }
+
+  /**
+   * spare's stored-key delete is refused while Secret Service is down; hosted's
+   * key is typed under the plaintext warning and kept by the second refusal;
+   * Secret Service is back before that refusal's column refresh probes.
+   */
+  async function typedUnderWarningThenStoreReturns(): Promise<void> {
+    reload(settings('available', 'store'));
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: 'provider',
+          subjectName: 'spare',
+          blocking: true,
+        },
+      ],
+    });
+    (GetGolemSettings as jest.Mock)
+      .mockResolvedValueOnce(settings('unavailable', 'none'))
+      .mockResolvedValueOnce(settings('available', 'store'));
+    await mountWorkspace();
+    await openProvider('spare');
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
+
+    await typeKeyFor('hosted', PLAINTEXT);
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(2));
+  }
+
+  it('sends a key typed under the plaintext warning to the file even after the store returns', async () => {
+    await typedUnderWarningThenStoreReturns();
+    await openProvider('hosted');
+    expect(await screen.findByText(STORE_SHOWN)).toBeVisible();
+    await cancelEditor();
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(3));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
+  });
+
+  it('blocks Apply, and says so, while staged keys were shown going to different places; re-entering the changed key sends the store', async () => {
+    await typedUnderWarningThenStoreReturns();
+    await typeKeyFor('third', STORE_SHOWN, 'sk-third');
+
+    expect(screen.getByText(MIXED, { selector: 'p' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    await waitFor(() => expect(announcement()).toHaveTextContent(MIXED));
+
+    await typeKeyFor('hosted', STORE_SHOWN, 'sk-again');
+    expect(screen.queryByText(MIXED)).toBeNull(); // nor its announcement
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(3));
+    expect(lastApply()).toMatchObject({
+      keys: { hosted: 'sk-again', third: 'sk-third' },
+      keyDestination: 'store',
+    });
+  });
+
+  it('runs Check through the credential Retry, repaints the row, and lands focus on it', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: secretService('unchecked'),
+      providers: [hosted({ credentialState: 'store_unchecked', credentialSource: 'none' })],
+    });
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: secretService('available'),
+      providers: [hosted({ credentialState: 'available', credentialSource: 'store' })],
+    });
+    await mountWorkspace();
+    const row = screen.getByTestId('provider-row-hosted');
+    expect(within(row).getByText('Not checked')).toBeVisible();
+
+    await userEvent.click(
+      within(row).getByRole('button', { name: 'Check stored key for provider hosted' })
+    );
+    expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
+    expect(await within(row).findByText('Secret Service')).toBeVisible();
+    await waitFor(() => expect(row).toHaveFocus());
+  });
+});
