@@ -562,12 +562,32 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * awaits every outstanding write registered SO FAR — a write registered
    * DURING that await is not in the awaited promise, which is why the close
    * handler drains in a loop (below) instead of awaiting once.
+   *
+   * A write counts as settled once React has committed what it left (#435):
+   * its result is set as state, and the close handler reads the draft through
+   * refs a render updates, so deciding before that commit asks to discard a
+   * draft the write already saved. The tick forces the commit.
    */
+  // A write that settles after unmount never resolves: the close handler is
+  // unregistered by then, so nothing awaits it.
+  const commitWaitersRef = useRef<Array<() => void>>([]);
+  const [, setWriteTick] = useState(0);
+  useEffect(() => {
+    for (const resolve of commitWaitersRef.current.splice(0)) resolve();
+  });
   const registerWrite = (run: Promise<unknown>): void => {
-    const settled = run.then(
-      () => undefined,
-      () => undefined
-    );
+    const settled = run
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .then(
+        () =>
+          new Promise<void>((resolve) => {
+            commitWaitersRef.current.push(resolve);
+            setWriteTick((tick) => tick + 1);
+          })
+      );
     writeRef.current = Promise.all([writeRef.current, settled]).then(() => undefined);
   };
 

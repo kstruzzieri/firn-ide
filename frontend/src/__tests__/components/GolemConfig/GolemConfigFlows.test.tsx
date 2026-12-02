@@ -1950,6 +1950,65 @@ describe('unsaved-work transitions', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  // #435: the close waits out an in-flight Apply, then decides from the draft
+  // that Apply's result left, not the one React has yet to re-render.
+  it('closes without a dialog once an in-flight Apply saved the draft', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    await mountWorkspace();
+    await stageEndpoint();
+    await clickApply();
+    expect(hasUnsavedConfigWork()).toBe(true);
+
+    const pending = confirmConfigClose('quit');
+    // Outside act: React renders on its own schedule, as it does in the app,
+    // after the close handler's continuation has already run.
+    settleApply({ status: 'applied', projection: { ...readyProjection, revision: movedRevision } });
+    await waitFor(() => expect(hasUnsavedConfigWork()).toBe(false));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('says the store may have changed when an in-flight Apply ended uncertain', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+
+    const pending = confirmConfigClose('quit');
+    settleApply({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'uncertain',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(
+      within(dialog).getByText(/Key changes the credential store already made stay\./)
+    ).toBeVisible();
+    expect(within(dialog).queryByText(/Nothing has been written/)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    await expect(pending).resolves.toBe(false);
+  });
+
   it('asks before a dirty shutdown and lands focus on Keep editing', async () => {
     await mountWorkspace();
     await stageKey();
