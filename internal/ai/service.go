@@ -2080,14 +2080,26 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 
 	// Probe the store outside bindingGate when the request needs a fresh
 	// destination/availability check, skipping working-directory configs.
+	// Apply decides by this answer whatever else lands meanwhile; the cache
+	// records it under a ticket taken before the probe, so a probe that
+	// stalled cannot overwrite a newer summary. No ticket is taken while
+	// another Apply is in its store window: this one will be refused busy.
 	storeState := s.creds.storeState()
 	if needsStoreProbe(req) {
 		_, origin, _ := discoverAgentConfigSource()
 		if origin != originWorkingDirectory {
+			var ticket uint64
+			s.bindingGate.RLock()
+			if !s.applying.Load() {
+				ticket = s.creds.begin()
+			}
+			s.bindingGate.RUnlock()
 			probeCtx, cancel := context.WithTimeout(s.storeCtx, storeProbeTimeout)
 			storeState = s.credStore.Probe(probeCtx)
 			cancel()
-			s.creds.setStoreState(storeState)
+			if ticket != 0 {
+				s.creds.publishStoreState(ticket, storeState)
+			}
 		}
 	}
 
@@ -2229,9 +2241,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 
 	if failedOp != nil {
 		s.applyDoneStoreOpsToCache(doneOps)
-		// The failed operation may still have changed the store (an uncertain
-		// Set can land later), so the next lookup reads it again.
-		s.creds.forget(failedOp.Account)
+		// An operation whose result is unknown may still have changed the
+		// store (an uncertain Set can land later), so the next lookup reads it
+		// again. A refusal did nothing: the cached entry still holds.
+		if credOutcome == credentialOutcomeUncertain {
+			s.creds.forget(failedOp.Account)
+		}
 	}
 
 	if s.isClosing() {

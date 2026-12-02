@@ -776,3 +776,62 @@ func TestAdmissionRetriesLookupAfterApplyEnded(t *testing.T) {
 		})
 	}
 }
+
+// A turn's prompting lookup is open when Settings runs, finds the store
+// locked and marks the agent locked under a newer ticket; then the user
+// answers the prompt. The key the turn read must land, so the turn sends
+// with it instead of failing as locked right after the user unlocked.
+func TestPromptAnsweredAfterNewerLockedRefreshSendsKey(t *testing.T) {
+	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("remote-oai", "https://api.example.com/v1", ""))
+	acct, _ := credentialAccountForURL("remote-oai", "https://api.example.com/v1")
+	inPrompt, answer := make(chan struct{}), make(chan struct{})
+	fake.probeFn = func(context.Context) string { return storeLocked }
+	fake.getFn = func(context.Context, string) (string, error) {
+		close(inPrompt) // a second lookup would panic here
+		<-answer
+		return "sk-unlocked", nil
+	}
+	keys := make(chan string, 1)
+	svc.newRunner = func(ctx context.Context, root string, target providerTarget, guard agenttools.ScopeGuard, sessions sessionStore) (Runner, error) {
+		keys <- target.apiKey
+		return (&fakeFactory{}).factory()(ctx, root, target, guard, sessions)
+	}
+	svc.bindingGate.RLock()
+	dest := svc.snapshotOrBuild().target.destination
+	svc.bindingGate.RUnlock()
+	if err := svc.consent.Grant(dest); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+
+	req := TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hello"}
+	type admission struct {
+		adm TurnAdmission
+		err error
+	}
+	admitted := make(chan admission, 1)
+	go func() {
+		adm, err := svc.StartTurn(context.Background(), req)
+		admitted <- admission{adm, err}
+	}()
+	<-inPrompt
+
+	if _, err := svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if e, _ := svc.creds.get(acct); e.State != credLocked {
+		t.Fatalf("precondition: Settings left %+v, want locked", e)
+	}
+	close(answer)
+
+	got := <-admitted
+	if got.err != nil || got.adm.State != "accepted" {
+		t.Fatalf("StartTurn = (%+v, %v), want accepted", got.adm, got.err)
+	}
+	waitTurnIdle(t, svc, req.Identity.ConversationID)
+	if key := <-keys; key != "sk-unlocked" {
+		t.Fatalf("sent key = %q, want sk-unlocked", key)
+	}
+	if st := svc.creds.storeState(); st != storeAvailable {
+		t.Fatalf("store state = %q, want available: the prompt read the store", st)
+	}
+}

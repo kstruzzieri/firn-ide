@@ -39,7 +39,10 @@ type credEntry struct {
 // if no newer write has landed for the account and no Apply store window has
 // opened since: an answer that stalled is never newer than one read after it.
 // Apply's own writes take a ticket when they happen. The store summary follows
-// the same order.
+// the same order. The one exception: a found key, or an "available" summary,
+// lands over "locked" whatever its ticket (locked says nothing about the key,
+// and Apply never writes it), so a prompt the user answered after a newer
+// lookup gave up still counts. The Apply window check applies to it too.
 type credentialCache struct {
 	mu      sync.Mutex // leaf mutex: never acquire another lock while held
 	entries map[string]credEntry
@@ -101,17 +104,23 @@ func (c *credentialCache) put(account string, e credEntry) {
 }
 
 // publish records a refresh result that began at ticket, unless a newer write
-// landed on account or an Apply window opened since. keepFound keeps an entry
-// that already found the key: after a failed lookup the key read earlier is
-// still the stored one.
+// landed on account or an Apply window opened since; a found result lands
+// over a locked entry whatever its ticket. keepFound keeps an entry that
+// already found the key (after a failed lookup the key read earlier is still
+// the stored one) but still records ticket, so an older answer cannot land
+// over the kept key.
 func (c *credentialCache) publish(account string, ticket uint64, e credEntry, keepFound bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ticket <= c.written[account] || ticket <= c.window ||
-		(keepFound && c.entries[account].State == credFound) {
+	cur := c.entries[account]
+	unlocks := e.State == credFound && cur.State == credLocked
+	if ticket <= c.window || (ticket <= c.written[account] && !unlocks) {
 		return
 	}
-	c.written[account] = ticket
+	c.written[account] = max(c.written[account], ticket)
+	if keepFound && cur.State == credFound {
+		return
+	}
 	c.store(account, e)
 }
 
@@ -147,21 +156,23 @@ func (c *credentialCache) setAgent(account string) {
 	}
 }
 
-// setStoreState records Apply's own probe or store write.
+// setStoreState records Apply's own store write.
 func (c *credentialCache) setStoreState(state string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state, c.stateAt = state, c.tick()
 }
 
-// publishStoreState records a refresh's store state under publish's order.
+// publishStoreState records a probe's or refresh's store state under
+// publish's order; "available" lands over "locked" whatever its ticket.
 func (c *credentialCache) publishStoreState(ticket uint64, state string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ticket <= c.stateAt || ticket <= c.window {
+	unlocks := state == storeAvailable && c.state == storeLocked
+	if ticket <= c.window || (ticket <= c.stateAt && !unlocks) {
 		return
 	}
-	c.state, c.stateAt = state, ticket
+	c.state, c.stateAt = state, max(c.stateAt, ticket)
 }
 
 func (c *credentialCache) storeState() string {
@@ -290,14 +301,23 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // fails for any other reason than not found or unavailable ends the refresh:
 // every later Get would wait on the same busy store. ticket is the refresh's
 // start ticket from creds.begin, so an answer a newer refresh or Apply has
-// since superseded is dropped. Must be called with NO Service lock held.
+// since superseded is dropped. The store summary is published once, after the
+// rows, from everything the refresh saw: locked if any lookup failed, else
+// available if the probe or a lookup reached the store, else unavailable if
+// the store said it has none (on Linux a Get's unavailable is the seam's own
+// probe). Must be called with NO Service lock held.
 func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket uint64) {
+	summary := ""
+	defer func() {
+		if summary != "" {
+			s.creds.publishStoreState(ticket, summary)
+		}
+	}()
 	if !prompt {
 		probeCtx, cancel := context.WithTimeout(s.storeCtx, storeProbeTimeout)
-		state := s.credStore.Probe(probeCtx)
+		summary = s.credStore.Probe(probeCtx)
 		cancel()
-		s.creds.publishStoreState(ticket, state)
-		switch state {
+		switch summary {
 		case storeUnavailable:
 			for _, row := range rows {
 				if row.StoreEligible {
@@ -322,25 +342,23 @@ func (s *Service) refreshCredentials(rows []credentialRow, prompt bool, ticket u
 		getCtx, cancel := context.WithTimeout(s.storeCtx, timeout)
 		val, err := s.credStore.Get(getCtx, row.Account)
 		cancel()
-		state := storeAvailable
 		switch {
 		case err == nil:
 			s.creds.publish(row.Account, ticket, credEntry{State: credFound, Key: val}, false)
+			summary = storeAvailable
 		case errors.Is(err, ErrCredentialNotFound):
 			s.creds.publish(row.Account, ticket, credEntry{State: credNotFound}, false)
+			summary = storeAvailable
 		case errors.Is(err, ErrCredentialStoreUnavailable):
 			s.creds.publish(row.Account, ticket, credEntry{State: credUnavailable}, false)
-			state = storeUnavailable
+			if summary == "" {
+				summary = storeUnavailable
+			}
 		default:
 			// Locked, or a timeout whose result is unknown: never not found.
-			if prompt {
-				s.creds.publishStoreState(ticket, storeLocked)
-			}
 			markLocked(s.creds, rows[i:], ticket)
+			summary = storeLocked
 			return
-		}
-		if prompt {
-			s.creds.publishStoreState(ticket, state)
 		}
 	}
 }

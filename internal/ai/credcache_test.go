@@ -515,8 +515,8 @@ func TestQuietRefreshStopsAtFirstFailedGet(t *testing.T) {
 			t.Errorf("%s = (%+v, %v), want locked", name, e, ok)
 		}
 	}
-	if st := svc.creds.storeState(); st != storeAvailable {
-		t.Errorf("quiet refresh changed the store state to %q, want the probe's available", st)
+	if st := svc.creds.storeState(); st != storeLocked {
+		t.Errorf("store state = %q, want locked: a Get failed after the probe", st)
 	}
 }
 
@@ -911,5 +911,144 @@ func TestSettingsRefreshBoundedByProjection(t *testing.T) {
 	}
 	if e, _ := svc.creds.get(acct); e.State != credFound || e.Key != "sk-agent" {
 		t.Fatalf("agent entry = %+v, want found with its key", e)
+	}
+}
+
+// A locked entry says nothing about the key, so a found answer lands over it
+// whatever its ticket: a turn's prompt answered after a newer quiet refresh
+// marked the store locked must not fail the turn as locked. The newer ticket
+// is kept, so an answer that began in between stays stale, and an Apply
+// window still drops a found answer that began before it.
+func TestFoundSupersedesLockedWhateverItsTicket(t *testing.T) {
+	const acct = "acct"
+	c := newCredentialCache()
+	c.setAgent(acct)
+
+	prompt := c.begin() // a turn's prompting Get, answered late
+	between := c.begin()
+	quiet := c.begin() // Settings' quiet refresh, which saw the store locked
+	markLocked(c, []credentialRow{{Account: acct, StoreEligible: true}}, quiet)
+	c.publish(acct, prompt, credEntry{State: credFound, Key: "sk-unlocked"}, false)
+	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-unlocked" {
+		t.Fatalf("after the prompt answered: %+v, want found with its key", e)
+	}
+	c.publish(acct, between, credEntry{State: credUnavailable}, false)
+	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk-unlocked" {
+		t.Fatalf("an answer older than the locked one landed: %+v, want found", e)
+	}
+
+	before := c.begin()
+	c.openWindow()
+	markLocked(c, []credentialRow{{Account: "other", StoreEligible: true}}, c.begin())
+	c.publish("other", before, credEntry{State: credFound}, false)
+	if e, _ := c.get("other"); e.State != credLocked {
+		t.Fatalf("a found answer from before the window = %+v, want the locked entry kept", e)
+	}
+}
+
+// A refresh that kept a found entry over its own failed lookup still records
+// its ticket, so an older refresh that saw no store cannot then overwrite the
+// key and send a remote request keyless.
+func TestKeptFoundEntryRecordsItsTicket(t *testing.T) {
+	const acct = "acct"
+	c := newCredentialCache()
+	c.setAgent(acct)
+	c.publish(acct, c.begin(), credEntry{State: credFound, Key: "sk"}, false)
+
+	older := c.begin() // sees no store, stalls before publishing
+	newer := c.begin() // its Get fails; keepFound keeps the key
+	markLocked(c, []credentialRow{{Account: acct, StoreEligible: true}}, newer)
+	c.publish(acct, older, credEntry{State: credUnavailable}, false)
+
+	if e, _ := c.get(acct); e.State != credFound || e.Key != "sk" {
+		t.Fatalf("agent entry = %+v, want found with its key", e)
+	}
+}
+
+// An "available" summary lands over a "locked" one whatever its ticket, keeps
+// the newer ticket, and still loses to an Apply window that opened after it
+// began.
+func TestAvailableSummarySupersedesLocked(t *testing.T) {
+	c := newCredentialCache()
+	older, between, newer := c.begin(), c.begin(), c.begin()
+	c.publishStoreState(newer, storeLocked)
+	c.publishStoreState(older, storeAvailable)
+	if st := c.storeState(); st != storeAvailable {
+		t.Fatalf("store state = %q, want available over locked", st)
+	}
+	c.publishStoreState(between, storeUnavailable)
+	if st := c.storeState(); st != storeAvailable {
+		t.Fatalf("store state = %q, want available: unavailable began before the locked summary", st)
+	}
+
+	before := c.begin()
+	c.openWindow()
+	c.publishStoreState(c.begin(), storeLocked)
+	c.publishStoreState(before, storeAvailable)
+	if st := c.storeState(); st != storeLocked {
+		t.Fatalf("store state = %q, want locked: available began before the window", st)
+	}
+}
+
+// The store summary is published once per refresh, from every row it saw: a
+// later row that found the store locked is not lost to an earlier row's read
+// under the same ticket.
+func TestRefreshPublishesStoreSummaryOncePerBatch(t *testing.T) {
+	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+	acctB, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		if account == acctB {
+			return "", ErrCredentialStoreLocked
+		}
+		return "", ErrCredentialNotFound
+	}
+
+	proj, err := svc.RetryCredentials()
+	if err != nil {
+		t.Fatalf("RetryCredentials: %v", err)
+	}
+	if proj.CredentialStore == nil || proj.CredentialStore.State != storeLocked {
+		t.Fatalf("CredentialStore = %+v, want locked: row b found the store locked", proj.CredentialStore)
+	}
+}
+
+// Apply's probe takes its ticket before it runs, so a probe that stalls
+// cannot overwrite the newer summary a Settings call published meanwhile.
+// Apply still decides by its own probe's answer.
+func TestStalledApplyProbeDoesNotOverwriteNewerSummary(t *testing.T) {
+	h := newApplyHarness(t, keylessAgentBJSON)
+	var armed atomic.Bool
+	inProbe, releaseProbe := make(chan struct{}), make(chan struct{})
+	h.credStore.probeFn = func(context.Context) string {
+		if armed.CompareAndSwap(true, false) {
+			close(inProbe)
+			<-releaseProbe
+			return storeUnavailable
+		}
+		return storeAvailable
+	}
+
+	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+	req.Keys = map[string]string{"b": "sk-b"}
+	req.KeyDestination = keyDestinationStore
+	armed.Store(true)
+	applyDone := make(chan SettingsApplyResult, 1)
+	go func() {
+		res, _ := h.svc.ApplySettings(req)
+		applyDone <- res
+	}()
+	<-inProbe
+
+	if proj, err := h.svc.Settings(); err != nil || proj.CredentialStore == nil || proj.CredentialStore.State != storeAvailable {
+		t.Fatalf("Settings = (%+v, %v), want the store available", proj.CredentialStore, err)
+	}
+	close(releaseProbe)
+	res := <-applyDone
+
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+		t.Fatalf("ApplySettings = %+v, want key_destination_changed from its own probe", res)
+	}
+	if st := h.svc.creds.storeState(); st != storeAvailable {
+		t.Fatalf("store state = %q, want the newer available", st)
 	}
 }

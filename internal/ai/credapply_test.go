@@ -1093,32 +1093,60 @@ const keylessAgentBJSON = `{
   "defaults": {"agent": "m"}
 }`
 
-// An uncertain Set may still land, so the cache must not keep the old key for
-// that account: the next lookup reads the store again.
-func TestFailedStoreOpForgetsCachedEntry(t *testing.T) {
-	h := newApplyHarness(t, keylessAgentBJSON)
-	acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
-	h.credStore.items[acctB] = "sk-old"
-	if _, err := h.svc.Settings(); err != nil {
-		t.Fatalf("Settings: %v", err)
-	}
-	if e, _ := h.svc.creds.get(acctB); e.State != credFound || e.Key != "sk-old" {
-		t.Fatalf("precondition: agent entry = %+v, want found with its key", e)
-	}
-	h.credStore.defaultSetErr = ErrCredentialStoreTimeout
+// A failed store op whose result is unknown (a timeout, or a read-back that
+// does not show the wanted key) may still land, so the cache must not keep
+// the old key for that account: the next lookup reads the store again. A
+// refusal did nothing, so the cached key is still the stored one and is kept:
+// dropping it would make a remote agent's next turn prompt again.
+func TestFailedStoreOpForgetsOnlyUnknownResults(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		fail        func(*fakeCredentialStore)
+		wantOutcome string
+		wantKept    bool
+	}{
+		{"set timed out", func(f *fakeCredentialStore) { f.defaultSetErr = ErrCredentialStoreTimeout }, credentialOutcomeUncertain, false},
+		{"read-back mismatch", func(f *fakeCredentialStore) {
+			f.getFn = func(context.Context, string) (string, error) { return "sk-other", nil }
+		}, credentialOutcomeUncertain, false},
+		{"read-back failed", func(f *fakeCredentialStore) {
+			f.getFn = func(context.Context, string) (string, error) { return "", ErrCredentialStoreLocked }
+		}, credentialOutcomeUncertain, false},
+		{"set refused locked", func(f *fakeCredentialStore) { f.defaultSetErr = ErrCredentialStoreLocked }, credentialOutcomeUnchanged, true},
+		{"set refused unavailable", func(f *fakeCredentialStore) { f.defaultSetErr = ErrCredentialStoreUnavailable }, credentialOutcomeUnchanged, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, keylessAgentBJSON)
+			acctB, _ := credentialAccountForURL("b", "http://127.0.0.1:11434")
+			h.credStore.items[acctB] = "sk-old"
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			if e, _ := h.svc.creds.get(acctB); e.State != credFound || e.Key != "sk-old" {
+				t.Fatalf("precondition: agent entry = %+v, want found with its key", e)
+			}
+			h.credStore.mu.Lock()
+			tc.fail(h.credStore)
+			h.credStore.mu.Unlock()
 
-	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
-	req.Keys = map[string]string{"b": "sk-new"}
-	req.KeyDestination = keyDestinationStore
-	res, err := h.svc.ApplySettings(req)
-	if err != nil {
-		t.Fatalf("ApplySettings: %v", err)
-	}
-	if res.Status != "diagnostics" || res.CredentialOutcome != credentialOutcomeUncertain {
-		t.Fatalf("result = %+v, want diagnostics / uncertain", res)
-	}
-	if e, ok := h.svc.creds.get(acctB); ok {
-		t.Fatalf("cache still holds %+v for the uncertain account, want no entry", e)
+			req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+			req.Keys = map[string]string{"b": "sk-new"}
+			req.KeyDestination = keyDestinationStore
+			res, err := h.svc.ApplySettings(req)
+			if err != nil {
+				t.Fatalf("ApplySettings: %v", err)
+			}
+			if res.Status != "diagnostics" || res.CredentialOutcome != tc.wantOutcome {
+				t.Fatalf("result = %+v, want diagnostics / %s", res, tc.wantOutcome)
+			}
+			e, ok := h.svc.creds.get(acctB)
+			switch {
+			case tc.wantKept && (e.State != credFound || e.Key != "sk-old"):
+				t.Fatalf("cache = (%+v, %v) after a refusal, want the cached key kept", e, ok)
+			case !tc.wantKept && ok:
+				t.Fatalf("cache still holds %+v for the uncertain account, want no entry", e)
+			}
+		})
 	}
 }
 
