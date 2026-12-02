@@ -2228,26 +2228,27 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	// stalled cannot overwrite a newer summary. No ticket is taken while
 	// another Apply is in its store window: this one will be refused busy. A
 	// pending close (storeCtx cancelled) starts no probe, and one it cuts short
-	// is no answer: Apply decides by the cached state, the same one the form
-	// showed, and its store calls then fail at once.
+	// is no answer: Apply is busy below.
 	storeState := s.creds.storeState()
-	if needsStoreProbe(req) && storeCtx.Err() == nil {
+	storeBound := false
+	if needsStoreProbe(req) {
 		_, origin, _ := discoverAgentConfigSource()
-		if origin != originWorkingDirectory {
-			var ticket uint64
-			s.bindingGate.RLock()
-			if !s.applying.Load() {
-				ticket = s.creds.begin()
-			}
-			s.bindingGate.RUnlock()
-			probeCtx, cancel := context.WithTimeout(storeCtx, storeProbeTimeout)
-			probed := s.credStore.Probe(probeCtx)
-			cancel()
-			if storeCtx.Err() == nil {
-				storeState = probed
-				if ticket != 0 {
-					s.creds.publishStoreState(ticket, ticket, storeState)
-				}
+		storeBound = origin != originWorkingDirectory
+	}
+	if storeBound && storeCtx.Err() == nil {
+		var ticket uint64
+		s.bindingGate.RLock()
+		if !s.applying.Load() {
+			ticket = s.creds.begin()
+		}
+		s.bindingGate.RUnlock()
+		probeCtx, cancel := context.WithTimeout(storeCtx, storeProbeTimeout)
+		probed := s.credStore.Probe(probeCtx)
+		cancel()
+		if storeCtx.Err() == nil {
+			storeState = probed
+			if ticket != 0 {
+				s.creds.publishStoreState(ticket, ticket, storeState)
 			}
 		}
 	}
@@ -2262,9 +2263,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	if s.isClosing() {
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
-	if s.conversationsBusy() {
-		// Busy is the one nonterminal result: nothing is consumed, nothing is
-		// written, and the same token retries.
+	// Busy is the one nonterminal result: nothing is consumed, nothing is
+	// written, and the same token retries. A pending close is busy too for an
+	// Apply that needs the store: it has no fresh answer (the cached state may
+	// be older than the store, so a key could go where a probe would refuse)
+	// and its store calls would fail at once.
+	if s.conversationsBusy() || (storeBound && storeCtx.Err() != nil) {
 		return SettingsApplyResult{Status: "busy"}, nil
 	}
 

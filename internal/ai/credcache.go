@@ -95,9 +95,11 @@ func (c *credentialCache) get(account string) (credEntry, bool) {
 	return e, ok
 }
 
-// begin returns a refresh's start ticket. Take it before the refresh's first
-// store call, under bindingGate's read side where the caller saw Apply out of
-// its store window, so a window opened later is always newer.
+// begin returns a new ticket. A refresh takes its start ticket before its
+// first store call, under bindingGate's read side where it saw Apply out of
+// its store window, so a window opened later is always newer; each of its
+// reads takes another once it holds the store's slot, ordering the read by
+// when it ran.
 func (c *credentialCache) begin() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -471,26 +473,27 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 		if err != nil && ctx.Err() != nil {
 			return // cut short: never not_found, unavailable or locked
 		}
-		at = read
 		// Each answer that reached the store is recorded as such before its row
 		// is published, so no send in between relies on an older unavailable.
+		// at moves only with an answer that sets the summary: one that leaves
+		// it alone must not restamp an older observation as newer.
 		switch {
 		case err == nil:
-			summary = storeAvailable
+			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
 			s.creds.publish(row.Account, batch, read, credEntry{State: credFound, Key: val}, false)
 		case errors.Is(err, ErrCredentialNotFound):
-			summary = storeAvailable
+			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
 			s.creds.publish(row.Account, batch, read, credEntry{State: credNotFound}, false)
 		case errors.Is(err, ErrCredentialStoreUnavailable):
 			s.creds.publish(row.Account, batch, read, credEntry{State: credUnavailable}, false)
 			if summary == "" {
-				summary = storeUnavailable
+				summary, at = storeUnavailable, read
 			}
 		default:
 			// Locked, or a timeout whose result is unknown: never not found.
-			summary = storeLocked
+			summary, at = storeLocked, read
 			s.creds.reached(read, summary)
 			markLocked(s.creds, rows[i:], batch, read)
 			return

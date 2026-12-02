@@ -1378,6 +1378,109 @@ func TestRefreshReadAfterTurnLookupLands(t *testing.T) {
 	}
 }
 
+// remoteAgentAJSON's agent is remote provider a, whose key is store-eligible.
+const remoteAgentAJSON = `{
+  "providers": {"a": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+
+// pausingStore runs before ahead of each Get, after the caller took the read's
+// ticket and before the Get reaches the store's slot.
+type pausingStore struct {
+	CredentialStore
+	before func()
+}
+
+func (p pausingStore) Get(ctx context.Context, account string) (string, error) {
+	p.before()
+	return p.CredentialStore.Get(ctx, account)
+}
+
+// A Settings read that waits for the store's one-call slot while a turn's
+// read of the same key runs first is ordered by when it ran, not by when it
+// queued: the key added between the two reads lands, so the agent does not
+// send keyless with its key in the store.
+func TestRefreshReadQueuedBehindTurnLookupLands(t *testing.T) {
+	svc, fake := newStoreService(t, remoteAgentAJSON)
+	acct, _ := credentialAccountForURL("a", "https://api.example.com/v1")
+	queued, resume := make(chan struct{}), make(chan struct{})
+	var paused atomic.Bool
+	svc.credStore = pausingStore{CredentialStore: fake.slotted(), before: func() {
+		if paused.CompareAndSwap(false, true) { // Settings' read only
+			close(queued)
+			<-resume
+		}
+	}}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = svc.Settings()
+	}()
+	<-queued
+	svc.ensureAgentCredential() // the turn's read reaches the slot first
+	if e, _ := svc.creds.get(acct); e.State != credNotFound {
+		t.Fatalf("after the turn's read: %+v, want not_found", e)
+	}
+	fake.mu.Lock()
+	fake.items[acct] = "sk-a" // added in another app
+	fake.mu.Unlock()
+	close(resume)
+	<-done
+
+	if e, _ := svc.creds.get(acct); e.State != credFound || e.Key != "sk-a" {
+		t.Fatalf("agent entry = %+v, want the key Settings read after the turn", e)
+	}
+}
+
+// A refresh's store summary carries the ticket of the answer it reflects. A
+// later read that leaves the summary alone does not restamp it, so it cannot
+// outrank a newer refresh that saw the store go away.
+func TestRefreshSummaryKeepsTheTicketOfItsObservation(t *testing.T) {
+	svc, fake := newStoreService(t, remoteAgentAJSON)
+	fake.probeFn = func(context.Context) string {
+		// While this probe answers available, another refresh's probe sees
+		// the store go away and publishes it; this refresh's Get then runs
+		// after that and finds no store either.
+		at := svc.creds.begin()
+		svc.creds.publishStoreState(at, at, storeUnavailable)
+		return storeAvailable
+	}
+	fake.getFn = func(context.Context, string) (string, error) {
+		return "", ErrCredentialStoreUnavailable
+	}
+	if _, err := svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if got := svc.creds.storeState(); got != storeUnavailable {
+		t.Fatalf("store state = %q, want unavailable: the probe's older available outranked it", got)
+	}
+}
+
+// A refresh does not undo its own later rows: a found key for a, then no
+// store for b and c, publishes "available" under a's read, which is older
+// than b's and c's, so their unavailable entries stand.
+func TestRefreshSummaryKeepsItsOwnLaterUnavailableRows(t *testing.T) {
+	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+	acctA, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		if account == acctA {
+			return "sk-a", nil
+		}
+		return "", ErrCredentialStoreUnavailable // the store stopped after a
+	}
+	if _, err := svc.Settings(); err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	for _, name := range []string{"b", "c"} {
+		acct, _ := credentialAccountForURL(name, "https://"+name+".example.com/v1")
+		if e, ok := svc.creds.get(acct); !ok || e.State != credUnavailable {
+			t.Errorf("%s = (%+v, %v), want the unavailable this refresh read", name, e, ok)
+		}
+	}
+}
+
 // An Apply that can change only provider b must not throw away what a
 // refresh read for provider a while b's write was pending: if b's write is
 // refused, nothing else reads a again, and the remote agent would send

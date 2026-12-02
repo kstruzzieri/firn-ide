@@ -408,5 +408,11 @@ func TestSecretServiceGate(t *testing.T) {
 		if err := secretServiceGate(tc.state, tc.quiet); !errors.Is(err, tc.want) {
 			t.Errorf("secretServiceGate(%q, quiet=%v) = %v, want %v", tc.state, tc.quiet, err, tc.want)
 		}
+		// The gate's answer reaches the caller through the Linux classifier,
+		// which must keep it: a quiet read that saw locked is locked, not a
+		// timeout.
+		if err := classifySecretServiceErr(secretServiceGate(tc.state, tc.quiet)); err != tc.want {
+			t.Errorf("classified gate(%q, quiet=%v) = %v, want %v", tc.state, tc.quiet, err, tc.want)
+		}
 	}
 }

@@ -2645,9 +2645,6 @@ func saveOutcome(err error) (warning string, refusal *SettingsApplyResult) {
 	if errors.Is(err, config.ErrDurabilityUncertain) {
 		return "durability_uncertain", nil
 	}
-	if errors.Is(err, config.ErrRevisionConflict) {
-		return "", conflictTarget(nil) // verifyTargetRevision's own check
-	}
 	if d, ok := config.DiagnosticOf(err); ok {
 		switch d.Code {
 		case config.CodeRevisionConflict, config.CodeTargetExists:

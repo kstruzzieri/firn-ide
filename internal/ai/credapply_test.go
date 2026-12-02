@@ -1106,9 +1106,9 @@ const keylessAgentBJSON = `{
 // prompt's two minutes: the app's first close request cancels the wait, and
 // Apply returns at once with what runStoreOps can honestly say. A Set left
 // open is uncertain; one still waiting for the store's slot started nothing,
-// so it is unchanged, and so is an Apply that was still probing when the close
-// came: it opens its store window already cancelled. A cancel with no Apply in
-// flight does nothing, and a later Apply is unaffected.
+// so it is unchanged. (An Apply still probing when the close comes is busy:
+// TestApplyDuringPendingCloseWritesNothing.) A cancel with no Apply in flight
+// does nothing, and a later Apply is unaffected.
 func TestCancelApplyStoreWaitReturnsApplyPromptly(t *testing.T) {
 	waitApplying := func(t *testing.T, h *applyHarness) {
 		deadline := time.Now().Add(5 * time.Second)
@@ -1141,17 +1141,6 @@ func TestCancelApplyStoreWaitReturnsApplyPromptly(t *testing.T) {
 			h.svc.credStore = slotted
 			slotted.slot <- struct{}{} // an abandoned call still holds it
 			return func() { waitApplying(t, h) }, func() { <-slotted.slot }
-		}, credentialOutcomeUnchanged, 0},
-		{"still probing", func(_ *testing.T, h *applyHarness) (func(), func()) {
-			slotted := h.credStore.slotted()
-			h.svc.credStore = slotted
-			inProbe, releaseProbe := make(chan struct{}), make(chan struct{})
-			h.credStore.probeFn = func(context.Context) string {
-				close(inProbe)
-				<-releaseProbe
-				return storeAvailable
-			}
-			return func() { <-inProbe }, func() { close(releaseProbe) }
 		}, credentialOutcomeUnchanged, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1837,8 +1826,9 @@ func TestKeySetEnvReferenceMustResolve(t *testing.T) {
 // A close request that comes before Apply reaches the backend ends that
 // Apply's store wait too: the frontend's Apply may still be on its way when
 // the user quits, and an unlock prompt must not hold the close past the
-// backstop. It probes nothing and starts no store call, so nothing changed.
-// Once the close is cancelled, Apply waits on the store again.
+// backstop. It probes nothing, starts no store call and writes nothing: it is
+// busy, so the same request retries. Once the close is cancelled, Apply waits
+// on the store again.
 func TestApplyAfterCloseRequestWaitsOnNothing(t *testing.T) {
 	h := newApplyHarness(t, keylessAgentBJSON)
 	h.svc.credStore = h.credStore.slotted()
@@ -1849,17 +1839,21 @@ func TestApplyAfterCloseRequestWaitsOnNothing(t *testing.T) {
 		return nil
 	}
 	h.credStore.mu.Unlock()
+	before := h.targetBytes(t)
 
 	h.svc.CancelApplyStoreWait()
 	req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
 	req.Keys = map[string]string{"b": "sk-b"}
 	req.KeyDestination = keyDestinationStore
 	res, err := h.svc.ApplySettings(req)
-	if err != nil || res.CredentialOutcome != credentialOutcomeUnchanged {
-		t.Fatalf("ApplySettings = (%+v, %v), want nothing changed", res, err)
+	if err != nil || res.Status != "busy" {
+		t.Fatalf("ApplySettings = (%+v, %v), want busy", res, err)
 	}
 	if probes, _, _, _ := h.credStore.counts(); probes != 0 {
 		t.Fatalf("probes = %d, want none while a close is pending", probes)
+	}
+	if after := h.targetBytes(t); !bytes.Equal(before, after) {
+		t.Fatalf("models.json changed while a close was pending:\n%s", after)
 	}
 
 	h.svc.ResumeApplyStoreWait()
@@ -1872,6 +1866,64 @@ func TestApplyAfterCloseRequestWaitsOnNothing(t *testing.T) {
 	}
 	if got, _ := h.credStore.getItem(acctB); got != "sk-b" {
 		t.Fatalf("stored key = %q, want sk-b", got)
+	}
+}
+
+// An Apply that needs the store while a close is pending is busy whether the
+// close came before its probe or during it. Deciding by the cached state
+// instead could write a key to models.json in plaintext that a fresh probe
+// would refuse: the store came back after the form last saw it unavailable.
+func TestApplyDuringPendingCloseWritesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		destination string
+		duringProbe bool
+	}{
+		{"file key over a stale unavailable", keyDestinationFile, false},
+		{"store key, close during the probe", keyDestinationStore, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, keylessAgentBJSON)
+			h.credStore.probe = storeUnavailable
+			if _, err := h.svc.Settings(); err != nil {
+				t.Fatalf("Settings: %v", err)
+			}
+			h.credStore.mu.Lock()
+			h.credStore.probe = storeAvailable // back since the form saw it
+			h.credStore.setFn = func(context.Context, string, string) error {
+				t.Error("Set ran while a close was pending")
+				return nil
+			}
+			probing := make(chan struct{})
+			if tc.duringProbe {
+				h.credStore.probeFn = func(ctx context.Context) string {
+					close(probing)
+					<-ctx.Done()
+					return storeAvailable
+				}
+			}
+			h.credStore.mu.Unlock()
+			before := h.targetBytes(t)
+
+			req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+			req.Keys = map[string]string{"b": "sk-b"}
+			req.KeyDestination = tc.destination
+			if !tc.duringProbe {
+				h.svc.CancelApplyStoreWait()
+			} else {
+				go func() {
+					<-probing
+					h.svc.CancelApplyStoreWait()
+				}()
+			}
+			res, err := h.svc.ApplySettings(req)
+			if err != nil || res.Status != "busy" {
+				t.Fatalf("ApplySettings = (%+v, %v), want busy", res, err)
+			}
+			if after := h.targetBytes(t); !bytes.Equal(before, after) {
+				t.Fatalf("models.json changed while a close was pending:\n%s", after)
+			}
+		})
 	}
 }
 
@@ -1911,6 +1963,31 @@ func TestApplyStoreOnlyKeyChangeKeepsFileBytes(t *testing.T) {
 			t.Fatal("the cleared key is still stored")
 		}
 	})
+
+	// A key models.json holds itself is a document change, and is saved.
+	for _, tc := range []struct {
+		name, key, destination, probe string
+	}{
+		{"literal to models.json", "sk-plain", keyDestinationFile, storeUnavailable},
+		{"reference", "${FIRN_STORE_ONLY_REF}", "", storeAvailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FIRN_STORE_ONLY_REF", "sk-env")
+			h := newApplyHarness(t, handFormatted)
+			h.credStore.probe = tc.probe
+			before := h.targetBytes(t)
+			req := h.request(t, Change{Kind: changeKindProviderKeySet, Name: "b"})
+			req.Keys = map[string]string{"b": tc.key}
+			req.KeyDestination = tc.destination
+			res, err := h.svc.ApplySettings(req)
+			if err != nil || res.Status != "applied" {
+				t.Fatalf("ApplySettings = (%+v, %v), want applied", res, err)
+			}
+			if after := h.targetBytes(t); bytes.Equal(before, after) || !bytes.Contains(after, []byte(tc.key)) {
+				t.Fatalf("models.json = %s, want it saved with %s", after, tc.key)
+			}
+		})
+	}
 
 	t.Run("edited outside Firn meanwhile", func(t *testing.T) {
 		h := newApplyHarness(t, handFormatted)

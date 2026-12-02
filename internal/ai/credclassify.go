@@ -69,7 +69,8 @@ func classifyKeychainErr(err error) error {
 // coming before any mutation: a bus error reply (except the bus's own "gave up
 // waiting" replies, after which the service may still commit), a failed dial
 // (only a dial is known to have sent nothing), and go-keyring's unlock
-// refusal. Everything else is a timeout (result unknown): a transport failure
+// refusal, and the seam's own quiet-read refusal of a locked store.
+// Everything else is a timeout (result unknown): a transport failure
 // can follow a committed mutation, an EOF during godbus's auth or Hello is
 // indistinguishable from one, and an answer go-keyring could not decode
 // (godbus's "dbus.Store: length mismatch" when a Delete is answered with an
@@ -82,6 +83,9 @@ func classifySecretServiceErr(err error) error {
 	}
 	if errors.Is(err, ErrCredentialStoreUnavailable) {
 		return ErrCredentialStoreUnavailable
+	}
+	if errors.Is(err, ErrCredentialStoreLocked) {
+		return ErrCredentialStoreLocked
 	}
 	if errors.Is(err, keyring.ErrNotFound) {
 		return ErrCredentialNotFound
