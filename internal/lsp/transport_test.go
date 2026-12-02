@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCodec_WriteAndReadMessage(t *testing.T) {
@@ -197,6 +199,36 @@ func TestLimitedBufferCapsCaptureAndReportsFullWrite(t *testing.T) {
 	}
 	if got := buf.String(); got != "abcde" {
 		t.Fatalf("captured stderr after overflow = %q, want abcde", got)
+	}
+}
+
+// Close kills a server that does not exit on stdin EOF once
+// processExitTimeout has passed.
+func TestStdioTransport_CloseKillsAServerThatIgnoresStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sleep")
+	}
+	tr, err := NewStdioTransport("sleep", "", "30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	returnsWithin(t, processExitTimeout+3*time.Second, func() { _ = tr.Close() })
+}
+
+// When the deadline callback in Client.Shutdown wins Close's once-guard, the
+// caller's own later Close must still see how the server exited.
+func TestStdioTransport_CloseReturnsTheExitErrorEveryTime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	tr, err := NewStdioTransport("sh", "", "-c", "exit 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := tr.Close()
+	second := tr.Close()
+	if first == nil || second != first {
+		t.Fatalf("Close = %v, then %v; want the same exit error twice", first, second)
 	}
 }
 
