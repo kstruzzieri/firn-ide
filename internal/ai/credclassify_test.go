@@ -144,6 +144,17 @@ func TestClassifyWincredErr(t *testing.T) {
 	if got := classifyWincredErr(errors.New("access denied")); !errors.Is(got, ErrCredentialStoreLocked) {
 		t.Fatalf("other err -> %v, want ErrCredentialStoreLocked", got)
 	}
+	// go-keyring's Delete reads, then calls CredDelete; an item deleted in
+	// between comes back as CredDelete's raw ERROR_NOT_FOUND, bare or wrapped.
+	if got := classifyWincredErr(syscall.Errno(1168)); !errors.Is(got, ErrCredentialNotFound) {
+		t.Fatalf("ERROR_NOT_FOUND -> %v, want ErrCredentialNotFound", got)
+	}
+	if got := classifyWincredErr(fmt.Errorf("delete: %w", syscall.Errno(1168))); !errors.Is(got, ErrCredentialNotFound) {
+		t.Fatalf("wrapped ERROR_NOT_FOUND -> %v, want ErrCredentialNotFound", got)
+	}
+	if got := classifyWincredErr(syscall.Errno(5)); !errors.Is(got, ErrCredentialStoreLocked) {
+		t.Fatalf("ERROR_ACCESS_DENIED -> %v, want ErrCredentialStoreLocked", got)
+	}
 }
 
 type fakeSecretBus struct {

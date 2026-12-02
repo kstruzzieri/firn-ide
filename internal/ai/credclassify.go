@@ -31,6 +31,10 @@ const (
 	// the unlock prompt is dismissed or unlocks the wrong collection; it
 	// comes before any write or delete.
 	secretServiceUnlockRefused = "failed to unlock correct collection"
+	// winErrorNotFound is Windows' ERROR_NOT_FOUND (syscall.ERROR_NOT_FOUND,
+	// defined only on Windows), spelled numerically so the classifier and its
+	// test build on every OS.
+	winErrorNotFound = syscall.Errno(1168)
 )
 
 // classifyKeychainErr maps a macOS go-keyring error. Only "no such item" is
@@ -102,12 +106,16 @@ func classifySecretServiceErr(err error) error {
 	return ErrCredentialStoreTimeout
 }
 
-// classifyWincredErr maps a Windows go-keyring error.
+// classifyWincredErr maps a Windows go-keyring error. go-keyring's Delete
+// reads the credential and then calls CredDelete; an item another process
+// deleted in between comes back as CredDelete's raw ERROR_NOT_FOUND, not
+// keyring.ErrNotFound.
 func classifyWincredErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, keyring.ErrNotFound) {
+	var errno syscall.Errno
+	if errors.Is(err, keyring.ErrNotFound) || (errors.As(err, &errno) && errno == winErrorNotFound) {
 		return ErrCredentialNotFound
 	}
 	return ErrCredentialStoreLocked
