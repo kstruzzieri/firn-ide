@@ -2961,7 +2961,7 @@ func TestOpenWhileServerKeepsBeingReplaced_queuesAfterBound(t *testing.T) {
 		if s, ok := data.(ServerStatus); !ok || event != "lsp:status" || s.State != "ready" {
 			return
 		}
-		if settled.Load() || len(removed) == maxOpenAttempts+2 {
+		if settled.Load() || len(removed) == 5 {
 			return
 		}
 		mgr.mu.Lock()
@@ -2984,8 +2984,8 @@ func TestOpenWhileServerKeepsBeingReplaced_queuesAfterBound(t *testing.T) {
 	if openErr != nil {
 		t.Fatalf("DidOpen: %v", openErr)
 	}
-	if len(removed) != maxOpenAttempts {
-		t.Errorf("servers started = %d, want %d", len(removed), maxOpenAttempts)
+	if len(removed) != 3 {
+		t.Errorf("servers started = %d, want 3", len(removed))
 	}
 	mgr.mu.Lock()
 	queued := mgr.queuedDocs[key][uri]
@@ -3171,6 +3171,47 @@ func TestInstallProgressAfterServerReady_doesNotLandLast(t *testing.T) {
 	}
 }
 
+// A last close decides to stop the server its file was on, then shuts it down
+// after releasing the lock. If a restart or crash has replaced that server by
+// then, the replacement, still empty while its replays are in flight, must
+// survive: nothing else would start one, and the queue it drained would stay
+// unanswered.
+func TestLastCloseShutdown_sparesReplacement(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, _, workspace, key := newRunningPythonManager(t)
+	open := map[string]string{}
+	openPy(t, mgr, workspace, "a.py", open)
+	interp := writeInterpreter(t, workspace)
+	mgr.mu.Lock()
+	closed := mgr.servers[key]
+	mgr.mu.Unlock()
+
+	// A restart replaces the server; its replay of a.py goes unanswered, so the
+	// replacement has no documents yet.
+	if err := mgr.SetInterpreterOverride(workspace, interp); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	mgr.mu.Lock()
+	replacement := mgr.servers[key]
+	mgr.mu.Unlock()
+
+	// The shutdown a close of a.py decided on before the restart runs now.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mgr.shutdownServerIfEmpty(ctx, key, closed)
+
+	mgr.mu.Lock()
+	current := mgr.servers[key]
+	mgr.mu.Unlock()
+	if current == nil || current != replacement {
+		t.Fatal("a stale last-close shutdown stopped the restart's replacement")
+	}
+}
+
 // A provisioning miss after ShutdownAll must not queue the document: the
 // teardown cleared the queue, and a later start under a revived manager would
 // replay a file from the old session.
@@ -3265,21 +3306,21 @@ func TestCrashRestart_reopenDuringBackoffCountsOnce(t *testing.T) {
 	openPy(t, mgr, workspace, "f.py", open)
 	mgr.mu.Lock()
 	replacement := mgr.servers[key]
-	var monitorFirst bool
-	if replacement != nil {
-		monitorFirst = replacement.crashCount != 0
-	}
 	mgr.mu.Unlock()
 	if replacement == nil {
 		t.Fatal("reopen did not start a server")
 	}
-	if monitorFirst {
-		// The monitor's restart ran before the reopen, so the reopen did not
-		// land inside the backoff this test is about.
-		t.Skip("crash backoff ended before the reopen; scheduler too slow to exercise the window")
+	// The monitor sleeps a second before restarting. If it already replayed
+	// f.py, it drained the queue before the close, and answering that replay
+	// now is the close-and-reopen case this change leaves open, not this one.
+	for _, uri := range reconnectDocsSince(collector, workspace, reconnectsBefore) {
+		if uri == f {
+			t.Skip("crash backoff ended before the close; scheduler too slow to exercise the window")
+		}
 	}
 	// The monitor's restart finds the replacement running and carries its
-	// crash count over; its lsp:reconnect, if any, follows right after.
+	// crash count over; its lsp:reconnect, if any, is emitted just after, so
+	// give it a moment.
 	waitFor(t, 5*time.Second, "monitor restart", func() bool {
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()

@@ -102,13 +102,15 @@ type Manager struct {
 	provisioning map[string]bool
 
 	// queuedDocs tracks documents the frontend has open that no server for
-	// their key has: their DidOpen returned while a managed install was in
-	// flight, or they were open on a server a restart (restartRunningFamily)
-	// or crash (monitorServer) removed. The frontend re-sends didOpen only when
-	// lsp:reconnect names a document, so whichever start of the key's server
-	// comes first replays them: restartFamily, the crash restart or a DidOpen.
-	// A document whose DidOpen has yet to register it is never queued, since
-	// that DidOpen will; a replay as well would count it twice.
+	// their key has: their DidOpen returned without registering them (a
+	// managed install was in flight, or a retry after their server was
+	// removed failed or ran out of attempts), or they were open on a server a
+	// restart (restartRunningFamily) or crash (monitorServer) removed. The
+	// frontend re-sends didOpen only when lsp:reconnect names a document, so
+	// the first start of the key's server that is still current when it
+	// drains replays them: restartFamily, the crash restart, or a DidOpen as
+	// it registers. A document whose DidOpen has yet to register it is never
+	// queued, since that DidOpen will; a replay as well would count it twice.
 	queuedDocs map[serverKey]map[string]bool
 
 	// statusMu orders lsp:status events; see emitStatusFor. Lock order:
@@ -252,18 +254,16 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		current := m.servers[key]
 		if current == nil {
 			if err != nil && attempt == 1 {
+				// A failed start with no server registered meanwhile: the
+				// error reaches the frontend as before.
 				m.mu.Unlock()
 				return err
 			}
-			// Retry when a restart, crash or last close removed the server
-			// this open resolved before the open could register on it
-			// (registering on a removed server would keep the document from
-			// its replacement), or when the managed install this open missed
-			// has already finished: its start may have drained the queue
-			// before this open could join it.
-			removed := entry != nil
-			staleMiss := entry == nil && err == nil && !m.installing(family)
-			if (removed || staleMiss) && attempt < maxOpenAttempts {
+			if entry != nil && attempt < maxOpenAttempts {
+				// A restart, crash or last close removed the server this open
+				// resolved before the open could register on it, and
+				// registering on a removed server would keep the document
+				// from its replacement. Start the replacement instead.
 				m.mu.Unlock()
 				continue
 			}
@@ -422,7 +422,7 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 	if shouldShutdown {
 		shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 		defer cancel()
-		m.shutdownServerIfEmpty(shutCtx, key)
+		m.shutdownServerIfEmpty(shutCtx, key, entry)
 	}
 
 	return nil
@@ -874,14 +874,6 @@ func (m *Manager) emitProvisionStatus(family, projectRoot, setupState, action, d
 	})
 }
 
-// installing reports whether family's managed install is in flight. Lock
-// order: callers may hold mu; provisionMu is never held while taking mu.
-func (m *Manager) installing(family string) bool {
-	m.provisionMu.Lock()
-	defer m.provisionMu.Unlock()
-	return m.provisioning[family]
-}
-
 // queueDocLocked adds uri to the documents queued for key. It does nothing
 // once ShutdownAll has stopped the manager: the teardown cleared the queue,
 // and a late write (a crash or provisioning miss racing it) would replay a file
@@ -1019,13 +1011,15 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 	return entry, nil
 }
 
-// shutdownServerIfEmpty shuts down a server only if it still has no open documents.
-// Used by DidClose to guard against a concurrent DidOpen that reopened a document
-// between the DidClose unlock and this call.
-func (m *Manager) shutdownServerIfEmpty(ctx context.Context, key serverKey) {
+// shutdownServerIfEmpty shuts down entry, the server a last close found
+// empty, only if it is still the key's server and still has no open documents.
+// Used by DidClose to guard against a concurrent DidOpen that reopened a
+// document between the DidClose unlock and this call, and against a restart or
+// crash that replaced entry meanwhile: the replacement starts empty while its
+// replays are in flight, and stopping it would leave them unanswered.
+func (m *Manager) shutdownServerIfEmpty(ctx context.Context, key serverKey, entry *serverEntry) {
 	m.mu.Lock()
-	entry, ok := m.servers[key]
-	if !ok || entry.stopping || len(entry.openDocs) > 0 {
+	if m.servers[key] != entry || entry.stopping || len(entry.openDocs) > 0 {
 		m.mu.Unlock()
 		return
 	}
