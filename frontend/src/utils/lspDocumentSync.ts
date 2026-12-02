@@ -93,12 +93,10 @@ export async function flushLSPDocumentChange(path: string, content?: string): Pr
 
   const hasExplicitContent = content !== undefined;
   const pendingContentAtFlushStart = doc.pendingContent;
-  let nextContent = content ?? doc.pendingContent;
-  if (nextContent === undefined || nextContent === doc.syncedContent) {
-    doc.pendingContent = undefined;
-    return false;
-  }
 
+  // Callers flush before a request. If this document's didOpen is still in
+  // flight (a replay after lsp:reconnect, for one), wait for it: a request
+  // sent ahead of it reaches a server that does not have the document yet.
   if (doc.openPromise) {
     await doc.openPromise;
   }
@@ -106,6 +104,7 @@ export async function flushLSPDocumentChange(path: string, content?: string): Pr
   const current = documents.get(path);
   if (current !== doc || !current.opened) return false;
 
+  let nextContent: string | undefined;
   if (hasExplicitContent) {
     nextContent = content;
   } else {

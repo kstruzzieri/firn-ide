@@ -110,6 +110,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Picking a Python interpreter in the setup card, or clicking Reset to auto,
+  no longer leaves the files that were already open without hover, Go to
+  Definition or a Structure outline, and their error underlines update again
+  as you type. The change restarts the Python language server, and the new
+  server was never sent those files, so it answered requests about them with
+  nothing and ignored their edits. (#622)
+
 - A file whose name has no dot, such as one named `go`, is no longer labeled
   as that language in its editor tab's tooltip, and the editor and Structure
   panel no longer treat it as having language-server support. (#617)

@@ -1,6 +1,7 @@
 import { renderHook, act } from '@testing-library/react';
 import { useIDEStore } from '../../stores/ideStore';
 import { useLSPStore, type LSPServerStatus } from '../../stores/lspStore';
+import { EventsOn } from '../../wails/runtime';
 
 const mockDocumentSymbol = jest.fn();
 const mockFlush = jest.fn().mockResolvedValue(true);
@@ -61,6 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.useRealTimers();
+  (EventsOn as jest.Mock).mockImplementation(() => jest.fn());
 });
 
 // Advance timers and flush the microtask queue so awaited promises resolve.
@@ -175,4 +177,35 @@ it('re-fetches when refresh() is called', async () => {
   });
   await flushAsync(0);
   expect(mockDocumentSymbol).toHaveBeenCalledTimes(2);
+});
+
+it('re-fetches when lsp:reconnect replays the active file', async () => {
+  // A server restart emits ready before it replays didOpen, so the first fetch
+  // can reach the server before the document does and come back empty.
+  const handlers: Record<string, (payload: unknown) => void> = {};
+  (EventsOn as jest.Mock).mockImplementation(
+    (event: string, handler: (payload: unknown) => void) => {
+      handlers[event] = handler;
+      return jest.fn();
+    }
+  );
+  mockDocumentSymbol.mockResolvedValueOnce([]);
+  setActiveFile('/ws/main.ts');
+  setServer({ workspace: '/ws', family: 'typescript', state: 'ready' });
+  const { result } = renderHook(() => useDocumentSymbols());
+  await flushAsync();
+  expect(result.current.status).toBe('empty');
+
+  act(() => {
+    handlers['lsp:reconnect']?.({ workspace: '/ws', documents: ['file:///ws/other.ts'] });
+  });
+  await flushAsync(0);
+  expect(mockDocumentSymbol).toHaveBeenCalledTimes(1);
+
+  act(() => {
+    handlers['lsp:reconnect']?.({ workspace: '/ws', documents: ['file:///ws/main.ts'] });
+  });
+  await flushAsync(0);
+  expect(mockDocumentSymbol).toHaveBeenCalledTimes(2);
+  expect(result.current.status).toBe('ready');
 });
