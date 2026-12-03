@@ -193,13 +193,17 @@ func namesModelMissing(detail, model string) bool {
 	if model == "" || detail == "" || len(model) > maxModelMatchBytes {
 		return false
 	}
-	name := "['\"`‘“]?" + regexp.QuoteMeta(model) + "['\"`’”]?"
+	name := "['\"`‘“]?(?:models/)?" + regexp.QuoteMeta(model) + "['\"`’”]?"
 	// Where the name stops: a dot or colon ends it only before a space or the
-	// end, so "qwen3" does not match inside "qwen3:8b" or "qwen3.5".
-	end := `(?:$|[\s,;!?)]|[.:](?:\s|$))`
-	// Before the name: a word start, or the "models/" resource prefix
-	// (Gemini); another owner's "org/<name>" is a different model.
-	pattern := `(?i)(?:^|[\s:(]|\bmodels/)` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist|not available|(?:isn't|isn’t) available|unavailable)\b` +
+	// end, so "qwen3" does not match inside "qwen3:8b" or "qwen3.5", and a
+	// following option noun ("Invalid model big-coder parameter: ...") does not
+	// read as an invalid model.
+	end := `(?:$|[,;!?)\]]|[.:](?:\s|$)|\s+\(|\s+(?:for|on|in|at|from|was|is|cannot|can't|can’t|does|doesn't|doesn’t|try|please|check|see|or|and)\b)`
+	// Subject form requires the model to open its clause (optionally with
+	// "the"/"this"/"requested" and "model "), so feature phrases like "Tool
+	// calling for model big-coder is not available" or another owner's
+	// "org/<name>" do not match.
+	pattern := `(?i)(?:^|[.:;!?,\-]\s+|[(\[]\s*)(?:(?:the|this|requested)\s+)?(?:model\s+)?` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist|not available|(?:isn't|isn’t) available|unavailable)\b` +
 		`|\b(?:unknown|no such|invalid) model:?\s+` + name + end +
 		`|\bmodel not found:?\s+` + name + end
 	re, err := regexp.Compile(pattern)

@@ -299,10 +299,14 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 	}{
 		{http.StatusNotFound, `404 page not found`},
 		{http.StatusBadRequest, `{"error":{"message":"this model does not support tool calls"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"This model does not support the temperature parameter"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Tool calling for this model is not available"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Tool calling for model big-coder is not available"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Invalid model parameter: temperature"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Invalid model big-coder parameter: temperature"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature for model big-coder"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"other-big-coder not found"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"big-coder-v2 not found"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"tool name is too long"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"the context window setting is unsupported"}}`},
@@ -378,8 +382,8 @@ func TestRunFailureMessageLocalRequestErrorIsNotConnection(t *testing.T) {
 	}
 }
 
-// The diagnosis reads the provider's text before redaction: a long model id
-// that the opaque-token rule would blank is still matched.
+// A long, namespaced model id (with slashes and hyphens) is still matched
+// against the configured model name.
 func TestRunFailureMessageLongModelIDStillDiagnosed(t *testing.T) {
 	tgt := testTarget("hf", "Qwen/Qwen3-Coder-480B-A35B-Instruct-Turbo-Preview")
 	perr := providerError(t, &tgt, http.StatusNotFound,
@@ -518,6 +522,12 @@ func TestRunFailureMessageKeylessAndOllama403Region(t *testing.T) {
 func TestNamesModelMissingResourcePrefix(t *testing.T) {
 	if !namesModelMissing("models/gemini-2.0-flash is not found for API version v1beta", "gemini-2.0-flash") {
 		t.Fatal("models/<name> not matched")
+	}
+	if !namesModelMissing("model not found: models/gemini-2.0-flash", "gemini-2.0-flash") {
+		t.Fatal("model not found: models/<name> not matched")
+	}
+	if !namesModelMissing("unknown model: models/gemini-2.0-flash", "gemini-2.0-flash") {
+		t.Fatal("unknown model: models/<name> not matched")
 	}
 	if namesModelMissing("org/qwen3 not found", "qwen3") {
 		t.Fatal("another owner's model matched")
