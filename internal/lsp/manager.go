@@ -122,9 +122,10 @@ type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// interpreterOverrides maps a workspace/project root -> manual interpreter
-	// path. In-memory only; Task 12b persists/seeds it from workspace state.
-	// Wired into the envConfigProvider override hook via overrideForRoot.
+	// interpreterOverrides maps an absolute project root -> manual interpreter
+	// path. Filled at activation from the state file's relative keys
+	// (ActivateWorkspace); the App persists later changes. Wired into the
+	// envConfigProvider override hook via overrideForRoot.
 	overrideMu           sync.RWMutex
 	interpreterOverrides map[string]string
 }
@@ -225,18 +226,15 @@ func (m *Manager) SetProvisioners(p map[string]provision.Provisioner) {
 
 // SetWorkspaceRoot updates the active workspace root path.
 // This does NOT shut down existing servers — call ShutdownAll first if switching workspaces.
+// Folder switches go through ActivateWorkspace: calling SetWorkspaceRoot alone
+// leaves the previous folder's interpreter overrides in place.
 //
 // The stored root is cleaned and made absolute. This invariant lets later
 // boundary comparisons (e.g. pathContains for crash-recovery guards) treat
 // the workspace prefix consistently regardless of whether the caller passed
 // a trailing separator or a relative path.
 func (m *Manager) SetWorkspaceRoot(root string) {
-	cleaned := root
-	if root != "" {
-		if abs, err := filepath.Abs(root); err == nil {
-			cleaned = filepath.Clean(abs)
-		}
-	}
+	cleaned := cleanWorkspaceRoot(root)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.workspaceRoot = cleaned
@@ -248,6 +246,46 @@ func (m *Manager) SetWorkspaceRoot(root string) {
 		m.cancel()
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+}
+
+// cleanWorkspaceRoot is the cleaning SetWorkspaceRoot stores: absolute and
+// lexically cleaned, "" stays "".
+func cleanWorkspaceRoot(root string) string {
+	if root != "" {
+		if abs, err := filepath.Abs(root); err == nil {
+			return filepath.Clean(abs)
+		}
+	}
+	return root
+}
+
+// ActivateWorkspace installs the folder's saved interpreter choices, then
+// publishes the folder as the workspace root. saved is the state file's map
+// (relative slash keys, "." for the folder); it is decoded against the same
+// cleaned root SetWorkspaceRoot stores, and replaces the whole override map.
+// The overrides land first so nothing can resolve an interpreter against the
+// new root before its choices exist. No restart: ShutdownAll ran first. A
+// DidOpen that arrives before the root is published is not refused up front:
+// DidOpen never checks stopped, so it can resolve, spawn and initialize a
+// server, and only the admission check after Initialize turns it away (while
+// the manager is stopped or the file is outside the published root). An empty
+// root clears every override and ignores saved.
+func (m *Manager) ActivateWorkspace(root string, saved map[string]string) {
+	cleaned := cleanWorkspaceRoot(root)
+	var abs map[string]string
+	if cleaned != "" {
+		abs = resolveSavedOverrides(cleaned, saved)
+		for project, interp := range abs {
+			if err := CheckInterpreterPath(interp); err != nil {
+				log.Printf("lsp: ignoring persisted interpreter override for %q: %v", project, err)
+				delete(abs, project)
+			}
+		}
+	}
+	m.replaceInterpreterOverrides(abs)
+	// The root the overrides were decoded against: resolving root again could
+	// see a different working directory.
+	m.SetWorkspaceRoot(cleaned)
 }
 
 // WorkspaceRoot returns the current workspace root path.
@@ -849,45 +887,57 @@ func (m *Manager) overrideForRoot(projectRoot string) string {
 	return m.interpreterOverrides[projectRoot]
 }
 
-// SeedInterpreterOverride sets an override WITHOUT restarting servers (used at
-// workspace load to apply a persisted choice before the first DidOpen).
-func (m *Manager) SeedInterpreterOverride(projectRoot, interpreterPath string) {
-	m.overrideMu.Lock()
-	if !validInterpreterPath(interpreterPath) {
-		if interpreterPath != "" {
-			log.Printf("lsp: ignoring persisted interpreter override for %q: %q missing or a directory", projectRoot, interpreterPath)
-		}
-		delete(m.interpreterOverrides, projectRoot)
-	} else {
-		m.interpreterOverrides[projectRoot] = interpreterPath
+// replaceInterpreterOverrides swaps in the whole override map (absolute
+// project root -> interpreter) under overrideMu.
+func (m *Manager) replaceInterpreterOverrides(abs map[string]string) {
+	next := make(map[string]string, len(abs))
+	for k, v := range abs {
+		next[k] = v
 	}
+	m.overrideMu.Lock()
+	m.interpreterOverrides = next
 	m.overrideMu.Unlock()
 }
 
 // SetInterpreterOverride validates the path, stores the override, and restarts
 // the python server for that root so the new interpreter takes effect.
 // Returns an error if interpreterPath does not exist / is a directory.
+// Note: kept for the existing interpreter-change tests; the App calls
+// CheckInterpreterPath and PublishInterpreterOverride around its save.
 func (m *Manager) SetInterpreterOverride(projectRoot, interpreterPath string) error {
-	// Override paths bypass the discovery layer's stat validation, so validate
-	// here: the env layer trusts whatever this map returns.
-	if !validInterpreterPath(interpreterPath) {
-		return fmt.Errorf("interpreter not found: %q", interpreterPath)
+	if err := CheckInterpreterPath(interpreterPath); err != nil {
+		return err
 	}
+	m.PublishInterpreterOverride(projectRoot, interpreterPath)
+	return nil
+}
 
+// PublishInterpreterOverride stores the override WITHOUT validating it (the
+// caller already did, before saving) and restarts python for that root.
+func (m *Manager) PublishInterpreterOverride(projectRoot, interpreterPath string) {
 	m.overrideMu.Lock()
 	m.interpreterOverrides[projectRoot] = interpreterPath
 	m.overrideMu.Unlock()
 
 	m.restartRunningFamily("python", projectRoot)
-	return nil
 }
 
-func validInterpreterPath(path string) bool {
-	if path == "" {
-		return false
+// CheckInterpreterPath reports whether path is absolute and names an existing,
+// non-directory file. Override paths bypass the discovery layer's stat
+// validation, so the env layer trusts whatever the override map returns: check
+// before storing. A relative path is refused even when it exists: it is
+// resolved against this process's working directory, which a later launch
+// (from Finder, cwd "/") does not share.
+func CheckInterpreterPath(path string) error {
+	if path != "" && !filepath.IsAbs(path) {
+		return fmt.Errorf("interpreter path must be absolute: %q", path)
 	}
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	if path != "" {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return nil
+		}
+	}
+	return fmt.Errorf("interpreter not found: %q", path)
 }
 
 // ClearInterpreterOverride removes the override and restarts python for that root.
@@ -923,11 +973,13 @@ func (m *Manager) Doctor(projectRoot string) DoctorReport {
 		Override:          override,
 	}
 
-	// Build a deduped candidate list, dropping empties. Best-effort: discovery
-	// and LookPath errors are ignored.
+	// Build a deduped candidate list that offers only what Set accepts: empty
+	// and relative paths are dropped (a saved override or pyenv with a relative
+	// PYENV_ROOT can yield one). Best-effort: discovery and LookPath errors are
+	// ignored.
 	seen := map[string]bool{}
 	add := func(p string) {
-		if p == "" || seen[p] {
+		if p == "" || !filepath.IsAbs(p) || seen[p] {
 			return
 		}
 		seen[p] = true

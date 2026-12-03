@@ -64,6 +64,15 @@ type App struct {
 	gitService      *git.Service
 	gitMsgGen       *git.MessageGenerator
 	aiService       *ai.Service
+	// lspMu serializes folder activation with interpreter Set/Clear for their
+	// whole duration, Python restart included, so a choice is checked, saved
+	// and published against one opened folder.
+	lspMu sync.Mutex
+	// lspSessionPath is the opened folder exactly as SetLSPWorkspaceRoot
+	// received it ("" when none), used for every store read and write of the
+	// session. The manager keeps its own cleaned absolute root for
+	// containment and runtime keys. Guarded by lspMu.
+	lspSessionPath string
 	// firnDir is the ~/.firn state root, or "" when no home/config directory
 	// is available. An empty firnDir must never become a relative path: state
 	// that needs it is simply unavailable.
@@ -1695,23 +1704,31 @@ func (a *App) GetLSPStatus() []lsp.ServerStatus {
 const lspWorkspaceSwitchTimeout = 3 * time.Second
 
 // SetLSPWorkspaceRoot updates the LSP manager's workspace root.
-// Called when the workspace changes — shuts down old servers first.
+// Called when the workspace changes — shuts down old servers first. Under
+// lspMu, so an interpreter Set/Clear in flight finishes against the folder
+// it was checked for, and later ones must name this folder.
 // This is exposed to the frontend via Wails bindings.
 func (a *App) SetLSPWorkspaceRoot(workspacePath string) {
 	if a.lspManager == nil {
 		return
 	}
+	a.lspMu.Lock()
+	defer a.lspMu.Unlock()
 	a.lspManager.ShutdownAll(lspWorkspaceSwitchTimeout)
-	a.lspManager.SetWorkspaceRoot(workspacePath)
+	a.lspSessionPath = workspacePath
 
-	// Seed any persisted interpreter override so it applies before the first
-	// file opens. Absent state or a load error means no override to seed; a
-	// load error also latches saving off for this workspace for the session
-	// (see workspace.Store.Load), which is the right call: a file this
-	// session could not read must not be overwritten.
-	if st, err := a.workspaceStore.Load(workspacePath); err == nil && st != nil && st.LSP.InterpreterOverride != "" {
-		a.lspManager.SeedInterpreterOverride(workspacePath, st.LSP.InterpreterOverride)
+	// Install the folder's saved interpreter choices before publishing it, so
+	// they apply before the first file opens. Absent state or a load error
+	// means nothing to install; a load error also latches saving off for this
+	// workspace for the session (see workspace.Store.Load), which is the right
+	// call: a file this session could not read must not be overwritten.
+	var saved map[string]string
+	if workspacePath != "" {
+		if st, err := a.workspaceStore.Load(workspacePath); err == nil && st != nil {
+			saved = st.LSP.InterpreterOverrides
+		}
 	}
+	a.lspManager.ActivateWorkspace(workspacePath, saved)
 }
 
 // --- LSP Phase 2 bindings (managed provisioning + interpreter override) ---
@@ -1725,31 +1742,88 @@ func (a *App) LSPDoctor(workspacePath string) (lsp.DoctorReport, error) {
 	return a.lspManager.Doctor(workspacePath), nil
 }
 
-// LSPSetInterpreter validates + persists a manual interpreter override for the
-// workspace and re-wires/restarts the affected server.
+// errOpenFolderChanged refuses an interpreter change made for a folder that is
+// no longer the opened one. The card shows the text verbatim.
+var errOpenFolderChanged = errors.New("The open folder changed; try again.") //nolint:staticcheck // user-facing sentence, shown verbatim
+
+// LSPSetInterpreter saves a manual interpreter choice for projectRoot in the
+// opened folder's state file, then applies it and restarts that project's
+// running Python server. openedFolder is the folder the card was showing; a
+// call for any other folder is refused. Nothing is applied unless the save
+// took effect.
 // This is exposed to the frontend via Wails bindings.
-func (a *App) LSPSetInterpreter(workspacePath, interpreterPath string) error {
+func (a *App) LSPSetInterpreter(openedFolder, projectRoot, interpreterPath string) error {
 	if a.lspManager == nil {
 		return fmt.Errorf("LSP not initialized")
 	}
-	// Validate + apply in the manager first (it stat-checks the path and restarts).
-	if err := a.lspManager.SetInterpreterOverride(workspacePath, interpreterPath); err != nil {
+	a.lspMu.Lock()
+	defer a.lspMu.Unlock()
+	key, absProject, err := a.interpreterTarget(openedFolder, projectRoot)
+	if err != nil {
 		return err
 	}
-	// Persist only after a successful apply.
-	return a.persistLSPInterpreter(workspacePath, interpreterPath)
+	if err := lsp.CheckInterpreterPath(interpreterPath); err != nil {
+		return err
+	}
+	if err := a.saveInterpreterChoice(key, interpreterPath); err != nil {
+		return err
+	}
+	// Validated once above: the saved value is published as is.
+	a.lspManager.PublishInterpreterOverride(absProject, interpreterPath)
+	return nil
 }
 
-// LSPClearInterpreter removes the override and re-detects.
+// LSPClearInterpreter deletes projectRoot's saved interpreter choice, then
+// clears it at runtime and re-detects, with the same checks and save-first
+// rule as LSPSetInterpreter.
 // This is exposed to the frontend via Wails bindings.
-func (a *App) LSPClearInterpreter(workspacePath string) error {
+func (a *App) LSPClearInterpreter(openedFolder, projectRoot string) error {
 	if a.lspManager == nil {
 		return fmt.Errorf("LSP not initialized")
 	}
-	if err := a.lspManager.ClearInterpreterOverride(workspacePath); err != nil {
+	a.lspMu.Lock()
+	defer a.lspMu.Unlock()
+	key, absProject, err := a.interpreterTarget(openedFolder, projectRoot)
+	if err != nil {
 		return err
 	}
-	return a.persistLSPInterpreter(workspacePath, "") // empty clears it
+	if err := a.saveInterpreterChoice(key, ""); err != nil {
+		return err
+	}
+	return a.lspManager.ClearInterpreterOverride(absProject)
+}
+
+// interpreterTarget checks an interpreter change against the opened folder and
+// returns projectRoot's saved key and its runtime key (the cleaned absolute
+// project path). Caller holds lspMu.
+func (a *App) interpreterTarget(openedFolder, projectRoot string) (key, absProject string, err error) {
+	// Before any cleaning: filepath.Abs("") is the working directory.
+	if openedFolder == "" || projectRoot == "" {
+		return "", "", errors.New("opened folder and project root are required")
+	}
+	if a.lspSessionPath == "" {
+		return "", "", errors.New("no folder is open")
+	}
+	// The store's own identity (Clean, not Abs): two spellings with different
+	// state files never match.
+	if filepath.Clean(openedFolder) != filepath.Clean(a.lspSessionPath) {
+		return "", "", errOpenFolderChanged
+	}
+	return lsp.ProjectKey(a.lspManager.WorkspaceRoot(), projectRoot)
+}
+
+// saveInterpreterChoice writes key's choice ("" deletes it) to the opened
+// folder's state file in one locked read-modify-write (#401). A failed
+// directory sync after the rename still published the file, so it counts as
+// saved: the caller applies the choice, and only a crash could undo it.
+// Caller holds lspMu.
+func (a *App) saveInterpreterChoice(key, interpreterPath string) error {
+	err := a.workspaceStore.SetLSPInterpreterOverride(a.lspSessionPath, key, interpreterPath)
+	if errors.Is(err, filesystem.ErrDurabilityUncertain) {
+		log.Printf("lsp: interpreter change for %q in %q is written but may not survive a crash: %v", key, a.lspSessionPath, err)
+		return nil
+	}
+	return err
 }
 
 // LSPRetryProvision re-attempts a managed server install for a family, keyed
@@ -1761,14 +1835,6 @@ func (a *App) LSPRetryProvision(family, projectRoot string) error {
 		return fmt.Errorf("LSP not initialized")
 	}
 	return a.lspManager.RetryProvision(family, projectRoot)
-}
-
-// persistLSPInterpreter writes the interpreter override into the workspace's
-// persisted state (~/.firn/workspaces). interpreterPath=="" clears it.
-func (a *App) persistLSPInterpreter(workspacePath, interpreterPath string) error {
-	// One locked read-modify-write in the store: a Load followed by a Save here
-	// would overwrite a session save that landed between them (#401).
-	return a.workspaceStore.SetLSPInterpreter(workspacePath, interpreterPath)
 }
 
 // --- Search bindings ---

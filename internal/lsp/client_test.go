@@ -494,3 +494,100 @@ func TestClient_UnknownServerRequest_MethodNotFound(t *testing.T) {
 		t.Fatal("timed out waiting for -32601 response")
 	}
 }
+
+// A server that stops reading stdin leaves the shutdown request's write
+// blocked where the context cannot reach it. Shutdown must still return once
+// its deadline passes, by closing the transport.
+func TestClient_ShutdownClosesTransportWhenSendBlocksPastDeadline(t *testing.T) {
+	transport := newFakeTransport()
+	client := NewClient(transport, nil)
+	t.Cleanup(func() { _ = transport.Close() })
+	initializeOverFake(t, client, transport)
+	fillOutgoing(transport)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	returnsWithin(t, 2*time.Second, func() { _ = client.Shutdown(ctx) })
+	select {
+	case <-transport.closed:
+	default:
+		t.Error("transport not closed")
+	}
+}
+
+// Not parallel: overrides package-level defaultRequestTimeout.
+func TestClient_ShutdownAppliesDefaultTimeoutWhenCtxHasNoDeadline(t *testing.T) {
+	prev := defaultRequestTimeout
+	defaultRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { defaultRequestTimeout = prev })
+
+	transport := newFakeTransport()
+	client := NewClient(transport, nil)
+	t.Cleanup(func() { _ = transport.Close() })
+	initializeOverFake(t, client, transport)
+	fillOutgoing(transport)
+
+	returnsWithin(t, 2*time.Second, func() { _ = client.Shutdown(context.Background()) })
+	select {
+	case <-transport.closed:
+	default:
+		t.Error("transport not closed")
+	}
+}
+
+// A server that stops reading stdin mid-handshake leaves a write blocked
+// where the context cannot reach it. Initialize must still fail once its
+// deadline passes, by closing the transport.
+func TestClient_InitializeClosesTransportWhenSendBlocksPastDeadline(t *testing.T) {
+	transport := newFakeTransport()
+	client := NewClient(transport, nil)
+	t.Cleanup(func() { _ = transport.Close() })
+	fillOutgoing(transport)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var err error
+	returnsWithin(t, 2*time.Second, func() { err = client.Initialize(ctx, "file:///tmp/test", nil) })
+	if err == nil {
+		t.Error("Initialize succeeded with no server reading")
+	}
+	select {
+	case <-transport.closed:
+	default:
+		t.Error("transport not closed")
+	}
+}
+
+// Initialize releases its own deadline when it returns; that must not close
+// the transport of a handshake that finished.
+func TestClient_InitializeKeepsTransportOpen(t *testing.T) {
+	transport := newFakeTransport()
+	client := NewClient(transport, nil)
+	t.Cleanup(func() { _ = transport.Close() })
+	initializeOverFake(t, client, transport)
+	select {
+	case <-transport.closed:
+		t.Fatal("a finished Initialize closed the transport")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// initializeOverFake runs Initialize with no deadline and answers the
+// initialize request the way a server would.
+func initializeOverFake(t *testing.T, client *Client, transport *fakeTransport) {
+	t.Helper()
+	initErr := make(chan error, 1)
+	go func() { initErr <- client.Initialize(context.Background(), "file:///tmp/test", nil) }()
+	req := <-transport.outgoing
+	transport.incoming <- &JSONRPCMessage{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(`{"capabilities":{}}`)}
+	if err := <-initErr; err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+}
+
+// fillOutgoing fills the server's inbox so the next Send blocks until Close.
+func fillOutgoing(transport *fakeTransport) {
+	for len(transport.outgoing) < cap(transport.outgoing) {
+		transport.outgoing <- &JSONRPCMessage{JSONRPC: "2.0"}
+	}
+}

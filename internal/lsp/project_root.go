@@ -3,6 +3,7 @@ package lsp
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,13 @@ func ResolveProjectRoot(filePath, workspaceRoot string, markers []string, skipDi
 	}
 
 	for dir := filepath.Dir(absFile); ; {
+		// A file directly in a bare share root has a Dir with a trailing
+		// separator. Take the root's own spelling so the stop check matches,
+		// the returned root is the folder's runtime key, and filepath.Rel
+		// never compares the two spellings (it would not return).
+		if sameDir(dir, absWorkspace) {
+			dir = absWorkspace
+		}
 		if !dirHasSkippedSegment(dir, absWorkspace, skipDirs) {
 			for _, marker := range markers {
 				if fileExists(filepath.Join(dir, marker)) {
@@ -103,6 +111,17 @@ func dirHasSkippedSegment(dir, workspace string, skipDirs []string) bool {
 		}
 	}
 	return false
+}
+
+// sameDir reports whether a and b are non-empty paths that differ at most by a
+// trailing separator. Windows spells a bare share root both ways: Clean gives
+// `\\host\share`, but Dir of a file in it gives `\\host\share\`.
+func sameDir(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	sep := string(filepath.Separator)
+	return strings.TrimSuffix(a, sep) == strings.TrimSuffix(b, sep)
 }
 
 // absClean returns an absolute, lexically cleaned path.
@@ -147,4 +166,61 @@ func fileExists(path string) bool {
 		return false
 	}
 	return !info.IsDir()
+}
+
+// ProjectKey returns the saved-state key for projectRoot inside workspaceRoot:
+// the slash-separated path relative to the workspace ("." for the workspace
+// itself), plus the cleaned absolute project path. Containment is lexical, as
+// in pathContains. Empty inputs are errors (absClean would turn them into the
+// working directory).
+func ProjectKey(workspaceRoot, projectRoot string) (key, absProject string, err error) {
+	if workspaceRoot == "" || projectRoot == "" {
+		return "", "", errors.New("workspace root and project root are required")
+	}
+	absRoot, err := absClean(workspaceRoot)
+	if err != nil {
+		return "", "", err
+	}
+	absProject, err = absClean(projectRoot)
+	if err != nil {
+		return "", "", err
+	}
+	// filepath.Rel never returns for a bare share root spelled with and
+	// without its trailing separator (its element loop stops advancing), so
+	// the folder itself is answered here. This comes before pathContains,
+	// which refuses the root with the separator against the project without.
+	if sameDir(absProject, absRoot) {
+		return ".", absRoot, nil
+	}
+	if !pathContains(absRoot, absProject) {
+		return "", "", ErrPathOutsideWorkspace
+	}
+	rel, err := filepath.Rel(absRoot, absProject)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.ToSlash(rel), absProject, nil
+}
+
+// resolveSavedOverrides decodes the state file's relative keys against the
+// cleaned absRoot. Entries with a key that fails filepath.Localize or an empty
+// value are skipped and logged. Localize-valid keys are canonical, so two kept
+// keys never produce the same runtime key and map order cannot change the
+// result. "." is absRoot itself: joining it can add a trailing separator (a
+// bare Windows share root), which would miss the folder's runtime key.
+func resolveSavedOverrides(absRoot string, saved map[string]string) map[string]string {
+	out := make(map[string]string, len(saved))
+	for key, interp := range saved {
+		local, err := filepath.Localize(key)
+		if err != nil || interp == "" {
+			log.Printf("lsp: skipping saved interpreter override %q -> %q: invalid key or empty interpreter", key, interp)
+			continue
+		}
+		if key == "." {
+			out[absRoot] = interp
+			continue
+		}
+		out[filepath.Join(absRoot, local)] = interp
+	}
+	return out
 }

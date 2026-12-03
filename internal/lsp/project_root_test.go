@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // tsMarkers mirrors the TypeScript family marker priority that manager.go will
@@ -331,5 +332,152 @@ func TestPathContains(t *testing.T) {
 		if got := pathContains(tc.parent, tc.child); got != tc.want {
 			t.Errorf("pathContains(%q, %q) = %v, want %v", tc.parent, tc.child, got, tc.want)
 		}
+	}
+}
+
+func TestResolveSavedOverrides(t *testing.T) {
+	root := t.TempDir()
+	in := map[string]string{
+		".": "pyRoot", "services/api": "py", "services/other": "",
+		"./services/web": "py2", "services/web2/": "py2", "a/../services/web3": "py2",
+		"": "py2", "../x": "py2", "/abs": "py2",
+	}
+	if runtime.GOOS == "windows" {
+		in["C:a"], in["NUL"], in["\\a"] = "py2", "py2", "py2"
+	}
+	want := map[string]string{root: "pyRoot", filepath.Join(root, "services", "api"): "py"}
+	got := resolveSavedOverrides(root, in)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("got[%q] = %q, want %q", k, got[k], v)
+		}
+	}
+
+	// "." decodes to the root string itself, the runtime key of the folder. A
+	// joined "." is not always that string: on Windows a bare share root gains
+	// a trailing separator.
+	roots := []string{root}
+	if runtime.GOOS == "windows" {
+		roots = append(roots, `\\host\share`)
+	}
+	for _, r := range roots {
+		got := resolveSavedOverrides(r, map[string]string{".": "py"})
+		if len(got) != 1 || got[r] != "py" {
+			t.Errorf("resolveSavedOverrides(%q, {\".\": py}) = %v, want exactly {%q: py}", r, got, r)
+		}
+	}
+}
+
+func TestProjectKey(t *testing.T) {
+	root := t.TempDir()
+	app := filepath.Join(root, "app")
+	cases := []struct {
+		name, ws, proj, key string
+		err                 error
+		anyErr              bool
+	}{
+		{name: "root", ws: root, proj: root, key: "."},
+		{name: "nested", ws: root, proj: filepath.Join(root, "a", "b"), key: "a/b"},
+		{name: "trailing sep", ws: root, proj: filepath.Join(root, "a") + string(filepath.Separator), key: "a"},
+		{name: "sibling prefix", ws: app, proj: filepath.Join(root, "app-worker"), err: ErrPathOutsideWorkspace},
+		{name: "outside", ws: app, proj: root, err: ErrPathOutsideWorkspace},
+		{name: "empty root", ws: "", proj: root, anyErr: true},
+		{name: "empty project", ws: root, proj: "", anyErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			key, abs, err := ProjectKey(c.ws, c.proj)
+			switch {
+			case c.anyErr:
+				if err == nil || errors.Is(err, ErrPathOutsideWorkspace) {
+					t.Fatalf("err = %v, want a non-outside error", err)
+				}
+			case c.err != nil:
+				if !errors.Is(err, c.err) {
+					t.Fatalf("err = %v, want %v", err, c.err)
+				}
+			default:
+				if err != nil || key != c.key {
+					t.Fatalf("key = %q err = %v, want %q", key, err, c.key)
+				}
+				if want, _ := absClean(c.proj); abs != want {
+					t.Errorf("abs = %q, want %q", abs, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSameDir(t *testing.T) {
+	sep := string(filepath.Separator)
+	a := sep + "a"
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{a, a, true},
+		{a, a + sep, true},
+		{a + sep, a, true},
+		{a, sep + "b", false},
+		{a, a + sep + "b", false},
+		{sep, "", false},
+		{"", sep, false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		if got := sameDir(c.a, c.b); got != c.want {
+			t.Errorf("sameDir(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// returnsWithin fails the test if f is still running after d, so a hang
+// fails the test instead of stalling the suite.
+func returnsWithin(t *testing.T, d time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("still running after %v", d)
+	}
+}
+
+// A bare Windows share root is `\\host\share` once cleaned but
+// `\\host\share\` as the Dir of a file in it, and filepath.Rel between the
+// two spellings never returns. The folder must get one spelling: the root's.
+func TestBareShareRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("UNC share roots exist only on Windows")
+	}
+	const share = `\\host\share`
+
+	// Either argument may carry the trailing separator.
+	for _, c := range []struct{ ws, proj string }{{share, share + `\`}, {share + `\`, share}} {
+		var key, abs string
+		var err error
+		returnsWithin(t, 2*time.Second, func() { key, abs, err = ProjectKey(c.ws, c.proj) })
+		if want, _ := absClean(c.ws); err != nil || key != "." || abs != want {
+			t.Errorf("ProjectKey(%q, %q) = %q, %q, %v; want \".\", %q, nil", c.ws, c.proj, key, abs, err, want)
+		}
+	}
+
+	// Windows refuses a name with a NUL byte before any system call, so this
+	// marker is never found and never sends a lookup to the fake host. The
+	// walk still runs its root comparison and skip-segment check.
+	var root string
+	var err error
+	returnsWithin(t, 2*time.Second, func() {
+		root, err = ResolveProjectRoot(share+`\main.py`, share, []string{"marker\x00"}, []string{"node_modules"})
+	})
+	if err != nil || root != share {
+		t.Errorf("ResolveProjectRoot = %q, %v; want %q", root, err, share)
 	}
 }

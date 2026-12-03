@@ -51,6 +51,10 @@ func NewStdioTransport(name string, dir string, args ...string) (*StdioTransport
 	// Capture stderr so crash diagnostics can be included in error messages.
 	stderrBuf := &limitedBuffer{max: maxStderrCapture}
 	cmd.Stderr = stderrBuf
+	// Wait copies stderr until EOF, and a helper the server started can hold
+	// stderr open after the server exits. WaitDelay closes the pipes that long
+	// after exit so Done, and every Close, are not held by that helper.
+	cmd.WaitDelay = processExitTimeout
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
@@ -112,29 +116,27 @@ func (t *StdioTransport) Receive() (*JSONRPCMessage, error) {
 }
 
 // Close shuts down the transport by closing stdin and waiting for the process.
-// If the server does not exit within 5 seconds, it is killed.
+// If the server does not exit within processExitTimeout, it is killed. Every
+// call returns the process exit error, not only the call that did the work.
 func (t *StdioTransport) Close() error {
-	var closeErr error
 	t.closeOnce.Do(func() {
+		// Arm the kill before closing anything: on Windows, closing a pipe
+		// with a write still pending can itself block, and a timer armed
+		// after that close would never start.
+		kill := time.AfterFunc(processExitTimeout, func() { _ = t.cmd.Process.Kill() })
+		defer kill.Stop()
+
 		// Close stdin to signal the server to exit
 		_ = t.stdin.Close()
 
 		// Close stdout to unblock any pending Receive call
 		_ = t.stdout.Close()
 
-		// Wait for process to finish, with a timeout
-		select {
-		case <-t.done:
-		case <-time.After(processExitTimeout):
-			_ = t.cmd.Process.Kill()
-			<-t.done
-		}
-
-		t.errMu.Lock()
-		closeErr = t.exitErr
-		t.errMu.Unlock()
+		<-t.done
 	})
-	return closeErr
+	t.errMu.Lock()
+	defer t.errMu.Unlock()
+	return t.exitErr
 }
 
 // Done returns a channel that is closed when the server process exits.

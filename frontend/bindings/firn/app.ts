@@ -627,11 +627,13 @@ export function IsWatching(): $CancellablePromise<boolean> {
 }
 
 /**
- * LSPClearInterpreter removes the override and re-detects.
+ * LSPClearInterpreter deletes projectRoot's saved interpreter choice, then
+ * clears it at runtime and re-detects, with the same checks and save-first
+ * rule as LSPSetInterpreter.
  * This is exposed to the frontend via Wails bindings.
  */
-export function LSPClearInterpreter(workspacePath: string): $CancellablePromise<void> {
-    return $Call.ByID(1973317877, workspacePath);
+export function LSPClearInterpreter(openedFolder: string, projectRoot: string): $CancellablePromise<void> {
+    return $Call.ByID(1973317877, openedFolder, projectRoot);
 }
 
 /**
@@ -738,12 +740,15 @@ export function LSPRetryProvision(family: string, projectRoot: string): $Cancell
 }
 
 /**
- * LSPSetInterpreter validates + persists a manual interpreter override for the
- * workspace and re-wires/restarts the affected server.
+ * LSPSetInterpreter saves a manual interpreter choice for projectRoot in the
+ * opened folder's state file, then applies it and restarts that project's
+ * running Python server. openedFolder is the folder the card was showing; a
+ * call for any other folder is refused. Nothing is applied unless the save
+ * took effect.
  * This is exposed to the frontend via Wails bindings.
  */
-export function LSPSetInterpreter(workspacePath: string, interpreterPath: string): $CancellablePromise<void> {
-    return $Call.ByID(3837696518, workspacePath, interpreterPath);
+export function LSPSetInterpreter(openedFolder: string, projectRoot: string, interpreterPath: string): $CancellablePromise<void> {
+    return $Call.ByID(3837696518, openedFolder, projectRoot, interpreterPath);
 }
 
 /**
@@ -1022,7 +1027,9 @@ export function SetActiveVariant(profileID: string, variant: string): $Cancellab
 
 /**
  * SetLSPWorkspaceRoot updates the LSP manager's workspace root.
- * Called when the workspace changes — shuts down old servers first.
+ * Called when the workspace changes — shuts down old servers first. Under
+ * lspMu, so an interpreter Set/Clear in flight finishes against the folder
+ * it was checked for, and later ones must name this folder.
  * This is exposed to the frontend via Wails bindings.
  */
 export function SetLSPWorkspaceRoot(workspacePath: string): $CancellablePromise<void> {

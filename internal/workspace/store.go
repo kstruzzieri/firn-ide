@@ -51,11 +51,11 @@ func NewStore(fsys filesystem.FileSystem, baseDir string) *Store {
 }
 
 // Save persists the session the frontend sends. It sets LastOpened
-// automatically. The lsp block is not part of that session: SetLSPInterpreter
-// owns it, so Save keeps whatever the file holds and ignores any lsp the
-// state carries (#392). It reads the file on every call, as SetLSPInterpreter
-// does, so a file it cannot read is refused rather than rewritten without its
-// override (#290).
+// automatically. The lsp block is not part of that session:
+// SetLSPInterpreterOverride owns it, so Save keeps whatever the file holds and
+// ignores any lsp the state carries (#392). It reads the file on every call,
+// as SetLSPInterpreterOverride does, so a file it cannot read is refused
+// rather than rewritten without its override (#290).
 func (s *Store) Save(state State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -70,8 +70,8 @@ func (s *Store) Save(state State) error {
 	return s.saveLocked(state)
 }
 
-// saveLocked is Save under s.mu, shared with SetLSPInterpreter so both refuse
-// and write the same way.
+// saveLocked is Save under s.mu, shared with SetLSPInterpreterOverride so
+// both refuse and write the same way.
 func (s *Store) saveLocked(state State) error {
 	if strings.TrimSpace(s.baseDir) == "" {
 		return fmt.Errorf("home directory unavailable: workspace storage is disabled")
@@ -95,6 +95,7 @@ func (s *Store) saveLocked(state State) error {
 		return fmt.Errorf("workspace saving disabled for this session to preserve the existing state file (fix or remove it, then restart Firn): %w", blocked)
 	}
 
+	state.LSP.InterpreterOverride = "" // legacy field is read-only
 	state.LastOpened = time.Now().UTC().Format(time.RFC3339)
 
 	// Ensure nil slices serialize as [] not null
@@ -138,13 +139,26 @@ func (s *Store) saveLocked(state State) error {
 	return nil
 }
 
-// SetLSPInterpreter sets (or, with an empty path, clears) a workspace's
-// interpreter override on the state file in one step under the store's lock,
-// leaving the rest of the saved session as it is. A Load followed by a Save
-// would let a session save land between them and be overwritten with the
-// older session the Load read (#401). An unreadable file refuses the update
-// exactly as Save refuses (#290).
-func (s *Store) SetLSPInterpreter(workspacePath, interpreterPath string) error {
+// SetLSPInterpreterOverride sets (or, with an empty interpreterPath, clears)
+// the interpreter choice for one project, keyed by its path relative to the
+// opened folder workspacePath ("." for the folder itself). It is one locked
+// read-modify-write of the opened folder's file, leaving the rest of the saved
+// session as it is: a Load followed by a Save would let a session save land
+// between them and be overwritten with the older session the Load read (#401).
+// An unreadable file refuses the update exactly as Save refuses (#290).
+//
+// The destination is pinned to workspacePath, whatever workspacePath the
+// decoded file embeds. Both argument checks run before anything is read: the
+// ID of "" is the ID of ".", so a late check could read, and latch, an
+// unrelated file.
+func (s *Store) SetLSPInterpreterOverride(workspacePath, key, interpreterPath string) error {
+	if workspacePath == "" {
+		return fmt.Errorf("workspace path must not be empty")
+	}
+	if _, err := filepath.Localize(key); err != nil {
+		return fmt.Errorf("invalid interpreter key %q: %w", key, err)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -156,11 +170,28 @@ func (s *Store) SetLSPInterpreter(workspacePath, interpreterPath string) error {
 	if err != nil {
 		return err
 	}
-	state := State{WorkspacePath: workspacePath}
+	state := State{}
 	if sf != nil {
 		state = sf.State
 	}
-	state.LSP.InterpreterOverride = interpreterPath
+	state.WorkspacePath = workspacePath
+	if state.WorkspaceName == "" {
+		state.WorkspaceName = filepath.Base(workspacePath)
+	}
+	// Copy so the decoded map is never mutated in place.
+	overrides := make(map[string]string, len(state.LSP.InterpreterOverrides)+1)
+	for k, v := range state.LSP.InterpreterOverrides {
+		overrides[k] = v
+	}
+	if interpreterPath == "" {
+		delete(overrides, key)
+	} else {
+		overrides[key] = interpreterPath
+	}
+	if len(overrides) == 0 {
+		overrides = nil
+	}
+	state.LSP.InterpreterOverrides = overrides
 	return s.saveLocked(state)
 }
 
@@ -227,6 +258,16 @@ func (s *Store) readLocked(id, path string) (*StateFile, error) {
 	if err := json.Unmarshal(data, &sf); err != nil {
 		return nil, s.block(id, fmt.Errorf("parsing workspace state file %s: %w", path, err))
 	}
+
+	// Fold the legacy single choice into the "." key (an existing non-empty
+	// "." entry wins), then drop it so no write can bring it back.
+	if legacy := sf.State.LSP.InterpreterOverride; legacy != "" && sf.State.LSP.InterpreterOverrides["."] == "" {
+		if sf.State.LSP.InterpreterOverrides == nil {
+			sf.State.LSP.InterpreterOverrides = map[string]string{}
+		}
+		sf.State.LSP.InterpreterOverrides["."] = legacy
+	}
+	sf.State.LSP.InterpreterOverride = ""
 
 	return &sf, nil
 }

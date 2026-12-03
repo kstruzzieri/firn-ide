@@ -308,6 +308,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is the only one staged no request is sent. A `.env`, key or credentials
   file outside the folder stays under the rules. (#513)
 
+- A Python interpreter picked on the setup card for a project inside the
+  opened folder is now remembered after a restart, and that sub-folder no
+  longer adds a blank entry to recent workspaces. A choice no longer carries
+  into another opened folder, and an older choice for the opened folder is
+  kept. If a change cannot be saved, the previous interpreter stays in use
+  and Firn says why. For a pick, Firn skips the message if you have since
+  picked again or moved to another project or folder. (#627)
+
 ### Security
 
 - A `models.json` in the folder Firn was started from can no longer read

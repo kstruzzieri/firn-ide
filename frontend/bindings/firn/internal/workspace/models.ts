@@ -120,7 +120,18 @@ export class FileState {
  * machine-specific.
  */
 export class LSPState {
+    /**
+     * InterpreterOverride is the legacy single root choice. It is read-only:
+     * readLocked folds it into InterpreterOverrides["."] and saveLocked never
+     * writes it.
+     */
     "interpreterOverride"?: string;
+
+    /**
+     * InterpreterOverrides maps a project path relative to the opened folder
+     * ("." for the folder itself, slash-separated) to its interpreter path.
+     */
+    "interpreterOverrides"?: { [_ in string]?: string };
 
     /**
      * family -> path (reserved)
@@ -138,9 +149,13 @@ export class LSPState {
      */
     static createFrom($$source: any = {}): LSPState {
         const $$createField1_0 = $$createType5;
+        const $$createField2_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("interpreterOverrides" in $$parsedSource) {
+            $$parsedSource["interpreterOverrides"] = $$createField1_0($$parsedSource["interpreterOverrides"]);
+        }
         if ("serverPathOverride" in $$parsedSource) {
-            $$parsedSource["serverPathOverride"] = $$createField1_0($$parsedSource["serverPathOverride"]);
+            $$parsedSource["serverPathOverride"] = $$createField2_0($$parsedSource["serverPathOverride"]);
         }
         return new LSPState($$parsedSource as Partial<LSPState>);
     }

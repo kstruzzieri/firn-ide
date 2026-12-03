@@ -40,7 +40,8 @@ func newEnvConfigProvider() *envConfigProvider {
 }
 
 // SetInterpreterOverrideFunc lets the manager supply the per-workspace override
-// lookup (reads workspace.State.LSP.InterpreterOverride). Manual override is the
+// lookup (reads the manager's override map, filled at activation from
+// workspace.LSPState.InterpreterOverrides). Manual override is the
 // highest-precedence interpreter source.
 func (p *envConfigProvider) SetInterpreterOverrideFunc(fn func(projectRoot string) string) {
 	if fn != nil {

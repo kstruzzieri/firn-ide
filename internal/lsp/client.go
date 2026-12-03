@@ -14,6 +14,10 @@ import (
 // DefaultRequestTimeout is the default timeout for LSP requests (hover, completion, definition).
 const DefaultRequestTimeout = 10 * time.Second
 
+// defaultRequestTimeout is the deadline applied when a caller passes a context
+// with no deadline; overridden only in tests.
+var defaultRequestTimeout = DefaultRequestTimeout
+
 // clientCapabilities is the static capabilities blob sent during initialization.
 // These don't change at runtime. Go code never reads them back — they're write-once for the server.
 var clientCapabilities = json.RawMessage(`{
@@ -115,6 +119,22 @@ func (c *Client) Initialize(ctx context.Context, rootURI string, initOptions any
 	c.state = ClientStateInitializing
 	c.stateMu.Unlock()
 
+	// A server that stops reading stdin mid-handshake (say, after asking for
+	// workspace/configuration) can leave a write blocked while it holds the
+	// codec's write lock, where ctx cannot reach it; the $/cancelRequest a
+	// timed-out call sends then waits on that lock too. Bound the whole
+	// handshake, initialized included, and close the transport at the
+	// deadline, which fails the blocked write.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
+		defer cancel()
+	}
+	// Deferred after cancel so it runs first: releasing the derived context
+	// must not close the transport of a handshake that finished.
+	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close() })
+	defer stop()
+
 	params := InitializeParams{
 		ProcessID:             nil, // null per LSP spec — we manage server lifecycle ourselves
 		RootURI:               rootURI,
@@ -142,6 +162,14 @@ func (c *Client) Initialize(ctx context.Context, rootURI string, initOptions any
 		return fmt.Errorf("initialized notification: %w", err)
 	}
 
+	if !stop() {
+		// The deadline fired as the handshake finished; the transport is closing.
+		c.stateMu.Lock()
+		c.state = ClientStateStopped
+		c.stateMu.Unlock()
+		return fmt.Errorf("initialize: %w", ctx.Err())
+	}
+
 	c.stateMu.Lock()
 	c.state = ClientStateReady
 	c.stateMu.Unlock()
@@ -162,6 +190,20 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	}
 	c.state = ClientStateShuttingDown
 	c.stateMu.Unlock()
+
+	// A server that stops reading stdin can leave a write blocked where ctx
+	// cannot reach it. Bound the shutdown with defaultRequestTimeout when the
+	// caller sets no deadline, and close the transport at the deadline to fail
+	// that write: closing stdin cancels the pending pipe write, and a process
+	// still alive after processExitTimeout is killed. The final Close below
+	// does no work twice and still returns the exit error.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
+		defer cancel()
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close() })
+	defer stop()
 
 	// Send shutdown request
 	if err := c.call(ctx, "shutdown", nil, nil); err != nil {
@@ -408,7 +450,7 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 	// Apply default timeout if caller provided no deadline
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, DefaultRequestTimeout)
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
 		defer cancel()
 	}
 

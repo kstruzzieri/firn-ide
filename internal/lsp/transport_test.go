@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCodec_WriteAndReadMessage(t *testing.T) {
@@ -197,6 +201,62 @@ func TestLimitedBufferCapsCaptureAndReportsFullWrite(t *testing.T) {
 	}
 	if got := buf.String(); got != "abcde" {
 		t.Fatalf("captured stderr after overflow = %q, want abcde", got)
+	}
+}
+
+// Close kills a server that does not exit on stdin EOF once
+// processExitTimeout has passed.
+func TestStdioTransport_CloseKillsAServerThatIgnoresStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sleep")
+	}
+	tr, err := NewStdioTransport("sleep", "", "30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	returnsWithin(t, processExitTimeout+3*time.Second, func() { _ = tr.Close() })
+}
+
+// When the deadline callback in Client.Shutdown wins Close's once-guard, the
+// caller's own later Close must still see how the server exited.
+func TestStdioTransport_CloseReturnsTheExitErrorEveryTime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	tr, err := NewStdioTransport("sh", "", "-c", "exit 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := tr.Close()
+	second := tr.Close()
+	if first == nil || second != first {
+		t.Fatalf("Close = %v, then %v; want the same exit error twice", first, second)
+	}
+}
+
+// A helper the server starts can inherit stderr and outlive the server. Wait
+// must not wait for that helper, or Done, and every Close, would too.
+func TestStdioTransport_DoneWhileAGrandchildHoldsStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	tr, err := NewStdioTransport("sh", "", "-c", "sleep 30 & echo $! >&2; exit 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// The helper printed its pid; stop it so it does not outlive the test.
+		if pid, err := strconv.Atoi(strings.TrimSpace(tr.Stderr())); err == nil {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+		}
+		_ = tr.Close()
+	})
+	select {
+	case <-tr.Done():
+	case <-time.After(processExitTimeout + 3*time.Second):
+		t.Fatal("Done still open while a grandchild holds stderr")
 	}
 }
 

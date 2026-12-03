@@ -98,7 +98,8 @@ func TestWriteFileAtomicCleansTempAfterRenameFailure(t *testing.T) {
 // data fsynced before the rename, directory fsynced after.
 type syncRecorder struct {
 	FileSystem
-	order []string
+	order   []string
+	syncErr error
 }
 
 func (s *syncRecorder) WriteFileSync(path string, data []byte, perm fs.FileMode) error {
@@ -108,7 +109,7 @@ func (s *syncRecorder) WriteFileSync(path string, data []byte, perm fs.FileMode)
 
 func (s *syncRecorder) SyncDir(string) error {
 	s.order = append(s.order, "sync-dir")
-	return nil
+	return s.syncErr
 }
 
 func (s *syncRecorder) Rename(oldpath, newpath string) error {
@@ -130,6 +131,42 @@ func TestWriteFileAtomicFsyncsDataBeforeRenameAndDirAfter(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != `{"a":1}` {
 		t.Fatalf("ReadFile = %q, %v", data, err)
+	}
+}
+
+func TestWriteFileAtomicPostRenameSyncFailureIsDurabilityUncertain(t *testing.T) {
+	dir := t.TempDir()
+	cause := errors.New("dir sync refused")
+	recorder := &syncRecorder{FileSystem: NewOS(), syncErr: cause}
+	path := filepath.Join(dir, "state.json")
+	err := WriteFileAtomic(recorder, path, []byte(`{"b":2}`), 0o600)
+	if !errors.Is(err, ErrDurabilityUncertain) {
+		t.Fatalf("err = %v, want ErrDurabilityUncertain", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("cause lost: %v", err)
+	}
+	if err.Error() != "syncing directory after atomic rename: dir sync refused" {
+		t.Fatalf("message = %q", err.Error())
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != `{"b":2}` {
+		t.Fatalf("file = %q, want the new bytes", data)
+	}
+}
+
+func TestWriteFileAtomicPreRenameFailureIsNotDurabilityUncertain(t *testing.T) {
+	renameErr := errors.New("rename failed")
+	mock := &Mock{
+		WriteFileFunc: func(string, []byte, fs.FileMode) error { return nil },
+		RenameFunc:    func(_, _ string) error { return renameErr },
+	}
+	err := WriteFileAtomic(&syncRecorder{FileSystem: mock}, "/data/state.json", []byte("{}"), 0o600)
+	if !errors.Is(err, renameErr) {
+		t.Fatalf("err = %v, want rename error", err)
+	}
+	if errors.Is(err, ErrDurabilityUncertain) {
+		t.Fatalf("pre-rename failure reported as durability uncertain: %v", err)
 	}
 }
 
