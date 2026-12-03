@@ -1,0 +1,282 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/kstruzzieri/go-llm/golem"
+	"github.com/kstruzzieri/go-llm/ollama"
+	"github.com/kstruzzieri/go-llm/provider"
+)
+
+// providerError answers one chat request from an openai-compat server that
+// replies status with body, and returns the error the real client produced,
+// wrapped the way golem's provider layer wraps it.
+func providerError(t *testing.T, tgt providerTarget, status int, body string) error {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	tgt.apiFormat = "openai-compat"
+	tgt.destination.Endpoint = srv.URL
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	chatErr := backend.ChatStream(context.Background(), provider.ChatRequest{
+		Model:    tgt.model.Name,
+		Messages: []provider.ChatMessage{{Role: "user", Content: "hi"}},
+	}, func(provider.ChatResponse) error { return nil })
+	if chatErr == nil {
+		t.Fatalf("ChatStream answered %d without an error", status)
+	}
+	return fmt.Errorf("provider: %w", chatErr)
+}
+
+func TestRunFailureMessageProviderStatus(t *testing.T) {
+	const key = "ocg_live_9f8e7d6c5b4a39281706"
+	tgt := testTarget("OpenCode Go", "kimi-k2.7-code")
+	tgt.apiKey = key
+
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   []string
+	}{
+		{
+			name:   "401 echoing the key",
+			status: http.StatusUnauthorized,
+			body:   `{"error":{"message":"Invalid API key ` + key + `, sent as Authorization: Bearer ` + key + `"}}`,
+			want:   []string{"OpenCode Go", "rejected the API key", "HTTP 401", "Invalid API key"},
+		},
+		{
+			name:   "403",
+			status: http.StatusForbidden,
+			body:   `{"error":{"message":"forbidden"}}`,
+			want:   []string{"OpenCode Go", "rejected the API key", "HTTP 403"},
+		},
+		{
+			name:   "400 model not included",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"Model kimi-k2.7-code isn't included in OpenCode Go"}}`,
+			want:   []string{"kimi-k2.7-code", "isn't available on OpenCode Go", "HTTP 400", "isn't included"},
+		},
+		{
+			name:   "404 model not found",
+			status: http.StatusNotFound,
+			body:   `{"error":{"message":"The model kimi-k2.7-code does not exist"}}`,
+			want:   []string{"kimi-k2.7-code", "isn't available on OpenCode Go", "HTTP 404"},
+		},
+		{
+			name:   "other 400 passes the provider message",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"Requests from your region are not allowed"}}`,
+			want:   []string{"OpenCode Go refused the request", "HTTP 400", "Requests from your region are not allowed"},
+		},
+		{
+			name:   "429",
+			status: http.StatusTooManyRequests,
+			body:   `{"error":{"message":"slow down"}}`,
+			want:   []string{"OpenCode Go is rate limiting", "HTTP 429"},
+		},
+		{
+			name:   "503",
+			status: http.StatusServiceUnavailable,
+			body:   `upstream overloaded`,
+			want:   []string{"OpenCode Go had a server error", "HTTP 503", "upstream overloaded"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := providerError(t, tgt, tc.status, tc.body)
+			got := runFailureMessage(tgt, "internal", err)
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("message %q lacks %q", got, want)
+				}
+			}
+			if strings.Contains(got, key) || strings.Contains(got, "9f8e7d6c5b4a") {
+				t.Fatalf("message %q leaks the API key", got)
+			}
+			if n := utf8.RuneCountInString(got); n > maxRunFailureRunes {
+				t.Fatalf("message is %d runes, over the %d cap: %q", n, maxRunFailureRunes, got)
+			}
+		})
+	}
+}
+
+func TestRunFailureMessageNoKeySet(t *testing.T) {
+	tgt := testTarget("OpenCode Go", "kimi-k2.7-code")
+	err := providerError(t, tgt, http.StatusUnauthorized, `{"error":{"message":"OpenCode Go requires an API key"}}`)
+	got := runFailureMessage(tgt, "internal", err)
+	if !strings.Contains(got, "needs an API key") || !strings.Contains(got, "HTTP 401") {
+		t.Fatalf("message %q does not say a key is needed", got)
+	}
+}
+
+func TestRunFailureMessageOllamaStatus(t *testing.T) {
+	tgt := testTarget("local", "qwen3")
+	err := fmt.Errorf("provider: %w", &ollama.APIError{StatusCode: 404, Message: `model "qwen3" not found, try pulling it first`})
+	got := runFailureMessage(tgt, "internal", err)
+	if !strings.Contains(got, "qwen3 isn't available on local") || !strings.Contains(got, "not found") {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+func TestRunFailureMessageConnectionFailure(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	err := fmt.Errorf("provider: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused 10.0.0.9:443")})
+	got := runFailureMessage(tgt, "provider_unavailable", err)
+	if !strings.Contains(got, "couldn't connect to hosted") {
+		t.Fatalf("message = %q", got)
+	}
+	if strings.Contains(got, "10.0.0.9") {
+		t.Fatalf("message %q leaks the dial address", got)
+	}
+}
+
+func TestRedactProviderDetail(t *testing.T) {
+	const key = "my-configured-key-value"
+	cases := []struct {
+		in       string
+		mustNot  []string
+		mustHave []string
+	}{
+		{"Authorization: Bearer abc.def-ghi_123", []string{"abc.def-ghi_123"}, []string{"Bearer [redacted]"}},
+		{"bad key sk-proj-AbCdEf0123456789xyz", []string{"AbCdEf0123456789"}, []string{"[redacted]"}},
+		{"use api_key=hunter2hunter2 next time", []string{"hunter2"}, []string{"api_key=[redacted]"}},
+		{"token: zzzzzzzz and more", []string{"zzzzzzzz"}, []string{"token: [redacted]"}},
+		{"echo " + key + " back", []string{key}, []string{"echo [redacted] back"}},
+		{"opaque " + strings.Repeat("Q", 40), []string{strings.Repeat("Q", 40)}, []string{"opaque [redacted]"}},
+		{"line\nbreak\x00\u202ereversed\ttab", []string{"\n", "\x00", "\u202e", "\t"}, []string{"line break reversed tab"}},
+	}
+	for _, tc := range cases {
+		got := redactProviderDetail(tc.in, key)
+		for _, bad := range tc.mustNot {
+			if strings.Contains(got, bad) {
+				t.Errorf("redactProviderDetail(%q) = %q, still has %q", tc.in, got, bad)
+			}
+		}
+		for _, want := range tc.mustHave {
+			if !strings.Contains(got, want) {
+				t.Errorf("redactProviderDetail(%q) = %q, lacks %q", tc.in, got, want)
+			}
+		}
+	}
+	// A short configured key is not replaced word by word: it would shred
+	// ordinary text, and a key that short is not worth hiding from its owner.
+	if got := redactProviderDetail("a bad request", "a"); got != "a bad request" {
+		t.Fatalf("short key mangled text: %q", got)
+	}
+}
+
+func TestRunFailureMessageCapsLongDetail(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	err := providerError(t, tgt, http.StatusBadRequest, `{"error":{"message":"`+strings.Repeat("word ", 200)+`"}}`)
+	got := runFailureMessage(tgt, "internal", err)
+	if n := utf8.RuneCountInString(got); n > maxRunFailureRunes {
+		t.Fatalf("message is %d runes, over %d", n, maxRunFailureRunes)
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncated message %q has no ellipsis", got)
+	}
+}
+
+// End to end: a provider 401 reaches the run.failed payload through the
+// runtime's presenter, named and with the echoed key removed.
+func TestGolemRuntimeRunFailedNamesProviderFailure(t *testing.T) {
+	const key = "ocg_live_9f8e7d6c5b4a39281706"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"key `+key+` is invalid"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	tgt := testTarget("OpenCode Go", "kimi-k2.7-code")
+	tgt.apiFormat = "openai-compat"
+	tgt.apiKey = key
+	tgt.destination.Endpoint = srv.URL
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil, NewMemorySessionStore(), backend, transport, golemTuning{})
+	if err != nil {
+		t.Fatalf("newGolemRunner: %v", err)
+	}
+	t.Cleanup(func() { _ = runner.Close() })
+
+	var events []golem.Event
+	_, _ = runner.Run(context.Background(), golem.Turn{ThreadID: "t", RunID: "run-1", Message: "hi"}, collectSink(&events))
+	var payload string
+	for _, e := range events {
+		if e.Type == "run.failed" {
+			payload = string(e.Payload)
+		}
+	}
+	if !strings.Contains(payload, "OpenCode Go rejected the API key") {
+		t.Fatalf("run.failed payload %q does not name the key rejection", payload)
+	}
+	if strings.Contains(payload, key) {
+		t.Fatalf("run.failed payload %q leaks the key", payload)
+	}
+}
+
+// A provider that never answers trips http.Client.Timeout, whose error matches
+// context.DeadlineExceeded. The run must still end as run.failed naming the
+// timeout, not as a cancel the user never asked for.
+func TestGolemRuntimeProviderTimeoutFailsRun(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	tgt := testTarget("hosted", "big-coder")
+	tgt.apiFormat = "openai-compat"
+	tgt.destination.Endpoint = srv.URL
+	tgt.timeout = 100 * time.Millisecond
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil, NewMemorySessionStore(), backend, transport, golemTuning{})
+	if err != nil {
+		t.Fatalf("newGolemRunner: %v", err)
+	}
+	t.Cleanup(func() { _ = runner.Close() })
+
+	var events []golem.Event
+	_, runErr := runner.Run(context.Background(), golem.Turn{ThreadID: "t", RunID: "run-1", Message: "hi"}, collectSink(&events))
+	if isCancellationErr(runErr) {
+		t.Fatalf("Run error %v reads as a cancellation", runErr)
+	}
+	var payload string
+	for _, e := range events {
+		if e.Type == "run.canceled" {
+			t.Fatal("a provider timeout ended the run as run.canceled")
+		}
+		if e.Type == "run.failed" {
+			payload = string(e.Payload)
+		}
+	}
+	if !strings.Contains(payload, "hosted didn't answer in time") {
+		t.Fatalf("run.failed payload %q does not name the timeout", payload)
+	}
+}

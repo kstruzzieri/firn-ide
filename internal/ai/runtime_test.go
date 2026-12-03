@@ -506,7 +506,7 @@ func marshalEvents(t *testing.T, events []golem.Event) string {
 	return b.String()
 }
 
-func TestGolemRuntimePublicRunFailureMessage(t *testing.T) {
+func TestGolemRuntimeRunFailureMessageFixedCodes(t *testing.T) {
 	cases := []struct {
 		code string
 		want string
@@ -522,12 +522,12 @@ func TestGolemRuntimePublicRunFailureMessage(t *testing.T) {
 	}
 	leaky := errors.New("secret endpoint http://10.0.0.9 key sk-leak path /home/user/models.json")
 	for _, tc := range cases {
-		got := publicRunFailureMessage(tc.code, leaky)
+		got := runFailureMessage(testTarget("hosted", "big-coder"), tc.code, leaky)
 		if got != tc.want {
-			t.Fatalf("publicRunFailureMessage(%q) = %q, want %q", tc.code, got, tc.want)
+			t.Fatalf("runFailureMessage(%q) = %q, want %q", tc.code, got, tc.want)
 		}
 		if strings.Contains(got, tc.code) || strings.Contains(got, "sk-leak") || strings.Contains(got, "10.0.0.9") {
-			t.Fatalf("publicRunFailureMessage(%q) leaks input: %q", tc.code, got)
+			t.Fatalf("runFailureMessage(%q) leaks input: %q", tc.code, got)
 		}
 	}
 }

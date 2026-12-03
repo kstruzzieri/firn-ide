@@ -1514,6 +1514,28 @@ describe('GolemPanel transcript', () => {
     expect(liveRegion()).toHaveTextContent(/the provider refused/);
   });
 
+  it('shows and announces the whole provider reason a failed run carries (#640)', async () => {
+    await startRun();
+    // The longest shape the Go presenter sends is capped at 200 characters,
+    // the transcript's own error cap, so no part of the reason is cut here.
+    const reason = (
+      'Model kimi-k2.7-code isn’t available on OpenCode Go (HTTP 400). Provider says: ' +
+      'Model kimi-k2.7-code isn’t included in OpenCode Go. Upgrade your plan to use it in this region.'
+    ).padEnd(199, '.');
+    expect(reason.length).toBeLessThanOrEqual(200);
+
+    act(() => {
+      store().ingestEvent(
+        eventPayload({ seq: 2, type: 'run.failed', payload: { code: 'internal', message: reason } })
+      );
+    });
+
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    const region = liveRegion();
+    expect(region).toHaveAttribute('role', 'status');
+    expect(region).toHaveTextContent(`Golem run failed. ${reason}`);
+  });
+
   it('announces an error that arrives without moving any phase', async () => {
     await startRun();
     expect(liveRegion()).toHaveTextContent('Golem is working.');
