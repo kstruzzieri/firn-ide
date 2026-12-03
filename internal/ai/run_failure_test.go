@@ -95,6 +95,14 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
 		{"401 mentioning billing is still the key", http.StatusUnauthorized, `{"error":{"message":"Invalid key; see billing settings"}}`,
 			"OpenCode Go rejected the API key for model " + m + " (HTTP 401)."},
+		{"403 key mentioning billing", http.StatusForbidden, `{"error":{"message":"Invalid API key; see billing settings"}}`,
+			"OpenCode Go rejected the API key for model " + m + " (HTTP 403)."},
+		{"403 model not available in your region", http.StatusForbidden, `{"error":{"message":"Model kimi-k2.7-code is not available in your region"}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
+		{"400 tool descriptions token limit", http.StatusBadRequest, `{"error":{"message":"Tool descriptions may contain at most 256 tokens"}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
+		{"400 unsupported property location", http.StatusBadRequest, `{"error":{"message":"Unsupported tool schema property: location"}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
 		{"other 400", http.StatusBadRequest, `{"error":{"message":"temperature must be below 2"}}`,
 			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
 	}
@@ -144,7 +152,7 @@ func TestRunFailureMessageNeverShowsProviderText(t *testing.T) {
 func TestRunFailureMessageMissingUsageChunk(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
 	err := errors.New("provider: openaicompat: chat stream: ended before usage chunk")
-	if got := runFailureMessage(tgt, "internal", err); got != "hosted ended the answer for model big-coder without its final usage report." {
+	if got := runFailureMessage(tgt, "internal", err); got != "hosted sent an incomplete answer for model big-coder." {
 		t.Fatalf("message = %q", got)
 	}
 }
@@ -452,8 +460,9 @@ func TestNamesModelMissingHugeName(t *testing.T) {
 }
 
 // The real openai-compat client reports a stream cut before its final chunk
-// as text only; the run says the connection was interrupted.
-func TestRunFailureMessagePartialStreamIsInterruption(t *testing.T) {
+// as text only, the same as a clean [DONE] with no finish reason; the run says
+// the answer was incomplete, not that the connection dropped.
+func TestRunFailureMessagePartialStreamIsIncomplete(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprint(w, `data: {"model":"big-coder","choices":[{"index":0,"delta":{"role":"assistant","content":"par"}}]}`+"\n\n")
@@ -474,7 +483,7 @@ func TestRunFailureMessagePartialStreamIsInterruption(t *testing.T) {
 	if chatErr == nil {
 		t.Fatal("a stream cut before its final chunk succeeded")
 	}
-	if got := runFailureMessage(tgt, "internal", chatErr); got != "The connection to hosted was interrupted for model big-coder." {
+	if got := runFailureMessage(tgt, "internal", chatErr); got != "hosted sent an incomplete answer for model big-coder." {
 		t.Fatalf("message = %q (from %v)", got, chatErr)
 	}
 }

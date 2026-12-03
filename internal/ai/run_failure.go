@@ -42,12 +42,15 @@ var (
 	// The prompt, conversation or context itself too long, or its token count
 	// past a limit. "Input validation failed: tool name is too long" or
 	// "request exceeds your quota" is not this.
-	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length)? (is |are )?too long\b|\b(prompt|input|conversation|context|messages?)\b[^.]{0,40}\bexceed(s|ed)?\b[^.]{0,30}\b(tokens?|context|length)\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\b(at most|maximum of|limit of)\s+\d+\s+tokens\b`)
-	// A restriction on where the request comes from, said as one: a bare
-	// mention ("unknown property 'location'") is not this.
-	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b[^.]{0,40}\b(region|country|countries|location|territory|territories)\b|\b(region|country|countries|location|territory|territories)\b[^.]{0,40}\b((is|are) not (allowed|supported|permitted|served)|not (available|supported|allowed)|unavailable|unsupported|blocked|restricted)\b`)
-	// A refusal for the account's quota, plan or billing.
-	accountRefusal = regexp.MustCompile(`(?i)\b(quota|billing|insufficient (funds|balance|credits?)|credit balance|out of credits|payment required|subscription (required|expired|inactive)|upgrade your plan)\b`)
+	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length)? (is |are )?too long\b|\b(prompt|input|conversation|context|messages?)\b[^.]{0,40}\b(exceed(s|ed)?\b[^.]{0,30}\b(tokens?|context|length)|(at most|maximum of|limit of)\s+\d+\s+tokens)\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.]{0,20}\bsupports at most \d+ tokens\b`)
+	// A restriction on where the request comes from: the place must be the
+	// caller's ("your region", "from this country") and a restriction word must
+	// be present. "Unsupported tool schema property: location" is not this.
+	regionRefusal = regexp.MustCompile(`(?i)\byour (region|country|location|territory)\b|\b(from|in) (this|the) (region|country|location|territory)\b`)
+	restriction   = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted|denied)\b`)
+	// The account's quota, plan or billing stated as the cause. A passing
+	// mention ("Invalid API key; see billing settings") is not this.
+	accountRefusal = regexp.MustCompile(`(?i)\b(exceed(s|ed)? (your |the )?(account('s)? |current )?quota|quota (exceeded|reached|exhausted)|insufficient (quota|funds|balance|credits?)|out of credits|payment required|billing (required|issue|problem|(hard )?limit)|subscription (required|expired|inactive)|upgrade your plan)\b`)
 )
 
 // runFailureMessage is the presentation boundary for run.failed events
@@ -90,12 +93,12 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 	switch {
 	case dnsErr != nil, opErr != nil && opErr.Op == "dial":
 		return fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model)
-	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
-		strings.Contains(text, "ended before final chunk"):
+	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return fmt.Sprintf("The connection to %s was interrupted for model %s.", providerName, model)
-	case strings.Contains(text, "ended before usage chunk"):
-		// The answer finished; only the closing usage report is missing.
-		return fmt.Sprintf("%s ended the answer for model %s without its final usage report.", providerName, model)
+	case strings.Contains(text, "ended before final chunk"), strings.Contains(text, "ended before usage chunk"):
+		// The stream closed cleanly but short: a missing finish reason or usage
+		// report. Nothing says the connection dropped.
+		return fmt.Sprintf("%s sent an incomplete answer for model %s.", providerName, model)
 	}
 	switch code {
 	case "run_conflict":
@@ -116,15 +119,16 @@ func statusFailure(target providerTarget, providerName, model string, statusErr 
 	status := statusErr.HTTPStatusCode()
 	reason := normalizeSpace(statusDetail(statusErr))
 	switch {
-	// An explicit reason comes before any inference from 401/403 alone.
+	// An explicit reason comes before any inference from 401/403 alone; a
+	// region restriction before the model, which it may name.
+	case status >= 400 && status < 500 && status != 401 && status != 429 && regionRefusal.MatchString(reason) && restriction.MatchString(reason):
+		return fmt.Sprintf("%s doesn't accept requests from your region for model %s (HTTP %d).", providerName, model, status)
 	case (status == 400 || status == 403 || status == 404) && namesModelMissing(reason, target.model.Name):
 		return fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
 	case status >= 400 && status < 500 && status != 401 && accountRefusal.MatchString(reason):
 		return fmt.Sprintf("%s refused the request for model %s because of the account's quota, plan or billing (HTTP %d).", providerName, model, status)
 	case status == 429:
 		return fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
-	case status >= 400 && status < 500 && status != 401 && regionRefusal.MatchString(reason):
-		return fmt.Sprintf("%s doesn't accept requests from your region for model %s (HTTP %d).", providerName, model, status)
 	case (status == 401 || status == 403) && target.apiFormat != "openai-compat":
 		// Only the openai-compat backend sends a configured key; an Ollama
 		// endpoint behind authentication never received one.
