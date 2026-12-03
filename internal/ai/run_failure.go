@@ -42,15 +42,16 @@ var (
 	// The prompt, conversation or context itself too long, or its token count
 	// past a limit. "Input validation failed: tool name is too long" or
 	// "request exceeds your quota" is not this.
-	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length| tokens?)? (is |are )?(too long|longer than)\b|\b(prompt|input|conversation|context|messages)( length| tokens?)? exceed(s|ed)?\b|\b(prompt|input|conversation|context|messages?)\b[^.:;]{0,30}\b(at most|maximum of|limit of)\s+\d+\s+tokens\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.:;]{0,20}\bsupports at most \d+ tokens\b`)
+	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length| tokens?)? (is |are )?(too long|longer than)\b|\b(prompt|input|conversation|context|messages)( length| tokens?)? exceed(s|ed)?\b[^.:;]{0,30}\b(length|tokens?|context (window|length)|size|characters)\b|\b(prompt|input|conversation|context|messages?)\b[^.:;]{0,30}\b(at most|maximum of|limit of)\s+\d+\s+tokens\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.:;]{0,20}\bsupports at most \d+ tokens\b`)
 	// A restriction on where the request comes from, said in one phrase: "not
 	// available in your region", "Country, region, or territory not
 	// supported". "Unsupported tool schema property: location" or "for help in
 	// your region, contact support" is not this.
-	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b (in|from|for) (your|this|the) (region|country|location|territory)\b|\b(region|country|countries|location|territory|territories)(,? (or )?(region|country|location|territory))*,? (is |are )?not (supported|allowed|available|permitted|served)\b`)
+	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b (in|from|for) (your|this|the) (region|country|location|territory)\b|\b((your|this) (region|country|location|territory)|(region|country|countries)(,? (or )?(region|country|territory))*),? (is |are )?not (supported|allowed|available|permitted|served)\b`)
 	// A rate limit stated over a time window ("per minute", "retry in 10s"),
-	// which a 429 naming a quota can also be.
-	rateWindow = regexp.MustCompile(`(?i)\b(per (second|minute|hour|day)|requests per|retry|try again|rate limit)`)
+	// which a 429 naming a quota can also be. A bare "try again" is not one:
+	// "Insufficient credits. Add credits and try again." is the account.
+	rateWindow = regexp.MustCompile(`(?i)\b(per (second|minute|hour|day)|requests per|(retry|try again) (in|after) \d|rate limit)`)
 	// The account's quota, plan or billing stated as the cause. A passing
 	// mention ("Invalid API key; see billing settings") is not this.
 	accountRefusal = regexp.MustCompile(`(?i)\b(exceed(s|ed)? (your |the )?(account('s)? |current )?quota|quota (exceeded|reached|exhausted)|insufficient (quota|funds|balance|credits?)|out of credits|payment required|billing (required|issue|problem|(hard )?limit)|subscription (required|expired|inactive)|upgrade your plan)\b`)
