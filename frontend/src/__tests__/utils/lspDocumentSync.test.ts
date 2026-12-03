@@ -18,6 +18,7 @@ import {
   closeLSPDocument,
   flushLSPDocumentChange,
   openLSPDocument,
+  reopenLSPDocument,
   resetLSPDocumentSyncState,
   scheduleLSPDocumentChange,
   saveLSPDocument,
@@ -232,6 +233,42 @@ describe('lspDocumentSync', () => {
     );
   });
 
+  // The close gives back the document's reference; a failed final change must
+  // not keep it, or the backend counts a file the editor has closed.
+  it('sends didClose even when the final didChange fails', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    mockDidChange.mockRejectedValueOnce(new Error('server exited'));
+
+    await expect(closeLSPDocument(path, 'x = 2')).rejects.toThrow('server exited');
+
+    expect(mockDidChange).toHaveBeenCalledTimes(1);
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
+    expect(mockDidClose).toHaveBeenCalledWith(path);
+  });
+
+  it('logs the final didChange failure when didClose also fails', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    const changeErr = new Error('change failed');
+    const closeErr = new Error('close failed');
+    mockDidChange.mockRejectedValueOnce(changeErr);
+    mockDidClose.mockRejectedValueOnce(closeErr);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(closeLSPDocument(path, 'x = 2')).rejects.toThrow('close failed');
+      expect(mockDidChange).toHaveBeenCalledTimes(1);
+      expect(mockDidClose).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith(
+        `LSP didChange before close failed for ${path}:`,
+        changeErr
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('waits for an in-flight close before reopening the same path', async () => {
     let resolveClose: () => void = () => {};
     mockDidClose.mockReturnValueOnce(
@@ -306,5 +343,133 @@ describe('lspDocumentSync', () => {
 
     await openLSPDocument('/test/workspace/main.ts', 'typescript', 'const x = 2;');
     expect(mockDidOpen).toHaveBeenCalledTimes(2);
+  });
+
+  // lsp:reconnect re-opens a document the backend lost. If an open of it is
+  // still in flight (a reopen, or the replay of an earlier reconnect), the
+  // backend must get that open first, since it tells a replay from a fresh
+  // open by what is registered. A close that lands meanwhile must not cancel
+  // the replay: the earlier open may register the document, and only a close
+  // sent after both opens removes it.
+  it('orders a reopen after an in-flight didOpen, and a close after both', async () => {
+    let resolveOpen: () => void = () => {};
+    mockDidOpen.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveOpen = resolve;
+      })
+    );
+    const path = '/test/workspace/main.py';
+    const earlier = openLSPDocument(path, 'python', 'x = 1');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+    const replay = reopenLSPDocument(path, 'python', 'x = 2');
+    const close = closeLSPDocument(path);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+    expect(mockDidClose).not.toHaveBeenCalled();
+
+    resolveOpen();
+    await earlier;
+    await replay;
+    await close;
+
+    expect(mockDidOpen).toHaveBeenCalledTimes(2);
+    expect(mockDidOpen).toHaveBeenLastCalledWith(path, 'python', 2, 'x = 2');
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
+    expect(mockDidOpen.mock.invocationCallOrder[1]).toBeLessThan(
+      mockDidClose.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('reopens after an in-flight didOpen that fails', async () => {
+    let rejectOpen: (err: Error) => void = () => {};
+    mockDidOpen.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        rejectOpen = reject;
+      })
+    );
+    const path = '/test/workspace/main.py';
+    const earlier = openLSPDocument(path, 'python', 'x = 1');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+
+    const replay = reopenLSPDocument(path, 'python', 'x = 2');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+    rejectOpen(new Error('server unavailable'));
+    await expect(earlier).rejects.toThrow('server unavailable');
+    await replay;
+
+    expect(mockDidOpen).toHaveBeenCalledTimes(2);
+    expect(trackedLSPDocumentPaths()).toEqual([path]);
+  });
+
+  // A close, and any reopen queued behind it, must reach the backend after a
+  // change the closed document has in flight. Otherwise the older change can
+  // land on the reopened document, or on its replay, over newer content.
+  it('orders a close, and the reopen after it, after an in-flight didChange', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    let resolveChange: () => void = () => {};
+    mockDidChange.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveChange = resolve;
+      })
+    );
+    scheduleLSPDocumentChange(path, 'x = 2');
+    const flushing = flushLSPDocumentChange(path);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidChange).toHaveBeenCalledTimes(1);
+
+    const close = closeLSPDocument(path);
+    const reopen = openLSPDocument(path, 'python', 'x = 2');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidClose).not.toHaveBeenCalled();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+    resolveChange();
+    await flushing;
+    await close;
+    await reopen;
+
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
+    expect(mockDidOpen).toHaveBeenCalledTimes(2);
+    expect(mockDidChange.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDidClose.mock.invocationCallOrder[0]
+    );
+  });
+
+  // A change the replaced document has in flight must reach the backend before
+  // the replay. Otherwise the backend can forward the replay's newer content
+  // and then apply the older change over it, while the frontend counts the
+  // newer content as synced.
+  it('orders a reopen after an in-flight didChange', async () => {
+    const path = '/test/workspace/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    let resolveChange: () => void = () => {};
+    mockDidChange.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveChange = resolve;
+      })
+    );
+    scheduleLSPDocumentChange(path, 'x = 2');
+    const flushing = flushLSPDocumentChange(path);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidChange).toHaveBeenCalledTimes(1);
+
+    const replay = reopenLSPDocument(path, 'python', 'x = 3');
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+    resolveChange();
+    await flushing;
+    await replay;
+
+    expect(mockDidOpen).toHaveBeenCalledTimes(2);
+    expect(mockDidOpen).toHaveBeenLastCalledWith(path, 'python', 3, 'x = 3');
+    expect(mockDidChange.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDidOpen.mock.invocationCallOrder[1]
+    );
   });
 });

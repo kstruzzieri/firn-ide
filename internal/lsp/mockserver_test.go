@@ -85,6 +85,12 @@ func handleMockRequest(msg *JSONRPCMessage, initialized bool) *JSONRPCMessage {
 		})
 
 	case "shutdown":
+		if delay := os.Getenv("FIRN_MOCK_LSP_SHUTDOWN_DELAY_MS"); delay != "" {
+			ms, err := strconv.Atoi(delay)
+			if err == nil && ms > 0 {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+		}
 		return respondWithResult(msg.ID, nil)
 
 	case "textDocument/hover":
@@ -144,17 +150,23 @@ func handleMockRequest(msg *JSONRPCMessage, initialized bool) *JSONRPCMessage {
 }
 
 func emitMockDiagnostics(msg *JSONRPCMessage) {
-	// Extract the document URI from the notification
-	var uri string
+	// Extract the document URI and the text the notification leaves it with;
+	// the diagnostic quotes that text, so tests can tell what content the
+	// server has.
+	var uri, text string
 	if strings.Contains(msg.Method, "didOpen") {
 		var params DidOpenTextDocumentParams
 		if err := json.Unmarshal(msg.Params, &params); err == nil {
 			uri = params.TextDocument.URI
+			text = params.TextDocument.Text
 		}
 	} else {
 		var params DidChangeTextDocumentParams
 		if err := json.Unmarshal(msg.Params, &params); err == nil {
 			uri = params.TextDocument.URI
+			if n := len(params.ContentChanges); n > 0 {
+				text = params.ContentChanges[n-1].Text
+			}
 		}
 	}
 	if uri == "" {
@@ -168,7 +180,7 @@ func emitMockDiagnostics(msg *JSONRPCMessage) {
 			{
 				Range:    Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 5}},
 				Severity: SeverityError,
-				Message:  "mock error diagnostic",
+				Message:  "mock error diagnostic: " + text,
 				Source:   "mock",
 			},
 		},
