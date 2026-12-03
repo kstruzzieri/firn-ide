@@ -379,6 +379,78 @@ func TestSendTargetWithoutCachedKey(t *testing.T) {
 	}
 }
 
+// A cached "unavailable" (no store) is settled for every agent: a send makes
+// no store call and goes keyless. A store that appears later is picked up by
+// opening Golem settings or Refresh (TestSettingsReloadPicksUpAStoreThatAppeared).
+func TestCachedUnavailableMakesNoStoreCall(t *testing.T) {
+	for _, tc := range []struct{ name, endpoint string }{
+		{"remote", "https://api.example.com/v1"},
+		{"local", "http://127.0.0.1:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fake, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", tc.endpoint, ""))
+			acct, ok := credentialAccountForURL("oai", tc.endpoint)
+			if !ok {
+				t.Fatal("no account for oai")
+			}
+			svc.creds.put(acct, credEntry{State: credUnavailable})
+			fake.mu.Lock()
+			fake.probeCalls, fake.getCalls = 0, 0
+			fake.mu.Unlock()
+
+			svc.ensureAgentCredentialCtx(context.Background())
+
+			fake.mu.Lock()
+			probes, gets := fake.probeCalls, fake.getCalls
+			fake.mu.Unlock()
+			if e, _ := svc.creds.get(acct); e.State != credUnavailable || probes != 0 || gets != 0 {
+				t.Fatalf("entry = %+v after %d probes and %d Gets, want unavailable and no store call", e, probes, gets)
+			}
+		})
+	}
+}
+
+// Opening Golem settings or pressing Refresh (both ReloadSettings) looks at a
+// store that has appeared since Firn found none: an available one gives the
+// next remote send its key, and a locked one is recorded locked, so the next
+// turn makes its prompting lookup.
+func TestSettingsReloadPicksUpAStoreThatAppeared(t *testing.T) {
+	const endpoint = "https://api.example.com/v1"
+	for _, state := range []string{storeAvailable, storeLocked} {
+		t.Run(state, func(t *testing.T) {
+			svc, fake, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", endpoint, ""))
+			acct, ok := credentialAccountForURL("oai", endpoint)
+			if !ok {
+				t.Fatal("no account for oai")
+			}
+			svc.creds.put(acct, credEntry{State: credUnavailable})
+			fake.mu.Lock()
+			fake.items[acct] = "sk-late"
+			fake.probe = state
+			fake.mu.Unlock()
+
+			if _, err := svc.ReloadSettings(); err != nil {
+				t.Fatalf("ReloadSettings: %v", err)
+			}
+
+			e, _ := svc.creds.get(acct)
+			svc.bindingGate.RLock()
+			target, _, err := svc.resolveSendTargetLocked(svc.currentBinding().policy)
+			svc.bindingGate.RUnlock()
+			switch state {
+			case storeAvailable:
+				if e.State != credFound || err != nil || target.apiKey != "sk-late" {
+					t.Fatalf("entry = %+v, send err = %v; want found and a keyed send", e, err)
+				}
+			case storeLocked:
+				if e.State != credLocked || err != ErrAgentCredentialLocked {
+					t.Fatalf("entry = %+v, send err = %v; want locked and the send refused", e, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRouteSwitchToPreviouslyNonAgentStoredProviderFetchesKey(t *testing.T) {
 	sandboxAgentConfigEnv(t)
 	t.Chdir(t.TempDir())
@@ -1117,62 +1189,6 @@ func TestPromptAnsweredAfterNewerLockedRefreshSendsKey(t *testing.T) {
 	}
 	if st := svc.creds.storeState(); st != storeAvailable {
 		t.Fatalf("store state = %q, want available: the prompt read the store", st)
-	}
-}
-
-// "unavailable" settles a local agent's lookup, but a remote agent looks again
-// on its next send: a store that appears after Firn started (a Secret Service
-// started late) is then used instead of every turn sending keyless.
-func TestRemoteAgentLooksAgainAfterStoreWasUnavailable(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		endpoint   string
-		probe      string
-		wantState  credState
-		wantKey    string
-		wantProbes int
-		wantGets   int
-	}{
-		{"remote, store appeared", "https://api.example.com/v1", storeAvailable, credFound, "sk-late", 1, 1},
-		{"remote, store still absent", "https://api.example.com/v1", storeUnavailable, credUnavailable, "", 1, 0},
-		{"remote, store locked or not answering", "https://api.example.com/v1", storeLocked, credLocked, "", 1, 0},
-		{"local", "http://127.0.0.1:1", storeAvailable, credUnavailable, "", 0, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc, fake, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", tc.endpoint, ""))
-			acct, ok := credentialAccountForURL("oai", tc.endpoint)
-			if !ok {
-				t.Fatal("no account for oai")
-			}
-			svc.creds.put(acct, credEntry{State: credUnavailable})
-			prompted := false
-			fake.mu.Lock()
-			fake.probe = tc.probe
-			fake.probeCalls = 0
-			fake.getFn = func(ctx context.Context, _ string) (string, error) {
-				if !quietRead(ctx) {
-					prompted = true
-				}
-				return "sk-late", nil
-			}
-			fake.mu.Unlock()
-
-			svc.ensureAgentCredentialCtx(context.Background())
-
-			e, _ := svc.creds.get(acct)
-			fake.mu.Lock()
-			probes, gets := fake.probeCalls, fake.getCalls
-			fake.mu.Unlock()
-			if e.State != tc.wantState || e.Key != tc.wantKey || probes != tc.wantProbes || gets != tc.wantGets {
-				t.Fatalf("entry = %+v after %d probes and %d Gets, want %v with key %q after %d and %d",
-					e, probes, gets, tc.wantState, tc.wantKey, tc.wantProbes, tc.wantGets)
-			}
-			// The store was absent when last asked, so the look again never
-			// prompts: a locked store is left to the next turn's lookup.
-			if prompted {
-				t.Fatal("the look again after unavailable prompted")
-			}
-		})
 	}
 }
 

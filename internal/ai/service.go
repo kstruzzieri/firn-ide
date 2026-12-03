@@ -908,10 +908,9 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 
 // ensureAgentCredential makes one prompting lookup for the active
 // store-eligible openai-compat agent when the cache has no usable entry. A
-// locked or unavailable entry is settled for a local agent, which sends
-// keyless instead (the credential Retry is how the user unlocks it); a remote
-// agent tries once per turn, and after unavailable looks again without
-// prompting. Must be called with NO Service lock held.
+// locked entry is settled for a local agent, which sends keyless instead (the
+// credential Retry is how the user unlocks it); a remote agent tries once per
+// turn. Must be called with NO Service lock held.
 func (s *Service) ensureAgentCredential() { s.ensureAgentCredentialCtx(s.storeCtx) }
 
 // ensureAgentCredentialCtx is ensureAgentCredential bounded by ctx as well as
@@ -951,28 +950,14 @@ func (s *Service) ensureAgentCredentialCtx(ctx context.Context) {
 	if !foundRow {
 		return
 	}
-	prompt := true
 	if entry, ok := s.creds.get(account); ok {
 		switch entry.State {
 		case credFound:
 			if entry.Key != "" {
 				return
 			}
-		case credNotFound:
+		case credNotFound, credUnavailable:
 			return
-		case credUnavailable:
-			// Settled for a local agent. A remote one looks again, or a store
-			// that appears after Firn started (a Secret Service started late)
-			// would never be used and every turn would send keyless. It looks
-			// quietly: the probe runs outside the store slot, so a store still
-			// absent costs one probe and never waits behind another call, and
-			// a store that answers locked, or not at all, is recorded locked
-			// for this turn to refuse and the next one to unlock. macOS and
-			// Windows never give unavailable.
-			if row.Local {
-				return
-			}
-			prompt = false
 		case credLocked:
 			if row.Local {
 				return
@@ -982,7 +967,7 @@ func (s *Service) ensureAgentCredentialCtx(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.storeCtx, cancel)()
-	s.refreshCredentials(ctx, []credentialRow{row}, prompt, ticket)
+	s.refreshCredentials(ctx, []credentialRow{row}, true, ticket)
 }
 
 // errCredentialNotReady is resolveSendTargetLocked's answer for a remote agent

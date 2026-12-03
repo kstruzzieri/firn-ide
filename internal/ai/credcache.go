@@ -477,22 +477,24 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 
 // refreshCredentials queries the OS credential store for the eligible rows and
 // updates the credential cache. A quiet refresh probes first and makes no Get
-// when the probe reports the store unavailable or locked, and its Gets never
-// raise an unlock prompt. The first Get that fails for any other reason than
-// not found or unavailable ends the refresh: every later Get would wait on the
-// same busy store. batch is the refresh's start ticket from creds.begin, which
-// orders it against Apply's store windows; each probe and Get takes its own
-// ticket when it runs (a Get once it holds the store slot), so an answer a
-// newer read or Apply has since superseded is dropped. The store summary is
-// published once, after the rows, from everything the refresh saw: locked if
-// any lookup failed, else available if the probe or a lookup reached the
-// store, else unavailable if the store said it has none (on Linux a Get's
-// unavailable is the seam's own probe). That the store was reached is recorded
-// at once (creds.reached), before the row that showed it is published, so no
-// send relies on an unavailable entry the batch has already disproved. ctx
-// ends the whole refresh: a probe or Get it cuts short is no answer, so
-// neither that row nor any later one is published, and the summary counts
-// only what was answered. Must be called with NO Service lock held.
+// when the probe reports the store unavailable or locked, and its Gets ask the
+// store not to prompt. Only the Linux seam acts on that, and only for a locked
+// collection: a locked macOS keychain still prompts, and go-keyring's Linux
+// Get still unlocks a locked item. The first Get that fails for any other
+// reason than not found or unavailable ends the refresh: every later Get would
+// wait on the same busy store. batch is the refresh's start ticket from
+// creds.begin, which orders it against Apply's store windows; each probe and
+// Get takes its own ticket when it runs (a Get once it holds the store slot),
+// so an answer a newer read or Apply has since superseded is dropped. The
+// store summary is published once, after the rows, from everything the refresh
+// saw: locked if any lookup failed, else available if the probe or a lookup
+// reached the store, else unavailable if the store said it has none (on Linux
+// a Get's unavailable is the seam's own probe). That the store was reached is
+// recorded at once (creds.reached), before the row that showed it is
+// published, so no send relies on an unavailable entry the batch has already
+// disproved. ctx ends the whole refresh: a probe or Get it cuts short is no
+// answer, so neither that row nor any later one is published, and the summary
+// counts only what was answered. Must be called with NO Service lock held.
 func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) {
 	if ctx.Err() != nil {
 		return // ended before it began: no store call, nothing published
