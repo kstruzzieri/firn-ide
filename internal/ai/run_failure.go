@@ -21,11 +21,6 @@ const maxRunFailureUnits = 200
 // long configured name cannot push out the diagnosis and HTTP status.
 const maxTargetNameUnits = 40
 
-// minRedactedKeyBytes is the shortest configured key replaced in place. Text
-// echoing a shorter key is dropped whole instead: replacing a two-letter key
-// would shred ordinary words, and leaving it would disclose the key.
-const minRedactedKeyBytes = 8
-
 // httpStatusError is what both go-llm backends return for a non-2xx answer:
 // openaicompat's statusError and ollama.APIError.
 type httpStatusError interface {
@@ -34,39 +29,31 @@ type httpStatusError interface {
 }
 
 var (
-	bearerToken = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
-	// A credential-named field with a value: key: v, key=v, token="v", JSON's
-	// "access_token":"v", x-api-key. Where the value ends cannot be told
-	// reliably (quoted values hold spaces and escapes), so text matching this
-	// is dropped whole rather than partly redacted. No leading word boundary,
-	// so access_token and x-api-key match.
-	credentialField = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|credential|authorization)s?\b['"]?\s*[:=]`)
-	skKey           = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`)
+	// Provider text is shown only when it reads as plain prose. Anything that
+	// looks structured (a JSON or Python body, a query string, markup, an
+	// escape) or mentions a credential at all is dropped whole: a blocklist
+	// of credential shapes misses one more shape every time, while the
+	// headline already says what went wrong.
+	structuredText = regexp.MustCompile(`[{}\[\]\\=<>]`)
+	credentialWord = regexp.MustCompile(`(?i)key|token|secret|passw|credential|authori[sz]|bearer|cookie|session|\bsk-`)
 	// ponytail: any 32+ run of token characters is treated as a credential.
 	// It can blank a long URL path too; over-redaction is the safe side.
-	opaqueToken = regexp.MustCompile(`[A-Za-z0-9_\-+/=]{32,}`)
-	// A provider naming the model itself as missing, within one sentence (a
-	// dot followed by a non-space, as in "k2.7", does not end one):
-	// "model x not found", "the model x does not exist", "Model x isn't
-	// included in <plan>", "unknown model", "no such model". A feature the
-	// model lacks ("tool calling for this model is not available") or a bad
-	// parameter ("invalid model parameter") is not this, nor a bare 404.
-	modelUnavailable = regexp.MustCompile(`(?i)\bmodel\b(?:[^.!?]|\.\S){0,80}?\b(not found|(is not|isn't|isn’t|not) included|(does not|doesn't|doesn’t) exist)\b|\b(unknown|no such) model\b`)
+	opaqueToken = regexp.MustCompile(`[A-Za-z0-9_\-+/]{32,}`)
 )
 
 // runFailureMessage is the presentation boundary for run.failed events
-// (golem.Options.FailureMessage). A provider's HTTP refusal and a failed
-// connection are named, with the provider and model; the provider's own
-// message is passed through redactProviderDetail and the whole is capped at
-// maxRunFailureUnits. Every other failure keeps its fixed sentence. Run still
-// returns the raw error, which the host logs.
+// (golem.Options.FailureMessage). A provider's HTTP refusal and a failed or
+// interrupted connection are named, with the provider and model; the
+// provider's own message is added only through publicProviderDetail, and the
+// whole is capped at maxRunFailureUnits. Every other failure keeps its fixed
+// sentence. Run still returns the raw error, which the host logs.
 func runFailureMessage(target providerTarget, code string, err error) string {
 	providerName := displayName(target.destination.Provider)
 	model := displayName(target.model.Name)
 	var statusErr httpStatusError
 	if errors.As(err, &statusErr) && statusErr.HTTPStatusCode() >= 400 {
 		status := statusErr.HTTPStatusCode()
-		detail := redactProviderDetail(statusDetail(statusErr), target.apiKey)
+		raw := normalizeSpace(statusDetail(statusErr))
 		var head string
 		switch {
 		case (status == 401 || status == 403) && target.apiFormat != "openai-compat":
@@ -79,7 +66,7 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 			} else {
 				head = fmt.Sprintf("%s rejected the API key for model %s (HTTP %d).", providerName, model, status)
 			}
-		case (status == 400 || status == 404) && namesModelMissing(detail, target.model.Name):
+		case (status == 400 || status == 404) && namesModelMissing(raw, target.model.Name):
 			head = fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
 		case status == 429:
 			head = fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
@@ -88,22 +75,29 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 		default:
 			head = fmt.Sprintf("%s refused the request for model %s (HTTP %d).", providerName, model, status)
 		}
-		if detail != "" {
+		if detail := publicProviderDetail(statusDetail(statusErr), target.apiKey); detail != "" {
 			head += " Provider says: " + detail
 		}
 		return capUTF16(head, maxRunFailureUnits)
 	}
-	// The dial error's own text names the address; only the provider is said.
-	// Only a dial or lookup failure is a connection failure: *url.Error is a
-	// net.Error too, also for a request refused locally before any dial.
+	// No network error's own text is shown: it names the address.
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return fmt.Sprintf("%s didn't answer in time for model %s.", providerName, model)
 	}
+	// Only a dial or lookup failure means Firn never reached the provider. A
+	// read or write failure cut an exchange already under way. *url.Error is
+	// a net.Error too, also for a request refused locally before any dial, so
+	// net.Error alone proves nothing.
 	var opErr *net.OpError
 	var dnsErr *net.DNSError
-	if errors.As(err, &opErr) || errors.As(err, &dnsErr) {
+	errors.As(err, &opErr)
+	errors.As(err, &dnsErr)
+	switch {
+	case dnsErr != nil, opErr != nil && opErr.Op == "dial":
 		return fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model)
+	case opErr != nil:
+		return fmt.Sprintf("The connection to %s was interrupted for model %s.", providerName, model)
 	}
 	switch code {
 	case "run_conflict":
@@ -134,46 +128,52 @@ func statusDetail(err httpStatusError) string {
 	return detail
 }
 
-// redactProviderDetail makes untrusted provider text safe to show, or returns
-// "" when it cannot: control and format characters (bidi overrides included)
-// become spaces; text echoing a short configured key or naming a credential
-// field is dropped whole; the configured key, bearer tokens, sk- keys and long
-// opaque tokens become [redacted]; whitespace collapses to one space.
-func redactProviderDetail(text, apiKey string) string {
-	// Every space, Unicode ones included, becomes one ASCII space before any
-	// match: regexp's \s is ASCII only, so a no-break space after "Bearer"
-	// would otherwise slip past the patterns and be shown as a plain space.
-	text = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+// normalizeSpace turns every control, format and space rune (bidi overrides
+// and Unicode spaces included) into one ASCII space between words. regexp's
+// \s is ASCII only, so this runs before any pattern.
+func normalizeSpace(text string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
 		if unicode.IsGraphic(r) && !unicode.IsSpace(r) {
 			return r
 		}
 		return ' '
 	}, text)), " ")
-	if credentialField.MatchString(text) {
-		return ""
-	}
-	// The configured literal and the key as sent: the transport trims the
-	// header value, so a provider quoting what it received has no padding.
-	for _, key := range []string{apiKey, strings.TrimSpace(apiKey)} {
-		if key == "" || !strings.Contains(text, key) {
-			continue
-		}
-		if len(key) < minRedactedKeyBytes {
-			return ""
-		}
-		text = strings.ReplaceAll(text, key, "[redacted]")
-	}
-	text = bearerToken.ReplaceAllString(text, "Bearer [redacted]")
-	text = skKey.ReplaceAllString(text, "[redacted]")
-	return opaqueToken.ReplaceAllString(text, "[redacted]")
 }
 
-// namesModelMissing reports whether a provider's text says this model is
-// missing: it must quote the model's name and match modelUnavailable, so
-// "Unknown model parameter: temperature" or "tool calling for this model is
-// not available" fall to the generic refusal.
+// publicProviderDetail is the provider's message as the chat may show it, or
+// "" when it may not. The configured key is checked first against the text as
+// received, then as the transport sends it (trimmed) and with its whitespace
+// normalized like the text: text echoing it in any form drops the detail, as
+// does text that looks structured or mentions a credential. What passes is
+// plain prose; a long opaque token in it still becomes [redacted].
+func publicProviderDetail(text, apiKey string) string {
+	normalized := normalizeSpace(text)
+	for _, key := range []string{apiKey, strings.TrimSpace(apiKey), normalizeSpace(apiKey)} {
+		if key != "" && (strings.Contains(text, key) || strings.Contains(normalized, key)) {
+			return ""
+		}
+	}
+	if structuredText.MatchString(normalized) || credentialWord.MatchString(normalized) {
+		return ""
+	}
+	return opaqueToken.ReplaceAllString(normalized, "[redacted]")
+}
+
+// namesModelMissing reports whether a provider's text says that this model,
+// by its configured name, is missing: "<name> not found", "model <name> does
+// not exist", "Model <name> isn't included in <plan>", "unknown model <name>",
+// optionally quoted. The name must be the subject or object of the phrase, so
+// "Unknown model parameter: temperature for model big-coder" or "tool calling
+// for this model is not available" fall to the generic refusal.
 func namesModelMissing(detail, model string) bool {
-	return model != "" && strings.Contains(strings.ToLower(detail), strings.ToLower(model)) && modelUnavailable.MatchString(detail)
+	if model == "" {
+		return false
+	}
+	name := "['\"`‘“]?" + regexp.QuoteMeta(model) + "['\"`’”]?"
+	pattern := `(?i)(?:^|[\s:(])` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist)\b` +
+		`|\b(?:unknown|no such|invalid) model:?\s+` + name + `(?:$|[\s.,;:!?)])` +
+		`|\bmodel not found:?\s+` + name + `(?:$|[\s.,;:!?)])`
+	return regexp.MustCompile(pattern).MatchString(detail)
 }
 
 // displayName is a configured provider or model name made safe for the

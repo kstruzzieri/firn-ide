@@ -63,7 +63,7 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 			name:   "401 echoing the key",
 			status: http.StatusUnauthorized,
 			body:   `{"error":{"message":"Invalid API key ` + key + `, sent as Bearer ` + key + `"}}`,
-			want:   []string{"OpenCode Go", "rejected the API key", "HTTP 401", "Invalid API key"},
+			want:   []string{"OpenCode Go rejected the API key for model kimi-k2.7-code (HTTP 401)."},
 		},
 		{
 			name:   "403",
@@ -151,64 +151,45 @@ func TestRunFailureMessageConnectionFailure(t *testing.T) {
 	}
 }
 
-func TestRedactProviderDetail(t *testing.T) {
+func TestPublicProviderDetail(t *testing.T) {
 	const key = "my-configured-key-value"
-	cases := []struct {
-		in       string
-		mustNot  []string
-		mustHave []string
-	}{
-		{"sent Bearer abc.def-ghi_123", []string{"abc.def-ghi_123"}, []string{"Bearer [redacted]"}},
-		{"sent Bearer\u00a0abc.def", []string{"abc.def"}, []string{"Bearer [redacted]"}},
-		{"bad key sk-proj-AbCdEf0123456789xyz", []string{"AbCdEf0123456789"}, []string{"[redacted]"}},
-		{"echo " + key + " back", []string{key}, []string{"echo [redacted] back"}},
-		{"opaque " + strings.Repeat("Q", 40), []string{strings.Repeat("Q", 40)}, []string{"opaque [redacted]"}},
-		{"line\nbreak\x00\u202ereversed\ttab", []string{"\n", "\x00", "\u202e", "\t"}, []string{"line break reversed tab"}},
-	}
-	for _, tc := range cases {
-		got := redactProviderDetail(tc.in, key)
-		for _, bad := range tc.mustNot {
-			if strings.Contains(got, bad) {
-				t.Errorf("redactProviderDetail(%q) = %q, still has %q", tc.in, got, bad)
-			}
-		}
-		for _, want := range tc.mustHave {
-			if !strings.Contains(got, want) {
-				t.Errorf("redactProviderDetail(%q) = %q, lacks %q", tc.in, got, want)
-			}
-		}
-	}
-	// A credential-named field is dropped whole: a quoted value can hold
-	// spaces and escapes, so no partial redaction is trusted.
-	for _, in := range []string{
-		"use api_key=hunter2hunter2 next time",
-		`bad token="abc 123" here`,
-		`{"detail":"denied","password":"two words, \"quoted\""}`,
-		`{"x-api-key":"zz99"}`,
-		"access_token=abc123&x=1",
-		"token: zzzzzzzz and more",
-		"Authorization: Basic dXNlcjpwYXNz",
-		`{'access_token': 'abc'}`,
+	// Plain prose passes, with spaces normalized and long tokens redacted.
+	for in, want := range map[string]string{
+		"Model kimi-k2.7-code isn't included in OpenCode Go": "Model kimi-k2.7-code isn't included in OpenCode Go",
+		"Requests from your region are not allowed":          "Requests from your region are not allowed",
+		"line\nbreak\x00\u202ereversed\ttab\u00a0nbsp":       "line break reversed tab nbsp",
+		"request id " + strings.Repeat("Q", 40) + " failed":  "request id [redacted] failed",
+		"upstream overloaded, try later":                     "upstream overloaded, try later",
 	} {
-		if got := redactProviderDetail(in, key); got != "" {
-			t.Errorf("redactProviderDetail(%q) = %q, want it dropped", in, got)
+		if got := publicProviderDetail(in, key); got != want {
+			t.Errorf("publicProviderDetail(%q) = %q, want %q", in, got, want)
 		}
 	}
-	// The key as sent: a configured key with trailing spaces is trimmed in
-	// the header, and a provider quotes the trimmed form.
-	if got := redactProviderDetail("bad key short7k", "short7k  "); got != "" {
-		t.Fatalf("trimmed short key kept: %q", got)
-	}
-	if got := redactProviderDetail("bad key a-long-enough-key", "a-long-enough-key \t"); strings.Contains(got, "a-long-enough-key") {
-		t.Fatalf("trimmed key kept: %q", got)
-	}
-	// Text echoing a key too short to replace word by word is dropped whole:
-	// replacing would shred ordinary words, keeping it would disclose the key.
-	if got := redactProviderDetail("Invalid credential 'dev-key'", "dev-key"); got != "" {
-		t.Fatalf("short echoed key kept: %q", got)
-	}
-	if got := redactProviderDetail("a bad request", "zz"); got != "a bad request" {
-		t.Fatalf("short key absent from the text still changed it: %q", got)
+	// Anything structured, mentioning a credential, or echoing the key in any
+	// form is dropped whole: no partial redaction is trusted.
+	for _, tc := range []struct{ in, key string }{
+		{"Invalid API key " + key, key},
+		{"echo " + key + " back", key},
+		{"Invalid credential dev-key", "dev-key"},
+		{"bad value short7k", "short7k  "},        // as sent: the header is trimmed
+		{"bad value two words", "two\twords"},     // the text's spaces were normalized
+		{"bad value two\u00a0words", "two words"}, // a Unicode space in the echo
+		{"sent Bearer abc.def-ghi_123", key},
+		{"sent Bearer\u00a0abc.def", key},
+		{"bad key sk-proj-AbCdEf0123456789xyz", key},
+		{"use api_key=hunter2hunter2 next time", key},
+		{`bad token="abc 123" here`, key},
+		{`{"detail":"denied","password":"two words, \"quoted\""}`, key},
+		{`{"detail":"{\"access_token\":\"abc\"}"}`, key},
+		{`{'access_token': 'abc'}`, key},
+		{"Authorization: Basic dXNlcjpwYXNz", key},
+		{"access_token=abc123&x=1", key},
+		{"<html><body>401</body></html>", key},
+		{"session expired for x", key},
+	} {
+		if got := publicProviderDetail(tc.in, tc.key); got != "" {
+			t.Errorf("publicProviderDetail(%q, key %q) = %q, want it dropped", tc.in, tc.key, got)
+		}
 	}
 }
 
@@ -337,6 +318,8 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 		{http.StatusBadRequest, `{"error":{"message":"Tool calling for this model is not available"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Invalid model parameter: temperature"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature for model big-coder"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"big-coder-v2 not found"}}`},
 	} {
 		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
 		if strings.Contains(got, "isn't available") {
@@ -403,5 +386,25 @@ func TestRunFailureMessageLocalRequestErrorIsNotConnection(t *testing.T) {
 	dns := fmt.Errorf("provider: %w", &url.Error{Op: "Post", URL: "https://x.invalid", Err: &net.DNSError{Err: "no such host", Name: "x.invalid"}})
 	if got := runFailureMessage(tgt, "provider_unavailable", dns); got != "Firn couldn't connect to hosted for model big-coder." {
 		t.Fatalf("DNS failure message = %q", got)
+	}
+}
+
+// The diagnosis reads the provider's text before redaction: a long model id
+// that the opaque-token rule would blank is still matched.
+func TestRunFailureMessageLongModelIDStillDiagnosed(t *testing.T) {
+	tgt := testTarget("hf", "Qwen/Qwen3-Coder-480B-A35B-Instruct-Turbo-Preview")
+	got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusNotFound,
+		`{"error":{"message":"The model Qwen/Qwen3-Coder-480B-A35B-Instruct-Turbo-Preview does not exist"}}`))
+	if !strings.Contains(got, "isn't available on hf (HTTP 404).") {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+// A reset after the exchange began is an interruption, not a failed connect.
+func TestRunFailureMessageReadResetIsInterruption(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	err := fmt.Errorf("provider: %w", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer 10.0.0.9:443")})
+	if got := runFailureMessage(tgt, "provider_unavailable", err); got != "The connection to hosted was interrupted for model big-coder." {
+		t.Fatalf("message = %q", got)
 	}
 }
