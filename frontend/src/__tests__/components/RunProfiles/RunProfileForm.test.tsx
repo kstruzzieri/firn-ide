@@ -6,6 +6,7 @@ import { useIDEStore } from '../../../stores/ideStore';
 import { SaveRunProfile, DeleteRunProfile, OpenFolderDialog } from '../../../wails/bindings';
 import type { RunProfile } from '../../../types/runProfile';
 import type { workspace } from '../../../wails/bindings';
+import { expectIdentifierInput } from '../../helpers/identifierInput';
 
 jest.mock('../../../wails/bindings', () => ({
   SaveRunProfile: jest.fn(),
@@ -64,6 +65,14 @@ it('keeps preview-tag text independent of the workspace accent', () => {
   );
   expect(css).toMatch(/\.tag\s*\{[^}]*color:\s*var\(--text-primary\)/s);
   expect(css).not.toMatch(/\.tag\s*\{[^}]*color:\s*var\(--accent\)/s);
+});
+
+it('keeps command, paths and env vars exactly as typed (#642)', () => {
+  render(<RunProfileForm state={{ mode: 'create' }} />);
+  fireEvent.click(screen.getByRole('button', { name: /add variable/i }));
+  for (const label of ['Command', 'Working directory', 'Env key 1', 'Env value 1', 'Env file']) {
+    expectIdentifierInput(screen.getByLabelText(label));
+  }
 });
 
 it('disables Save until name and command are present', () => {

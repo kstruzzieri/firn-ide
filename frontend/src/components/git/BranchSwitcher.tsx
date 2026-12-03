@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { GitBranchIcon, ChevronDownIcon } from '../icons';
 import { useGitStore } from '../../stores/gitStore';
 import styles from './BranchSwitcher.module.css';
+import { IDENTIFIER_INPUT_PROPS } from '../../utils/identifierInput';
 
 /** Fixed-position coordinates for the portaled popup. */
 interface PopupPos {
@@ -159,6 +160,7 @@ export function BranchSwitcher({
               ref={inputRef}
               className={styles.search}
               placeholder="Find or create branch"
+              {...IDENTIFIER_INPUT_PROPS}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               aria-label="Find or create branch"

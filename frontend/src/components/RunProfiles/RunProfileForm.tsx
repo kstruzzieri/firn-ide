@@ -20,6 +20,7 @@ import {
 } from '../../utils/runProfileForm';
 import { commandWorkspaceMismatch, pickWorkspaceForCommand } from '../../utils/commandWorkspace';
 import styles from './RunProfileForm.module.css';
+import { IDENTIFIER_INPUT_PROPS } from '../../utils/identifierInput';
 
 const ALL_TAGS: ProfileTag[] = ['build', 'test', 'dev', 'lint', 'deploy'];
 const OTHER = '__other__';
@@ -376,6 +377,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
           <input
             className={`${styles.input} ${styles.mono}`}
             value={values.command}
+            {...IDENTIFIER_INPUT_PROPS}
             onChange={(e) => onCommandChange(e.target.value)}
             aria-label="Command"
           />
@@ -388,6 +390,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
             <input
               className={`${styles.input} ${styles.mono}`}
               value={values.workingDir}
+              {...IDENTIFIER_INPUT_PROPS}
               placeholder="workspace folder"
               onChange={(e) => patch({ workingDir: e.target.value })}
               aria-label="Working directory"
@@ -406,6 +409,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
               <input
                 className={`${styles.input} ${styles.mono}`}
                 value={row.key}
+                {...IDENTIFIER_INPUT_PROPS}
                 placeholder="KEY"
                 aria-label={`Env key ${i + 1}`}
                 onChange={(e) => updateEnvRow(i, { ...row, key: e.target.value })}
@@ -414,6 +418,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
               <input
                 className={`${styles.input} ${styles.mono}`}
                 value={row.value}
+                {...IDENTIFIER_INPUT_PROPS}
                 placeholder="value"
                 aria-label={`Env value ${i + 1}`}
                 onChange={(e) => updateEnvRow(i, { ...row, value: e.target.value })}
@@ -441,6 +446,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
           <input
             className={`${styles.input} ${styles.mono}`}
             value={values.envFile}
+            {...IDENTIFIER_INPUT_PROPS}
             placeholder=".env.local"
             onChange={(e) => patch({ envFile: e.target.value })}
             aria-label="Env file"

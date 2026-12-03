@@ -14,6 +14,7 @@ import * as RoutingCardModule from '../../../components/GolemConfig/RoutingCard'
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import { KeyVault, type Change } from '../../../types/golemConfig';
 import type { ProviderProjection } from '../../../types/golem';
+import { expectIdentifierInput } from '../../helpers/identifierInput';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
@@ -350,6 +351,13 @@ describe('ProviderEditor', () => {
     expect(endpoint).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText(/punycode/)).toBeInTheDocument();
     expect(onStage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the provider name and endpoint exactly as typed (#642)', async () => {
+    renderCard();
+    await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+    expectIdentifierInput(screen.getByLabelText('Provider name'));
+    expectIdentifierInput(screen.getByLabelText('Endpoint'));
   });
 
   it('refuses a colliding provider name with the provider_exists copy', async () => {

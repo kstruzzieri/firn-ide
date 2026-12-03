@@ -16,6 +16,7 @@ jest.mock('../../wails/bindings', () => ({
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import { GitCheckout, GitBranches } from '../../wails/bindings';
 import { BranchSwitcher } from './BranchSwitcher';
+import { expectIdentifierInput } from '../../__tests__/helpers/identifierInput';
 import { useGitStore } from '../../stores/gitStore';
 import type { git } from '../../wails/bindings';
 
@@ -108,6 +109,13 @@ describe('BranchSwitcher', () => {
     // Portaled out of the panel so no ancestor stacking/overflow can clip it.
     expect(popup.parentElement).toBe(document.body);
     expect(popup.style.position).toBe('fixed');
+  });
+
+  it('keeps a typed branch name exactly as typed (#642)', () => {
+    seed(true);
+    render(<BranchSwitcher />);
+    fireEvent.click(screen.getByRole('button', { name: /branch: main/i }));
+    expectIdentifierInput(screen.getByLabelText('Find or create branch'));
   });
 
   it('focuses the search input on the very first open', () => {
