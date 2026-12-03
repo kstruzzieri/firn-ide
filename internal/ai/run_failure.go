@@ -40,7 +40,7 @@ var (
 	// reliably (quoted values hold spaces and escapes), so text matching this
 	// is dropped whole rather than partly redacted. No leading word boundary,
 	// so access_token and x-api-key match.
-	credentialField = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|credential|authorization)s?\b"?\s*[:=]`)
+	credentialField = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|credential|authorization)s?\b['"]?\s*[:=]`)
 	skKey           = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`)
 	// ponytail: any 32+ run of token characters is treated as a credential.
 	// It can blank a long URL path too; over-redaction is the safe side.
@@ -79,7 +79,7 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 			} else {
 				head = fmt.Sprintf("%s rejected the API key for model %s (HTTP %d).", providerName, model, status)
 			}
-		case (status == 400 || status == 404) && modelUnavailable.MatchString(detail):
+		case (status == 400 || status == 404) && namesModelMissing(detail, target.model.Name):
 			head = fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
 		case status == 429:
 			head = fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
@@ -94,11 +94,15 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 		return capUTF16(head, maxRunFailureUnits)
 	}
 	// The dial error's own text names the address; only the provider is said.
+	// Only a dial or lookup failure is a connection failure: *url.Error is a
+	// net.Error too, also for a request refused locally before any dial.
 	var netErr net.Error
-	if errors.As(err, &netErr) {
-		if netErr.Timeout() {
-			return fmt.Sprintf("%s didn't answer in time for model %s.", providerName, model)
-		}
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Sprintf("%s didn't answer in time for model %s.", providerName, model)
+	}
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	if errors.As(err, &opErr) || errors.As(err, &dnsErr) {
 		return fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model)
 	}
 	switch code {
@@ -136,12 +140,15 @@ func statusDetail(err httpStatusError) string {
 // field is dropped whole; the configured key, bearer tokens, sk- keys and long
 // opaque tokens become [redacted]; whitespace collapses to one space.
 func redactProviderDetail(text, apiKey string) string {
-	text = strings.Map(func(r rune) rune {
-		if unicode.IsGraphic(r) {
+	// Every space, Unicode ones included, becomes one ASCII space before any
+	// match: regexp's \s is ASCII only, so a no-break space after "Bearer"
+	// would otherwise slip past the patterns and be shown as a plain space.
+	text = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsGraphic(r) && !unicode.IsSpace(r) {
 			return r
 		}
 		return ' '
-	}, text)
+	}, text)), " ")
 	if credentialField.MatchString(text) {
 		return ""
 	}
@@ -158,8 +165,15 @@ func redactProviderDetail(text, apiKey string) string {
 	}
 	text = bearerToken.ReplaceAllString(text, "Bearer [redacted]")
 	text = skKey.ReplaceAllString(text, "[redacted]")
-	text = opaqueToken.ReplaceAllString(text, "[redacted]")
-	return strings.Join(strings.Fields(text), " ")
+	return opaqueToken.ReplaceAllString(text, "[redacted]")
+}
+
+// namesModelMissing reports whether a provider's text says this model is
+// missing: it must quote the model's name and match modelUnavailable, so
+// "Unknown model parameter: temperature" or "tool calling for this model is
+// not available" fall to the generic refusal.
+func namesModelMissing(detail, model string) bool {
+	return model != "" && strings.Contains(strings.ToLower(detail), strings.ToLower(model)) && modelUnavailable.MatchString(detail)
 }
 
 // displayName is a configured provider or model name made safe for the

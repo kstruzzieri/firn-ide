@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,7 @@ func TestRedactProviderDetail(t *testing.T) {
 		mustHave []string
 	}{
 		{"sent Bearer abc.def-ghi_123", []string{"abc.def-ghi_123"}, []string{"Bearer [redacted]"}},
+		{"sent Bearer\u00a0abc.def", []string{"abc.def"}, []string{"Bearer [redacted]"}},
 		{"bad key sk-proj-AbCdEf0123456789xyz", []string{"AbCdEf0123456789"}, []string{"[redacted]"}},
 		{"echo " + key + " back", []string{key}, []string{"echo [redacted] back"}},
 		{"opaque " + strings.Repeat("Q", 40), []string{strings.Repeat("Q", 40)}, []string{"opaque [redacted]"}},
@@ -186,6 +188,7 @@ func TestRedactProviderDetail(t *testing.T) {
 		"access_token=abc123&x=1",
 		"token: zzzzzzzz and more",
 		"Authorization: Basic dXNlcjpwYXNz",
+		`{'access_token': 'abc'}`,
 	} {
 		if got := redactProviderDetail(in, key); got != "" {
 			t.Errorf("redactProviderDetail(%q) = %q, want it dropped", in, got)
@@ -333,6 +336,7 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 		{http.StatusBadRequest, `{"error":{"message":"this model does not support tool calls"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Tool calling for this model is not available"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Invalid model parameter: temperature"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature"}}`},
 	} {
 		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
 		if strings.Contains(got, "isn't available") {
@@ -385,5 +389,19 @@ func TestRunFailureMessageOllamaAuthIsNeutral(t *testing.T) {
 	got := runFailureMessage(tgt, "internal", fmt.Errorf("provider: %w", &ollama.APIError{StatusCode: 401, Message: "unauthorized"}))
 	if strings.Contains(got, "rejected the API key") || !strings.Contains(got, "secured requires authentication Firn does not send for model qwen3 (HTTP 401).") {
 		t.Fatalf("message = %q", got)
+	}
+}
+
+// *url.Error is a net.Error even for a request refused before any dial; that
+// is not a connection failure.
+func TestRunFailureMessageLocalRequestErrorIsNotConnection(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	err := fmt.Errorf("provider: %w", &url.Error{Op: "Post", URL: "https://example.invalid/v1", Err: errors.New("net/http: invalid header field value for \"Authorization\"")})
+	if got := runFailureMessage(tgt, "internal", err); got != "The Golem run failed." {
+		t.Fatalf("message = %q", got)
+	}
+	dns := fmt.Errorf("provider: %w", &url.Error{Op: "Post", URL: "https://x.invalid", Err: &net.DNSError{Err: "no such host", Name: "x.invalid"}})
+	if got := runFailureMessage(tgt, "provider_unavailable", dns); got != "Firn couldn't connect to hosted for model big-coder." {
+		t.Fatalf("DNS failure message = %q", got)
 	}
 }
