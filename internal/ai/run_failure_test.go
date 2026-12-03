@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/kstruzzieri/go-llm/golem"
@@ -111,8 +112,8 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 			if strings.Contains(got, key) || strings.Contains(got, "9f8e7d6c5b4a") {
 				t.Fatalf("message %q leaks the API key", got)
 			}
-			if n := utf8.RuneCountInString(got); n > maxRunFailureRunes {
-				t.Fatalf("message is %d runes, over the %d cap: %q", n, maxRunFailureRunes, got)
+			if n := utf16Len(got); n > maxRunFailureUnits {
+				t.Fatalf("message is %d UTF-16 units, over the %d cap: %q", n, maxRunFailureUnits, got)
 			}
 		})
 	}
@@ -158,6 +159,9 @@ func TestRedactProviderDetail(t *testing.T) {
 		{"Authorization: Bearer abc.def-ghi_123", []string{"abc.def-ghi_123"}, []string{"Bearer [redacted]"}},
 		{"bad key sk-proj-AbCdEf0123456789xyz", []string{"AbCdEf0123456789"}, []string{"[redacted]"}},
 		{"use api_key=hunter2hunter2 next time", []string{"hunter2"}, []string{"api_key=[redacted]"}},
+		{`bad token="abc123" here`, []string{"abc123"}, []string{`token="[redacted]`}},
+		{`{"detail":"denied","token":"abc123","x-api-key":"zz99"}`, []string{"abc123", "zz99"}, []string{`"token":"[redacted]`}},
+		{"access_token=abc123&x=1", []string{"abc123"}, []string{"access_token=[redacted]"}},
 		{"token: zzzzzzzz and more", []string{"zzzzzzzz"}, []string{"token: [redacted]"}},
 		{"echo " + key + " back", []string{key}, []string{"echo [redacted] back"}},
 		{"opaque " + strings.Repeat("Q", 40), []string{strings.Repeat("Q", 40)}, []string{"opaque [redacted]"}},
@@ -176,10 +180,13 @@ func TestRedactProviderDetail(t *testing.T) {
 			}
 		}
 	}
-	// A short configured key is not replaced word by word: it would shred
-	// ordinary text, and a key that short is not worth hiding from its owner.
-	if got := redactProviderDetail("a bad request", "a"); got != "a bad request" {
-		t.Fatalf("short key mangled text: %q", got)
+	// Text echoing a key too short to replace word by word is dropped whole:
+	// replacing would shred ordinary words, keeping it would disclose the key.
+	if got := redactProviderDetail("Invalid credential 'dev-key'", "dev-key"); got != "" {
+		t.Fatalf("short echoed key kept: %q", got)
+	}
+	if got := redactProviderDetail("a bad request", "zz"); got != "a bad request" {
+		t.Fatalf("short key absent from the text still changed it: %q", got)
 	}
 }
 
@@ -187,8 +194,8 @@ func TestRunFailureMessageCapsLongDetail(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
 	err := providerError(t, tgt, http.StatusBadRequest, `{"error":{"message":"`+strings.Repeat("word ", 200)+`"}}`)
 	got := runFailureMessage(tgt, "internal", err)
-	if n := utf8.RuneCountInString(got); n > maxRunFailureRunes {
-		t.Fatalf("message is %d runes, over %d", n, maxRunFailureRunes)
+	if n := utf16Len(got); n > maxRunFailureUnits {
+		t.Fatalf("message is %d UTF-16 units, over %d", n, maxRunFailureUnits)
 	}
 	if !strings.HasSuffix(got, "…") {
 		t.Fatalf("truncated message %q has no ellipsis", got)
@@ -278,5 +285,74 @@ func TestGolemRuntimeProviderTimeoutFailsRun(t *testing.T) {
 	}
 	if !strings.Contains(payload, "hosted didn't answer in time") {
 		t.Fatalf("run.failed payload %q does not name the timeout", payload)
+	}
+}
+
+func utf16Len(text string) int { return len(utf16.Encode([]rune(text))) }
+
+// A body that is not an OpenAI error envelope reaches the message raw; a
+// credential field in it must still be redacted.
+func TestRunFailureMessageRawBodyFallbackRedacts(t *testing.T) {
+	tgt := testTarget("gateway", "big-coder")
+	err := providerError(t, tgt, http.StatusUnauthorized, `{"detail":"denied","access_token":"tok-abc123"}`)
+	got := runFailureMessage(tgt, "internal", err)
+	if strings.Contains(got, "tok-abc123") {
+		t.Fatalf("message %q leaks the token", got)
+	}
+	if !strings.Contains(got, "denied") {
+		t.Fatalf("message %q lost the provider's reason", got)
+	}
+}
+
+func TestRunFailureMessageNotAModelProblem(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusNotFound, `404 page not found`},
+		{http.StatusBadRequest, `{"error":{"message":"this model does not support tool calls"}}`},
+	} {
+		got := runFailureMessage(tgt, "internal", providerError(t, tgt, tc.status, tc.body))
+		if strings.Contains(got, "isn't available") {
+			t.Errorf("%d %q diagnosed as an unavailable model: %q", tc.status, tc.body, got)
+		}
+		if !strings.Contains(got, "hosted refused the request for model big-coder") {
+			t.Errorf("%d %q: message %q", tc.status, tc.body, got)
+		}
+	}
+}
+
+func TestRunFailureMessageNamesModelOnEveryBranch(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	got := runFailureMessage(tgt, "internal", providerError(t, tgt, http.StatusTooManyRequests, ``))
+	if got != "hosted is rate limiting requests for model big-coder (HTTP 429)." {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+func TestRunFailureMessageBoundsAndSanitizesNames(t *testing.T) {
+	tgt := testTarget(strings.Repeat("p", 220), "evil\n\u202emodel")
+	tgt.apiKey = "a-long-enough-key"
+	got := runFailureMessage(tgt, "internal", providerError(t, tgt, http.StatusUnauthorized, `{"error":{"message":"nope"}}`))
+	if !strings.Contains(got, "rejected the API key") || !strings.Contains(got, "HTTP 401") {
+		t.Fatalf("long provider name pushed out the diagnosis: %q", got)
+	}
+	if strings.ContainsAny(got, "\n\u202e") {
+		t.Fatalf("configured name control or bidi rune reached the message: %q", got)
+	}
+}
+
+func TestCapUTF16NeverSplitsAnAstralRune(t *testing.T) {
+	text := strings.Repeat("a", 198) + "\U0001F600\U0001F600"
+	got := capUTF16(text, 200)
+	if n := utf16Len(got); n > 200 {
+		t.Fatalf("capped to %d units", n)
+	}
+	if !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("bad cut %q", got)
+	}
+	if got := capUTF16(strings.Repeat("a", 198)+"\U0001F600", 200); got != strings.Repeat("a", 198)+"\U0001F600" {
+		t.Fatalf("text at exactly the limit was cut: %q", got)
 	}
 }
