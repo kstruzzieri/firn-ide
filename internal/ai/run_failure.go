@@ -42,12 +42,15 @@ var (
 	// The prompt, conversation or context itself too long, or its token count
 	// past a limit. "Input validation failed: tool name is too long" or
 	// "request exceeds your quota" is not this.
-	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length)? (is |are )?too long\b|\b(prompt|input|conversation|context|messages?)\b[^.]{0,40}\b(exceed(s|ed)?\b[^.]{0,30}\b(tokens?|context|length)|(at most|maximum of|limit of)\s+\d+\s+tokens)\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.]{0,20}\bsupports at most \d+ tokens\b`)
-	// A restriction on where the request comes from: the place must be the
-	// caller's ("your region", "from this country") and a restriction word must
-	// be present. "Unsupported tool schema property: location" is not this.
-	regionRefusal = regexp.MustCompile(`(?i)\byour (region|country|location|territory)\b|\b(from|in) (this|the) (region|country|location|territory)\b`)
-	restriction   = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted|denied)\b`)
+	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length| tokens?)? (is |are )?(too long|longer than)\b|\b(prompt|input|conversation|context|messages)( length| tokens?)? exceed(s|ed)?\b|\b(prompt|input|conversation|context|messages?)\b[^.:;]{0,30}\b(at most|maximum of|limit of)\s+\d+\s+tokens\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.:;]{0,20}\bsupports at most \d+ tokens\b`)
+	// A restriction on where the request comes from, said in one phrase: "not
+	// available in your region", "Country, region, or territory not
+	// supported". "Unsupported tool schema property: location" or "for help in
+	// your region, contact support" is not this.
+	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b (in|from|for) (your|this|the) (region|country|location|territory)\b|\b(region|country|countries|location|territory|territories)(,? (or )?(region|country|location|territory))*,? (is |are )?not (supported|allowed|available|permitted|served)\b`)
+	// A rate limit stated over a time window ("per minute", "retry in 10s"),
+	// which a 429 naming a quota can also be.
+	rateWindow = regexp.MustCompile(`(?i)\b(per (second|minute|hour|day)|requests per|retry|try again|rate limit)`)
 	// The account's quota, plan or billing stated as the cause. A passing
 	// mention ("Invalid API key; see billing settings") is not this.
 	accountRefusal = regexp.MustCompile(`(?i)\b(exceed(s|ed)? (your |the )?(account('s)? |current )?quota|quota (exceeded|reached|exhausted)|insufficient (quota|funds|balance|credits?)|out of credits|payment required|billing (required|issue|problem|(hard )?limit)|subscription (required|expired|inactive)|upgrade your plan)\b`)
@@ -121,10 +124,12 @@ func statusFailure(target providerTarget, providerName, model string, statusErr 
 	switch {
 	// An explicit reason comes before any inference from 401/403 alone; a
 	// region restriction before the model, which it may name.
-	case status >= 400 && status < 500 && status != 401 && status != 429 && regionRefusal.MatchString(reason) && restriction.MatchString(reason):
+	case status >= 400 && status < 500 && status != 401 && status != 429 && regionRefusal.MatchString(reason):
 		return fmt.Sprintf("%s doesn't accept requests from your region for model %s (HTTP %d).", providerName, model, status)
 	case (status == 400 || status == 403 || status == 404) && namesModelMissing(reason, target.model.Name):
 		return fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
+	case status == 429 && rateWindow.MatchString(reason):
+		return fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
 	case status >= 400 && status < 500 && status != 401 && accountRefusal.MatchString(reason):
 		return fmt.Sprintf("%s refused the request for model %s because of the account's quota, plan or billing (HTTP %d).", providerName, model, status)
 	case status == 429:
