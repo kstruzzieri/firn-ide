@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -31,11 +32,13 @@ type httpStatusError interface {
 var (
 	// Provider text is shown only when it reads as plain prose. Anything that
 	// looks structured (a JSON or Python body, a query string, markup, an
-	// escape) or mentions a credential at all is dropped whole: a blocklist
-	// of credential shapes misses one more shape every time, while the
-	// headline already says what went wrong.
-	structuredText = regexp.MustCompile(`[{}\[\]\\=<>]`)
-	credentialWord = regexp.MustCompile(`(?i)key|token|secret|passw|credential|authori[sz]|bearer|cookie|session|\bsk-`)
+	// escape, URL userinfo) or mentions a credential at all is dropped whole:
+	// a blocklist of credential shapes misses one more shape every time, while
+	// the headline already says what went wrong.
+	structuredText = regexp.MustCompile(`[{}\[\]\\=<>@]`)
+	// Credential words as words or field-name parts, not substrings: "Turkey"
+	// must pass, "access_token", "x-api-key" and "apikey" must not.
+	credentialWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:api|access|auth|refresh|client)?(?:key|keys|token|tokens|secret|secrets|passw[a-z]*|credentials?|authori[sz][a-z]*|bearer|cookies?|sessions?)(?:$|[^a-z])|\bsk-`)
 	// ponytail: any 32+ run of token characters is treated as a credential.
 	// It can blank a long URL path too; over-redaction is the safe side.
 	opaqueToken = regexp.MustCompile(`[A-Za-z0-9_\-+/]{32,}`)
@@ -89,6 +92,10 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 	// read or write failure cut an exchange already under way. *url.Error is
 	// a net.Error too, also for a request refused locally before any dial, so
 	// net.Error alone proves nothing.
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return fmt.Sprintf("Firn couldn't verify the TLS certificate of %s for model %s.", providerName, model)
+	}
 	var opErr *net.OpError
 	var dnsErr *net.DNSError
 	errors.As(err, &opErr)

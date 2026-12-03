@@ -159,6 +159,8 @@ func TestPublicProviderDetail(t *testing.T) {
 		"Requests from your region are not allowed":          "Requests from your region are not allowed",
 		"line\nbreak\x00\u202ereversed\ttab\u00a0nbsp":       "line break reversed tab nbsp",
 		"request id " + strings.Repeat("Q", 40) + " failed":  "request id [redacted] failed",
+		"Requests from Turkey are not allowed":               "Requests from Turkey are not allowed",
+		"The monkey sessionless keyboard turkeys":            "The monkey sessionless keyboard turkeys",
 		"upstream overloaded, try later":                     "upstream overloaded, try later",
 	} {
 		if got := publicProviderDetail(in, key); got != want {
@@ -186,6 +188,10 @@ func TestPublicProviderDetail(t *testing.T) {
 		{"access_token=abc123&x=1", key},
 		{"<html><body>401</body></html>", key},
 		{"session expired for x", key},
+		{"Upstream https://svc:example-pw@proxy.local failed", key},
+		{"bad apikey abc", key},
+		{"x-api-key missing", key},
+		{"refresh_token expired", key},
 	} {
 		if got := publicProviderDetail(tc.in, tc.key); got != "" {
 			t.Errorf("publicProviderDetail(%q, key %q) = %q, want it dropped", tc.in, tc.key, got)
@@ -406,5 +412,30 @@ func TestRunFailureMessageReadResetIsInterruption(t *testing.T) {
 	err := fmt.Errorf("provider: %w", &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer 10.0.0.9:443")})
 	if got := runFailureMessage(tgt, "provider_unavailable", err); got != "The connection to hosted was interrupted for model big-coder." {
 		t.Fatalf("message = %q", got)
+	}
+}
+
+// An untrusted certificate is named without its text or the address.
+func TestRunFailureMessageTLSVerificationFailure(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	tgt := testTarget("hosted", "big-coder")
+	tgt.apiFormat = "openai-compat"
+	tgt.destination.Endpoint = srv.URL
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	chatErr := backend.ChatStream(context.Background(), provider.ChatRequest{
+		Model:    "big-coder",
+		Messages: []provider.ChatMessage{{Role: "user", Content: "hi"}},
+	}, func(provider.ChatResponse) error { return nil })
+	if chatErr == nil {
+		t.Fatal("ChatStream trusted the test certificate")
+	}
+	got := runFailureMessage(tgt, "internal", fmt.Errorf("provider: %w", chatErr))
+	if got != "Firn couldn't verify the TLS certificate of hosted for model big-coder." {
+		t.Fatalf("message = %q (from %v)", got, chatErr)
 	}
 }
