@@ -15,7 +15,7 @@
  * (userinfo, queries, resolvability, collisions against a document that moved).
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   API_FORMATS,
   MAX_ENDPOINT_BYTES,
@@ -302,6 +302,10 @@ export function ProviderEditor({
   /** What is already in the draft: the baseline the Apply gate compares to. */
   const [committed, setCommitted] = useState<ProviderFields>(initial);
   const [problems, setProblems] = useState<Problems>({});
+  const [keyClearedForEndpoint, setKeyClearedForEndpoint] = useState(false);
+  // A key may be entered before the first endpoint. Keep it while the first
+  // address is typed, until focus leaves the field or that address is replaced.
+  const enteringFirstEndpoint = useRef(false);
   const [refusal, setRefusal] = useState('');
   /** #322: only a brand-new provider starts from a preset. */
   const [presetId, setPresetId] = useState(CUSTOM_PRESET_ID);
@@ -344,6 +348,18 @@ export function ProviderEditor({
   // Editing invalidates the last verdict rather than leaving a stale red field:
   // Stage re-checks everything anyway.
   const patch = (next: Partial<ProviderFields>) => {
+    // The key in the field can belong to the old endpoint even before Done stages it.
+    if (
+      next.endpoint !== undefined &&
+      next.endpoint !== fields.endpoint &&
+      !(enteringFirstEndpoint.current && next.endpoint.startsWith(fields.endpoint)) &&
+      fields.keyValue !== ''
+    ) {
+      next = { ...next, keyValue: '' };
+      setKeyClearedForEndpoint(true);
+    } else if (next.keyValue !== undefined) {
+      setKeyClearedForEndpoint(false);
+    }
     if (next.keyValue === '') setPinnedDestination(null);
     setFields((current) => ({ ...current, ...next }));
     setProblems({});
@@ -492,6 +508,7 @@ export function ProviderEditor({
     onStage(changes, drop);
 
     setPinnedDestination(null);
+    setKeyClearedForEndpoint(false);
     const next = { ...fields, keyValue: '' };
     setFields(next);
     setCommitted(next);
@@ -538,17 +555,21 @@ export function ProviderEditor({
               // request-wide refusal, which drops the typed keys (retainsKeys).
               `Firn has not checked ${sName} yet. If it is not available when you Apply, Apply stops without saving anything, and you enter this key again.`
             : `Saved in ${sName}, not in models.json.`;
+  // Clear and Remove delete the applied account even if the draft shows a new endpoint.
+  const appliedAccount = endpointEdited
+    ? `this provider at ${provider.endpoint}`
+    : 'this provider and endpoint';
   const clearConfirmationCopy =
     !adding && fields.clearKey && provider !== null
       ? provider.credentialSource === 'store'
-        ? `This deletes the key from ${sName}. Any configuration using this provider and endpoint loses it.`
+        ? `This deletes the key from ${sName}. Any configuration using ${appliedAccount} loses it.`
         : provider.credentialSource === 'file' || provider.credentialSource === 'env'
           ? keyInWorkingDirectory
             ? `This removes the key from models.json. A models.json in the folder Firn was started from never uses ${sName}, so this provider has no key afterwards.`
             : `This removes the key from models.json. If ${sName} holds a key for this provider and endpoint, Golem uses it afterwards; clear again to delete it.`
           : // A staged or latched Clear the current state no longer proves a stored key
             // for: if the store comes back before Apply, it still deletes a shared key.
-            `If ${sName} holds a key for this provider and endpoint, this deletes it, and any configuration using this provider and endpoint loses it.`
+            `If ${sName} holds a key for ${appliedAccount}, this deletes it, and any configuration using ${appliedAccount} loses it.`
       : undefined;
 
   // tabIndex is how an Apply-bar chip focuses the editor it names (§3.3).
@@ -660,11 +681,26 @@ export function ProviderEditor({
               `${id}-endpoint-hint`,
               endpointEditedOnStored && `${id}-endpoint-caution`,
               moveCancelled && `${id}-endpoint-move`,
-              stagedKeyDropped && `${id}-endpoint-key`,
+              (keyClearedForEndpoint || stagedKeyDropped) && `${id}-endpoint-key`,
               errorId('endpoint')
             )}
             value={fields.endpoint}
-            onChange={(event) => edit('endpoint', { endpoint: event.target.value })}
+            onFocus={() => {
+              enteringFirstEndpoint.current = fields.endpoint === '';
+            }}
+            onBlur={() => {
+              enteringFirstEndpoint.current = false;
+            }}
+            onChange={(event) => {
+              const endpoint = event.target.value;
+              edit('endpoint', { endpoint });
+              // A paste or autofill supplies the address in one action. Even an
+              // appended suffix can change its host before the field loses focus.
+              const inputType = (event.nativeEvent as InputEvent).inputType;
+              if (inputType === 'insertFromPaste' || inputType === 'insertReplacementText') {
+                enteringFirstEndpoint.current = false;
+              }
+            }}
           />
           <span className={styles.fieldHint} id={`${id}-endpoint-hint`}>
             An http:// or https:// URL. Firn checks the shape; Golem validates the rest when you
@@ -680,9 +716,11 @@ export function ProviderEditor({
               {`Changing the endpoint cancels the move to ${sName}.`}
             </span>
           )}
-          {stagedKeyDropped && (
+          {(keyClearedForEndpoint || stagedKeyDropped) && (
             <span className={styles.fieldCaution} id={`${id}-endpoint-key`}>
-              Changing the endpoint drops the key you typed. Type it again for the new endpoint.
+              {keyClearedForEndpoint
+                ? 'Changing the endpoint cleared the key field. Type the API key again for this endpoint.'
+                : 'Changing the endpoint drops the key you typed. Type it again for the new endpoint.'}
             </span>
           )}
           {problems.endpoint !== undefined && (
@@ -849,7 +887,7 @@ export function ProviderEditor({
               }}
             />
             <span className={styles.checkboxBox} aria-hidden="true" />
-            {`Also delete the stored key from ${sName}, which affects any configuration using this provider and endpoint`}
+            {`Also delete the stored key from ${sName}, which affects any configuration using ${appliedAccount}`}
           </label>
         )}
         {!adding && (

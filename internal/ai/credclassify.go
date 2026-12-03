@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	secretServiceBusName      = "org.freedesktop.secrets"
-	secretServiceLoginPath    = "/org/freedesktop/secrets/collection/login"
-	secretServiceDefaultAlias = "/org/freedesktop/secrets/aliases/default"
+	secretServiceBusName   = "org.freedesktop.secrets"
+	secretServiceLoginPath = "/org/freedesktop/secrets/collection/login"
 	// dbusServiceUnknown is the bus daemon's answer when no process owns, or
 	// can be started for, the Secret Service name.
 	dbusServiceUnknown = "org.freedesktop.DBus.Error.ServiceUnknown"
@@ -84,6 +83,12 @@ func classifySecretServiceErr(err error) error {
 	if errors.Is(err, ErrCredentialStoreUnavailable) {
 		return ErrCredentialStoreUnavailable
 	}
+	if errors.Is(err, errCredentialCollectionLocked) {
+		return errCredentialCollectionLocked
+	}
+	if errors.Is(err, errCredentialItemLocked) {
+		return errCredentialItemLocked
+	}
 	if errors.Is(err, ErrCredentialStoreLocked) {
 		return ErrCredentialStoreLocked
 	}
@@ -131,12 +136,12 @@ func classifyWincredErr(err error) error {
 // but refused the dial (ECONNREFUSED while dbus restarts, EACCES, EMFILE, a
 // tcp timeout), a failure after the connect (a nonce-tcp nonce file), any
 // failure among several addresses (godbus reports only the last one's), and
-// an address godbus cannot parse (a bare socket path) are locked, so a remote
-// send still tries the store instead of going out keyless. "autolaunch:" is
+// an address godbus cannot parse (a bare socket path) are inconclusive, so a
+// remote send still tries the store instead of going out keyless. "autolaunch:" is
 // no address, as godbus reads it.
 func classifyBusDialErr(err error, address string) string {
 	if strings.Contains(address, ";") {
-		return storeLocked
+		return storeProbeFailed
 	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Op == "dial" && opErr.Net == "unix" && errors.Is(opErr.Err, syscall.ENOENT) {
@@ -145,7 +150,7 @@ func classifyBusDialErr(err error, address string) string {
 	var errno syscall.Errno
 	var netErr net.Error
 	if (address != "" && address != "autolaunch:") || errors.As(err, &errno) || errors.As(err, &netErr) {
-		return storeLocked
+		return storeProbeFailed
 	}
 	return storeUnavailable
 }
@@ -168,6 +173,8 @@ func secretServiceGate(state string, quiet bool) error {
 	case state == storeUnavailable:
 		return ErrCredentialStoreUnavailable
 	case state == storeLocked && quiet:
+		return errCredentialCollectionLocked
+	case state == storeProbeFailed && quiet:
 		return ErrCredentialStoreLocked
 	}
 	return nil
@@ -177,43 +184,53 @@ func secretServiceGate(state string, quiet bool) error {
 // is listed, else the default alias. "unavailable" is only ever a confirmed
 // answer: nothing owns or can start the Secret Service, or neither collection
 // exists (go-keyring never creates one). Once the service is confirmed, any
-// error or timeout is "locked", so the send path still makes its one prompting
-// attempt instead of sending without a key.
+// error or timeout is inconclusive. The send path still makes its prompting
+// attempt before sending.
 func probeSecretService(b secretBus) string {
+	_, state := probeSecretCollection(b)
+	return state
+}
+
+// probeSecretCollection returns the collection it actually checked, so a
+// subsequent read need not resolve a mutable default alias a second time.
+func probeSecretCollection(b secretBus) (string, string) {
 	owned, err := b.HasOwner(secretServiceBusName)
 	if err != nil {
-		return storeLocked
+		return "", storeProbeFailed
 	}
 	if !owned {
 		activatable, err := b.Activatable(secretServiceBusName)
 		if err != nil {
-			return storeLocked
+			return "", storeProbeFailed
 		}
 		if !activatable {
-			return storeUnavailable
+			return "", storeUnavailable
 		}
 	}
 
 	cols, err := b.Collections()
 	if err != nil {
-		return storeLocked
+		return "", storeProbeFailed
 	}
 
 	target := secretServiceLoginPath
 	if !slices.Contains(cols, secretServiceLoginPath) {
 		alias, err := b.DefaultAlias()
 		if err != nil {
-			return storeLocked
+			return "", storeProbeFailed
 		}
 		if alias == "" || alias == "/" {
-			return storeUnavailable
+			return "", storeUnavailable
 		}
-		target = secretServiceDefaultAlias
+		target = alias
 	}
 
 	locked, err := b.CollectionLocked(target)
-	if err != nil || locked {
-		return storeLocked
+	if err != nil {
+		return "", storeProbeFailed
 	}
-	return storeAvailable
+	if locked {
+		return target, storeLocked
+	}
+	return target, storeAvailable
 }

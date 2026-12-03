@@ -205,7 +205,7 @@ func TestProbeSecretService(t *testing.T) {
 	const (
 		login   = "/org/freedesktop/secrets/collection/login"
 		session = "/org/freedesktop/secrets/collection/session"
-		alias   = "/org/freedesktop/secrets/aliases/default"
+		alias   = "/org/freedesktop/secrets/collection/kdewallet"
 		name    = "org.freedesktop.secrets"
 	)
 	busDown := errors.New("bus down")
@@ -222,21 +222,21 @@ func TestProbeSecretService(t *testing.T) {
 			calls: []string{"HasOwner:" + name, "Activatable:" + name},
 		},
 		{
-			name:  "HasOwner error -> locked",
+			name:  "HasOwner error -> inconclusive",
 			bus:   fakeSecretBus{hasOwnerErr: busDown},
-			want:  storeLocked,
+			want:  storeProbeFailed,
 			calls: []string{"HasOwner:" + name},
 		},
 		{
-			name:  "Activatable error -> locked",
+			name:  "Activatable error -> inconclusive",
 			bus:   fakeSecretBus{activatableErr: busDown},
-			want:  storeLocked,
+			want:  storeProbeFailed,
 			calls: []string{"HasOwner:" + name, "Activatable:" + name},
 		},
 		{
-			name:  "Collections error -> locked",
+			name:  "Collections error -> inconclusive",
 			bus:   fakeSecretBus{hasOwner: true, collectionsErr: busDown},
-			want:  storeLocked,
+			want:  storeProbeFailed,
 			calls: []string{"HasOwner:" + name, "Collections"},
 		},
 		{
@@ -284,19 +284,19 @@ func TestProbeSecretService(t *testing.T) {
 			calls: []string{"HasOwner:" + name, "Collections", "DefaultAlias"},
 		},
 		{
-			name:  "DefaultAlias error -> locked",
+			name:  "DefaultAlias error -> inconclusive",
 			bus:   fakeSecretBus{hasOwner: true, collections: []string{session}, defaultAliasErr: busDown},
-			want:  storeLocked,
+			want:  storeProbeFailed,
 			calls: []string{"HasOwner:" + name, "Collections", "DefaultAlias"},
 		},
 		{
-			name: "CollectionLocked error -> locked",
+			name: "CollectionLocked error -> inconclusive",
 			bus: fakeSecretBus{
 				hasOwner:    true,
 				collections: []string{login},
 				lockedErr:   map[string]error{login: busDown},
 			},
-			want:  storeLocked,
+			want:  storeProbeFailed,
 			calls: []string{"HasOwner:" + name, "Collections", "CollectionLocked:" + login},
 		},
 	}
@@ -356,15 +356,15 @@ func TestClassifyBusDialErr(t *testing.T) {
 		{"autolaunch with no bus found", "autolaunch:", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
 		dial("address names no transport", "", storeUnavailable),
 		dial("socket path does not exist", missing, storeUnavailable),
-		dial("connection refused", "unix:path="+stale, storeLocked),
-		dial("several addresses, all missing", missing+";"+missing, storeLocked),
+		dial("connection refused", "unix:path="+stale, storeProbeFailed),
+		dial("several addresses, all missing", missing+";"+missing, storeProbeFailed),
 		// A bare socket path, missing its "unix:path=" prefix, is a session
 		// that has a bus Firn cannot parse, not a confirmed absence.
-		dial("malformed configured address", filepath.Join(dir, "bus"), storeLocked),
-		{"permission denied", missing, dialErr("unix", os.NewSyscallError("connect", syscall.EACCES)), storeLocked},
-		{"too many open files", missing, dialErr("unix", os.NewSyscallError("socket", syscall.EMFILE)), storeLocked},
-		{"tcp timeout", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.ErrDeadlineExceeded), storeLocked},
-		{"tcp ENOENT is not a missing socket", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.NewSyscallError("connect", syscall.ENOENT)), storeLocked},
+		dial("malformed configured address", filepath.Join(dir, "bus"), storeProbeFailed),
+		{"permission denied", missing, dialErr("unix", os.NewSyscallError("connect", syscall.EACCES)), storeProbeFailed},
+		{"too many open files", missing, dialErr("unix", os.NewSyscallError("socket", syscall.EMFILE)), storeProbeFailed},
+		{"tcp timeout", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.ErrDeadlineExceeded), storeProbeFailed},
+		{"tcp ENOENT is not a missing socket", "tcp:host=127.0.0.1,port=1", dialErr("tcp", os.NewSyscallError("connect", syscall.ENOENT)), storeProbeFailed},
 	}
 	if runtime.GOOS != "windows" { // godbus registers nonce-tcp off Windows only
 		tcp, err := net.Listen("tcp", "127.0.0.1:0")
@@ -375,7 +375,7 @@ func TestClassifyBusDialErr(t *testing.T) {
 		port := tcp.Addr().(*net.TCPAddr).Port
 		// The connect succeeds; reading the nonce file then fails with ENOENT.
 		cases = append(cases, dial("nonce file missing after connect",
-			fmt.Sprintf("nonce-tcp:host=127.0.0.1,port=%d,noncefile=%s", port, filepath.Join(dir, "nonce")), storeLocked))
+			fmt.Sprintf("nonce-tcp:host=127.0.0.1,port=%d,noncefile=%s", port, filepath.Join(dir, "nonce")), storeProbeFailed))
 	}
 	if runtime.GOOS == "darwin" { // godbus discovers no address of its own there
 		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
@@ -406,7 +406,9 @@ func TestSecretServiceGate(t *testing.T) {
 		{storeAvailable, false, nil},
 		{storeAvailable, true, nil},
 		{storeLocked, false, nil},
-		{storeLocked, true, ErrCredentialStoreLocked},
+		{storeLocked, true, errCredentialCollectionLocked},
+		{storeProbeFailed, true, ErrCredentialStoreLocked},
+		{storeProbeFailed, false, nil},
 		{storeUnavailable, false, ErrCredentialStoreUnavailable},
 		{storeUnavailable, true, ErrCredentialStoreUnavailable},
 	} {

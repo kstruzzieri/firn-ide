@@ -1264,13 +1264,14 @@ type storeOpKind uint8
 const (
 	storeOpSet storeOpKind = iota + 1
 	storeOpDelete
+	storeOpMigrate
 )
 
 type storeOp struct {
 	Kind     storeOpKind
 	Provider string
 	Account  string
-	Secret   string // set only
+	Secret   string // set or migrate
 }
 
 func keyDestinationFor(state string) string {
@@ -1948,7 +1949,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
-				Kind:     storeOpSet,
+				Kind:     storeOpMigrate,
 				Provider: change.Name,
 				Account:  acct,
 				Secret:   priorProv.APIKey,

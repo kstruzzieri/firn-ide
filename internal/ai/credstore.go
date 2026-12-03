@@ -15,7 +15,7 @@ type CredentialStore interface {
 	// Backend names the platform store: keychain, credential_manager,
 	// secret_service or none.
 	Backend() string
-	// Probe reports available, unavailable or locked without prompting.
+	// Probe reports available, unavailable, locked, or storeProbeFailed without prompting.
 	Probe(ctx context.Context) string
 	// Get reads one account's secret.
 	Get(ctx context.Context, account string) (string, error)
@@ -34,6 +34,9 @@ const (
 	storeAvailable   = "available"
 	storeUnavailable = "unavailable"
 	storeLocked      = "locked"
+	// storeProbeFailed means the store might be locked, but the probe could not
+	// determine that. It is presented as locked without revoking a cached key.
+	storeProbeFailed = "probe_failed"
 	// storeUnchecked is a projection-only summary: nothing has observed the
 	// store yet. No probe or store call ever returns it.
 	storeUnchecked = "unchecked"
@@ -44,6 +47,8 @@ const (
 )
 
 var (
+	// An automatic local read deferred to Settings observed no account state.
+	errCredentialReadDeferred = errors.New("local credential read deferred to settings")
 	// ErrCredentialNotFound means the store answered and holds no item.
 	ErrCredentialNotFound = errors.New("credential not found")
 	// ErrCredentialStoreUnavailable means there is confirmed to be no store.
@@ -53,6 +58,9 @@ var (
 	// the call could start. Nothing was read, written or deleted, so a caller
 	// never needs to read back after it.
 	ErrCredentialStoreLocked = errors.New("credential store locked")
+	// The store explicitly reported an item or its whole collection locked.
+	errCredentialItemLocked       = fmt.Errorf("%w: item locked", ErrCredentialStoreLocked)
+	errCredentialCollectionLocked = fmt.Errorf("%w: collection locked", ErrCredentialStoreLocked)
 	// ErrCredentialStoreTimeout means the call started and its result is
 	// unknown: the caller stopped waiting (it may still complete in the
 	// background), the connection to the store failed mid-call (a mutation
@@ -63,10 +71,30 @@ var (
 	errCredentialTooLarge = fmt.Errorf("credential exceeds %d byte store limit", maxStoreKeyBytes)
 )
 
+// probeStoreState maps an inconclusive probe onto the public locked state.
+func probeStoreState(result string) string {
+	if result == storeProbeFailed {
+		return storeLocked
+	}
+	return result
+}
+
 type (
-	slotEnteredKey struct{}
-	quietReadKey   struct{}
+	slotEnteredKey         struct{}
+	quietReadKey           struct{}
+	localCredentialReadKey struct{}
 )
+
+// withLocalCredentialRead identifies an automatic first lookup for a local
+// model. It must never ask the user to unlock a credential to start chatting.
+func withLocalCredentialRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localCredentialReadKey{}, true)
+}
+
+func localCredentialRead(ctx context.Context) bool {
+	local, _ := ctx.Value(localCredentialReadKey{}).(bool)
+	return local
+}
 
 // withSlotEntered returns ctx carrying fn, which a keyringStore call runs on
 // the caller's goroutine once it holds the store slot, before its platform

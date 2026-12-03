@@ -906,11 +906,10 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 	return sn.target, sn.epoch, nil
 }
 
-// ensureAgentCredential makes one prompting lookup for the active
-// store-eligible openai-compat agent when the cache has no usable entry. A
-// locked entry is settled for a local agent, which sends keyless instead (the
-// credential Retry is how the user unlocks it); a remote agent tries once per
-// turn. Must be called with NO Service lock held.
+// ensureAgentCredential looks up the active openai-compat agent's stored key
+// when the cache has no usable entry. A local agent reads quietly and sends
+// keyless if the store is locked. Retry can then unlock it. A remote agent
+// can prompt once per turn. Must be called with NO Service lock held.
 func (s *Service) ensureAgentCredential() { s.ensureAgentCredentialCtx(s.storeCtx) }
 
 // ensureAgentCredentialCtx is ensureAgentCredential bounded by ctx as well as
@@ -967,7 +966,10 @@ func (s *Service) ensureAgentCredentialCtx(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.storeCtx, cancel)()
-	s.refreshCredentials(ctx, []credentialRow{row}, true, ticket)
+	if row.Local {
+		ctx = withLocalCredentialRead(ctx)
+	}
+	s.refreshCredentials(ctx, []credentialRow{row}, !row.Local, ticket)
 }
 
 // errCredentialNotReady is resolveSendTargetLocked's answer for a remote agent
@@ -2130,7 +2132,7 @@ func storeOpAccounts(ops []storeOp) []string {
 func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 	for _, op := range done {
 		switch op.Kind {
-		case storeOpSet:
+		case storeOpSet, storeOpMigrate:
 			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
 		case storeOpDelete:
 			s.creds.put(op.Account, credEntry{State: credNotFound})
@@ -2145,6 +2147,11 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 // refused store call instead of reaching the store.
 var errUnknownStoreOp = errors.New("ai: store operation has no known kind")
 
+type storeOpFailure struct {
+	storeOp
+	code string
+}
+
 // runStoreOps runs the pending store operations one at a time and stops at
 // the first failure. Only a call the store reported doing is read back, with a
 // quiet Get, and its outcome is what that read shows: go-keyring's Linux Delete
@@ -2152,19 +2159,39 @@ var errUnknownStoreOp = errors.New("ai: store operation has no known kind")
 // is still there cannot be told from a duplicate item, so a read that does not
 // show the wanted state is uncertain. A failed call is never read back:
 // locked means the store did nothing, a timeout's result is unknown, and on
-// Linux go-keyring's Get unlocks first, so the read would prompt again. done is
+// Linux an interactive Get can unlock first. done is
 // every operation that reached its wanted state, for the cache; a delete that
-// found nothing is done with no effect, so it never makes a later failure
-// partial. storeCtx ends every call (CancelApplyStoreWait). Must be called
-// with NO Service lock held.
-func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome string, done []storeOp, failed *storeOp) {
-	effects := 0
+// found nothing or a migration that found the same key is done with no
+// effect, so it never makes a later failure partial. storeCtx ends every call
+// (CancelApplyStoreWait). Must be called with NO Service lock held.
+func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome string, done []storeOp, failed *storeOpFailure) {
+	refusedOutcome := credentialOutcomeUnchanged
 	for i := range ops {
 		op := ops[i]
 		ctx, cancel := context.WithTimeout(storeCtx, storePromptTimeout)
+		if op.Kind == storeOpMigrate {
+			// A file key shadows the shared item, so the projection cannot tell
+			// whether this move would overwrite another configuration's key.
+			// The store interface has no atomic create-if-absent operation.
+			// Another process can populate the account between Get and Set.
+			stored, err := s.credStore.Get(ctx, op.Account)
+			switch {
+			case err == nil:
+				cancel()
+				if stored != op.Secret {
+					return refusedOutcome, done, &storeOpFailure{op, codeKeyMigrationConflict}
+				}
+				done = append(done, op)
+				continue
+			case !errors.Is(err, ErrCredentialNotFound):
+				// Even a timed-out read could not have changed the item.
+				cancel()
+				return refusedOutcome, done, &storeOpFailure{op, codeCredentialStoreFailed}
+			}
+		}
 		var err error
 		switch op.Kind {
-		case storeOpSet:
+		case storeOpSet, storeOpMigrate:
 			err = s.credStore.Set(ctx, op.Account, op.Secret)
 		case storeOpDelete:
 			err = s.credStore.Delete(ctx, op.Account)
@@ -2175,25 +2202,25 @@ func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome 
 		cancel()
 		switch {
 		case errors.Is(err, ErrCredentialStoreTimeout):
-			return credentialOutcomeUncertain, done, &op
+			return credentialOutcomeUncertain, done, &storeOpFailure{op, codeCredentialStoreFailed}
 		case op.Kind == storeOpDelete && errors.Is(err, ErrCredentialNotFound):
 			done = append(done, op)
 			continue
-		case err != nil && effects > 0:
-			return credentialOutcomePartial, done, &op
 		case err != nil:
-			return credentialOutcomeUnchanged, done, &op
+			return refusedOutcome, done, &storeOpFailure{op, codeCredentialStoreFailed}
 		}
 
 		getCtx, gcancel := context.WithTimeout(withQuietRead(storeCtx), storeQuietTimeout)
 		got, gerr := s.credStore.Get(getCtx, op.Account)
 		gcancel()
-		wanted := (op.Kind == storeOpSet && gerr == nil && got == op.Secret) ||
-			(op.Kind == storeOpDelete && errors.Is(gerr, ErrCredentialNotFound))
-		if !wanted {
-			return credentialOutcomeUncertain, done, &op
+		wanted := gerr == nil && got == op.Secret
+		if op.Kind == storeOpDelete {
+			wanted = errors.Is(gerr, ErrCredentialNotFound)
 		}
-		effects++
+		if !wanted {
+			return credentialOutcomeUncertain, done, &storeOpFailure{op, codeCredentialStoreFailed}
+		}
+		refusedOutcome = credentialOutcomePartial
 		done = append(done, op)
 	}
 	return credentialOutcomeApplied, done, nil
@@ -2254,7 +2281,8 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 		s.bindingGate.RUnlock()
 		probeCtx, cancel := context.WithTimeout(storeCtx, storeProbeTimeout)
-		probed := s.credStore.Probe(probeCtx)
+		probeResult := s.credStore.Probe(probeCtx)
+		probed := probeStoreState(probeResult)
 		cancel()
 		if storeCtx.Err() == nil {
 			storeState = probed
@@ -2264,7 +2292,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 				s.creds.reached(s.creds.begin(), probed)
 			}
 			if ticket != 0 {
-				s.creds.publishStoreState(ticket, ticket, storeState)
+				s.creds.publishStoreState(ticket, ticket, probeResult, false)
 			}
 		}
 	}
@@ -2440,7 +2468,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	if failedOp != nil {
 		res := withConsentOutcome(
 			blockingDiagnostics(Diagnostic{
-				Code:        codeCredentialStoreFailed,
+				Code:        failedOp.code,
 				SubjectKind: "provider",
 				SubjectName: failedOp.Provider,
 			}),

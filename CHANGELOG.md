@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as linters and type checkers print them, are links that open the file at
   that spot. (#617)
 - Golem settings accept `${NAME}` environment references for API keys, show
-  where each key comes from, and can move a file key into the credential store.
+  where each key comes from, and can move a file key into the credential store. On macOS,
+  open Golem settings to load a stored key for the active local model.
+  Keyless local chat starts without an unlock dialog.
   (#435)
 
 - Golem chat and generated commit messages now say which model they came from.

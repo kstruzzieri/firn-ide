@@ -95,7 +95,7 @@ func TestApplyStoresKeyAndSavesEmptyFileKey(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for HTTP request")
 	}
-	waitTurnIdle(t, h.svc, turnReq.Identity.ConversationID)
+	assertChatReply(t, h.rec, turnReq.Identity.RunID)
 
 	_, getCalls, _, _ := h.credStore.counts()
 	if getCalls != 1 {
@@ -925,6 +925,59 @@ func TestMigrateMovesFileLiteral(t *testing.T) {
 	}
 }
 
+// A file key takes precedence over the shared account. Migration must inspect
+// the item even though Settings correctly projected the source as File.
+func TestMigratePreexistingStoreKey(t *testing.T) {
+	const endpoint = "http://127.0.0.1:11434"
+	account, _ := credentialAccountForURL("b", endpoint)
+	for _, tc := range []struct {
+		name, stored, code string
+		readErr            error
+	}{
+		{name: "same key", stored: "old-file-key"},
+		{name: "different key", stored: "shared-test-key", code: codeKeyMigrationConflict},
+		{name: "key locked", stored: "shared-test-key", readErr: ErrCredentialStoreLocked, code: codeCredentialStoreFailed},
+		{name: "read times out", stored: "shared-test-key", readErr: ErrCredentialStoreTimeout, code: codeCredentialStoreFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, credApplyConfigJSON(endpoint))
+			h.credStore.items[account] = tc.stored
+			h.credStore.defaultGetErr = tc.readErr
+			before := h.targetBytes(t)
+			req := h.request(t, Change{Kind: changeKindProviderKeyMigrate, Name: "b"})
+			res, err := h.svc.ApplySettings(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateSettingsApplyResult(res); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, sets, deletes := h.credStore.counts(); sets != 0 || deletes != 0 {
+				t.Fatalf("migration issued %d sets and %d deletes for an existing or unreadable item", sets, deletes)
+			}
+			if stored, ok := h.credStore.getItem(account); !ok || stored != tc.stored {
+				t.Fatal("shared credential was changed")
+			}
+			if tc.code == "" {
+				if res.Status != "applied" || res.CredentialOutcome != credentialOutcomeApplied || bytes.Contains(h.targetBytes(t), []byte("old-file-key")) {
+					t.Fatal("identical stored key did not complete the migration")
+				}
+				if len(res.Projection.Providers) != 1 || res.Projection.Providers[0].CredentialSource != "store" {
+					t.Fatal("identical stored key was not projected after the file key was removed")
+				}
+				return
+			}
+			expected := Diagnostic{Code: tc.code, SubjectKind: "provider", SubjectName: "b", Blocking: true}
+			if res.Status != "diagnostics" || res.CredentialOutcome != credentialOutcomeUnchanged || !slices.Equal(res.Diagnostics, []Diagnostic{expected}) {
+				t.Fatalf("migration returned %s/%s with diagnostics %v", res.Status, res.CredentialOutcome, res.Diagnostics)
+			}
+			if !bytes.Equal(before, h.targetBytes(t)) {
+				t.Fatal("file changed after the migration was refused")
+			}
+		})
+	}
+}
+
 func TestMigrateRefusals(t *testing.T) {
 	t.Setenv("FIRN_TEST_MIGRATE_ENV", "sk-env")
 	oversize := strings.Repeat("k", maxStoreKeyBytes+1)
@@ -1608,11 +1661,15 @@ func TestApplyStoreOpsReadBack(t *testing.T) {
 		}, "diagnostics", credentialOutcomeUncertain, 0},
 		{"deleting an absent key, then a set with no effect", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
 			f.setErr = map[string]error{acctB: ErrCredentialStoreLocked}
-		}, "diagnostics", credentialOutcomeUnchanged, 0},
+		}, "diagnostics", credentialOutcomeUnchanged, 1},
 		{"deleting a key, then a set with no effect", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
 			f.setErr = map[string]error{acctB: ErrCredentialStoreLocked}
-		}, "diagnostics", credentialOutcomePartial, 1},
+		}, "diagnostics", credentialOutcomePartial, 2},
+		{"deleting a key before a migration encounters a different shared key", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
+			f.items[acctA] = "sk-a"
+			f.items[acctB] = "shared-test-key"
+		}, "diagnostics", credentialOutcomePartial, 2},
 		{"a refused delete stops before the set", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
 			f.defaultDelErr = ErrCredentialStoreLocked
@@ -1620,7 +1677,7 @@ func TestApplyStoreOpsReadBack(t *testing.T) {
 		{"deleting a key, then a set that times out", []Change{clearA, migrateB}, func(f *fakeCredentialStore) {
 			f.items[acctA] = "sk-a"
 			f.setErr = map[string]error{acctB: ErrCredentialStoreTimeout}
-		}, "diagnostics", credentialOutcomeUncertain, 1},
+		}, "diagnostics", credentialOutcomeUncertain, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newApplyHarness(t, readBackTargetJSON)
@@ -1634,7 +1691,7 @@ func TestApplyStoreOpsReadBack(t *testing.T) {
 				req.KeyDestination = keyDestinationStore
 			}
 			h.credStore.resetCounts()
-			res, err := h.svc.ApplySettings(req) // no Settings refresh runs, so every Get is a read-back
+			res, err := h.svc.ApplySettings(req) // Gets are migration checks or mutation read-backs
 			if err != nil {
 				t.Fatalf("ApplySettings: %v", err)
 			}
@@ -1649,7 +1706,7 @@ func TestApplyStoreOpsReadBack(t *testing.T) {
 				t.Fatal("file bytes changed despite the failed store operation")
 			}
 			if _, got, _, _ := h.credStore.counts(); got != tc.wantGets {
-				t.Fatalf("read-back Gets = %d, want %d", got, tc.wantGets)
+				t.Fatalf("store Gets = %d, want %d", got, tc.wantGets)
 			}
 		})
 	}
@@ -1926,7 +1983,7 @@ func TestApplySkippedProbeForAnotherOriginIsATargetConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	tk := h.svc.creds.begin()
-	h.svc.creds.publishStoreState(tk, tk, storeUnavailable) // Settings last saw no store
+	h.svc.creds.publishStoreState(tk, tk, storeUnavailable, false) // Settings last saw no store
 	h.credStore.mu.Lock()
 	h.credStore.probeFn = func(context.Context) string { return storeAvailable } // it is back
 	h.credStore.mu.Unlock()

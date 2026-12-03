@@ -84,6 +84,8 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
     "Keys can't be added to a models.json in Firn's working directory; set GO_LLM_CONFIG to its path instead.",
   // Not "could not save or delete": a delete can succeed and its verifying read time out.
   credential_store_failed: 'Firn could not complete or confirm the key change for this provider.',
+  key_migration_conflict:
+    'The credential store already holds a different key for this provider and endpoint. Both keys were kept. Undo the move to keep using the file key.',
 };
 
 /**

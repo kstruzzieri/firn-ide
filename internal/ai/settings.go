@@ -94,6 +94,7 @@ const (
 	codeKeyDestinationChanged      = "key_destination_changed"
 	codeKeyWorkingDirectoryRefused = "key_working_directory_refused"
 	codeCredentialStoreFailed      = "credential_store_failed"
+	codeKeyMigrationConflict       = "key_migration_conflict"
 )
 
 // settingsDiagnosticCodes enumerates every code the builder can emit, in the
@@ -135,6 +136,7 @@ var settingsDiagnosticCodes = []string{
 	codeKeyDestinationChanged,
 	codeKeyWorkingDirectoryRefused,
 	codeCredentialStoreFailed,
+	codeKeyMigrationConflict,
 }
 
 // firnUseCaseFloors is THE Firn capability floor table: the minimum a model
@@ -290,11 +292,9 @@ func (p SettingsProjection) clone() SettingsProjection {
 
 // ProviderProjection is one provider. Endpoint is the NormalizeEndpoint
 // canonical form, "" when not derivable (Classification then "unknown").
-// CredentialState is presence, not a usability promise. reference_unavailable
-// is not producible by the current loader (an unresolved ${ENV} key
-// reference hard-fails the whole document load, so no provider ever reaches
-// this projection with a dangling reference); it is retained because the
-// spec closes the enum.
+// An unresolved environment reference fails the document load. Settings shows
+// the affected provider from the typed, sanitized diagnostic alone; the
+// invalid projection contains no provider records.
 type ProviderProjection struct {
 	Name             string `json:"name"`
 	Endpoint         string `json:"endpoint"`

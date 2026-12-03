@@ -1,0 +1,17 @@
+{
+  "verdict": "accept",
+  "document": "apply_result",
+  "value": {
+    "status": "diagnostics",
+    "diagnostics": [
+      {
+        "code": "key_migration_conflict",
+        "subjectKind": "provider",
+        "subjectName": "hosted",
+        "blocking": true
+      }
+    ],
+    "consentOutcome": "unchanged",
+    "credentialOutcome": "unchanged"
+  }
+}

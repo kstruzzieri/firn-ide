@@ -3165,8 +3165,11 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     render(<GolemConfigWorkspace onClose={() => {}} />);
     await screen.findByText('Keychain locked');
 
-    // Stage an edit so the draft is dirty before Retry.
-    await stageEndpoint();
+    // A format edit keeps this endpoint's Retry available while the draft is dirty.
+    await openProvider();
+    await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+    await stage();
+    await cancelEditor();
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
 
     await userEvent.click(
@@ -3657,6 +3660,49 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
     expect(lastApply().changes).toEqual([{ kind: 'provider-key-migrate', name: 'hosted' }]);
   });
+
+  it.each(['unchanged', 'partial'])(
+    'offers Undo for a conflicting migration (%s)',
+    async (credentialOutcome) => {
+      const projection = {
+        ...readyProjection,
+        credentialStore: keychain('available'),
+        providers: [hosted({ keyMigratable: true })],
+      };
+      reload(projection);
+      if (credentialOutcome === 'partial') {
+        (GetGolemSettings as jest.Mock).mockResolvedValueOnce(projection);
+      }
+      applyReturns({
+        status: 'diagnostics',
+        consentOutcome: 'unchanged',
+        credentialOutcome,
+        diagnostics: [
+          {
+            code: 'key_migration_conflict',
+            subjectKind: 'provider',
+            subjectName: 'hosted',
+            blocking: true,
+          },
+        ],
+      });
+      await mountWorkspace();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Move to Keychain provider hosted' })
+      );
+      await clickApply();
+      const row = screen.getByTestId('provider-row-hosted');
+      expect(
+        await within(row.parentElement!).findByText(/already holds a different key/)
+      ).toBeVisible();
+      if (credentialOutcome === 'partial') {
+        expect(announcement()).toHaveTextContent('Undo the conflicting move');
+      }
+      await userEvent.click(within(row).getByRole('button', { name: /^Undo/ }));
+      expect(within(row).getByText('File')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    }
+  );
 
   it('keeps the draft on its revision when the settings move under a refused stored-key delete', async () => {
     reload({

@@ -51,6 +51,8 @@ const CLASSIFICATION_LABEL: Record<ProviderProjection['classification'], string>
   unknown: 'Unknown',
 };
 
+const KEY_REFERENCE_UNAVAILABLE = 'Key reference unavailable';
+
 function credentialLabel(
   provider: ProviderProjection,
   store?: CredentialStoreProjection
@@ -74,7 +76,7 @@ function credentialLabel(
     case 'store_unchecked':
       return { label: 'Not checked', tone: 'dim' };
     case 'reference_unavailable':
-      return { label: 'Key reference unavailable', tone: 'bad' };
+      return { label: KEY_REFERENCE_UNAVAILABLE, tone: 'bad' };
     default:
       return { label: 'No key', tone: 'dim' };
   }
@@ -97,6 +99,8 @@ const stagedEditorID = (index: number): string => `golem-provider-staged-editor-
 
 export interface ProvidersCardProps {
   providers: ProviderProjection[];
+  /** Sanitized names from a failed load. No provider metadata or actions are available. */
+  unavailableKeyProviders?: readonly string[];
   /** Providers a defined model still references; removal is refused for these. */
   usedProviders: readonly string[];
   /**
@@ -149,6 +153,7 @@ export interface ProvidersCardProps {
 
 export function ProvidersCard({
   providers,
+  unavailableKeyProviders = [],
   usedProviders,
   usage,
   changes,
@@ -341,7 +346,7 @@ export function ProvidersCard({
         )}
       </div>
       <div className={styles.cardBody}>
-        {strips.length === 0 ? (
+        {strips.length === 0 && unavailableKeyProviders.length === 0 ? (
           <p className={styles.empty}>
             Add a provider first — a provider is the endpoint a model actually runs on, and nothing
             can be routed until one exists.
@@ -353,6 +358,18 @@ export function ProvidersCard({
             aria-label="Providers"
           >
             <HeadRow columns={COLUMNS} />
+            {unavailableKeyProviders.map((name) => (
+              <div key={`diagnostic:${name}`} className={styles.row} role="row">
+                <Cell className={styles.identifier}>{name}</Cell>
+                {/* An invalid document supplies neither an endpoint nor a type. */}
+                <span role="cell" />
+                <span role="cell" />
+                <Cell label="API key" className={styles.metaCell}>
+                  <StatusText tone="bad">{KEY_REFERENCE_UNAVAILABLE}</StatusText>
+                </Cell>
+                <span role="cell" />
+              </div>
+            ))}
             {strips.map(({ provider, applied, editorId, identity }) => {
               // [N2] React identity is the LIST + NAME, never the positional
               // `editorId`: unstaging one staged add shifts every later index, and an
@@ -360,7 +377,6 @@ export function ProvidersCard({
               // in its open editor (§4.6a). Names are unique within each list
               // (`takenNames` refuses a collision), and the list half keeps an applied
               // strip apart from a staged add of the same name [K6].
-              const credential = credentialLabel(provider, credentialStore);
               const markers = rows.get(provider.name);
               const expanded = open.has(provider.name);
               const notices = rowDiagnostics(provider.name);
@@ -384,6 +400,16 @@ export function ProvidersCard({
                 update.endpoint !== applied.endpoint
                   ? applied.endpoint
                   : null;
+              // Store lookups belong to the applied endpoint. File and environment
+              // references belong to the provider and survive an endpoint-only edit.
+              const lookupPending =
+                (applied === null || wasEndpoint !== null) &&
+                sourceOrigin !== 'working_directory' &&
+                provider.credentialState !== 'reference_unavailable' &&
+                (provider.credentialSource === 'store' || provider.credentialSource === 'none');
+              const credential = lookupPending
+                ? { label: 'Checked after Apply', tone: 'dim' as const }
+                : credentialLabel(provider, credentialStore);
               const wasFormat =
                 update?.apiFormat !== undefined &&
                 applied !== null &&
@@ -474,8 +500,9 @@ export function ProvidersCard({
                             is unchanged; a row the answer repaints loses the button,
                             and `focusedKeyAction` hands focus to the row that held
                             it, which need not be the row the press came from. */}
-                        {(provider.credentialState === 'store_locked' ||
-                          provider.credentialState === 'store_unchecked') &&
+                        {!lookupPending &&
+                          (provider.credentialState === 'store_locked' ||
+                            provider.credentialState === 'store_unchecked') &&
                           onRetryCredentials !== undefined && (
                             <button
                               type="button"

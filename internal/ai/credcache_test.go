@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -617,7 +618,7 @@ func TestFailedRefreshKeepsFoundEntry(t *testing.T) {
 	}{
 		{"get locked", func(f *fakeCredentialStore) { f.defaultGetErr = ErrCredentialStoreLocked }},
 		{"get timed out", func(f *fakeCredentialStore) { f.defaultGetErr = ErrCredentialStoreTimeout }},
-		{"probe locked", func(f *fakeCredentialStore) { f.probe = storeLocked }},
+		{"probe failed", func(f *fakeCredentialStore) { f.probe = storeProbeFailed }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, fake := newStoreService(t, threeKeylessProvidersJSON)
@@ -639,6 +640,113 @@ func TestFailedRefreshKeepsFoundEntry(t *testing.T) {
 				t.Fatalf("b = %+v, want locked (its not_found was not a found key)", e)
 			}
 		})
+	}
+}
+
+func TestReloadAfterCollectionLocksRevokesCachedCredential(t *testing.T) {
+	const endpoint = "https://example.invalid/v1"
+	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("remote", endpoint, ""))
+	account, _ := credentialAccountForURL("remote", endpoint)
+	fake.items[account] = "sample-key"
+	warm, err := svc.Settings()
+	if err != nil || len(warm.Providers) != 1 || warm.Providers[0].CredentialSource != "store" {
+		t.Fatalf("initial Settings = %+v, %v", warm, err)
+	}
+
+	fake.probe = storeLocked
+	fake.defaultGetErr = ErrCredentialStoreLocked // the user cancels the next prompt
+	refresh, err := svc.ReloadSettings()
+	if err != nil || len(refresh.Projection.Providers) != 1 {
+		t.Fatalf("ReloadSettings = %+v, %v", refresh, err)
+	}
+	if row := refresh.Projection.Providers[0]; row.CredentialState != "store_locked" || row.CredentialSource != "none" {
+		t.Fatalf("after locking the collection, row = %+v, want locked with Retry", row)
+	}
+	if entry, _ := svc.creds.get(account); entry.Key != "" {
+		t.Fatal("refresh retained the locked account's key bytes")
+	}
+
+	_, before, _, _ := fake.counts()
+	_, err = svc.StartTurn(context.Background(), TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hello"})
+	var public PublicError
+	if !errors.As(err, &public) || public.Code != "credential_store_locked" {
+		t.Fatalf("remote turn after cancelling unlock: got %v, want credential_store_locked", err)
+	}
+	if _, after, _, _ := fake.counts(); after != before+1 {
+		t.Fatalf("remote turn made %d store reads, want one unlock attempt", after-before)
+	}
+
+	fake.defaultGetErr = nil
+	afterRetry, err := svc.RetryCredentials("remote")
+	if err != nil || len(afterRetry.Providers) != 1 || afterRetry.Providers[0].CredentialSource != "store" {
+		t.Fatalf("after unlocking with Retry: %+v, %v", afterRetry, err)
+	}
+}
+
+func TestLockedItemRevokesOnlyItsOwnCachedCredential(t *testing.T) {
+	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+	a, _ := credentialAccountForURL("a", "https://a.example.com/v1")
+	b, _ := credentialAccountForURL("b", "https://b.example.com/v1")
+	fake.items[a], fake.items[b] = "sample-a", "sample-b"
+	if _, err := svc.Settings(); err != nil {
+		t.Fatal(err)
+	}
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		switch account {
+		case a:
+			return "", errCredentialItemLocked
+		case b:
+			return "", ErrCredentialNotFound // deleted since the earlier lookup
+		default:
+			return "sample-c", nil
+		}
+	}
+	state, err := svc.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Providers[0].CredentialState != "store_locked" || state.Providers[1].CredentialState != "none" ||
+		state.Providers[2].CredentialSource != "store" || state.CredentialStore.State != storeLocked {
+		t.Fatalf("an individually locked item should leave other accounts readable: %+v", state)
+	}
+
+	fake.getFn = func(_ context.Context, account string) (string, error) {
+		if account == b {
+			return "", errCredentialCollectionLocked
+		}
+		return "sample", nil
+	}
+	state, err = svc.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range state.Providers {
+		if row.CredentialState != "store_locked" {
+			t.Fatalf("collection locked during the second read: %s still reports %s", row.Name, row.CredentialState)
+		}
+	}
+}
+
+func TestOlderQuietReadCannotRestoreKeyAfterConfirmedLock(t *testing.T) {
+	c := newCredentialCache()
+	c.setAgent("a")
+	c.put("a", credEntry{State: credFound, Key: "sample"})
+	read := c.begin()
+	rows := []credentialRow{{Account: "a", StoreEligible: true}}
+	lock := c.begin()
+	markLocked(c, rows, lock, lock, true)
+	c.publishStoreStateAt(lock, storeLocked)
+	// A later failed Get added no evidence about the lock.
+	timeout := c.begin()
+	markLocked(c, rows, timeout, timeout, false)
+	c.publishStoreStateAt(timeout, storeProbeFailed)
+	c.publishStoreStateAt(read, storeAvailable)
+	if state := c.storeState(); state != storeLocked {
+		t.Fatalf("earlier quiet read changed the store summary to %s", state)
+	}
+	c.publishAt("a", read, credEntry{State: credFound, Key: "sample"}, false)
+	if e, _ := c.get("a"); e.State != credLocked || e.Key != "" {
+		t.Fatal("an earlier quiet read restored a key after a confirmed lock")
 	}
 }
 
@@ -1204,7 +1312,7 @@ func TestKeptFoundEntryRecordsItsTicket(t *testing.T) {
 func TestAvailableSummarySupersedesLocked(t *testing.T) {
 	c := newCredentialCache()
 	older, between, newer := c.begin(), c.begin(), c.begin()
-	c.publishStoreStateAt(newer, storeLocked)
+	c.publishStoreStateAt(newer, storeProbeFailed)
 	c.publishStoreStateAt(older, storeAvailable)
 	if st := c.storeState(); st != storeAvailable {
 		t.Fatalf("store state = %q, want available over locked", st)
@@ -1444,7 +1552,7 @@ func TestRefreshSummaryKeepsTheTicketOfItsObservation(t *testing.T) {
 		// the store go away and publishes it; this refresh's Get then runs
 		// after that and finds no store either.
 		at := svc.creds.begin()
-		svc.creds.publishStoreState(at, at, storeUnavailable)
+		svc.creds.publishStoreState(at, at, storeUnavailable, false)
 		return storeAvailable
 	}
 	fake.getFn = func(context.Context, string) (string, error) {
@@ -1765,11 +1873,11 @@ func (c *credentialCache) publishAt(account string, ticket uint64, e credEntry, 
 }
 
 func markLockedAt(c *credentialCache, rows []credentialRow, ticket uint64) {
-	markLocked(c, rows, ticket, ticket)
+	markLocked(c, rows, ticket, ticket, false)
 }
 
 func (c *credentialCache) publishStoreStateAt(ticket uint64, state string) {
-	c.publishStoreState(ticket, ticket, state)
+	c.publishStoreState(ticket, ticket, state, false)
 }
 
 // An Apply store window drops a refresh's answers only for the accounts the
@@ -1788,11 +1896,11 @@ func TestApplyWindowDropsOnlyWhatApplyCanChange(t *testing.T) {
 	if e, _ := c.get("other"); e.State != credNotFound {
 		t.Fatalf("an account Apply cannot change = %+v, want the read's not_found", e)
 	}
-	markLocked(c, []credentialRow{{Account: "third", StoreEligible: true}}, before, c.begin())
+	markLocked(c, []credentialRow{{Account: "third", StoreEligible: true}}, before, c.begin(), false)
 	if e, ok := c.get("third"); ok {
 		t.Fatalf("a locked answer from before the window = %+v, want no entry", e)
 	}
-	c.publishStoreState(before, c.begin(), storeLocked)
+	c.publishStoreState(before, c.begin(), storeLocked, false)
 	if st := c.storeState(); st != "" {
 		t.Fatalf("a summary from before the window set the store state to %q", st)
 	}

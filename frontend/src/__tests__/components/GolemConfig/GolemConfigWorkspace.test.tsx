@@ -848,6 +848,45 @@ describe('GolemConfigWorkspace', () => {
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
   });
 
+  it('shows the provider named by an unavailable environment reference without offering edits', async () => {
+    resolve({
+      ...emptyProjection('invalid', 'env'),
+      diagnostics: [
+        {
+          code: 'key_reference_unavailable',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    render(<GolemConfigWorkspace onClose={() => {}} />);
+
+    const providers = await screen.findByRole('table', { name: 'Providers' });
+    const row = within(providers).getByRole('row', { name: /hosted/ });
+    expect(within(row).getByText('Key reference unavailable')).toBeVisible();
+    expect(within(row).queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add provider' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+  });
+
+  it.each([
+    ['key_reference_malformed', 'provider', 'hosted'],
+    ['key_reference_refused', 'provider', 'hosted'],
+    ['key_reference_unavailable', '', ''],
+  ])(
+    'keeps %s with subject "%s %s" in diagnostics without a provider row',
+    async (code, subjectKind, subjectName) => {
+      resolve({
+        ...emptyProjection('invalid', 'env'),
+        diagnostics: [{ code, subjectKind, subjectName, blocking: true }],
+      });
+      render(<GolemConfigWorkspace onClose={() => {}} />);
+      expect(await screen.findByRole('list', { name: 'Configuration diagnostics' })).toBeVisible();
+      expect(screen.queryByRole('table', { name: 'Providers' })).toBeNull();
+    }
+  );
+
   it('names the diagnostic subject by kind, never by name alone', async () => {
     resolve({
       ...readyProjection,

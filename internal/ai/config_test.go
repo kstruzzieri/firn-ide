@@ -903,6 +903,12 @@ func TestLoadDefaultAgentConfigUnsetEnvKeyStaysCoarse(t *testing.T) {
 		loaded.ConfigDiagnostic.Subject != "h" {
 		t.Fatalf("ConfigDiagnostic = %+v", loaded.ConfigDiagnostic)
 	}
+	projection := buildSettingsProjection(loaded, err)
+	want := Diagnostic{Code: codeKeyReferenceUnavailable, SubjectKind: "provider", SubjectName: "h", Blocking: true}
+	if loaded.Config != nil || projection.State != "invalid" || projection.Editable || len(projection.Providers) != 0 ||
+		len(projection.Diagnostics) != 1 || projection.Diagnostics[0] != want {
+		t.Fatalf("missing reference must yield only its read-only diagnostic: %+v", projection)
+	}
 }
 
 func TestLoadDefaultAgentConfigResolvesSymlinkKeepingLexical(t *testing.T) {

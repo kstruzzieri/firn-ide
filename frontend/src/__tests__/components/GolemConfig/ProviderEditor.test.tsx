@@ -397,6 +397,75 @@ describe('ProviderEditor', () => {
     expect(keys.get('llama-swap')).toBe('k'.repeat(2561));
   });
 
+  it('keeps a key typed before its first endpoint', async () => {
+    const { keys, onStage } = renderCard();
+    await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+    await userEvent.type(screen.getByLabelText('Provider name'), 'new-provider');
+    const key = screen.getByLabelText('New API key');
+    await userEvent.type(key, 'first-key');
+    await userEvent.type(screen.getByLabelText('Endpoint'), 'https://first.example/v1');
+    expect(key).toHaveValue('first-key');
+    await stage();
+    expect(keys.get('new-provider')).toBe('first-key');
+    expect(onStage.mock.lastCall?.[0]).toContainEqual({
+      kind: 'provider-key-set',
+      name: 'new-provider',
+    });
+  });
+
+  it('clears the key if that first endpoint is replaced without leaving the field', async () => {
+    renderCard();
+    await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+    const key = screen.getByLabelText('New API key');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.type(key, 'first-key');
+    await userEvent.type(endpoint, 'https://first.example/v1');
+    expect(key).toHaveValue('first-key');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://second.example/v1');
+    expect(key).toHaveValue('');
+    expect(endpoint).toHaveAccessibleDescription(/Type the API key again for this endpoint/);
+  });
+
+  it('binds a first endpoint pasted in one action before further edits', async () => {
+    renderCard();
+    await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+    const key = screen.getByLabelText('New API key');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.type(key, 'first-key');
+    await userEvent.click(endpoint);
+    await userEvent.paste('https://first.example');
+    expect(key).toHaveValue('first-key');
+    await userEvent.keyboard('.other.example');
+    expect(key).toHaveValue('');
+  });
+
+  it('clears a key typed before an endpoint edit and accepts a replacement for the new endpoint', async () => {
+    const { onStage, keys } = renderCard();
+    await openEditor();
+    const key = screen.getByLabelText('New API key');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.type(key, 'first-key');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://second.example/v1');
+
+    expect(key).toHaveValue('');
+    expect(endpoint).toHaveAccessibleDescription(/Type the API key again for this endpoint/);
+    await stage();
+    expect(keys.size).toBe(0);
+    expect(onStage.mock.lastCall?.[0]).toEqual([
+      { kind: 'provider-update', name: 'llama-swap', endpoint: 'https://second.example/v1' },
+    ]);
+
+    await userEvent.type(key, 'second-key');
+    await stage();
+    expect(keys.get('llama-swap')).toBe('second-key');
+    expect(onStage.mock.lastCall?.[0]).toContainEqual({
+      kind: 'provider-key-set',
+      name: 'llama-swap',
+    });
+  });
+
   it('leaves an empty key field as no key operation at all', async () => {
     const { onStage, keys } = renderCard();
     await openEditor();
@@ -1144,7 +1213,7 @@ describe('the key field’s wording (#322)', () => {
     await userEvent.click(screen.getByLabelText('Clear the stored API key'));
     expect(
       screen.getByText(
-        'This deletes the key from Keychain. Any configuration using this provider and endpoint loses it.'
+        'This deletes the key from Keychain. Any configuration using this provider at https://api.example.com/v1 loses it.'
       )
     ).toBeVisible();
     unmount();
@@ -1208,6 +1277,23 @@ describe('#435 key field: destination, notes and their descriptions', () => {
     await userEvent.paste(value);
     return key;
   };
+
+  it('names the applied account in the deletion warnings while the endpoint is being edited', async () => {
+    renderCard({
+      providers: [stored],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    await openEditor('hosted');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://other.example/v1');
+    const clear = screen.getByLabelText('Clear the stored API key');
+    await userEvent.click(clear);
+    expect(clear).toHaveAccessibleDescription(expect.stringContaining(stored.endpoint));
+    expect(
+      screen.getByRole('checkbox', { name: /Also delete the stored key/ })
+    ).toHaveAccessibleName(expect.stringContaining(stored.endpoint));
+  });
 
   it('confirms clearing a key in a locked store with the stored-key copy, as the checkbox description', async () => {
     // A key found before the store re-locked keeps source store; Apply deletes it after an unlock prompt.

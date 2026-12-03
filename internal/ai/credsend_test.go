@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,7 +25,13 @@ func openAICompatTestServer(t *testing.T, authCh chan<- string) *httptest.Server
 			authCh <- r.Header.Get("Authorization")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		_, _ = fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}
+
+data: [DONE]
+
+`)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -89,16 +96,42 @@ func waitTurnIdle(t *testing.T, svc *Service, convID string) {
 	t.Fatalf("conversation %q did not return to idle", convID)
 }
 
+func assertChatReply(t *testing.T, rec *emitRecorder, runID string) {
+	t.Helper()
+	if terminal := waitRelayedTerminal(t, rec, runID); terminal != "run.finished" {
+		t.Fatalf("turn ended with %s, want run.finished", terminal)
+	}
+	var reply strings.Builder
+	for _, event := range rec.relayed() {
+		if event.RunID == runID && event.Type == "message.delta" {
+			var delta struct{ Text string }
+			if err := json.Unmarshal(event.Payload, &delta); err != nil {
+				t.Fatal(err)
+			}
+			reply.WriteString(delta.Text)
+		}
+	}
+	if reply.String() != "ok" {
+		t.Fatalf("assistant reply = %q, want ok", reply.String())
+	}
+}
+
 func TestStartTurnSendsStoredKey(t *testing.T) {
 	authCh := make(chan string, 1)
 	srv := openAICompatTestServer(t, authCh)
 
-	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
+	svc, fake, id, rec := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
 	acct, ok := credentialAccountForURL("local-oai", srv.URL)
 	if !ok {
 		t.Fatal("expected valid account")
 	}
-	fake.items[acct] = "sk-stored-secret"
+	fake.getFn = func(ctx context.Context, account string) (string, error) {
+		if account != acct || !localCredentialRead(ctx) || !quietRead(ctx) {
+			t.Errorf("local Get for %q (local %v, quiet %v), want a quiet local read for %q",
+				account, localCredentialRead(ctx), quietRead(ctx), acct)
+		}
+		return "sk-stored-secret", nil
+	}
 
 	req := TurnRequest{
 		Identity: runIdentityFor(id, "project"),
@@ -120,7 +153,7 @@ func TestStartTurnSendsStoredKey(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for HTTP request")
 	}
-	waitTurnIdle(t, svc, req.Identity.ConversationID)
+	assertChatReply(t, rec, req.Identity.RunID)
 }
 
 func TestCredentialLookupUsesCanonicalEndpoint(t *testing.T) {
@@ -169,7 +202,7 @@ func TestKeylessOpenAICompatWithUnavailableStoreSendsNoAuth(t *testing.T) {
 	authCh := make(chan string, 1)
 	srv := openAICompatTestServer(t, authCh)
 
-	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
+	svc, fake, id, rec := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
 	fake.probe = storeUnavailable
 	fake.defaultGetErr = ErrCredentialStoreUnavailable
 
@@ -193,7 +226,7 @@ func TestKeylessOpenAICompatWithUnavailableStoreSendsNoAuth(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for HTTP request")
 	}
-	waitTurnIdle(t, svc, req.Identity.ConversationID)
+	assertChatReply(t, rec, req.Identity.RunID)
 }
 
 func TestLockedRemoteAgentPromptsOnceThenRefuses(t *testing.T) {
@@ -287,16 +320,15 @@ func TestLockedRemoteAgentPromptsOnceThenRefuses(t *testing.T) {
 	}
 }
 
-// A locked store is settled for a local agent: the first turn makes the one
-// prompting lookup and every turn sends keyless, with no lookup on later turns,
-// until the user's Retry reads the key.
-func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) {
+// A local agent can chat while the store is locked. Only an explicit Retry
+// asks to unlock it, after which the same route sends its stored key.
+func TestLockedLocalAgentSendsKeylessWithoutPromptUntilRetry(t *testing.T) {
 	authCh := make(chan string, 1)
 	srv := openAICompatTestServer(t, authCh)
 
-	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
+	svc, fake, id, rec := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
 	acct, _ := credentialAccountForURL("local-oai", srv.URL)
-	fake.defaultGetErr = ErrCredentialStoreLocked
+	fake.probe = storeLocked
 
 	turn := func(n int, wantAuth string) {
 		t.Helper()
@@ -316,18 +348,23 @@ func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) 
 		case <-time.After(5 * time.Second):
 			t.Fatalf("timed out waiting for turn %d HTTP request", n)
 		}
-		waitTurnIdle(t, svc, req.Identity.ConversationID)
+		assertChatReply(t, rec, req.Identity.RunID)
 	}
 
 	turn(1, "")
 	turn(2, "")
-	if _, g, _, _ := fake.counts(); g != 1 {
-		t.Fatalf("getCalls after two locked turns = %d, want 1", g)
+	if probes, gets, _, _ := fake.counts(); probes != 1 || gets != 0 {
+		t.Fatalf("two locked turns used %d probes and %d Gets, want one quiet probe and no Gets", probes, gets)
 	}
 
 	fake.mu.Lock()
-	fake.defaultGetErr = nil
-	fake.items[acct] = "sk-local-unlocked"
+	fake.getFn = func(ctx context.Context, account string) (string, error) {
+		if account != acct || localCredentialRead(ctx) || quietRead(ctx) {
+			t.Errorf("Retry Get for %q (local %v, quiet %v), want prompting read for %q",
+				account, localCredentialRead(ctx), quietRead(ctx), acct)
+		}
+		return "sk-local-unlocked", nil
+	}
 	fake.mu.Unlock()
 	if _, err := svc.RetryCredentials(""); err != nil {
 		t.Fatalf("RetryCredentials: %v", err)
@@ -654,7 +691,7 @@ func TestSendTargetDoesNotMutateSnapshot(t *testing.T) {
 	authCh := make(chan string, 1)
 	srv := openAICompatTestServer(t, authCh)
 
-	svc, fake, id, _ := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
+	svc, fake, id, rec := newRealRunnerHarness(t, openAICompatConfigJSON("local-oai", srv.URL, ""))
 	acct, _ := credentialAccountForURL("local-oai", srv.URL)
 	fake.items[acct] = "sk-no-mutate"
 
@@ -674,7 +711,7 @@ func TestSendTargetDoesNotMutateSnapshot(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for HTTP request")
 	}
-	waitTurnIdle(t, svc, req.Identity.ConversationID)
+	assertChatReply(t, rec, req.Identity.RunID)
 
 	if got := svc.snapshotOrBuild().target.apiKey; got != "" {
 		t.Fatalf("snapshot target.apiKey mutated to %q, want empty", got)
@@ -985,7 +1022,7 @@ func TestSwitchedAgentFailedLookupLandsLocked(t *testing.T) {
 						t.Fatalf("turn %d StartTurn = (%+v, %v), want accepted keyless", turn, adm, err)
 					}
 					waitTurnIdle(t, svc, req.Identity.ConversationID)
-					wantGets = 1 // a local agent's locked entry is settled
+					wantGets = 0 // a quiet probe records the locked store
 				} else {
 					var pe PublicError
 					if !errors.As(err, &pe) || pe.Code != "credential_store_locked" {

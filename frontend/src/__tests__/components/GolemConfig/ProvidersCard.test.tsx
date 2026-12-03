@@ -100,6 +100,72 @@ describe('usage and change trace (ruling 7)', () => {
     expect(within(row).getByText('openai-compat')).toBeInTheDocument(); // the Type sub-line survives
   });
 
+  it.each([
+    ['store', 'available', 'Checked after Apply'],
+    ['none', 'store_locked', 'Checked after Apply'],
+    ['none', 'store_unchecked', 'Checked after Apply'],
+    ['none', 'none', 'Checked after Apply'],
+    ['file', 'available', 'File'],
+    ['env', 'available', 'Environment'],
+    ['none', 'store_skipped', 'No key (store not used for ./models.json)'],
+  ] as const)(
+    'shows the key for a staged endpoint when the old source and state were %s/%s',
+    (source, state, label) => {
+      const onRetryCredentials = jest.fn();
+      render(
+        <ProvidersCard
+          {...cardProps({
+            providers: [{ ...provider, credentialSource: source, credentialState: state }],
+            sourceOrigin: state === 'store_skipped' ? 'working_directory' : 'user_config',
+            credentialStore: { backend: 'keychain', state: 'available' },
+            changes: [
+              { kind: 'provider-update', name: provider.name, endpoint: 'https://new.example/v1' },
+            ],
+            onRetryCredentials,
+          })}
+        />
+      );
+      const row = within(screen.getByTestId('provider-row-llama-swap'));
+      expect(row.getByText(label)).toBeVisible();
+      expect(row.queryByRole('button', { name: /Retry|Check/ })).toBeNull();
+    }
+  );
+
+  it('keeps the new account pending when another account has been checked', () => {
+    const checked = {
+      ...provider,
+      credentialSource: 'store' as const,
+      credentialState: 'available' as const,
+    };
+    const added = {
+      ...provider,
+      name: 'new-provider',
+      credentialSource: 'none' as const,
+      credentialState: 'none' as const,
+    };
+    const props = cardProps({
+      stagedProviders: [added],
+      changes: [
+        {
+          kind: 'provider-add',
+          name: added.name,
+          endpoint: added.endpoint,
+          apiFormat: 'openai-compat',
+        },
+      ],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    const { rerender } = render(<ProvidersCard {...props} />);
+    const staged = within(screen.getByTestId('provider-row-new-provider'));
+    expect(staged.getByText('Checked after Apply')).toBeVisible();
+    rerender(<ProvidersCard {...props} providers={[checked]} />);
+    expect(staged.getByText('Checked after Apply')).toBeVisible();
+    expect(staged.queryByText('No key')).toBeNull();
+    expect(
+      within(screen.getByTestId('provider-row-llama-swap')).getByText('Keychain')
+    ).toBeVisible();
+  });
+
   it('leaves a jump inert while the card cannot be edited', () => {
     // [A1] The shared boundary: a standing request must never open editable controls.
     const { rerender } = render(

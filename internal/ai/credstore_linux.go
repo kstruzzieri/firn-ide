@@ -10,25 +10,29 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/zalando/go-keyring"
+	ss "github.com/zalando/go-keyring/secret_service"
 )
 
 func newPlatformCredentialStore() CredentialStore {
 	return newKeyringStore(
 		storeBackendSecretService,
 		func(account string, quiet bool) (string, error) {
-			if err := requireSecretService(quiet); err != nil {
+			if quiet {
+				return readSecretWithoutUnlock(account)
+			}
+			if err := requireSecretService(); err != nil {
 				return "", err
 			}
 			return keyring.Get(credentialService, account)
 		},
 		func(account, secret string) error {
-			if err := requireSecretService(false); err != nil {
+			if err := requireSecretService(); err != nil {
 				return err
 			}
 			return keyring.Set(credentialService, account, secret)
 		},
 		func(account string) error {
-			if err := requireSecretService(false); err != nil {
+			if err := requireSecretService(); err != nil {
 				return err
 			}
 			return keyring.Delete(credentialService, account)
@@ -38,45 +42,135 @@ func newPlatformCredentialStore() CredentialStore {
 	)
 }
 
-// requireSecretService probes before every go-keyring call. go-keyring dials
-// with dbus.SessionBus, which runs dbus-launch when no bus exists, and reports
-// a missing bus or a missing collection as plain errors that would classify as
-// locked; probing first turns those confirmed absences into
-// ErrCredentialStoreUnavailable and never starts a bus. A locked answer lets
-// the call run, so it can still raise the unlock prompt, unless the call is a
-// quiet read (secretServiceGate).
-func requireSecretService(quiet bool) error {
-	return secretServiceGate(probeLinuxSecretService(context.Background()), quiet)
+// Only a confirmed collection (including a locked one) or an inconclusive
+// query on an authenticated bus may lead to go-keyring's interactive path.
+// A failed bus connection must never cause go-keyring to start a session bus.
+func requireSecretService() error {
+	ctx, cancel := context.WithTimeout(context.Background(), storeProbeTimeout)
+	defer cancel()
+	bus, state := connectSecretBus(ctx)
+	if bus == nil {
+		return secretServiceGate(state, true)
+	}
+	defer func() { _ = bus.conn.Close() }()
+	return secretServiceGate(probeSecretService(bus), false)
 }
 
-// probeLinuxSecretService uses its own private connection, never the shared
-// session bus Wails and go-keyring use, and never starts a bus.
-//
-// ponytail: storeProbeTimeout bounds the handshake and every call, but not
-// the dial itself (godbus applies WithContext after connecting). Probe runs on
-// its caller's goroutine, so a tcp: session-bus address that never answers
-// holds Settings, Apply's probe and Close's wait for the kernel's connect
-// timeout. Dial under a context if that ever shows up.
 func probeLinuxSecretService(ctx context.Context) string {
-	probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 	defer cancel()
-
-	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(probeCtx))
-	if err != nil {
-		// Read after the dial: godbus exports an address it discovered.
-		return classifyBusDialErr(err, os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
+	bus, state := connectSecretBus(ctx)
+	if bus == nil {
+		return state
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = bus.conn.Close() }()
+	return probeSecretService(bus)
+}
 
-	// The bus exists from here, so a failure is not a confirmed absence.
+// godbus applies WithContext after the underlying dial. Keep at most one dial
+// running past a caller's deadline, even when Settings refreshes concurrently.
+// The abandoned dial closes its own connection if it eventually succeeds.
+var sessionBusDialSlot = make(chan struct{}, 1)
+
+func connectSecretBus(ctx context.Context) (*dbusSecretBus, string) {
+	select {
+	case sessionBusDialSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, storeProbeFailed
+	}
+	if ctx.Err() != nil {
+		<-sessionBusDialSlot
+		return nil, storeProbeFailed
+	}
+	type result struct {
+		conn *dbus.Conn
+		err  error
+	}
+	ready := make(chan result)
+	go func() {
+		defer func() { <-sessionBusDialSlot }()
+		conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
+		select {
+		case ready <- result{conn, err}:
+		case <-ctx.Done():
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}()
+	var dialed result
+	select {
+	case <-ctx.Done():
+		return nil, storeProbeFailed
+	case dialed = <-ready:
+	}
+	if ctx.Err() != nil {
+		if dialed.conn != nil {
+			_ = dialed.conn.Close()
+		}
+		return nil, storeProbeFailed
+	}
+	if dialed.err != nil {
+		return nil, classifyBusDialErr(dialed.err, os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
+	}
+	conn := dialed.conn
 	if err := conn.Auth(nil); err != nil {
-		return storeLocked
+		_ = conn.Close()
+		return nil, storeProbeFailed
 	}
 	if err := conn.Hello(); err != nil {
-		return storeLocked
+		_ = conn.Close()
+		return nil, storeProbeFailed
 	}
+	return &dbusSecretBus{ctx: ctx, conn: conn}, storeAvailable
+}
 
-	return probeSecretService(&dbusSecretBus{ctx: probeCtx, conn: conn})
+// go-keyring's Get calls Unlock on the collection and the item. Passive reads
+// use the same collection, attributes and plain session, without ever issuing
+// Unlock or Prompt. GetSecret itself refuses if the item locks during the read.
+func readSecretWithoutUnlock(account string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), storeQuietTimeout)
+	defer cancel()
+	bus, state := connectSecretBus(ctx)
+	if bus == nil {
+		return "", secretServiceGate(state, true)
+	}
+	defer func() { _ = bus.conn.Close() }()
+	collection, state := probeSecretCollection(bus)
+	if err := secretServiceGate(state, true); err != nil {
+		return "", err
+	}
+	key, err := bus.readItem(dbus.ObjectPath(collection), account)
+	var reply dbus.Error
+	if errors.As(err, &reply) && reply.Name == "org.freedesktop.Secret.Error.IsLocked" {
+		return "", errCredentialItemLocked
+	}
+	return key, err
+}
+
+func (b *dbusSecretBus) readItem(collection dbus.ObjectPath, account string) (string, error) {
+	var matches []dbus.ObjectPath
+	attrs := map[string]string{"username": account, "service": credentialService}
+	err := b.conn.Object(secretServiceBusName, collection).
+		CallWithContext(b.ctx, "org.freedesktop.Secret.Collection.SearchItems", 0, attrs).Store(&matches)
+	if err != nil {
+		return "", err
+	}
+	if len(matches) == 0 {
+		return "", keyring.ErrNotFound
+	}
+	var output dbus.Variant
+	var session dbus.ObjectPath
+	err = b.conn.Object(secretServiceBusName, "/org/freedesktop/secrets").
+		CallWithContext(b.ctx, "org.freedesktop.Secret.Service.OpenSession", 0, "plain", dbus.MakeVariant("")).Store(&output, &session)
+	if err != nil {
+		return "", err
+	}
+	// Closing the private bus also releases every session opened by this client.
+	var secret ss.Secret
+	err = b.conn.Object(secretServiceBusName, matches[0]).
+		CallWithContext(b.ctx, "org.freedesktop.Secret.Item.GetSecret", 0, session).Store(&secret)
+	return string(secret.Value), err
 }
 
 type dbusSecretBus struct {

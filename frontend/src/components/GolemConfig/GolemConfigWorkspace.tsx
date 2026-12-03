@@ -1251,6 +1251,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         return `${sNameCap} finished the key changes, but models.json was not changed. Apply again to finish.`;
       }
       if (result.credentialOutcome === 'partial') {
+        if (result.diagnostics.some((d) => d.code === 'key_migration_conflict')) {
+          return `${sNameCap} made some of the other key changes. models.json is unchanged. Undo the conflicting move before applying the remaining changes.`;
+        }
         return `${sNameCap} made some of the key changes before it stopped; models.json was not changed. Apply again to finish.`;
       }
       // Never "open Settings again": closing Settings discards the kept keys. Nor
@@ -1884,6 +1887,20 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       credentialSource: 'none',
       keyMigratable: false,
     }));
+  // A failed load can identify the provider with an unresolved key. Only its
+  // sanitized diagnostic is available. Keep it out of editable/routable data.
+  const unavailableKeyProviders =
+    projection?.state === 'invalid' && preview === null
+      ? projection.diagnostics
+          .filter(
+            (item) =>
+              item.code === 'key_reference_unavailable' &&
+              item.blocking &&
+              item.subjectKind === 'provider' &&
+              item.subjectName !== ''
+          )
+          .map((item) => item.subjectName)
+      : [];
   const routableProviders = [...(body?.providers ?? []), ...stagedProviders];
 
   // A diagnostic about a provider or a use case that has a row belongs inside
@@ -2637,6 +2654,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   // mounted across a reload could re-stage stale values.
                   key={`providers-${draftEpoch}:${projection.revision ?? ''}:${locked}`}
                   providers={body.providers}
+                  unavailableKeyProviders={unavailableKeyProviders}
                   usedProviders={usedProviders}
                   usage={usage}
                   changes={draft.changes}
