@@ -53,72 +53,85 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 	const key = "ocg_live_9f8e7d6c5b4a39281706"
 	tgt := testTarget("OpenCode Go", "kimi-k2.7-code")
 	tgt.apiKey = key
+	const m = "kimi-k2.7-code"
 
 	cases := []struct {
 		name   string
 		status int
 		body   string
-		want   []string
+		want   string
 	}{
-		{
-			name:   "401 echoing the key",
-			status: http.StatusUnauthorized,
-			body:   `{"error":{"message":"Invalid API key ` + key + `, sent as Bearer ` + key + `"}}`,
-			want:   []string{"OpenCode Go rejected the API key for model kimi-k2.7-code (HTTP 401)."},
-		},
-		{
-			name:   "403",
-			status: http.StatusForbidden,
-			body:   `{"error":{"message":"forbidden"}}`,
-			want:   []string{"OpenCode Go", "rejected the API key", "HTTP 403"},
-		},
-		{
-			name:   "400 model not included",
-			status: http.StatusBadRequest,
-			body:   `{"error":{"message":"Model kimi-k2.7-code isn't included in OpenCode Go"}}`,
-			want:   []string{"kimi-k2.7-code", "isn't available on OpenCode Go", "HTTP 400", "isn't included"},
-		},
-		{
-			name:   "404 model not found",
-			status: http.StatusNotFound,
-			body:   `{"error":{"message":"The model kimi-k2.7-code does not exist"}}`,
-			want:   []string{"kimi-k2.7-code", "isn't available on OpenCode Go", "HTTP 404"},
-		},
-		{
-			name:   "other 400 passes the provider message",
-			status: http.StatusBadRequest,
-			body:   `{"error":{"message":"Requests from your region are not allowed"}}`,
-			want:   []string{"OpenCode Go refused the request", "HTTP 400", "Requests from your region are not allowed"},
-		},
-		{
-			name:   "429",
-			status: http.StatusTooManyRequests,
-			body:   `{"error":{"message":"slow down"}}`,
-			want:   []string{"OpenCode Go is rate limiting", "HTTP 429"},
-		},
-		{
-			name:   "503",
-			status: http.StatusServiceUnavailable,
-			body:   `upstream overloaded`,
-			want:   []string{"OpenCode Go had a server error", "HTTP 503", "upstream overloaded"},
-		},
+		{"401 echoing the key", http.StatusUnauthorized, `{"error":{"message":"Invalid API key ` + key + `, sent as Bearer ` + key + `"}}`,
+			"OpenCode Go rejected the API key for model " + m + " (HTTP 401)."},
+		{"403", http.StatusForbidden, `{"error":{"message":"forbidden"}}`,
+			"OpenCode Go rejected the API key for model " + m + " (HTTP 403)."},
+		{"400 model not included", http.StatusBadRequest, `{"error":{"message":"Model kimi-k2.7-code isn't included in OpenCode Go"}}`,
+			"Model " + m + " isn't available on OpenCode Go (HTTP 400)."},
+		{"404 model not found", http.StatusNotFound, `{"error":{"message":"The model kimi-k2.7-code does not exist"}}`,
+			"Model " + m + " isn't available on OpenCode Go (HTTP 404)."},
+		{"403 model not available on the plan", http.StatusForbidden, `{"error":{"message":"Model \"kimi-k2.7-code\" is not available on your plan"}}`,
+			"Model " + m + " isn't available on OpenCode Go (HTTP 403)."},
+		{"400 region", http.StatusBadRequest, `{"error":{"message":"Requests from your region are not allowed"}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 400)."},
+		{"403 country", http.StatusForbidden, `{"error":{"message":"This service is unavailable in your country"}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
+		{"402 billing", http.StatusPaymentRequired, `{"error":{"message":"Insufficient credits"}}`,
+			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 402)."},
+		{"400 quota is not too long", http.StatusBadRequest, `{"error":{"message":"Request exceeds your account quota"}}`,
+			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 400)."},
+		{"429", http.StatusTooManyRequests, `{"error":{"message":"slow down"}}`,
+			"OpenCode Go is rate limiting requests for model " + m + " (HTTP 429)."},
+		{"503", http.StatusServiceUnavailable, `upstream overloaded`,
+			"OpenCode Go had a server error for model " + m + " (HTTP 503)."},
+		{"other 400", http.StatusBadRequest, `{"error":{"message":"temperature must be below 2"}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := providerError(t, &tgt, tc.status, tc.body)
-			got := runFailureMessage(tgt, "internal", err)
-			for _, want := range tc.want {
-				if !strings.Contains(got, want) {
-					t.Errorf("message %q lacks %q", got, want)
-				}
-			}
-			if strings.Contains(got, key) || strings.Contains(got, "9f8e7d6c5b4a") {
-				t.Fatalf("message %q leaks the API key", got)
-			}
-			if n := utf16Len(got); n > maxRunFailureUnits {
-				t.Fatalf("message is %d UTF-16 units, over the %d cap: %q", n, maxRunFailureUnits, got)
+			got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
+			if got != tc.want {
+				t.Fatalf("message = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// No provider text reaches the message, whatever shape a credential in it
+// takes: each answer is one of the fixed sentences.
+func TestRunFailureMessageNeverShowsProviderText(t *testing.T) {
+	const key = "my-configured-key-value"
+	tgt := testTarget("hosted", "big-coder")
+	tgt.apiKey = key
+	for _, body := range []string{
+		"Invalid credential dev-key",
+		"upstream passphrase hunter2",
+		"Upstream https://svc:example-pw@proxy.local failed",
+		"sent Bearer\u00a0abc.def",
+		`{"detail":"{\"access_token\":\"abc\"}"}`,
+		`{'access_token': 'abc'}`,
+		"AccessKeyId AKIA1234 is invalid",
+		"echo " + key + " back",
+		"line\nbreak\u202ereversed " + strings.Repeat("word ", 200),
+	} {
+		for _, status := range []int{400, 401, 403, 404, 422, 429, 500} {
+			got := runFailureMessage(tgt, "internal", providerError(t, &tgt, status, body))
+			for _, secret := range []string{"dev-key", "hunter2", "example-pw", "abc", "AKIA1234", key, "\u202e", "word word"} {
+				if strings.Contains(got, secret) {
+					t.Fatalf("%d %q: message %q shows %q", status, body, got, secret)
+				}
+			}
+			if n := utf16Len(got); n > maxRunFailureUnits {
+				t.Fatalf("message is %d UTF-16 units: %q", n, got)
+			}
+		}
+	}
+}
+
+func TestRunFailureMessageMissingUsageChunk(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	err := errors.New("provider: openaicompat: chat stream: ended before usage chunk")
+	if got := runFailureMessage(tgt, "internal", err); got != "hosted ended the answer for model big-coder without its final usage report." {
+		t.Fatalf("message = %q", got)
 	}
 }
 
@@ -149,73 +162,6 @@ func TestRunFailureMessageConnectionFailure(t *testing.T) {
 	}
 	if strings.Contains(got, "10.0.0.9") {
 		t.Fatalf("message %q leaks the dial address", got)
-	}
-}
-
-func TestPublicProviderDetail(t *testing.T) {
-	const key = "my-configured-key-value"
-	// Plain prose passes, with spaces normalized and long tokens redacted.
-	for in, want := range map[string]string{
-		"Model kimi-k2.7-code isn't included in OpenCode Go": "Model kimi-k2.7-code isn't included in OpenCode Go",
-		"Requests from your region are not allowed":          "Requests from your region are not allowed",
-		"line\nbreak\x00\u202ereversed\ttab\u00a0nbsp":       "line break reversed tab nbsp",
-		"request id " + strings.Repeat("Q", 40) + " failed":  "request id [redacted] failed",
-		"Requests from Turkey are not allowed":               "Requests from Turkey are not allowed",
-		"The monkey sessionless keyboard turkeys":            "The monkey sessionless keyboard turkeys",
-		"upstream overloaded, try later":                     "upstream overloaded, try later",
-	} {
-		if got := publicProviderDetail(in, key); got != want {
-			t.Errorf("publicProviderDetail(%q) = %q, want %q", in, got, want)
-		}
-	}
-	// Anything structured, mentioning a credential, or echoing the key in any
-	// form is dropped whole: no partial redaction is trusted.
-	for _, tc := range []struct{ in, key string }{
-		{"Invalid API key " + key, key},
-		{"echo " + key + " back", key},
-		{"Invalid credential dev-key", "dev-key"},
-		{"bad value short7k", "short7k  "},        // as sent: the header is trimmed
-		{"bad value two words", "two\twords"},     // the text's spaces were normalized
-		{"bad value two\u00a0words", "two words"}, // a Unicode space in the echo
-		{"sent Bearer abc.def-ghi_123", key},
-		{"sent Bearer\u00a0abc.def", key},
-		{"bad key sk-proj-AbCdEf0123456789xyz", key},
-		{"use api_key=hunter2hunter2 next time", key},
-		{`bad token="abc 123" here`, key},
-		{`{"detail":"denied","password":"two words, \"quoted\""}`, key},
-		{`{"detail":"{\"access_token\":\"abc\"}"}`, key},
-		{`{'access_token': 'abc'}`, key},
-		{"Authorization: Basic dXNlcjpwYXNz", key},
-		{"access_token=abc123&x=1", key},
-		{"<html><body>401</body></html>", key},
-		{"session expired for x", key},
-		{"Upstream https://svc:example-pw@proxy.local failed", key},
-		{"bad apikey abc", key},
-		{"x-api-key missing", key},
-		{"refresh_token expired", key},
-		{"upstream rejected Basic dXNlcjpw", key},
-		{"AccessKeyId AKIA1234 is invalid", key},
-		{"privateKey abc", key},
-		{"sessionToken abc", key},
-		{"API_KEY2 abc", key},
-		{"upstream passphrase: hunter2", key},
-		{`upstream said "denied"`, key},
-	} {
-		if got := publicProviderDetail(tc.in, tc.key); got != "" {
-			t.Errorf("publicProviderDetail(%q, key %q) = %q, want it dropped", tc.in, tc.key, got)
-		}
-	}
-}
-
-func TestRunFailureMessageCapsLongDetail(t *testing.T) {
-	tgt := testTarget("hosted", "big-coder")
-	err := providerError(t, &tgt, http.StatusBadRequest, `{"error":{"message":"`+strings.Repeat("word ", 200)+`"}}`)
-	got := runFailureMessage(tgt, "internal", err)
-	if n := utf16Len(got); n > maxRunFailureUnits {
-		t.Fatalf("message is %d UTF-16 units, over %d", n, maxRunFailureUnits)
-	}
-	if !strings.HasSuffix(got, "…") {
-		t.Fatalf("truncated message %q has no ellipsis", got)
 	}
 }
 
@@ -306,20 +252,6 @@ func TestGolemRuntimeProviderTimeoutFailsRun(t *testing.T) {
 }
 
 func utf16Len(text string) int { return len(utf16.Encode([]rune(text))) }
-
-// A body that is not an OpenAI error envelope reaches the message raw; a
-// credential field in it must still be redacted.
-func TestRunFailureMessageRawBodyFallbackRedacts(t *testing.T) {
-	tgt := testTarget("gateway", "big-coder")
-	err := providerError(t, &tgt, http.StatusUnauthorized, `{"detail":"denied","access_token":"tok-abc123"}`)
-	got := runFailureMessage(tgt, "internal", err)
-	if strings.Contains(got, "tok-abc123") {
-		t.Fatalf("message %q leaks the token", got)
-	}
-	if !strings.Contains(got, "gateway needs an API key for model big-coder (HTTP 401).") {
-		t.Fatalf("message %q lost the diagnosis", got)
-	}
-}
 
 func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
