@@ -20,8 +20,9 @@ import (
 
 // providerError answers one chat request from an openai-compat server that
 // replies status with body, and returns the error the real client produced,
-// wrapped the way golem's provider layer wraps it.
-func providerError(t *testing.T, tgt providerTarget, status int, body string) error {
+// wrapped the way golem's provider layer wraps it. It points tgt at that
+// server as an openai-compat provider.
+func providerError(t *testing.T, tgt *providerTarget, status int, body string) error {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -31,7 +32,7 @@ func providerError(t *testing.T, tgt providerTarget, status int, body string) er
 	t.Cleanup(srv.Close)
 	tgt.apiFormat = "openai-compat"
 	tgt.destination.Endpoint = srv.URL
-	backend, transport, err := buildProvider(tgt, "")
+	backend, transport, err := buildProvider(*tgt, "")
 	if err != nil {
 		t.Fatalf("buildProvider: %v", err)
 	}
@@ -60,7 +61,7 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 		{
 			name:   "401 echoing the key",
 			status: http.StatusUnauthorized,
-			body:   `{"error":{"message":"Invalid API key ` + key + `, sent as Authorization: Bearer ` + key + `"}}`,
+			body:   `{"error":{"message":"Invalid API key ` + key + `, sent as Bearer ` + key + `"}}`,
 			want:   []string{"OpenCode Go", "rejected the API key", "HTTP 401", "Invalid API key"},
 		},
 		{
@@ -102,7 +103,7 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := providerError(t, tgt, tc.status, tc.body)
+			err := providerError(t, &tgt, tc.status, tc.body)
 			got := runFailureMessage(tgt, "internal", err)
 			for _, want := range tc.want {
 				if !strings.Contains(got, want) {
@@ -121,7 +122,7 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 
 func TestRunFailureMessageNoKeySet(t *testing.T) {
 	tgt := testTarget("OpenCode Go", "kimi-k2.7-code")
-	err := providerError(t, tgt, http.StatusUnauthorized, `{"error":{"message":"OpenCode Go requires an API key"}}`)
+	err := providerError(t, &tgt, http.StatusUnauthorized, `{"error":{"message":"OpenCode Go requires an API key"}}`)
 	got := runFailureMessage(tgt, "internal", err)
 	if !strings.Contains(got, "needs an API key") || !strings.Contains(got, "HTTP 401") {
 		t.Fatalf("message %q does not say a key is needed", got)
@@ -156,13 +157,8 @@ func TestRedactProviderDetail(t *testing.T) {
 		mustNot  []string
 		mustHave []string
 	}{
-		{"Authorization: Bearer abc.def-ghi_123", []string{"abc.def-ghi_123"}, []string{"Bearer [redacted]"}},
+		{"sent Bearer abc.def-ghi_123", []string{"abc.def-ghi_123"}, []string{"Bearer [redacted]"}},
 		{"bad key sk-proj-AbCdEf0123456789xyz", []string{"AbCdEf0123456789"}, []string{"[redacted]"}},
-		{"use api_key=hunter2hunter2 next time", []string{"hunter2"}, []string{"api_key=[redacted]"}},
-		{`bad token="abc123" here`, []string{"abc123"}, []string{`token="[redacted]`}},
-		{`{"detail":"denied","token":"abc123","x-api-key":"zz99"}`, []string{"abc123", "zz99"}, []string{`"token":"[redacted]`}},
-		{"access_token=abc123&x=1", []string{"abc123"}, []string{"access_token=[redacted]"}},
-		{"token: zzzzzzzz and more", []string{"zzzzzzzz"}, []string{"token: [redacted]"}},
 		{"echo " + key + " back", []string{key}, []string{"echo [redacted] back"}},
 		{"opaque " + strings.Repeat("Q", 40), []string{strings.Repeat("Q", 40)}, []string{"opaque [redacted]"}},
 		{"line\nbreak\x00\u202ereversed\ttab", []string{"\n", "\x00", "\u202e", "\t"}, []string{"line break reversed tab"}},
@@ -180,6 +176,29 @@ func TestRedactProviderDetail(t *testing.T) {
 			}
 		}
 	}
+	// A credential-named field is dropped whole: a quoted value can hold
+	// spaces and escapes, so no partial redaction is trusted.
+	for _, in := range []string{
+		"use api_key=hunter2hunter2 next time",
+		`bad token="abc 123" here`,
+		`{"detail":"denied","password":"two words, \"quoted\""}`,
+		`{"x-api-key":"zz99"}`,
+		"access_token=abc123&x=1",
+		"token: zzzzzzzz and more",
+		"Authorization: Basic dXNlcjpwYXNz",
+	} {
+		if got := redactProviderDetail(in, key); got != "" {
+			t.Errorf("redactProviderDetail(%q) = %q, want it dropped", in, got)
+		}
+	}
+	// The key as sent: a configured key with trailing spaces is trimmed in
+	// the header, and a provider quotes the trimmed form.
+	if got := redactProviderDetail("bad key short7k", "short7k  "); got != "" {
+		t.Fatalf("trimmed short key kept: %q", got)
+	}
+	if got := redactProviderDetail("bad key a-long-enough-key", "a-long-enough-key \t"); strings.Contains(got, "a-long-enough-key") {
+		t.Fatalf("trimmed key kept: %q", got)
+	}
 	// Text echoing a key too short to replace word by word is dropped whole:
 	// replacing would shred ordinary words, keeping it would disclose the key.
 	if got := redactProviderDetail("Invalid credential 'dev-key'", "dev-key"); got != "" {
@@ -192,7 +211,7 @@ func TestRedactProviderDetail(t *testing.T) {
 
 func TestRunFailureMessageCapsLongDetail(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
-	err := providerError(t, tgt, http.StatusBadRequest, `{"error":{"message":"`+strings.Repeat("word ", 200)+`"}}`)
+	err := providerError(t, &tgt, http.StatusBadRequest, `{"error":{"message":"`+strings.Repeat("word ", 200)+`"}}`)
 	got := runFailureMessage(tgt, "internal", err)
 	if n := utf16Len(got); n > maxRunFailureUnits {
 		t.Fatalf("message is %d UTF-16 units, over %d", n, maxRunFailureUnits)
@@ -294,13 +313,13 @@ func utf16Len(text string) int { return len(utf16.Encode([]rune(text))) }
 // credential field in it must still be redacted.
 func TestRunFailureMessageRawBodyFallbackRedacts(t *testing.T) {
 	tgt := testTarget("gateway", "big-coder")
-	err := providerError(t, tgt, http.StatusUnauthorized, `{"detail":"denied","access_token":"tok-abc123"}`)
+	err := providerError(t, &tgt, http.StatusUnauthorized, `{"detail":"denied","access_token":"tok-abc123"}`)
 	got := runFailureMessage(tgt, "internal", err)
 	if strings.Contains(got, "tok-abc123") {
 		t.Fatalf("message %q leaks the token", got)
 	}
-	if !strings.Contains(got, "denied") {
-		t.Fatalf("message %q lost the provider's reason", got)
+	if !strings.Contains(got, "gateway needs an API key for model big-coder (HTTP 401).") {
+		t.Fatalf("message %q lost the diagnosis", got)
 	}
 }
 
@@ -312,8 +331,10 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 	}{
 		{http.StatusNotFound, `404 page not found`},
 		{http.StatusBadRequest, `{"error":{"message":"this model does not support tool calls"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Tool calling for this model is not available"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Invalid model parameter: temperature"}}`},
 	} {
-		got := runFailureMessage(tgt, "internal", providerError(t, tgt, tc.status, tc.body))
+		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
 		if strings.Contains(got, "isn't available") {
 			t.Errorf("%d %q diagnosed as an unavailable model: %q", tc.status, tc.body, got)
 		}
@@ -325,7 +346,7 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 
 func TestRunFailureMessageNamesModelOnEveryBranch(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
-	got := runFailureMessage(tgt, "internal", providerError(t, tgt, http.StatusTooManyRequests, ``))
+	got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusTooManyRequests, ``))
 	if got != "hosted is rate limiting requests for model big-coder (HTTP 429)." {
 		t.Fatalf("message = %q", got)
 	}
@@ -334,7 +355,7 @@ func TestRunFailureMessageNamesModelOnEveryBranch(t *testing.T) {
 func TestRunFailureMessageBoundsAndSanitizesNames(t *testing.T) {
 	tgt := testTarget(strings.Repeat("p", 220), "evil\n\u202emodel")
 	tgt.apiKey = "a-long-enough-key"
-	got := runFailureMessage(tgt, "internal", providerError(t, tgt, http.StatusUnauthorized, `{"error":{"message":"nope"}}`))
+	got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusUnauthorized, `{"error":{"message":"nope"}}`))
 	if !strings.Contains(got, "rejected the API key") || !strings.Contains(got, "HTTP 401") {
 		t.Fatalf("long provider name pushed out the diagnosis: %q", got)
 	}
@@ -354,5 +375,15 @@ func TestCapUTF16NeverSplitsAnAstralRune(t *testing.T) {
 	}
 	if got := capUTF16(strings.Repeat("a", 198)+"\U0001F600", 200); got != strings.Repeat("a", 198)+"\U0001F600" {
 		t.Fatalf("text at exactly the limit was cut: %q", got)
+	}
+}
+
+// Firn sends no key to an Ollama backend, so a 401 there is not a rejected key.
+func TestRunFailureMessageOllamaAuthIsNeutral(t *testing.T) {
+	tgt := testTarget("secured", "qwen3")
+	tgt.apiKey = "a-long-enough-key"
+	got := runFailureMessage(tgt, "internal", fmt.Errorf("provider: %w", &ollama.APIError{StatusCode: 401, Message: "unauthorized"}))
+	if strings.Contains(got, "rejected the API key") || !strings.Contains(got, "secured requires authentication Firn does not send for model qwen3 (HTTP 401).") {
+		t.Fatalf("message = %q", got)
 	}
 }

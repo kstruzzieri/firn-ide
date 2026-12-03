@@ -35,23 +35,30 @@ type httpStatusError interface {
 
 var (
 	bearerToken = regexp.MustCompile(`(?i)\bbearer\s+\S+`)
-	// Covers key: v, key=v, key="v" and JSON's "key":"v"; the leading name
-	// has no word boundary so access_token and x-api-key match too.
-	keyValue = regexp.MustCompile(`(?i)(api[_-]?key|key|token|secret|password)\b("?\s*[:=]\s*["']?)[^\s"',;&}]+`)
-	skKey    = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`)
+	// A credential-named field with a value: key: v, key=v, token="v", JSON's
+	// "access_token":"v", x-api-key. Where the value ends cannot be told
+	// reliably (quoted values hold spaces and escapes), so text matching this
+	// is dropped whole rather than partly redacted. No leading word boundary,
+	// so access_token and x-api-key match.
+	credentialField = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|credential|authorization)s?\b"?\s*[:=]`)
+	skKey           = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}`)
 	// ponytail: any 32+ run of token characters is treated as a credential.
 	// It can blank a long URL path too; over-redaction is the safe side.
 	opaqueToken = regexp.MustCompile(`[A-Za-z0-9_\-+/=]{32,}`)
-	// A provider naming the model itself as missing or not offered. "model
-	// does not support tools" or a bare "page not found" is not this.
-	modelUnavailable = regexp.MustCompile(`(?i)\bmodel\b.*\b(not (found|included|available|offered)|(isn't|isn’t) (included|available|offered)|(does not|doesn't|doesn’t) exist)\b|\b(unknown|invalid) model\b|\bno such model\b`)
+	// A provider naming the model itself as missing, within one sentence (a
+	// dot followed by a non-space, as in "k2.7", does not end one):
+	// "model x not found", "the model x does not exist", "Model x isn't
+	// included in <plan>", "unknown model", "no such model". A feature the
+	// model lacks ("tool calling for this model is not available") or a bad
+	// parameter ("invalid model parameter") is not this, nor a bare 404.
+	modelUnavailable = regexp.MustCompile(`(?i)\bmodel\b(?:[^.!?]|\.\S){0,80}?\b(not found|(is not|isn't|isn’t|not) included|(does not|doesn't|doesn’t) exist)\b|\b(unknown|no such) model\b`)
 )
 
 // runFailureMessage is the presentation boundary for run.failed events
 // (golem.Options.FailureMessage). A provider's HTTP refusal and a failed
 // connection are named, with the provider and model; the provider's own
 // message is passed through redactProviderDetail and the whole is capped at
-// maxRunFailureRunes. Every other failure keeps its fixed sentence. Run still
+// maxRunFailureUnits. Every other failure keeps its fixed sentence. Run still
 // returns the raw error, which the host logs.
 func runFailureMessage(target providerTarget, code string, err error) string {
 	providerName := displayName(target.destination.Provider)
@@ -62,6 +69,10 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 		detail := redactProviderDetail(statusDetail(statusErr), target.apiKey)
 		var head string
 		switch {
+		case (status == 401 || status == 403) && target.apiFormat != "openai-compat":
+			// Only the openai-compat backend sends a configured key; an
+			// Ollama endpoint behind authentication never received one.
+			head = fmt.Sprintf("%s requires authentication Firn does not send for model %s (HTTP %d).", providerName, model, status)
 		case status == 401 || status == 403:
 			if target.apiKey == "" {
 				head = fmt.Sprintf("%s needs an API key for model %s (HTTP %d).", providerName, model, status)
@@ -119,10 +130,11 @@ func statusDetail(err httpStatusError) string {
 	return detail
 }
 
-// redactProviderDetail makes untrusted provider text safe to show: control and
-// format characters (bidi overrides included) become spaces, the configured
-// key and anything shaped like a credential become [redacted], and runs of
-// whitespace collapse to one space.
+// redactProviderDetail makes untrusted provider text safe to show, or returns
+// "" when it cannot: control and format characters (bidi overrides included)
+// become spaces; text echoing a short configured key or naming a credential
+// field is dropped whole; the configured key, bearer tokens, sk- keys and long
+// opaque tokens become [redacted]; whitespace collapses to one space.
 func redactProviderDetail(text, apiKey string) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsGraphic(r) {
@@ -130,14 +142,21 @@ func redactProviderDetail(text, apiKey string) string {
 		}
 		return ' '
 	}, text)
-	if apiKey != "" && strings.Contains(text, apiKey) {
-		if len(apiKey) < minRedactedKeyBytes {
+	if credentialField.MatchString(text) {
+		return ""
+	}
+	// The configured literal and the key as sent: the transport trims the
+	// header value, so a provider quoting what it received has no padding.
+	for _, key := range []string{apiKey, strings.TrimSpace(apiKey)} {
+		if key == "" || !strings.Contains(text, key) {
+			continue
+		}
+		if len(key) < minRedactedKeyBytes {
 			return ""
 		}
-		text = strings.ReplaceAll(text, apiKey, "[redacted]")
+		text = strings.ReplaceAll(text, key, "[redacted]")
 	}
 	text = bearerToken.ReplaceAllString(text, "Bearer [redacted]")
-	text = keyValue.ReplaceAllString(text, "${1}${2}[redacted]")
 	text = skKey.ReplaceAllString(text, "[redacted]")
 	text = opaqueToken.ReplaceAllString(text, "[redacted]")
 	return strings.Join(strings.Fields(text), " ")
