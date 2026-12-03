@@ -1061,11 +1061,9 @@ export class ProviderDestination {
 /**
  * ProviderProjection is one provider. Endpoint is the NormalizeEndpoint
  * canonical form, "" when not derivable (Classification then "unknown").
- * CredentialState is presence, not a usability promise. reference_unavailable
- * is not producible by the current loader (an unresolved ${ENV} key
- * reference hard-fails the whole document load, so no provider ever reaches
- * this projection with a dangling reference); it is retained because the
- * spec closes the enum.
+ * An unresolved environment reference fails the document load. Settings shows
+ * the affected provider from the typed, sanitized diagnostic alone; the
+ * invalid projection contains no provider records.
  */
 export class ProviderProjection {
     "name": string;
