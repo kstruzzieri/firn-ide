@@ -53,9 +53,10 @@ func requireSecretService(quiet bool) error {
 // session bus Wails and go-keyring use, and never starts a bus.
 //
 // ponytail: storeProbeTimeout bounds the handshake and every call, but not
-// the dial itself (godbus applies WithContext after connecting); a tcp: bus
-// address that never answers can hold the probe longer. Dial under a context
-// if that ever shows up.
+// the dial itself (godbus applies WithContext after connecting). Probe runs on
+// its caller's goroutine, so a tcp: session-bus address that never answers
+// holds Settings, Apply's probe and Close's wait for the kernel's connect
+// timeout. Dial under a context if that ever shows up.
 func probeLinuxSecretService(ctx context.Context) string {
 	probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 	defer cancel()

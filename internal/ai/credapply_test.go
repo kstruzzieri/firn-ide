@@ -743,7 +743,7 @@ func TestRemoveDeleteStoredKeyQueuesPriorAccountDelete(t *testing.T) {
 		t.Fatalf("remove with deleteStoredKey failed: %+v", res)
 	}
 	wantAcct, _ := credentialAccountForURL("unused", "https://api.example.com/v1")
-	if len(prepDel.storeOps) != 1 || prepDel.storeOps[0] != (storeOp{Kind: "delete", Provider: "unused", Account: wantAcct}) {
+	if len(prepDel.storeOps) != 1 || prepDel.storeOps[0] != (storeOp{Kind: storeOpDelete, Provider: "unused", Account: wantAcct}) {
 		t.Fatalf("storeOps = %+v, want delete %s", prepDel.storeOps, wantAcct)
 	}
 }
@@ -1482,7 +1482,7 @@ func TestKeyClearStoreDeleteRules(t *testing.T) {
 	}{
 		{"applied, store locked", func(rev string) SettingsApplyRequest {
 			return SettingsApplyRequest{TargetRevision: &rev, Source: ApplySource{Kind: applySourceApplied}, Changes: clearB, Keys: map[string]string{}}
-		}, storeLocked, []storeOp{{Kind: "delete", Provider: "b", Account: acctB}}},
+		}, storeLocked, []storeOp{{Kind: storeOpDelete, Provider: "b", Account: acctB}}},
 		{"profile source", func(rev string) SettingsApplyRequest {
 			stageUserProfile(t, "staged", body)
 			return profileSourceRequest(rev, profileBodyRevision(body), clearB, nil)
@@ -2340,4 +2340,69 @@ func TestApplyStoreOnlyKeyChangeKeepsFileBytes(t *testing.T) {
 			t.Fatalf("models.json = %s, want the outside edit kept", after)
 		}
 	})
+}
+
+// An operation kind runStoreOps does not know is refused before it reaches the
+// store: it never falls through to a Delete, which cannot be undone.
+func TestRunStoreOpsRefusesAnUnknownKind(t *testing.T) {
+	svc, fake := newStoreService(t, threeKeylessProvidersJSON)
+	acct, ok := credentialAccountForURL("a", "https://a.example.com/v1")
+	if !ok {
+		t.Fatal("no account for a")
+	}
+	fake.items[acct] = "sk-a"
+
+	outcome, done, failed := svc.runStoreOps(svc.storeCtx, []storeOp{{Provider: "a", Account: acct}})
+
+	if outcome != credentialOutcomeUnchanged || len(done) != 0 || failed == nil || failed.Account != acct {
+		t.Fatalf("runStoreOps = (%q, %v, %+v), want unchanged with the op failed", outcome, done, failed)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.delCalls != 0 || fake.setCalls != 0 || fake.items[acct] != "sk-a" {
+		t.Fatalf("store calls: delete=%d set=%d, item=%q; want none and the item kept", fake.delCalls, fake.setCalls, fake.items[acct])
+	}
+}
+
+// A first configuration created with a typed key stores the key, writes a
+// models.json without it, and shows the key as stored.
+func TestCreateWithStoredKeyStoresItAndWritesNoKey(t *testing.T) {
+	h := newApplyHarness(t, "")
+	path := mustCreateTargetPath(t)
+	req := bootstrapRequest()
+	req.Changes = append(req.Changes, Change{Kind: changeKindProviderKeySet, Name: "ollama"})
+	req.Keys = map[string]string{"ollama": "sk-typed"}
+	req.KeyDestination = keyDestinationStore
+
+	res, err := h.svc.CreateSettings(req)
+	if err != nil || res.Status != "applied" || res.CredentialOutcome != credentialOutcomeApplied {
+		t.Fatalf("CreateSettings = (%+v, %v), want applied with the key stored", res, err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the created models.json: %v", err)
+	}
+	if bytes.Contains(body, []byte("sk-typed")) || bytes.Contains(body, []byte(`"api_key"`)) {
+		t.Fatalf("models.json = %s, want no api_key", body)
+	}
+	acct, ok := credentialAccountForURL("ollama", "http://localhost:11434")
+	if !ok {
+		t.Fatal("no account for ollama")
+	}
+	h.credStore.mu.Lock()
+	stored := h.credStore.items[acct]
+	h.credStore.mu.Unlock()
+	if stored != "sk-typed" {
+		t.Fatalf("stored key = %q, want sk-typed", stored)
+	}
+	if res.Projection == nil {
+		t.Fatal("applied result has no projection")
+	}
+	i := slices.IndexFunc(res.Projection.Providers, func(p ProviderProjection) bool { return p.Name == "ollama" })
+	if i < 0 {
+		t.Fatalf("projection has no ollama provider: %+v", res.Projection.Providers)
+	}
+	if p := res.Projection.Providers[i]; p.CredentialSource != "store" || p.CredentialState != "available" {
+		t.Fatalf("ollama projection = %+v, want source store, state available", p)
+	}
 }

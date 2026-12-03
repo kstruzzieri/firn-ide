@@ -1257,8 +1257,17 @@ type storeDecision struct {
 	Authored         map[string]authoredKey // the pre-mutation applied config's kinds (loaded.AuthoredKeys); nil off the applied source
 }
 
+// storeOpKind is what a storeOp does. The zero value is no kind, so an
+// operation built without one is refused (runStoreOps), never run as a delete.
+type storeOpKind uint8
+
+const (
+	storeOpSet storeOpKind = iota + 1
+	storeOpDelete
+)
+
 type storeOp struct {
-	Kind     string // "set" | "delete"
+	Kind     storeOpKind
 	Provider string
 	Account  string
 	Secret   string // set only
@@ -1861,7 +1870,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
-				Kind:     "set",
+				Kind:     storeOpSet,
 				Provider: change.Name,
 				Account:  acct,
 				Secret:   val,
@@ -1900,7 +1909,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
-				Kind:     "delete",
+				Kind:     storeOpDelete,
 				Provider: change.Name,
 				Account:  acct,
 			})
@@ -1939,7 +1948,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
-				Kind:     "set",
+				Kind:     storeOpSet,
 				Provider: change.Name,
 				Account:  acct,
 				Secret:   priorProv.APIKey,
@@ -1999,7 +2008,7 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 			}
 			if ops != nil {
 				*ops = append(*ops, storeOp{
-					Kind:     "delete",
+					Kind:     storeOpDelete,
 					Provider: change.Name,
 					Account:  acct,
 				})

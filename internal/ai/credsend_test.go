@@ -336,9 +336,10 @@ func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) 
 }
 
 // A store-eligible agent with no usable cached key sends keyless only to a
-// local destination; a remote send is never sent without its key. A remote
-// agent with no entry yet (or one without key bytes) is not ready, which
-// admission answers by looking the key up again; a locked one is refused.
+// local destination, or when the store holds none (not found) or there is no
+// store (unavailable). A remote agent with no entry yet (or one without key
+// bytes) is not ready, which admission answers by looking the key up again; a
+// locked one is refused.
 func TestSendWithoutCachedKeyFailsClosedForRemote(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -349,6 +350,8 @@ func TestSendWithoutCachedKeyFailsClosedForRemote(t *testing.T) {
 		{"remote, no entry", "https://api.example.com/v1", nil, errCredentialNotReady},
 		{"remote, found without key", "https://api.example.com/v1", &credEntry{State: credFound}, errCredentialNotReady},
 		{"remote, locked", "https://api.example.com/v1", &credEntry{State: credLocked}, ErrAgentCredentialLocked},
+		{"remote, not found", "https://api.example.com/v1", &credEntry{State: credNotFound}, nil},
+		{"remote, unavailable", "https://api.example.com/v1", &credEntry{State: credUnavailable}, nil},
 		{"local, no entry", "http://127.0.0.1:1", nil, nil},
 		{"local, found without key", "http://127.0.0.1:1", &credEntry{State: credFound}, nil},
 	} {
@@ -1114,5 +1117,61 @@ func TestPromptAnsweredAfterNewerLockedRefreshSendsKey(t *testing.T) {
 	}
 	if st := svc.creds.storeState(); st != storeAvailable {
 		t.Fatalf("store state = %q, want available: the prompt read the store", st)
+	}
+}
+
+// "unavailable" settles a local agent's lookup, but a remote agent looks again
+// on its next send: a store that appears after Firn started (a Secret Service
+// started late) is then used instead of every turn sending keyless.
+func TestRemoteAgentLooksAgainAfterStoreWasUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+		wantKey  string
+		wantGets int
+	}{
+		{"remote", "https://api.example.com/v1", "sk-late", 1},
+		{"local", "http://127.0.0.1:1", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, fake, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", tc.endpoint, ""))
+			acct, ok := credentialAccountForURL("oai", tc.endpoint)
+			if !ok {
+				t.Fatal("no account for oai")
+			}
+			svc.creds.put(acct, credEntry{State: credUnavailable})
+			fake.mu.Lock()
+			fake.items[acct] = "sk-late"
+			fake.mu.Unlock()
+
+			svc.ensureAgentCredentialCtx(context.Background())
+
+			e, _ := svc.creds.get(acct)
+			fake.mu.Lock()
+			gets := fake.getCalls
+			fake.mu.Unlock()
+			if e.Key != tc.wantKey || gets != tc.wantGets {
+				t.Fatalf("entry = %+v after %d Gets, want key %q after %d", e, gets, tc.wantKey, tc.wantGets)
+			}
+		})
+	}
+}
+
+// Callers outside chat (commit generation) show a credential-store or Apply
+// refusal in chat's words, not the sentinel's text; any other error is
+// returned as it is.
+func TestPublicRefusalUsesChatWording(t *testing.T) {
+	for _, sentinel := range []error{ErrAgentCredentialLocked, errSettingsApplying} {
+		wrapped := fmt.Errorf("looking up the agent's stored key: %w", sentinel)
+		if got, want := PublicRefusal(wrapped).Error(), SanitizeError(sentinel).Message; got != want {
+			t.Fatalf("PublicRefusal(%v) = %q, want %q", sentinel, got, want)
+		}
+	}
+	other := errors.New("nothing staged")
+	if got := PublicRefusal(other); got != other {
+		t.Fatalf("PublicRefusal(other) = %v, want it unchanged", got)
+	}
+	if PublicRefusal(nil) != nil {
+		t.Fatal("PublicRefusal(nil) != nil")
 	}
 }

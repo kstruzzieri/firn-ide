@@ -195,3 +195,14 @@ func SanitizeError(err error) PublicError {
 		return PublicError{Code: "golem_unavailable", Message: "Golem is unavailable."}
 	}
 }
+
+// PublicRefusal gives a credential-store or Apply refusal chat's public
+// wording (SanitizeError), for callers outside chat such as commit-message
+// generation; any other error is returned as it is.
+func PublicRefusal(err error) error {
+	switch public := SanitizeError(err); public.Code {
+	case "credential_store_locked", "settings_applying":
+		return errors.New(public.Message)
+	}
+	return err
+}

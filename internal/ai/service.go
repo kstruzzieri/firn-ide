@@ -908,9 +908,9 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 
 // ensureAgentCredential makes one prompting lookup for the active
 // store-eligible openai-compat agent when the cache has no usable entry. A
-// locked entry is settled for a local agent, which sends keyless instead (the
-// credential Retry is how the user unlocks it); a remote agent tries once per
-// turn. Must be called with NO Service lock held.
+// locked or unavailable entry is settled for a local agent, which sends
+// keyless instead (the credential Retry is how the user unlocks it); a remote
+// agent tries once per turn. Must be called with NO Service lock held.
 func (s *Service) ensureAgentCredential() { s.ensureAgentCredentialCtx(s.storeCtx) }
 
 // ensureAgentCredentialCtx is ensureAgentCredential bounded by ctx as well as
@@ -956,8 +956,17 @@ func (s *Service) ensureAgentCredentialCtx(ctx context.Context) {
 			if entry.Key != "" {
 				return
 			}
-		case credNotFound, credUnavailable:
+		case credNotFound:
 			return
+		case credUnavailable:
+			// Settled for a local agent. A remote one looks again, or a store
+			// that appears after Firn started (a Secret Service started late)
+			// would never be used and every turn would send keyless. While the
+			// store is still absent the answer is quick and raises no prompt;
+			// macOS and Windows never give it.
+			if row.Local {
+				return
+			}
 		case credLocked:
 			if row.Local {
 				return
@@ -2031,11 +2040,12 @@ func (s *Service) CancelSettingsApply(token string) CancelSettingsApplyResult {
 // CancelApplyStoreWait ends the store wait of every Apply running now and of
 // every one that starts before ResumeApplyStoreWait, so a quit is not held up
 // by an unanswered unlock prompt: a call still waiting for the store starts
-// nothing, one already open is abandoned, an Apply not yet in its store window
-// skips its probe and opens the window cancelled, and Apply returns the
-// outcome runStoreOps reports for that. A post-save credential refresh stops
-// where it is, and Apply returns its saved result. Turns and Settings are
-// untouched. Takes lifecycleMu alone.
+// nothing, and one already open is abandoned. An Apply that needs the store
+// and has not reached its store window is busy (writeSettings) and writes
+// nothing; one already past that check opens the window cancelled, its first
+// operation fails, and Apply returns the outcome runStoreOps reports. A
+// post-save credential refresh stops where it is, and Apply returns its saved
+// result. Turns and Settings are untouched. Takes lifecycleMu alone.
 func (s *Service) CancelApplyStoreWait() {
 	s.lifecycleMu.Lock()
 	cancel := s.applyStoreCancel
@@ -2129,9 +2139,9 @@ func storeOpAccounts(ops []storeOp) []string {
 func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 	for _, op := range done {
 		switch op.Kind {
-		case "set":
+		case storeOpSet:
 			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
-		case "delete":
+		case storeOpDelete:
 			s.creds.put(op.Account, credEntry{State: credNotFound})
 		}
 	}
@@ -2139,6 +2149,10 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 		s.creds.setStoreState(storeAvailable)
 	}
 }
+
+// errUnknownStoreOp refuses a storeOp built without a kind: it fails like a
+// refused store call instead of reaching the store.
+var errUnknownStoreOp = errors.New("ai: store operation has no known kind")
 
 // runStoreOps runs the pending store operations one at a time and stops at
 // the first failure. Only a call the store reported doing is read back, with a
@@ -2158,16 +2172,20 @@ func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome 
 		op := ops[i]
 		ctx, cancel := context.WithTimeout(storeCtx, storePromptTimeout)
 		var err error
-		if op.Kind == "set" {
+		switch op.Kind {
+		case storeOpSet:
 			err = s.credStore.Set(ctx, op.Account, op.Secret)
-		} else {
+		case storeOpDelete:
 			err = s.credStore.Delete(ctx, op.Account)
+		default:
+			log.Printf("ai: store operation for provider %q has no known kind (%d)", op.Provider, op.Kind)
+			err = errUnknownStoreOp
 		}
 		cancel()
 		switch {
 		case errors.Is(err, ErrCredentialStoreTimeout):
 			return credentialOutcomeUncertain, done, &op
-		case op.Kind == "delete" && errors.Is(err, ErrCredentialNotFound):
+		case op.Kind == storeOpDelete && errors.Is(err, ErrCredentialNotFound):
 			done = append(done, op)
 			continue
 		case err != nil && effects > 0:
@@ -2179,8 +2197,8 @@ func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome 
 		getCtx, gcancel := context.WithTimeout(withQuietRead(storeCtx), storeQuietTimeout)
 		got, gerr := s.credStore.Get(getCtx, op.Account)
 		gcancel()
-		wanted := (op.Kind == "set" && gerr == nil && got == op.Secret) ||
-			(op.Kind == "delete" && errors.Is(gerr, ErrCredentialNotFound))
+		wanted := (op.Kind == storeOpSet && gerr == nil && got == op.Secret) ||
+			(op.Kind == storeOpDelete && errors.Is(gerr, ErrCredentialNotFound))
 		if !wanted {
 			return credentialOutcomeUncertain, done, &op
 		}

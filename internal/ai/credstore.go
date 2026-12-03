@@ -184,8 +184,10 @@ func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (str
 	go func() {
 		res := result{err: ErrCredentialStoreTimeout}
 		defer func() {
-			if recover() != nil {
-				log.Print("ai: credential store call panicked")
+			if r := recover(); r != nil {
+				// The type only: a panic value from the store library may hold
+				// the secret it was handling.
+				log.Printf("ai: %s store call panicked (%T)", k.backend, r)
 				res = result{err: ErrCredentialStoreTimeout}
 			}
 			<-k.slot
@@ -194,7 +196,9 @@ func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (str
 		val, err := op()
 		if err != nil {
 			res = result{err: k.classify(err)}
-			if !errors.Is(res.err, ErrCredentialNotFound) {
+			// Not found and no store are answers, not failures: a remote
+			// agent looks again on every turn while the store is absent.
+			if !errors.Is(res.err, ErrCredentialNotFound) && !errors.Is(res.err, ErrCredentialStoreUnavailable) {
 				log.Printf("ai: %s store call failed (%T): %v", k.backend, err, res.err)
 			}
 			return
