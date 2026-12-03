@@ -39,13 +39,15 @@ type httpStatusError interface {
 // has held up. These patterns only choose which fixed sentence to show; the
 // raw text stays in the host log.
 var (
-	// The prompt, input or context exceeding a size limit. "tool name is too
-	// long" or "request exceeds your quota" is not this.
-	tooLong = regexp.MustCompile(`(?i)\b(prompt|input|context|conversation|messages?)\b[^.]{0,40}\b(too long|exceeds?|exceeded)\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\b(at most|maximum of|limit of)\s+\d+\s+tokens\b`)
-	// A refusal for where the request comes from.
-	regionRefusal = regexp.MustCompile(`(?i)\b(region|regions|country|countries|location|territory|territories)\b`)
+	// The prompt, conversation or context itself too long, or its token count
+	// past a limit. "Input validation failed: tool name is too long" or
+	// "request exceeds your quota" is not this.
+	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length)? (is |are )?too long\b|\b(prompt|input|conversation|context|messages?)\b[^.]{0,40}\bexceed(s|ed)?\b[^.]{0,30}\b(tokens?|context|length)\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\b(at most|maximum of|limit of)\s+\d+\s+tokens\b`)
+	// A restriction on where the request comes from, said as one: a bare
+	// mention ("unknown property 'location'") is not this.
+	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b[^.]{0,40}\b(region|country|countries|location|territory|territories)\b|\b(region|country|countries|location|territory|territories)\b[^.]{0,40}\b((is|are) not (allowed|supported|permitted|served)|not (available|supported|allowed)|unavailable|unsupported|blocked|restricted)\b`)
 	// A refusal for the account's quota, plan or billing.
-	accountRefusal = regexp.MustCompile(`(?i)\b(quota|billing|insufficient (funds|balance|credits?)|credit balance|out of credits|payment|subscription|plan)\b`)
+	accountRefusal = regexp.MustCompile(`(?i)\b(quota|billing|insufficient (funds|balance|credits?)|credit balance|out of credits|payment required|subscription (required|expired|inactive)|upgrade your plan)\b`)
 )
 
 // runFailureMessage is the presentation boundary for run.failed events
@@ -114,26 +116,25 @@ func statusFailure(target providerTarget, providerName, model string, statusErr 
 	status := statusErr.HTTPStatusCode()
 	reason := normalizeSpace(statusDetail(statusErr))
 	switch {
+	// An explicit reason comes before any inference from 401/403 alone.
+	case (status == 400 || status == 403 || status == 404) && namesModelMissing(reason, target.model.Name):
+		return fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
+	case status >= 400 && status < 500 && status != 401 && accountRefusal.MatchString(reason):
+		return fmt.Sprintf("%s refused the request for model %s because of the account's quota, plan or billing (HTTP %d).", providerName, model, status)
+	case status == 429:
+		return fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
+	case status >= 400 && status < 500 && status != 401 && regionRefusal.MatchString(reason):
+		return fmt.Sprintf("%s doesn't accept requests from your region for model %s (HTTP %d).", providerName, model, status)
 	case (status == 401 || status == 403) && target.apiFormat != "openai-compat":
 		// Only the openai-compat backend sends a configured key; an Ollama
 		// endpoint behind authentication never received one.
 		return fmt.Sprintf("%s requires authentication Firn does not send for model %s (HTTP %d).", providerName, model, status)
 	case (status == 401 || status == 403) && target.apiKey == "":
 		return fmt.Sprintf("%s needs an API key for model %s (HTTP %d).", providerName, model, status)
-	case status == 401:
-		return fmt.Sprintf("%s rejected the API key for model %s (HTTP 401).", providerName, model)
-	case (status == 400 || status == 403 || status == 404) && namesModelMissing(reason, target.model.Name):
-		return fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
-	case status >= 400 && status < 500 && regionRefusal.MatchString(reason):
-		return fmt.Sprintf("%s doesn't accept requests from your region for model %s (HTTP %d).", providerName, model, status)
-	case status >= 400 && status < 500 && accountRefusal.MatchString(reason):
-		return fmt.Sprintf("%s refused the request for model %s because of the account's quota, plan or billing (HTTP %d).", providerName, model, status)
-	case status == 403:
-		return fmt.Sprintf("%s rejected the API key for model %s (HTTP 403).", providerName, model)
+	case status == 401 || status == 403:
+		return fmt.Sprintf("%s rejected the API key for model %s (HTTP %d).", providerName, model, status)
 	case (status == 400 || status == 413 || status == 422) && tooLong.MatchString(reason):
 		return fmt.Sprintf("The conversation is too long for model %s on %s (HTTP %d). Start a new chat or send a shorter message.", model, providerName, status)
-	case status == 429:
-		return fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
 	case status >= 500:
 		return fmt.Sprintf("%s had a server error for model %s (HTTP %d).", providerName, model, status)
 	default:
@@ -186,7 +187,9 @@ func namesModelMissing(detail, model string) bool {
 	// Where the name stops: a dot or colon ends it only before a space or the
 	// end, so "qwen3" does not match inside "qwen3:8b" or "qwen3.5".
 	end := `(?:$|[\s,;!?)]|[.:](?:\s|$))`
-	pattern := `(?i)(?:^|[\s:(])` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist|not available|(?:isn't|isn’t) available|unavailable)\b` +
+	// Before the name: a word start, or the "models/" resource prefix
+	// (Gemini); another owner's "org/<name>" is a different model.
+	pattern := `(?i)(?:^|[\s:(]|\bmodels/)` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist|not available|(?:isn't|isn’t) available|unavailable)\b` +
 		`|\b(?:unknown|no such|invalid) model:?\s+` + name + end +
 		`|\bmodel not found:?\s+` + name + end
 	re, err := regexp.Compile(pattern)

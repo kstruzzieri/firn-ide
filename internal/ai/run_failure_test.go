@@ -83,12 +83,25 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 			"OpenCode Go is rate limiting requests for model " + m + " (HTTP 429)."},
 		{"503", http.StatusServiceUnavailable, `upstream overloaded`,
 			"OpenCode Go had a server error for model " + m + " (HTTP 503)."},
+		{"403 region before key", http.StatusForbidden, `{"error":{"message":"Requests from your region are not allowed"}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
+		{"429 naming a region is a rate limit", http.StatusTooManyRequests, `{"error":{"message":"Rate limit exceeded for your region; retry in 30 seconds"}}`,
+			"OpenCode Go is rate limiting requests for model " + m + " (HTTP 429)."},
+		{"429 quota", http.StatusTooManyRequests, `{"error":{"message":"You exceeded your current quota"}}`,
+			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 429)."},
+		{"400 property named location", http.StatusBadRequest, `{"error":{"message":"Invalid tool schema: unknown property 'location'"}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
+		{"400 input tool name too long", http.StatusBadRequest, `{"error":{"message":"Input validation failed: tool name is too long"}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
+		{"401 mentioning billing is still the key", http.StatusUnauthorized, `{"error":{"message":"Invalid key; see billing settings"}}`,
+			"OpenCode Go rejected the API key for model " + m + " (HTTP 401)."},
 		{"other 400", http.StatusBadRequest, `{"error":{"message":"temperature must be below 2"}}`,
 			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
+			perr := providerError(t, &tgt, tc.status, tc.body)
+			got := runFailureMessage(tgt, "internal", perr)
 			if got != tc.want {
 				t.Fatalf("message = %q, want %q", got, tc.want)
 			}
@@ -114,7 +127,8 @@ func TestRunFailureMessageNeverShowsProviderText(t *testing.T) {
 		"line\nbreak\u202ereversed " + strings.Repeat("word ", 200),
 	} {
 		for _, status := range []int{400, 401, 403, 404, 422, 429, 500} {
-			got := runFailureMessage(tgt, "internal", providerError(t, &tgt, status, body))
+			perr := providerError(t, &tgt, status, body)
+			got := runFailureMessage(tgt, "internal", perr)
 			for _, secret := range []string{"dev-key", "hunter2", "example-pw", "abc", "AKIA1234", key, "\u202e", "word word"} {
 				if strings.Contains(got, secret) {
 					t.Fatalf("%d %q: message %q shows %q", status, body, got, secret)
@@ -269,7 +283,8 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 		{http.StatusBadRequest, `{"error":{"message":"tool name is too long"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"the context window setting is unsupported"}}`},
 	} {
-		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
+		perr := providerError(t, &tgt, tc.status, tc.body)
+		got := runFailureMessage(tgt, "internal", perr)
 		if strings.Contains(got, "isn't available") {
 			t.Errorf("%d %q diagnosed as an unavailable model: %q", tc.status, tc.body, got)
 		}
@@ -281,7 +296,8 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 
 func TestRunFailureMessageNamesModelOnEveryBranch(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
-	got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusTooManyRequests, ``))
+	perr := providerError(t, &tgt, http.StatusTooManyRequests, ``)
+	got := runFailureMessage(tgt, "internal", perr)
 	if got != "hosted is rate limiting requests for model big-coder (HTTP 429)." {
 		t.Fatalf("message = %q", got)
 	}
@@ -290,7 +306,8 @@ func TestRunFailureMessageNamesModelOnEveryBranch(t *testing.T) {
 func TestRunFailureMessageBoundsAndSanitizesNames(t *testing.T) {
 	tgt := testTarget(strings.Repeat("p", 220), "evil\n\u202emodel")
 	tgt.apiKey = "a-long-enough-key"
-	got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusUnauthorized, `{"error":{"message":"nope"}}`))
+	perr := providerError(t, &tgt, http.StatusUnauthorized, `{"error":{"message":"nope"}}`)
+	got := runFailureMessage(tgt, "internal", perr)
 	if !strings.Contains(got, "rejected the API key") || !strings.Contains(got, "HTTP 401") {
 		t.Fatalf("long provider name pushed out the diagnosis: %q", got)
 	}
@@ -341,8 +358,9 @@ func TestRunFailureMessageLocalRequestErrorIsNotConnection(t *testing.T) {
 // that the opaque-token rule would blank is still matched.
 func TestRunFailureMessageLongModelIDStillDiagnosed(t *testing.T) {
 	tgt := testTarget("hf", "Qwen/Qwen3-Coder-480B-A35B-Instruct-Turbo-Preview")
-	got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusNotFound,
-		`{"error":{"message":"The model Qwen/Qwen3-Coder-480B-A35B-Instruct-Turbo-Preview does not exist"}}`))
+	perr := providerError(t, &tgt, http.StatusNotFound,
+		`{"error":{"message":"The model Qwen/Qwen3-Coder-480B-A35B-Instruct-Turbo-Preview does not exist"}}`)
+	got := runFailureMessage(tgt, "internal", perr)
 	if !strings.Contains(got, "isn't available on hf (HTTP 404).") {
 		t.Fatalf("message = %q", got)
 	}
@@ -389,7 +407,8 @@ func TestRunFailureMessageTooLong(t *testing.T) {
 		"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.",
 		"prompt is too long: 9000 tokens > 8192 maximum",
 	} {
-		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusBadRequest, `{"error":{"message":"`+msg+`"}}`))
+		perr := providerError(t, &tgt, http.StatusBadRequest, `{"error":{"message":"`+msg+`"}}`)
+		got := runFailureMessage(tgt, "internal", perr)
 		if !strings.HasPrefix(got, "The conversation is too long for model big-coder on hosted (HTTP 400).") {
 			t.Errorf("%q: message = %q", msg, got)
 		}
@@ -457,5 +476,25 @@ func TestRunFailureMessagePartialStreamIsInterruption(t *testing.T) {
 	}
 	if got := runFailureMessage(tgt, "internal", chatErr); got != "The connection to hosted was interrupted for model big-coder." {
 		t.Fatalf("message = %q (from %v)", got, chatErr)
+	}
+}
+
+func TestRunFailureMessageKeylessAndOllama403Region(t *testing.T) {
+	for _, format := range []string{"openai-compat", "ollama"} {
+		tgt := testTarget("hosted", "big-coder")
+		tgt.apiFormat = format
+		err := fmt.Errorf("provider: %w", &ollama.APIError{StatusCode: 403, Message: "Requests from your region are not allowed"})
+		if got := runFailureMessage(tgt, "internal", err); got != "hosted doesn't accept requests from your region for model big-coder (HTTP 403)." {
+			t.Errorf("%s: message = %q", format, got)
+		}
+	}
+}
+
+func TestNamesModelMissingResourcePrefix(t *testing.T) {
+	if !namesModelMissing("models/gemini-2.0-flash is not found for API version v1beta", "gemini-2.0-flash") {
+		t.Fatal("models/<name> not matched")
+	}
+	if namesModelMissing("org/qwen3 not found", "qwen3") {
+		t.Fatal("another owner's model matched")
 	}
 }
