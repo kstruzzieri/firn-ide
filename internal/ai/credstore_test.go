@@ -290,3 +290,48 @@ func TestKeyringGetPassesQuietRead(t *testing.T) {
 		t.Fatalf("quiet flags = %v, want [true false]", got)
 	}
 }
+
+type closeRecorder struct{ closed chan struct{} }
+
+func (c *closeRecorder) Close() error { close(c.closed); return nil }
+
+// The Linux probe dials the session bus through dialWithin: godbus applies
+// its context only once connected, so a bus address that never answers must
+// not hold the caller past its deadline. The abandoned dial closes what it
+// opens.
+func TestDialWithinStopsWaitingAtTheDeadlineAndClosesALateConnection(t *testing.T) {
+	release := make(chan struct{})
+	late := &closeRecorder{closed: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := dialWithin(ctx, func() (*closeRecorder, error) {
+		<-release
+		return late, nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dialWithin = %v, want the deadline", err)
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("dialWithin waited %v for a dial that never answered", waited)
+	}
+
+	close(release)
+	select {
+	case <-late.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the late connection was never closed")
+	}
+
+	ready := &closeRecorder{closed: make(chan struct{})}
+	got, err := dialWithin(context.Background(), func() (*closeRecorder, error) { return ready, nil })
+	if err != nil || got != ready {
+		t.Fatalf("dialWithin = (%v, %v), want the connection", got, err)
+	}
+	select {
+	case <-ready.closed:
+		t.Fatal("dialWithin closed a connection it returned")
+	default:
+	}
+}

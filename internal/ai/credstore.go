@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"time"
 )
@@ -196,9 +197,7 @@ func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (str
 		val, err := op()
 		if err != nil {
 			res = result{err: k.classify(err)}
-			// Not found and no store are answers, not failures: a remote
-			// agent looks again on every turn while the store is absent.
-			if !errors.Is(res.err, ErrCredentialNotFound) && !errors.Is(res.err, ErrCredentialStoreUnavailable) {
+			if !errors.Is(res.err, ErrCredentialNotFound) {
 				log.Printf("ai: %s store call failed (%T): %v", k.backend, err, res.err)
 			}
 			return
@@ -210,5 +209,32 @@ func (k *keyringStore) call(ctx context.Context, op func() (string, error)) (str
 		return res.val, res.err
 	case <-ctx.Done():
 		return "", ErrCredentialStoreTimeout
+	}
+}
+
+// dialWithin runs dial and waits for it at most until ctx ends. A dial still
+// running then is left to finish on its own, and closes what it opened, so a
+// connection that never answers holds no caller past its deadline.
+func dialWithin[C io.Closer](ctx context.Context, dial func() (C, error)) (C, error) {
+	type dialed struct {
+		conn C
+		err  error
+	}
+	ch := make(chan dialed, 1)
+	go func() {
+		conn, err := dial()
+		ch <- dialed{conn, err}
+	}()
+	select {
+	case d := <-ch:
+		return d.conn, d.err
+	case <-ctx.Done():
+		go func() {
+			if d := <-ch; d.err == nil {
+				_ = d.conn.Close()
+			}
+		}()
+		var zero C
+		return zero, ctx.Err()
 	}
 }

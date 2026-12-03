@@ -51,18 +51,22 @@ func requireSecretService(quiet bool) error {
 
 // probeLinuxSecretService uses its own private connection, never the shared
 // session bus Wails and go-keyring use, and never starts a bus.
-//
-// ponytail: storeProbeTimeout bounds the handshake and every call, but not
-// the dial itself (godbus applies WithContext after connecting). Probe runs on
-// its caller's goroutine, so a tcp: session-bus address that never answers
-// holds Settings, Apply's probe and Close's wait for the kernel's connect
-// timeout. Dial under a context if that ever shows up.
+// storeProbeTimeout bounds the dial too (dialWithin), since godbus applies
+// WithContext only once connected: Probe runs on its caller's goroutine,
+// including a remote chat turn's look for a store that was unavailable, so a
+// tcp: session-bus address that never answers must not hold it.
 func probeLinuxSecretService(ctx context.Context) string {
 	probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 	defer cancel()
 
-	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(probeCtx))
+	conn, err := dialWithin(probeCtx, func() (*dbus.Conn, error) {
+		return dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(probeCtx))
+	})
 	if err != nil {
+		if probeCtx.Err() != nil {
+			// No answer in time is not a confirmed absence.
+			return storeLocked
+		}
 		// Read after the dial: godbus exports an address it discovered.
 		return classifyBusDialErr(err, os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
 	}

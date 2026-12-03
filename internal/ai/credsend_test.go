@@ -340,7 +340,7 @@ func TestLockedLocalAgentSendsKeylessWithoutRepromptingUntilRetry(t *testing.T) 
 // store (unavailable). A remote agent with no entry yet (or one without key
 // bytes) is not ready, which admission answers by looking the key up again; a
 // locked one is refused.
-func TestSendWithoutCachedKeyFailsClosedForRemote(t *testing.T) {
+func TestSendTargetWithoutCachedKey(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		endpoint string
@@ -1125,13 +1125,18 @@ func TestPromptAnsweredAfterNewerLockedRefreshSendsKey(t *testing.T) {
 // started late) is then used instead of every turn sending keyless.
 func TestRemoteAgentLooksAgainAfterStoreWasUnavailable(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		endpoint string
-		wantKey  string
-		wantGets int
+		name       string
+		endpoint   string
+		probe      string
+		wantState  credState
+		wantKey    string
+		wantProbes int
+		wantGets   int
 	}{
-		{"remote", "https://api.example.com/v1", "sk-late", 1},
-		{"local", "http://127.0.0.1:1", "", 0},
+		{"remote, store appeared", "https://api.example.com/v1", storeAvailable, credFound, "sk-late", 1, 1},
+		{"remote, store still absent", "https://api.example.com/v1", storeUnavailable, credUnavailable, "", 1, 0},
+		{"remote, store locked or not answering", "https://api.example.com/v1", storeLocked, credLocked, "", 1, 0},
+		{"local", "http://127.0.0.1:1", storeAvailable, credUnavailable, "", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, fake, _, _ := newRealRunnerHarness(t, openAICompatConfigJSON("oai", tc.endpoint, ""))
@@ -1140,18 +1145,32 @@ func TestRemoteAgentLooksAgainAfterStoreWasUnavailable(t *testing.T) {
 				t.Fatal("no account for oai")
 			}
 			svc.creds.put(acct, credEntry{State: credUnavailable})
+			prompted := false
 			fake.mu.Lock()
-			fake.items[acct] = "sk-late"
+			fake.probe = tc.probe
+			fake.probeCalls = 0
+			fake.getFn = func(ctx context.Context, _ string) (string, error) {
+				if !quietRead(ctx) {
+					prompted = true
+				}
+				return "sk-late", nil
+			}
 			fake.mu.Unlock()
 
 			svc.ensureAgentCredentialCtx(context.Background())
 
 			e, _ := svc.creds.get(acct)
 			fake.mu.Lock()
-			gets := fake.getCalls
+			probes, gets := fake.probeCalls, fake.getCalls
 			fake.mu.Unlock()
-			if e.Key != tc.wantKey || gets != tc.wantGets {
-				t.Fatalf("entry = %+v after %d Gets, want key %q after %d", e, gets, tc.wantKey, tc.wantGets)
+			if e.State != tc.wantState || e.Key != tc.wantKey || probes != tc.wantProbes || gets != tc.wantGets {
+				t.Fatalf("entry = %+v after %d probes and %d Gets, want %v with key %q after %d and %d",
+					e, probes, gets, tc.wantState, tc.wantKey, tc.wantProbes, tc.wantGets)
+			}
+			// The store was absent when last asked, so the look again never
+			// prompts: a locked store is left to the next turn's lookup.
+			if prompted {
+				t.Fatal("the look again after unavailable prompted")
 			}
 		})
 	}
