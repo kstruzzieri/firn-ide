@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LSPServerStatus } from '../../stores/lspStore';
-import { useIDEStore } from '../../stores/ideStore';
+import { useIDEStore, useWorkspace } from '../../stores/ideStore';
 import { describeSetup } from './lspSetupNotice';
 import {
   LSPRetryProvision,
@@ -23,7 +23,7 @@ export function LSPSetupCard({
   workspacePath: string;
 }) {
   const notice = describeSetup(status);
-  const openedFolder = useIDEStore((s) => s.workspace?.path ?? '');
+  const openedFolder = useWorkspace()?.path ?? '';
   const targetRoot = status?.projectRoot || workspacePath;
   const [fetched, setFetched] = useState<{
     openedFolder: string;

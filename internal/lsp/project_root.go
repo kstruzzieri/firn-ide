@@ -113,10 +113,13 @@ func dirHasSkippedSegment(dir, workspace string, skipDirs []string) bool {
 	return false
 }
 
-// sameDir reports whether a and b differ at most by a trailing separator.
-// Windows spells a bare share root both ways: Clean gives `\\host\share`, but
-// Dir of a file in it gives `\\host\share\`.
+// sameDir reports whether a and b are non-empty paths that differ at most by a
+// trailing separator. Windows spells a bare share root both ways: Clean gives
+// `\\host\share`, but Dir of a file in it gives `\\host\share\`.
 func sameDir(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
 	sep := string(filepath.Separator)
 	return strings.TrimSuffix(a, sep) == strings.TrimSuffix(b, sep)
 }

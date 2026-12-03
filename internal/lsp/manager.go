@@ -902,7 +902,7 @@ func (m *Manager) replaceInterpreterOverrides(abs map[string]string) {
 // SetInterpreterOverride validates the path, stores the override, and restarts
 // the python server for that root so the new interpreter takes effect.
 // Returns an error if interpreterPath does not exist / is a directory.
-// ponytail: kept for the existing interpreter-change tests; the App calls
+// Note: kept for the existing interpreter-change tests; the App calls
 // CheckInterpreterPath and PublishInterpreterOverride around its save.
 func (m *Manager) SetInterpreterOverride(projectRoot, interpreterPath string) error {
 	if err := CheckInterpreterPath(interpreterPath); err != nil {

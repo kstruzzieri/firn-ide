@@ -283,7 +283,9 @@ func TestSetLSPInterpreterOverrideSiblingsSurviveClear(t *testing.T) {
 	if err := store.SetLSPInterpreterOverride("/ws", "a", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(sessionWithActive(3)); err != nil {
+	stale := sessionWithActive(3)
+	stale.LSP = LSPState{InterpreterOverrides: map[string]string{"a": "/stale/a", "b": "/stale/b"}}
+	if err := store.Save(stale); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Load("/ws")

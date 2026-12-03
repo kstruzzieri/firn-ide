@@ -269,6 +269,9 @@ func TestInterpreterChoicesDoNotLeakBetweenFolders(t *testing.T) {
 		prepare      func()
 	}{
 		{name: "sub-folder with no file", folder: f.api},
+		{name: "sub-folder with an empty-choices file", folder: f.api, prepare: func() {
+			writeSavedChoices(t, storeDir, f.api, nil)
+		}},
 		{name: "sub-folder with an unreadable file", folder: f.api, prepare: func() {
 			writeStateRaw(t, storeDir, f.api, "{not json")
 		}},
@@ -452,6 +455,42 @@ func TestSetRefusedSaveKeepsRuntime(t *testing.T) {
 			}
 			if got := string(stateBytes(t, storeDir, f.repo)); got != "{not json" {
 				t.Errorf("file bytes changed: %q", got)
+			}
+		})
+	}
+}
+
+func TestSetRefusedOnLatchedStoreKeepsDiskAndRuntime(t *testing.T) {
+	for _, c := range interpreterCalls {
+		t.Run(c.name, func(t *testing.T) {
+			f := newInterpreterFixture(t)
+			a, storeDir := newInterpreterTestApp(t, filesystem.NewOS())
+			a.SetLSPWorkspaceRoot(f.repo)
+			if err := a.LSPSetInterpreter(f.repo, f.api, f.py); err != nil {
+				t.Fatalf("first Set: %v", err)
+			}
+			validBytes := stateBytes(t, storeDir, f.repo)
+
+			// Latch the store on f.repo via a transient unreadable read, then
+			// restore the valid state file holding f.py so the refusal below
+			// comes strictly from the session latch.
+			writeStateRaw(t, storeDir, f.repo, "{not json")
+			if _, err := a.workspaceStore.Load(f.repo); err == nil {
+				t.Fatal("Load on corrupt file succeeded")
+			}
+			if err := os.WriteFile(stateFilePath(storeDir, f.repo), validBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := c.call(a, f, f.repo, f.api)
+			if err == nil || !strings.Contains(err.Error(), "workspace saving disabled") {
+				t.Fatalf("call on latched store = %v, want latched refusal", err)
+			}
+			if got := a.lspManager.Doctor(f.api).Override; got != f.py {
+				t.Errorf("Doctor(api).Override = %q, want unchanged %q", got, f.py)
+			}
+			if got := savedChoices(t, storeDir, f.repo); got["services/api"] != f.py || len(got) != 1 {
+				t.Errorf("disk choices = %v, want {services/api: %q}", got, f.py)
 			}
 		})
 	}
@@ -776,6 +815,104 @@ func TestSetHoldsLockThroughActivation(t *testing.T) {
 
 	if err := a.LSPSetInterpreter(f.repo, f.api, f.py2); err == nil || err.Error() != folderChangedText {
 		t.Errorf("Set naming the previous folder = %v, want %q", err, folderChangedText)
+	}
+}
+
+func TestActivationHoldsLockAgainstOldFolderCall(t *testing.T) {
+	for _, c := range interpreterCalls {
+		t.Run(c.name, func(t *testing.T) {
+			f := newInterpreterFixture(t)
+			fsys := &readGateFS{OS: filesystem.NewOS()}
+			a, storeDir := newInterpreterTestApp(t, fsys)
+			a.SetLSPWorkspaceRoot(f.repo)
+			if err := a.LSPSetInterpreter(f.repo, f.api, f.py); err != nil {
+				t.Fatalf("initial Set: %v", err)
+			}
+			repoBefore := stateBytes(t, storeDir, f.repo)
+
+			fsys.path, fsys.g = stateFilePath(storeDir, f.other), newGate(t)
+			activated := make(chan struct{})
+			go func() {
+				a.SetLSPWorkspaceRoot(f.other)
+				close(activated)
+			}()
+			fsys.g.awaitEntry(t)
+
+			callErr := make(chan error, 1)
+			go func() { callErr <- c.call(a, f, f.repo, f.api) }()
+
+			// The call must wait behind lspMu until activation finishes rather
+			// than sneaking in against the old folder.
+			select {
+			case err := <-callErr:
+				t.Fatalf("call returned while activation still held lspMu: %v", err)
+			case <-time.After(150 * time.Millisecond):
+			}
+
+			fsys.g.open()
+			awaitDone(t, activated, "SetLSPWorkspaceRoot")
+
+			select {
+			case err := <-callErr:
+				if err == nil || err.Error() != folderChangedText {
+					t.Errorf("call after activation = %v, want %q", err, folderChangedText)
+				}
+			case <-time.After(interpreterGateTimeout):
+				t.Fatal("call never returned")
+			}
+			if got := stateBytes(t, storeDir, f.repo); !bytes.Equal(got, repoBefore) {
+				t.Error("refused call modified the previous folder's state file")
+			}
+			if got := a.lspManager.Doctor(f.api).Override; got != "" {
+				t.Errorf("Doctor(api).Override = %q, want none while %q is active", got, f.other)
+			}
+		})
+	}
+}
+
+func TestSiblingChoiceSurvivesClearAndStaleSessionSaveOnReopen(t *testing.T) {
+	f := newInterpreterFixture(t)
+	worker := filepath.Join(f.repo, "services", "worker")
+	if err := os.MkdirAll(worker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a, storeDir := newInterpreterTestApp(t, filesystem.NewOS())
+	a.SetLSPWorkspaceRoot(f.repo)
+	if err := a.LSPSetInterpreter(f.repo, f.api, f.py); err != nil {
+		t.Fatalf("Set(api): %v", err)
+	}
+	if err := a.LSPSetInterpreter(f.repo, worker, f.py2); err != nil {
+		t.Fatalf("Set(worker): %v", err)
+	}
+	if err := a.LSPClearInterpreter(f.repo, f.api); err != nil {
+		t.Fatalf("Clear(api): %v", err)
+	}
+
+	stale := workspace.State{
+		WorkspacePath: f.repo,
+		WorkspaceName: "repo",
+		LSP: workspace.LSPState{
+			InterpreterOverrides: map[string]string{
+				"services/api":    f.py,
+				"services/worker": f.py,
+			},
+		},
+	}
+	if err := a.workspaceStore.Save(stale); err != nil {
+		t.Fatalf("stale session Save: %v", err)
+	}
+
+	if got := savedChoices(t, storeDir, f.repo); len(got) != 1 || got["services/worker"] != f.py2 {
+		t.Fatalf("disk choices = %v, want {services/worker: %q}", got, f.py2)
+	}
+
+	restarted := interpreterAppOn(filesystem.NewOS(), storeDir)
+	restarted.SetLSPWorkspaceRoot(f.repo)
+	if got := restarted.lspManager.Doctor(f.api).Override; got != "" {
+		t.Errorf("after restart Doctor(api).Override = %q, want none", got)
+	}
+	if got := restarted.lspManager.Doctor(worker).Override; got != f.py2 {
+		t.Errorf("after restart Doctor(worker).Override = %q, want %q", got, f.py2)
 	}
 }
 

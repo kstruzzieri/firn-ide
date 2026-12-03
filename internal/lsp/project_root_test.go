@@ -423,6 +423,9 @@ func TestSameDir(t *testing.T) {
 		{a + sep, a, true},
 		{a, sep + "b", false},
 		{a, a + sep + "b", false},
+		{sep, "", false},
+		{"", sep, false},
+		{"", "", false},
 	}
 	for _, c := range cases {
 		if got := sameDir(c.a, c.b); got != c.want {

@@ -515,6 +515,26 @@ func TestClient_ShutdownClosesTransportWhenSendBlocksPastDeadline(t *testing.T) 
 	}
 }
 
+// Not parallel: overrides package-level defaultRequestTimeout.
+func TestClient_ShutdownAppliesDefaultTimeoutWhenCtxHasNoDeadline(t *testing.T) {
+	prev := defaultRequestTimeout
+	defaultRequestTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { defaultRequestTimeout = prev })
+
+	transport := newFakeTransport()
+	client := NewClient(transport, nil)
+	t.Cleanup(func() { _ = transport.Close() })
+	initializeOverFake(t, client, transport)
+	fillOutgoing(transport)
+
+	returnsWithin(t, 2*time.Second, func() { _ = client.Shutdown(context.Background()) })
+	select {
+	case <-transport.closed:
+	default:
+		t.Error("transport not closed")
+	}
+}
+
 // A server that stops reading stdin mid-handshake leaves a write blocked
 // where the context cannot reach it. Initialize must still fail once its
 // deadline passes, by closing the transport.

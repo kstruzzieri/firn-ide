@@ -14,6 +14,10 @@ import (
 // DefaultRequestTimeout is the default timeout for LSP requests (hover, completion, definition).
 const DefaultRequestTimeout = 10 * time.Second
 
+// defaultRequestTimeout is the deadline applied when a caller passes a context
+// with no deadline; overridden only in tests.
+var defaultRequestTimeout = DefaultRequestTimeout
+
 // clientCapabilities is the static capabilities blob sent during initialization.
 // These don't change at runtime. Go code never reads them back — they're write-once for the server.
 var clientCapabilities = json.RawMessage(`{
@@ -123,7 +127,7 @@ func (c *Client) Initialize(ctx context.Context, rootURI string, initOptions any
 	// deadline, which fails the blocked write.
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, DefaultRequestTimeout)
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
 		defer cancel()
 	}
 	// Deferred after cancel so it runs first: releasing the derived context
@@ -188,10 +192,16 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	c.stateMu.Unlock()
 
 	// A server that stops reading stdin can leave a write blocked where ctx
-	// cannot reach it. Closing the transport at the deadline fails that write:
-	// closing stdin cancels the pending pipe write, and a process still alive
-	// after processExitTimeout is killed. The final Close below does no work
-	// twice and still returns the exit error.
+	// cannot reach it. Bound the shutdown with defaultRequestTimeout when the
+	// caller sets no deadline, and close the transport at the deadline to fail
+	// that write: closing stdin cancels the pending pipe write, and a process
+	// still alive after processExitTimeout is killed. The final Close below
+	// does no work twice and still returns the exit error.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
+		defer cancel()
+	}
 	stop := context.AfterFunc(ctx, func() { _ = c.transport.Close() })
 	defer stop()
 
@@ -440,7 +450,7 @@ func (c *Client) call(ctx context.Context, method string, params any, result any
 	// Apply default timeout if caller provided no deadline
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, DefaultRequestTimeout)
+		ctx, cancel = context.WithTimeout(ctx, defaultRequestTimeout)
 		defer cancel()
 	}
 
