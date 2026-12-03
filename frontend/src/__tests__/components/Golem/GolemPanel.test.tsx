@@ -1514,7 +1514,7 @@ describe('GolemPanel transcript', () => {
     expect(liveRegion()).toHaveTextContent(/the provider refused/);
   });
 
-  it('shows and announces the whole provider reason a failed run carries (#640)', async () => {
+  it('shows the whole provider reason a failed run carries and puts it in the polite status region (#640)', async () => {
     await startRun();
     // The longest shape the Go presenter sends is capped at 200 characters,
     // the transcript's own error cap, so no part of the reason is cut here.

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"strconv"
@@ -38,7 +39,10 @@ var (
 	structuredText = regexp.MustCompile(`[{}\[\]\\=<>@]`)
 	// Credential words as words or field-name parts, not substrings: "Turkey"
 	// must pass, "access_token", "x-api-key" and "apikey" must not.
-	credentialWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:api|access|auth|refresh|client)?(?:key|keys|token|tokens|secret|secrets|passw[a-z]*|credentials?|authori[sz][a-z]*|bearer|cookies?|sessions?)(?:$|[^a-z])|\bsk-`)
+	credentialWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:api|access|auth|refresh|client)?(?:key|keys|token|tokens|secret|secrets|passw[a-z]*|credentials?|authori[sz][a-z]*|bearer|basic|cookies?|sessions?)(?:$|[^a-z])|\bsk-`)
+	// A refusal for length: the provider's figures are dropped with "tokens"
+	// as a credential word, so a fixed sentence keeps the reason.
+	tooLong = regexp.MustCompile(`(?i)\b(context (length|window)|maximum context|too (long|many tokens)|(max(imum)?|at most|limit( of)?|exceeds?( the)?)\s+\d*\s*tokens?)\b|\btokens?\b[^.]{0,40}\b(limit|exceed(s|ed)?|maximum)\b`)
 	// ponytail: any 32+ run of token characters is treated as a credential.
 	// It can blank a long URL path too; over-redaction is the safe side.
 	opaqueToken = regexp.MustCompile(`[A-Za-z0-9_\-+/]{32,}`)
@@ -71,6 +75,8 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 			}
 		case (status == 400 || status == 404) && namesModelMissing(raw, target.model.Name):
 			head = fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
+		case (status == 400 || status == 413 || status == 422) && tooLong.MatchString(raw):
+			head = fmt.Sprintf("The conversation is too long for model %s on %s (HTTP %d). Start a new chat or send a shorter message.", model, providerName, status)
 		case status == 429:
 			head = fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
 		case status >= 500:
@@ -103,7 +109,8 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 	switch {
 	case dnsErr != nil, opErr != nil && opErr.Op == "dial":
 		return fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model)
-	case opErr != nil:
+	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		// The provider closed the connection before or while answering.
 		return fmt.Sprintf("The connection to %s was interrupted for model %s.", providerName, model)
 	}
 	switch code {
@@ -177,9 +184,12 @@ func namesModelMissing(detail, model string) bool {
 		return false
 	}
 	name := "['\"`‘“]?" + regexp.QuoteMeta(model) + "['\"`’”]?"
+	// Where the name stops: a dot or colon ends it only before a space or the
+	// end, so "qwen3" does not match inside "qwen3:8b" or "qwen3.5".
+	end := `(?:$|[\s,;!?)]|[.:](?:\s|$))`
 	pattern := `(?i)(?:^|[\s:(])` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist)\b` +
-		`|\b(?:unknown|no such|invalid) model:?\s+` + name + `(?:$|[\s.,;:!?)])` +
-		`|\bmodel not found:?\s+` + name + `(?:$|[\s.,;:!?)])`
+		`|\b(?:unknown|no such|invalid) model:?\s+` + name + end +
+		`|\bmodel not found:?\s+` + name + end
 	return regexp.MustCompile(pattern).MatchString(detail)
 }
 

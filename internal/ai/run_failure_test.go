@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -192,6 +193,7 @@ func TestPublicProviderDetail(t *testing.T) {
 		{"bad apikey abc", key},
 		{"x-api-key missing", key},
 		{"refresh_token expired", key},
+		{"upstream rejected Basic dXNlcjpw", key},
 	} {
 		if got := publicProviderDetail(tc.in, tc.key); got != "" {
 			t.Errorf("publicProviderDetail(%q, key %q) = %q, want it dropped", tc.in, tc.key, got)
@@ -437,5 +439,46 @@ func TestRunFailureMessageTLSVerificationFailure(t *testing.T) {
 	got := runFailureMessage(tgt, "internal", fmt.Errorf("provider: %w", chatErr))
 	if got != "Firn couldn't verify the TLS certificate of hosted for model big-coder." {
 		t.Fatalf("message = %q (from %v)", got, chatErr)
+	}
+}
+
+func TestRunFailureMessageTooLong(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	for _, msg := range []string{
+		"This model supports at most 8192 tokens",
+		"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.",
+		"prompt is too long: 9000 tokens > 8192 maximum",
+	} {
+		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, http.StatusBadRequest, `{"error":{"message":"`+msg+`"}}`))
+		if !strings.HasPrefix(got, "The conversation is too long for model big-coder on hosted (HTTP 400).") {
+			t.Errorf("%q: message = %q", msg, got)
+		}
+	}
+}
+
+func TestRunFailureMessageEOFIsInterruption(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	for _, cause := range []error{io.EOF, io.ErrUnexpectedEOF} {
+		err := fmt.Errorf("provider: %w", &url.Error{Op: "Post", URL: "https://x.invalid", Err: cause})
+		if got := runFailureMessage(tgt, "internal", err); got != "The connection to hosted was interrupted for model big-coder." {
+			t.Errorf("%v: message = %q", cause, got)
+		}
+	}
+}
+
+func TestNamesModelMissingWholeID(t *testing.T) {
+	for _, tc := range []struct {
+		detail string
+		want   bool
+	}{
+		{"unknown model: qwen3:8b", false},
+		{"model qwen3.5 not found", false},
+		{"unknown model: qwen3.", true},
+		{"unknown model qwen3", true},
+		{`model "qwen3" not found, try pulling it first`, true},
+	} {
+		if got := namesModelMissing(tc.detail, "qwen3"); got != tc.want {
+			t.Errorf("namesModelMissing(%q) = %v, want %v", tc.detail, got, tc.want)
+		}
 	}
 }
