@@ -23,6 +23,10 @@ const maxRunFailureUnits = 200
 // long configured name cannot push out the diagnosis and HTTP status.
 const maxTargetNameUnits = 40
 
+// maxModelMatchBytes bounds the configured model name namesModelMissing builds
+// a pattern from.
+const maxModelMatchBytes = 256
+
 // httpStatusError is what both go-llm backends return for a non-2xx answer:
 // openaicompat's statusError and ollama.APIError.
 type httpStatusError interface {
@@ -32,17 +36,24 @@ type httpStatusError interface {
 
 var (
 	// Provider text is shown only when it reads as plain prose. Anything that
-	// looks structured (a JSON or Python body, a query string, markup, an
-	// escape, URL userinfo) or mentions a credential at all is dropped whole:
+	// looks structured (a JSON or Python body, any field: value or field=value
+	// pair, a quoted value, markup, an escape, URL userinfo) or mentions a
+	// credential at all is dropped whole:
 	// a blocklist of credential shapes misses one more shape every time, while
 	// the headline already says what went wrong.
-	structuredText = regexp.MustCompile(`[{}\[\]\\=<>@]`)
+	structuredText = regexp.MustCompile(`[{}\[\]\\=<>@:"]`)
 	// Credential words as words or field-name parts, not substrings: "Turkey"
 	// must pass, "access_token", "x-api-key" and "apikey" must not.
 	credentialWord = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:api|access|auth|refresh|client)?(?:key|keys|token|tokens|secret|secrets|passw[a-z]*|credentials?|authori[sz][a-z]*|bearer|basic|cookies?|sessions?)(?:$|[^a-z])|\bsk-`)
+	// Case and digit boundaries inside identifiers, split before the
+	// credential match so privateKey, AccessKeyId and sessionToken read as
+	// "private Key", "Access Key Id" and "session Token".
+	camelBoundary = regexp.MustCompile(`([a-z])([A-Z])|([A-Z])([A-Z][a-z])|([A-Za-z])([0-9])|([0-9])([A-Za-z])`)
 	// A refusal for length: the provider's figures are dropped with "tokens"
 	// as a credential word, so a fixed sentence keeps the reason.
-	tooLong = regexp.MustCompile(`(?i)\b(context (length|window)|maximum context|too (long|many tokens)|(max(imum)?|at most|limit( of)?|exceeds?( the)?)\s+\d*\s*tokens?)\b|\btokens?\b[^.]{0,40}\b(limit|exceed(s|ed)?|maximum)\b`)
+	// Only the input itself counts: "tool name is too long" or a bare
+	// mention of a context window is not this.
+	tooLong = regexp.MustCompile(`(?i)\b(prompt|input|context|conversation|messages?|request)\b[^.]{0,40}\b(too long|exceeds?|exceeded)\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\b(at most|maximum of|limit of)\s+\d+\s+tokens\b`)
 	// ponytail: any 32+ run of token characters is treated as a credential.
 	// It can blank a long URL path too; over-redaction is the safe side.
 	opaqueToken = regexp.MustCompile(`[A-Za-z0-9_\-+/]{32,}`)
@@ -109,7 +120,11 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 	switch {
 	case dnsErr != nil, opErr != nil && opErr.Op == "dial":
 		return fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model)
-	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		// ponytail: go-llm's openai-compat stream reports a stream cut before
+		// its final chunk only as this text, with no sentinel to match. Swap
+		// for errors.Is once go-llm exports one.
+		strings.Contains(err.Error(), "ended before final chunk"):
 		// The provider closed the connection before or while answering.
 		return fmt.Sprintf("The connection to %s was interrupted for model %s.", providerName, model)
 	}
@@ -167,7 +182,7 @@ func publicProviderDetail(text, apiKey string) string {
 			return ""
 		}
 	}
-	if structuredText.MatchString(normalized) || credentialWord.MatchString(normalized) {
+	if structuredText.MatchString(normalized) || credentialWord.MatchString(camelBoundary.ReplaceAllString(normalized, "$1$3$5$7 $2$4$6$8")) {
 		return ""
 	}
 	return opaqueToken.ReplaceAllString(normalized, "[redacted]")
@@ -180,7 +195,9 @@ func publicProviderDetail(text, apiKey string) string {
 // "Unknown model parameter: temperature for model big-coder" or "tool calling
 // for this model is not available" fall to the generic refusal.
 func namesModelMissing(detail, model string) bool {
-	if model == "" {
+	// models.json names are not length-checked; a huge one must not reach the
+	// regexp compiler, whose size limit would otherwise fail the presenter.
+	if model == "" || detail == "" || len(model) > maxModelMatchBytes {
 		return false
 	}
 	name := "['\"`‘“]?" + regexp.QuoteMeta(model) + "['\"`’”]?"
@@ -190,7 +207,8 @@ func namesModelMissing(detail, model string) bool {
 	pattern := `(?i)(?:^|[\s:(])` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist)\b` +
 		`|\b(?:unknown|no such|invalid) model:?\s+` + name + end +
 		`|\bmodel not found:?\s+` + name + end
-	return regexp.MustCompile(pattern).MatchString(detail)
+	re, err := regexp.Compile(pattern)
+	return err == nil && re.MatchString(detail)
 }
 
 // displayName is a configured provider or model name made safe for the

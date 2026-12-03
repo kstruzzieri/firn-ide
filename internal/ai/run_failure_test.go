@@ -135,7 +135,7 @@ func TestRunFailureMessageOllamaStatus(t *testing.T) {
 	tgt := testTarget("local", "qwen3")
 	err := fmt.Errorf("provider: %w", &ollama.APIError{StatusCode: 404, Message: `model "qwen3" not found, try pulling it first`})
 	got := runFailureMessage(tgt, "internal", err)
-	if !strings.Contains(got, "qwen3 isn't available on local") || !strings.Contains(got, "not found") {
+	if got != "Model qwen3 isn't available on local (HTTP 404)." {
 		t.Fatalf("message = %q", got)
 	}
 }
@@ -194,6 +194,12 @@ func TestPublicProviderDetail(t *testing.T) {
 		{"x-api-key missing", key},
 		{"refresh_token expired", key},
 		{"upstream rejected Basic dXNlcjpw", key},
+		{"AccessKeyId AKIA1234 is invalid", key},
+		{"privateKey abc", key},
+		{"sessionToken abc", key},
+		{"API_KEY2 abc", key},
+		{"upstream passphrase: hunter2", key},
+		{`upstream said "denied"`, key},
 	} {
 		if got := publicProviderDetail(tc.in, tc.key); got != "" {
 			t.Errorf("publicProviderDetail(%q, key %q) = %q, want it dropped", tc.in, tc.key, got)
@@ -328,6 +334,8 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature for model big-coder"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"big-coder-v2 not found"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"tool name is too long"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"the context window setting is unsupported"}}`},
 	} {
 		got := runFailureMessage(tgt, "internal", providerError(t, &tgt, tc.status, tc.body))
 		if strings.Contains(got, "isn't available") {
@@ -480,5 +488,42 @@ func TestNamesModelMissingWholeID(t *testing.T) {
 		if got := namesModelMissing(tc.detail, "qwen3"); got != tc.want {
 			t.Errorf("namesModelMissing(%q) = %v, want %v", tc.detail, got, tc.want)
 		}
+	}
+}
+
+// A huge configured model name falls to the generic refusal instead of
+// failing the presenter on the regexp size limit.
+func TestNamesModelMissingHugeName(t *testing.T) {
+	huge := strings.Repeat("m", 1<<20)
+	if namesModelMissing("model "+huge+" not found", huge) {
+		t.Fatal("a name past maxModelMatchBytes was matched")
+	}
+}
+
+// The real openai-compat client reports a stream cut before its final chunk
+// as text only; the run says the connection was interrupted.
+func TestRunFailureMessagePartialStreamIsInterruption(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, `data: {"model":"big-coder","choices":[{"index":0,"delta":{"role":"assistant","content":"par"}}]}`+"\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	tgt := testTarget("hosted", "big-coder")
+	tgt.apiFormat = "openai-compat"
+	tgt.destination.Endpoint = srv.URL
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	chatErr := backend.ChatStream(context.Background(), provider.ChatRequest{
+		Model:    "big-coder",
+		Messages: []provider.ChatMessage{{Role: "user", Content: "hi"}},
+	}, func(provider.ChatResponse) error { return nil })
+	if chatErr == nil {
+		t.Fatal("a stream cut before its final chunk succeeded")
+	}
+	if got := runFailureMessage(tgt, "internal", chatErr); got != "The connection to hosted was interrupted for model big-coder." {
+		t.Fatalf("message = %q (from %v)", got, chatErr)
 	}
 }
