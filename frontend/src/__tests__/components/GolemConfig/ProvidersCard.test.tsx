@@ -461,7 +461,9 @@ describe('#435 credential source column and Move to store', () => {
         })}
       />
     );
-    expect(screen.getByRole('button', { name: 'Retry provider llama-swap' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Move to Keychain provider hosted' })
     ).toBeInTheDocument();
@@ -498,7 +500,7 @@ describe('#435 credential source column and Move to store', () => {
         {...cardProps({ providers: [locked], onRetryCredentials, busy: true, locked: true })}
       />
     );
-    const retry = screen.getByRole('button', { name: 'Retry provider llama-swap' });
+    const retry = screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' });
     expect(retry).toBeEnabled();
     expect(retry).toHaveAttribute('aria-disabled', 'true');
     await userEvent.click(retry);
@@ -510,14 +512,18 @@ describe('#435 credential source column and Move to store', () => {
         {...cardProps({ providers: [locked], onRetryCredentials, busy: false, locked: true })}
       />
     );
-    expect(screen.getByRole('button', { name: 'Retry provider llama-swap' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    ).toBeDisabled();
 
     rerender(
       <ProvidersCard
         {...cardProps({ providers: [locked], onRetryCredentials, busy: false, locked: false })}
       />
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider llama-swap' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    );
     // The row's provider is read first (#435).
     expect(onRetryCredentials).toHaveBeenCalledTimes(1);
     expect(onRetryCredentials).toHaveBeenCalledWith('llama-swap');
@@ -542,7 +548,9 @@ describe('#435 credential source column and Move to store', () => {
         onRetryCredentials,
       });
     const { rerender } = render(<ProvidersCard {...props('store_locked')} />);
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider llama-swap' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    );
 
     // The workspace repaints the unlocked row before the retry settles.
     rerender(<ProvidersCard {...props('available')} />);
@@ -573,10 +581,10 @@ describe('#435 credential source column and Move to store', () => {
         busy: false,
       });
     const { rerender } = render(<ProvidersCard {...props('store_locked')} />);
-    const first = screen.getByRole('button', { name: 'Retry provider llama-swap' });
+    const first = screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' });
     act(() => first.focus());
     await userEvent.keyboard('{Enter}');
-    act(() => screen.getByRole('button', { name: 'Retry provider hosted' }).focus());
+    act(() => screen.getByRole('button', { name: 'Retry stored key for provider hosted' }).focus());
 
     await act(async () => {
       rerender(<ProvidersCard {...props('available')} />);
@@ -690,7 +698,9 @@ describe('#435 credential source column and Move to store', () => {
     );
     await userEvent.keyboard('{Enter}');
 
-    expect(screen.getByRole('button', { name: 'Retry provider llama-swap' })).not.toHaveFocus();
+    expect(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    ).not.toHaveFocus();
     expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
     await userEvent.keyboard('{Enter}');
     expect(onRetryCredentials).not.toHaveBeenCalled();

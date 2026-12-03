@@ -121,7 +121,7 @@ export interface ProvidersCardProps {
   vault: KeyVault;
   /** False while the document is Limited, Invalid, or otherwise unwritable. */
   editable: boolean;
-  /** Where the loaded configuration came from: the key field warns for a working directory. */
+  /** Where the loaded configuration came from: the key field refuses keys for a working directory. */
   sourceOrigin: SettingsSourceOrigin;
   /** Host OS credential store backend and last-probed state, if applicable. */
   credentialStore?: CredentialStoreProjection;
@@ -493,7 +493,7 @@ export function ProvidersCard({
                                   Retry
                                   <span
                                     className={styles.srOnly}
-                                  >{` provider ${provider.name}`}</span>
+                                  >{` stored key for provider ${provider.name}`}</span>
                                 </>
                               ) : (
                                 <>

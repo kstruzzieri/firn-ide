@@ -3169,7 +3169,9 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     await stageEndpoint();
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider hosted' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider hosted' })
+    );
     await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
     await screen.findByText('Keychain');
     // Dirty draft survived Retry.
@@ -3377,7 +3379,7 @@ describe('#435 credential Retry and the key destination Apply sends', () => {
     ...over,
   });
   const retryButton = (name = 'hosted') =>
-    screen.getByRole('button', { name: `Retry provider ${name}` });
+    screen.getByRole('button', { name: `Retry stored key for provider ${name}` });
   const announcement = () => screen.getByTestId('golem-config-notice-announcement');
 
   it('shows and announces a Retry that fails', async () => {
@@ -3643,7 +3645,7 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     const row = screen.getByTestId('provider-row-hosted');
     expect(
       await within(row.parentElement!).findByText(
-        'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back.'
+        "The credential store is no longer available, so this provider's stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back."
       )
     ).toBeVisible();
     expect(within(row).getByText('Key staged')).toBeVisible();
@@ -3741,14 +3743,20 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
         ],
       })
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Retry provider spare' })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: 'Retry stored key for provider spare' })
+      ).toBeNull()
     );
 
     // The repaint the Apply result started lands last, with the older projection.
     await act(async () => columns.settle(locked()));
-    expect(screen.queryByRole('button', { name: 'Retry provider spare' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Retry stored key for provider spare' })
+    ).toBeNull();
     expect(within(screen.getByTestId('provider-row-spare')).getByText('Keychain')).toBeVisible();
   });
 
@@ -4026,7 +4034,9 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     expect(await screen.findByText(partial, { selector: 'p' })).toBeVisible();
 
     (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(locked());
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
     expect(
       await screen.findByText(`${partial} Keychain is still locked.`, { selector: 'p' })
     ).toBeVisible();
@@ -4041,7 +4051,9 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
         ],
       })
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
     await waitFor(() =>
       expect(screen.queryByText(/Keychain is still locked\./, { selector: 'p' })).toBeNull()
     );
@@ -4067,7 +4079,9 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
       locked({ credentialStore: keychain('unavailable') })
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
     await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
     // The editor keeps saying where this key goes, not the plaintext warning.
     expect(
@@ -4286,9 +4300,13 @@ describe('#435 review: where a staged key goes, and Check', () => {
     await userEvent.click(field);
     await userEvent.paste('k'.repeat(2561));
 
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider spare' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Retry provider spare' })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: 'Retry stored key for provider spare' })
+      ).toBeNull()
     );
     expect(RetryGolemCredentials).toHaveBeenCalledWith('spare');
     expect(screen.queryByText(PLAINTEXT)).toBeNull();

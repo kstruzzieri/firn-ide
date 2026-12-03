@@ -1123,7 +1123,7 @@ describe('the key field’s wording (#322)', () => {
     await userEvent.paste('${OPENAI_API_KEY}');
     expect(
       screen.getByText(
-        "A ${NAME} reference is read from Firn's environment. Opened from the Dock or Finder, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
+        "A ${NAME} reference is read from Firn's environment. Opened from the Dock, Finder, the Start menu or an app launcher rather than a terminal, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
       )
     ).toBeVisible();
     expect(

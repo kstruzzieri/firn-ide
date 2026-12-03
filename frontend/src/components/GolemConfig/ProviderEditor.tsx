@@ -768,7 +768,7 @@ export function ProviderEditor({
           {!keyInWorkingDirectory && isEnvRef && (
             <span className={styles.fieldHint} id={`${id}-key-reference`}>
               {
-                "A ${NAME} reference is read from Firn's environment. Opened from the Dock or Finder, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
+                "A ${NAME} reference is read from Firn's environment. Opened from the Dock, Finder, the Start menu or an app launcher rather than a terminal, Firn may not see a variable your terminal has, and then Golem cannot load its configuration."
               }
             </span>
           )}

@@ -55,7 +55,7 @@ import {
 } from './golem';
 
 /** §5.6: key values (a literal or a `${NAME}` reference) are 1..4096 UTF-8 bytes. */
-const MAX_KEY_VALUE_BYTES = 4096;
+export const MAX_KEY_VALUE_BYTES = 4096;
 /** #435: the most UTF-8 bytes of a literal key the OS credential store accepts. */
 export const MAX_STORE_KEY_BYTES = 2560;
 /** §5.6: the consent challenge token is opaque, 1..256 UTF-8 bytes. */
@@ -3022,7 +3022,7 @@ export function buildApplyRequest(
   draft: Draft,
   vault: KeyVault,
   mode: ApplyMode,
-  keyDestination?: KeyDestination
+  keyDestination: KeyDestination
 ): SettingsApplyRequest {
   const keys = vault.extractForApply();
   const hasLiteralKey = Object.values(keys).some((v) => !v.includes('${'));
@@ -3034,7 +3034,7 @@ export function buildApplyRequest(
       source: draft.source,
       changes: projectDraft(base, draft).changes,
       keys,
-      ...(hasLiteralKey ? { keyDestination: keyDestination ?? 'store' } : {}),
+      ...(hasLiteralKey ? { keyDestination } : {}),
     },
     mode
   );

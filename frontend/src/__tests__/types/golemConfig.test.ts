@@ -773,7 +773,7 @@ describe('buildApplyRequest', () => {
   it('builds an exact 1:1 key map for staged key sets', () => {
     const vault = vaultOf([['hosted', 'sk-literal']]);
     const draft = stage([{ kind: 'provider-key-set', name: 'hosted' }], vault);
-    const request = buildApplyRequest(emptyBase, draft, vault, 'apply');
+    const request = buildApplyRequest(emptyBase, draft, vault, 'apply', 'store');
     expect(request.keys).toEqual({ hosted: 'sk-literal' });
     expect(request.targetRevision).toBe(REVISION_A);
   });
@@ -781,13 +781,17 @@ describe('buildApplyRequest', () => {
   it('refuses a vault entry with no matching key-set change', () => {
     const vault = vaultOf([['hosted', 'sk-literal']]);
     const draft = stage([{ kind: 'route-unassign', useCase: 'chat' }]);
-    expect(() => buildApplyRequest(emptyBase, draft, vault, 'apply')).toThrow(GolemContractError);
+    expect(() => buildApplyRequest(emptyBase, draft, vault, 'apply', 'store')).toThrow(
+      GolemContractError
+    );
   });
 
   it('refuses a key-set change with no vault entry', () => {
     const vault = vaultOf();
     const draft = stage([{ kind: 'provider-key-set', name: 'hosted' }], vault);
-    expect(() => buildApplyRequest(emptyBase, draft, vault, 'apply')).toThrow(GolemContractError);
+    expect(() => buildApplyRequest(emptyBase, draft, vault, 'apply', 'store')).toThrow(
+      GolemContractError
+    );
   });
 
   it('sends the normalized selector-wide changes', () => {
@@ -799,7 +803,7 @@ describe('buildApplyRequest', () => {
       ],
       vault
     );
-    const request = buildApplyRequest(emptyBase, draft, vault, 'apply');
+    const request = buildApplyRequest(emptyBase, draft, vault, 'apply', 'store');
     expect(selectorFields(request.changes[0])).toEqual(selectorFields(request.changes[1]));
   });
 
@@ -814,7 +818,8 @@ describe('buildApplyRequest', () => {
       emptyBase,
       stageChange(draft, routeChange({ useCase: 'agent' }), vault),
       vault,
-      'create'
+      'create',
+      'store'
     );
     expect(request).not.toHaveProperty('targetRevision');
     expect(request.source.kind).toBe('blank');
@@ -850,7 +855,7 @@ describe('key lifecycle', () => {
     expect(vault.extractForApply()).toEqual(before);
     expect(vault.extractForApply()).toEqual({ hosted: 'sk-literal' });
     expect(settled.changes.map(changeStableID)).toEqual(draft.changes.map(changeStableID));
-    expect(buildApplyRequest(emptyBase, settled, vault, 'apply').keys).toEqual({
+    expect(buildApplyRequest(emptyBase, settled, vault, 'apply', 'store').keys).toEqual({
       hosted: 'sk-literal',
     });
   });

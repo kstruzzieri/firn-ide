@@ -59,8 +59,12 @@ export function changeChipLabel(change: Change): string {
       ].filter((field) => field !== '');
       return `${change.name} · ${fields.join(', ')}`;
     }
+    // Removing a provider can also delete a key other configurations may share;
+    // the chip is the last place that intent shows before Apply.
     case 'provider-remove':
-      return `${change.name} · removed`;
+      return change.deleteStoredKey
+        ? `${change.name} · removed, stored key deleted`
+        : `${change.name} · removed`;
     // [F7] Setting a key and clearing one are opposite intents; one label for both
     // left the chip unable to say which of them Apply would send.
     case 'provider-key-set':

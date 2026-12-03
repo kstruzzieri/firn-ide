@@ -13,7 +13,11 @@ import type {
   DiagnosticSubjectKind,
   SettingsDiagnosticCode,
 } from '../types/golem';
-import { MAX_STORE_KEY_BYTES, type ProfileDiagnostic } from '../types/golemConfig';
+import {
+  MAX_KEY_VALUE_BYTES,
+  MAX_STORE_KEY_BYTES,
+  type ProfileDiagnostic,
+} from '../types/golemConfig';
 
 export function storeName(
   backend?: CredentialStoreProjection['backend']
@@ -69,7 +73,7 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   provider_in_use: 'This provider is still used by a model.',
   eligibility_ineligible: 'This model does not meet every affected use-case requirement.',
   eligibility_unknown: 'Model eligibility is still unverified.',
-  key_value_invalid: 'API keys must be non-empty and at most 4096 bytes.',
+  key_value_invalid: `API keys must be non-empty and at most ${MAX_KEY_VALUE_BYTES} bytes.`,
   profile_source_unavailable: 'The selected profile could not be loaded.',
   consent_store_failed: 'Destination approval may have been saved; configuration was not applied.',
   config_save_failed: 'Configuration could not be saved.',
@@ -88,7 +92,7 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
  * request-wide refusal.
  */
 const PROVIDER_KEY_DESTINATION_CHANGED =
-  'The credential store is no longer available, so this provider’s stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back.';
+  "The credential store is no longer available, so this provider's stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back.";
 
 const SUBJECT_KIND_LABEL: Record<Exclude<DiagnosticSubjectKind, ''>, string> = {
   role: 'role',

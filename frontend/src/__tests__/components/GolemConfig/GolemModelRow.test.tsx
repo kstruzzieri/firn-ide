@@ -1069,7 +1069,9 @@ describe('#435: the picker during a credential Retry', () => {
     );
     await mount(reload);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Retry provider commandcode' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider commandcode' })
+    );
     const fold = await openPicker();
     await userEvent.click(
       optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
