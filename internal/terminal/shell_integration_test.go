@@ -330,6 +330,59 @@ func TestBashPromptCommandSeesOriginalStatus(t *testing.T) {
 	}
 }
 
+// Bash 5.1+ lets PROMPT_COMMAND be an array, and Arch's /etc/bash.bashrc
+// appends a window-title command to it whenever TERM is xterm*, which Firn
+// always sets. Bash reads that file even with --rcfile, so integration must
+// still turn on and every element must still run, each seeing the status of
+// the command that just finished (as bash itself does).
+func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(home, ".bashrc"),
+		[]byte(`PROMPT_COMMAND+=('printf "%s\n" "$?" > "$HOME/first"; true' 'printf "%s\n" "$?" > "$HOME/second"')`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(
+		bash,
+		"--noprofile",
+		"--norc",
+		"-c",
+		`source "$1"; [[ $FIRN_SHELL_INTEGRATION == 1 ]] || exit 3; false; __firn_precmd || true`,
+		"bash",
+		filepath.Join(dir, "firn.bashrc"),
+	)
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bash array PROMPT_COMMAND probe failed (exit 3 = integration skipped): %v\n%q", err, out)
+	}
+	if want := "\033]133;D;1\007"; !strings.Contains(string(out), want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+	for _, name := range []string{"first", "second"} {
+		got, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatalf("PROMPT_COMMAND element %s did not run: %v", name, err)
+		}
+		if s := strings.TrimSpace(string(got)); s != "1" {
+			t.Fatalf("PROMPT_COMMAND element %s saw status %q, want 1", name, s)
+		}
+	}
+}
+
 // TestIntegratedShellEmitsOSC133 spawns the integrated shell in a real PTY and
 // asserts the embedded scripts emit the OSC 133 "command finished" marker with a
 // non-zero exit code. PTY-gated (skipped on headless CI) and shell-gated via
