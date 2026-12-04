@@ -42,12 +42,13 @@ var (
 	// The prompt, conversation or context itself too long, or its token count
 	// past a limit. "Input validation failed: tool name is too long" or
 	// "request exceeds your quota" is not this.
-	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length| tokens?)? (is |are )?(too long|longer than)\b|\b(prompt|input|conversation|context|messages)( length| tokens?)? exceed(s|ed)?\b[^.:;]{0,30}\b(length|tokens?|context (window|length)|size|characters)\b|\b(prompt|input|conversation|context|messages?)\b[^.:;]{0,30}\b(at most|maximum of|limit of)\s+\d+\s+tokens\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.:;]{0,20}\bsupports at most \d+ tokens\b`)
+	tooLong = regexp.MustCompile(`(?i)\b(prompt|conversation|messages?|context|input)( length| tokens?)? (is |are )?(too long|longer than)\b|\b(prompt|input|conversation|context|messages?)( length| tokens?)? exceed(s|ed)?\b[^.:;]{0,30}\b(length|tokens?|context (window|length)|size|characters)\b|\b(prompt|input|conversation|context|messages?)\b[^.:;]{0,30}\b(at most|maximum of|limit of)\s+\d[\d,]*\s+tokens\b|\b(maximum context length|context_length_exceeded|too many (input )?tokens)\b|\bmodel\b[^.:;]{0,20}\bsupports at most \d[\d,]* tokens\b`)
 	// A restriction on where the request comes from, said in one phrase: "not
 	// available in your region", "Country, region, or territory not
-	// supported". "Unsupported tool schema property: location" or "for help in
-	// your region, contact support" is not this.
-	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b (in|from|for) (your|this|the) (region|country|location|territory)\b|\b((your|this) (region|country|location|territory)|(region|country|countries)(,? (or )?(region|country|territory))*),? (is |are )?not (supported|allowed|available|permitted|served)\b`)
+	// supported", "User location is not supported", "Your region is blocked".
+	// "Unsupported tool schema property: location", "parameter country is not
+	// supported" or "for help in your region, contact support" is not this.
+	regionRefusal = regexp.MustCompile(`(?i)\b(not (available|supported|allowed|permitted|served)|unavailable|unsupported|blocked|restricted)\b (in|from|for) (your|this|the) (region|country|location|territory)\b|(?:\b(your|this|user) (region|country|location|territory)|(?:^|[.:;!?,\-]\s+|[(\[]\s*)(region|country|countries)(,? (or )?(region|country|territory))*),? (is |are )?(not (supported|allowed|available|permitted|served)|blocked|restricted|unavailable|unsupported)\b`)
 	// A rate limit stated over a time window ("per minute", "retry in 10s"),
 	// which a 429 naming a quota can also be. A bare "try again" is not one:
 	// "Insufficient credits. Add credits and try again." is the account.
@@ -65,19 +66,37 @@ var (
 // other failure keeps its fixed sentence. Run still returns the raw error,
 // which the host logs.
 func runFailureMessage(target providerTarget, code string, err error) string {
+	// Non-provider runtime/lifecycle failures always keep their fixed sentence
+	// so an observer or local error (such as an io.EOF from a sink) cannot be
+	// misread as a provider network drop.
+	switch code {
+	case "run_conflict":
+		return "A Golem run is already active."
+	case "runtime_closed":
+		return "Golem is shutting down."
+	case "invalid_request":
+		return "The Golem request is invalid."
+	case "observer_failed":
+		return "The Golem run failed."
+	}
 	providerName := displayName(target.destination.Provider)
 	model := displayName(target.model.Name)
 	var statusErr httpStatusError
-	if errors.As(err, &statusErr) && statusErr.HTTPStatusCode() >= 400 {
+	if errors.As(err, &statusErr) && statusErr.HTTPStatusCode() >= 300 {
 		return capUTF16(statusFailure(target, providerName, model, statusErr), maxRunFailureUnits)
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return fmt.Sprintf("%s didn't answer in time for model %s.", providerName, model)
+		return capUTF16(fmt.Sprintf("%s didn't answer in time for model %s.", providerName, model), maxRunFailureUnits)
 	}
 	var certErr *tls.CertificateVerificationError
 	if errors.As(err, &certErr) {
-		return fmt.Sprintf("Firn couldn't verify the TLS certificate of %s for model %s.", providerName, model)
+		return capUTF16(fmt.Sprintf("Firn couldn't verify the TLS certificate of %s for model %s.", providerName, model), maxRunFailureUnits)
+	}
+	var tlsRecordErr tls.RecordHeaderError
+	var tlsAlertErr tls.AlertError
+	if errors.As(err, &tlsRecordErr) || errors.As(err, &tlsAlertErr) {
+		return capUTF16(fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model), maxRunFailureUnits)
 	}
 	// Only a dial or lookup failure means Firn never reached the provider. A
 	// read or write failure cut an exchange already under way. *url.Error is
@@ -95,34 +114,30 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 		text = err.Error()
 	}
 	switch {
-	case dnsErr != nil, opErr != nil && opErr.Op == "dial":
-		return fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model)
+	case dnsErr != nil, opErr != nil && opErr.Op == "dial", strings.Contains(text, "server gave HTTP response to HTTPS client"):
+		return capUTF16(fmt.Sprintf("Firn couldn't connect to %s for model %s.", providerName, model), maxRunFailureUnits)
 	case opErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return fmt.Sprintf("The connection to %s was interrupted for model %s.", providerName, model)
+		return capUTF16(fmt.Sprintf("The connection to %s was interrupted for model %s.", providerName, model), maxRunFailureUnits)
 	case strings.Contains(text, "ended before final chunk"), strings.Contains(text, "ended before usage chunk"):
 		// The stream closed cleanly but short: a missing finish reason or usage
 		// report. Nothing says the connection dropped.
-		return fmt.Sprintf("%s sent an incomplete answer for model %s.", providerName, model)
+		return capUTF16(fmt.Sprintf("%s sent an incomplete answer for model %s.", providerName, model), maxRunFailureUnits)
 	}
-	switch code {
-	case "run_conflict":
-		return "A Golem run is already active."
-	case "runtime_closed":
-		return "Golem is shutting down."
-	case "invalid_request":
-		return "The Golem request is invalid."
-	case "provider_unavailable":
+	if code == "provider_unavailable" {
 		return "The model provider is unavailable."
-	default: // observer_failed, internal, and anything unknown collapse
-		return "The Golem run failed."
 	}
+	return "The Golem run failed."
 }
 
-// statusFailure is the sentence for a provider's HTTP refusal.
+// statusFailure is the sentence for a provider's non-2xx HTTP response.
 func statusFailure(target providerTarget, providerName, model string, statusErr httpStatusError) string {
 	status := statusErr.HTTPStatusCode()
 	reason := normalizeSpace(statusDetail(statusErr))
 	switch {
+	case status >= 300 && status < 400:
+		// runtime.go rejects redirects (http.ErrUseLastResponse), so any 3xx
+		// ends the call without following Location.
+		return fmt.Sprintf("%s redirected the request for model %s (HTTP %d), which Firn doesn't follow.", providerName, model, status)
 	// An explicit reason comes before any inference from 401/403 alone; a
 	// region restriction before the model, which it may name.
 	case status >= 400 && status < 500 && status != 401 && status != 429 && regionRefusal.MatchString(reason):
@@ -131,7 +146,7 @@ func statusFailure(target providerTarget, providerName, model string, statusErr 
 		return fmt.Sprintf("Model %s isn't available on %s (HTTP %d).", model, providerName, status)
 	case status == 429 && rateWindow.MatchString(reason):
 		return fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
-	case status >= 400 && status < 500 && status != 401 && accountRefusal.MatchString(reason):
+	case status == 402 || (status >= 400 && status < 500 && status != 401 && accountRefusal.MatchString(reason)):
 		return fmt.Sprintf("%s refused the request for model %s because of the account's quota, plan or billing (HTTP %d).", providerName, model, status)
 	case status == 429:
 		return fmt.Sprintf("%s is rate limiting requests for model %s (HTTP 429).", providerName, model)
@@ -143,7 +158,7 @@ func statusFailure(target providerTarget, providerName, model string, statusErr 
 		return fmt.Sprintf("%s needs an API key for model %s (HTTP %d).", providerName, model, status)
 	case status == 401 || status == 403:
 		return fmt.Sprintf("%s rejected the API key for model %s (HTTP %d).", providerName, model, status)
-	case (status == 400 || status == 413 || status == 422) && tooLong.MatchString(reason):
+	case status == 413 || ((status == 400 || status == 422) && tooLong.MatchString(reason)):
 		return fmt.Sprintf("The conversation is too long for model %s on %s (HTTP %d). Start a new chat or send a shorter message.", model, providerName, status)
 	case status >= 500:
 		return fmt.Sprintf("%s had a server error for model %s (HTTP %d).", providerName, model, status)
@@ -203,9 +218,10 @@ func namesModelMissing(detail, model string) bool {
 	// "the"/"this"/"requested" and "model "), so feature phrases like "Tool
 	// calling for model big-coder is not available" or another owner's
 	// "org/<name>" do not match.
-	pattern := `(?i)(?:^|[.:;!?,\-]\s+|[(\[]\s*)(?:(?:the|this|requested)\s+)?(?:model\s+)?` + name + `\s+(?:(?:is|was)\s+)?(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist|not available|(?:isn't|isn’t) available|unavailable)\b` +
+	pattern := `(?i)(?:^|[.:;!?,\-]\s+|[(\[]\s*)(?:(?:the|this|requested)\s+)?(?:model\s+)?` + name + `\s+(?:(?:is|was)\s+)?(?:(?:not found|not included|(?:isn't|isn’t) included|(?:does not|doesn't|doesn’t) exist|not available|(?:isn't|isn’t) available|unavailable|not a valid model(?:\s+id)?)\b|(?:not|isn't|isn’t) supported(?:\s+(?:by|on|in)\b|[,;!?.)\]]|$))` +
 		`|\b(?:unknown|no such|invalid) model:?\s+` + name + end +
-		`|\bmodel not found:?\s+` + name + end
+		`|\bmodel not found:?\s+` + name + end +
+		`|\b(?:do not|don't|don’t|does not|doesn't|doesn’t) have access to (?:the )?model:?\s+` + name + end
 	re, err := regexp.Compile(pattern)
 	return err == nil && re.MatchString(detail)
 }
@@ -219,6 +235,9 @@ func displayName(name string) string {
 // capUTF16 bounds text to limit UTF-16 code units, the unit JavaScript string
 // length counts, ending a cut text with "…" and never splitting a rune.
 func capUTF16(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	units := 0
 	for i, r := range text {
 		units += utf16.RuneLen(r)

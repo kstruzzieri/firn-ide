@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +78,26 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
 		{"402 billing", http.StatusPaymentRequired, `{"error":{"message":"Insufficient credits"}}`,
 			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 402)."},
+		{"402 empty body falls back to billing", http.StatusPaymentRequired, ``,
+			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 402)."},
+		{"402 low credit balance falls back to billing", http.StatusPaymentRequired, `{"error":{"message":"Your credit balance is too low"}}`,
+			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 402)."},
+		{"403 user location not supported", http.StatusForbidden, `{"error":{"message":"User location is not supported for the API use."}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
+		{"403 your region is blocked", http.StatusForbidden, `{"error":{"message":"Your region is blocked"}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
+		{"403 this country is restricted", http.StatusForbidden, `{"error":{"message":"This country is restricted"}}`,
+			"OpenCode Go doesn't accept requests from your region for model " + m + " (HTTP 403)."},
+		{"400 model not a valid model ID", http.StatusBadRequest, `{"error":{"message":"kimi-k2.7-code is not a valid model ID"}}`,
+			"Model " + m + " isn't available on OpenCode Go (HTTP 400)."},
+		{"403 does not have access to model", http.StatusForbidden, `{"error":{"message":"You do not have access to model kimi-k2.7-code"}}`,
+			"Model " + m + " isn't available on OpenCode Go (HTTP 403)."},
+		{"404 model not supported on plan", http.StatusNotFound, `{"error":{"message":"Model kimi-k2.7-code is not supported on this plan"}}`,
+			"Model " + m + " isn't available on OpenCode Go (HTTP 404)."},
+		{"413 empty body falls back to too long", http.StatusRequestEntityTooLarge, ``,
+			"The conversation is too long for model " + m + " on OpenCode Go (HTTP 413). Start a new chat or send a shorter message."},
+		{"413 payload too large falls back to too long", http.StatusRequestEntityTooLarge, `Payload Too Large`,
+			"The conversation is too long for model " + m + " on OpenCode Go (HTTP 413). Start a new chat or send a shorter message."},
 		{"400 quota is not too long", http.StatusBadRequest, `{"error":{"message":"Request exceeds your account quota"}}`,
 			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 400)."},
 		{"429", http.StatusTooManyRequests, `{"error":{"message":"slow down"}}`,
@@ -114,6 +135,10 @@ func TestRunFailureMessageProviderStatus(t *testing.T) {
 		{"429 credits with try again is the account", http.StatusTooManyRequests, `{"error":{"message":"Insufficient credits. Add credits and try again."}}`,
 			"OpenCode Go refused the request for model " + m + " because of the account's quota, plan or billing (HTTP 429)."},
 		{"400 tool parameter location not supported", http.StatusBadRequest, `{"error":{"message":"Invalid tool definition: parameter location is not supported."}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
+		{"400 tool parameter country not supported", http.StatusBadRequest, `{"error":{"message":"Invalid tool definition: parameter country is not supported."}}`,
+			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
+		{"400 tool parameter region not supported", http.StatusBadRequest, `{"error":{"message":"Invalid tool definition: parameter region is not supported."}}`,
 			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
 		{"400 input exceeds a safety threshold", http.StatusBadRequest, `{"error":{"message":"Input exceeds the content safety threshold."}}`,
 			"OpenCode Go refused the request for model " + m + " (HTTP 400)."},
@@ -302,6 +327,7 @@ func TestRunFailureMessageNotAModelProblem(t *testing.T) {
 		{http.StatusBadRequest, `{"error":{"message":"This model does not support the temperature parameter"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Tool calling for this model is not available"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Tool calling for model big-coder is not available"}}`},
+		{http.StatusBadRequest, `{"error":{"message":"Model big-coder is not supported for tool calls"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Invalid model parameter: temperature"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Invalid model big-coder parameter: temperature"}}`},
 		{http.StatusBadRequest, `{"error":{"message":"Unknown model parameter: temperature"}}`},
@@ -432,6 +458,9 @@ func TestRunFailureMessageTooLong(t *testing.T) {
 	tgt := testTarget("hosted", "big-coder")
 	for _, msg := range []string{
 		"This model supports at most 8192 tokens",
+		"This model supports at most 8,192 tokens",
+		"Prompt may contain at most 128,000 tokens",
+		"Message exceeds the maximum token limit",
 		"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens.",
 		"prompt is too long: 9000 tokens > 8192 maximum",
 	} {
@@ -531,5 +560,103 @@ func TestNamesModelMissingResourcePrefix(t *testing.T) {
 	}
 	if namesModelMissing("org/qwen3 not found", "qwen3") {
 		t.Fatal("another owner's model matched")
+	}
+}
+
+// runtime.go rejects HTTP redirects (http.ErrUseLastResponse); a 3xx response
+// names the redirect without leaking Location or body text.
+func TestRunFailureMessageBlockedRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://secret.internal/auth?token=leak123")
+		w.WriteHeader(http.StatusFound)
+		_, _ = fmt.Fprint(w, "Moved to https://secret.internal/auth?token=leak123")
+	}))
+	t.Cleanup(srv.Close)
+	tgt := testTarget("hosted", "big-coder")
+	tgt.apiFormat = "openai-compat"
+	tgt.destination.Endpoint = srv.URL
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	chatErr := backend.ChatStream(context.Background(), provider.ChatRequest{
+		Model:    "big-coder",
+		Messages: []provider.ChatMessage{{Role: "user", Content: "hi"}},
+	}, func(provider.ChatResponse) error { return nil })
+	if chatErr == nil {
+		t.Fatal("ChatStream followed or accepted a 302 redirect")
+	}
+	got := runFailureMessage(tgt, "internal", fmt.Errorf("provider: %w", chatErr))
+	want := "hosted redirected the request for model big-coder (HTTP 302), which Firn doesn't follow."
+	if got != want {
+		t.Fatalf("message = %q, want %q (from %v)", got, want, chatErr)
+	}
+	if strings.Contains(got, "secret.internal") || strings.Contains(got, "leak123") {
+		t.Fatalf("message leaked redirect target: %q", got)
+	}
+}
+
+// Non-certificate TLS errors (such as https:// aimed at a plain HTTP endpoint
+// or a TLS alert) report a connection failure without leaking details.
+func TestRunFailureMessageNonCertTLSFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	tgt := testTarget("hosted", "big-coder")
+	tgt.apiFormat = "openai-compat"
+	tgt.destination.Endpoint = strings.Replace(srv.URL, "http://", "https://", 1)
+	backend, transport, err := buildProvider(tgt, "")
+	if err != nil {
+		t.Fatalf("buildProvider: %v", err)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	chatErr := backend.ChatStream(context.Background(), provider.ChatRequest{
+		Model:    "big-coder",
+		Messages: []provider.ChatMessage{{Role: "user", Content: "hi"}},
+	}, func(provider.ChatResponse) error { return nil })
+	if chatErr == nil {
+		t.Fatal("ChatStream succeeded over https:// against a plain HTTP server")
+	}
+	want := "Firn couldn't connect to hosted for model big-coder."
+	if got := runFailureMessage(tgt, "internal", fmt.Errorf("provider: %w", chatErr)); got != want {
+		t.Fatalf("http-on-https message = %q, want %q (from %v)", got, want, chatErr)
+	}
+	recordErr := fmt.Errorf("provider: %w", tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"})
+	if got := runFailureMessage(tgt, "internal", recordErr); got != want {
+		t.Fatalf("record header message = %q, want %q", got, want)
+	}
+	alertErr := fmt.Errorf("provider: %w", tls.AlertError(40))
+	if got := runFailureMessage(tgt, "internal", alertErr); got != want {
+		t.Fatalf("alert message = %q, want %q", got, want)
+	}
+}
+
+// Non-provider runtime/lifecycle codes take precedence over low-level errors
+// like io.EOF so an observer failure is never misreported as a provider drop.
+func TestRunFailureMessageLifecycleCodesBeatEOF(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"observer_failed", "The Golem run failed."},
+		{"run_conflict", "A Golem run is already active."},
+		{"runtime_closed", "Golem is shutting down."},
+		{"invalid_request", "The Golem request is invalid."},
+	} {
+		if got := runFailureMessage(tgt, tc.code, io.EOF); got != tc.want {
+			t.Errorf("code=%q with io.EOF: got %q, want %q", tc.code, got, tc.want)
+		}
+	}
+}
+
+func TestCapUTF16NonPositiveLimit(t *testing.T) {
+	if got := capUTF16("hello", 0); got != "" {
+		t.Fatalf("limit 0 = %q, want empty", got)
+	}
+	if got := capUTF16("hello", -3); got != "" {
+		t.Fatalf("limit -3 = %q, want empty", got)
 	}
 }
