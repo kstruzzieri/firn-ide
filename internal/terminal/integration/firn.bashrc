@@ -12,8 +12,11 @@ if [[ -z "$FIRN_SHELL_INTEGRATION" ]]; then
     __firn_preexec_done=1
     __firn_in_prompt_command=0
     __firn_preexec() {
-      [[ -n "$COMP_LINE" ]] && return
+      [[ -n "${COMP_LINE-}" ]] && return
       [[ "$BASH_COMMAND" == __firn_precmd ]] && return
+      # With functrace (set -T) the DEBUG trap is inherited by every function,
+      # including our own, so ignore the hits that come from inside __firn_*.
+      [[ "${FUNCNAME[1]-}" == __firn_* ]] && return
       [[ $__firn_in_prompt_command -eq 1 ]] && return
       [[ $__firn_preexec_done -eq 1 ]] && return
       __firn_preexec_done=1
@@ -25,12 +28,23 @@ if [[ -z "$FIRN_SHELL_INTEGRATION" ]]; then
       __firn_osc "D;$s"
       __firn_osc A
       if [[ -n "$__firn_user_prompt_command" ]]; then
-        __firn_restore_status "$s"
-        eval "$__firn_user_prompt_command"
+        if [[ $s -eq 0 ]]; then
+          __firn_restore_status "$s"
+          eval "$__firn_user_prompt_command"
+        else
+          # A non-zero restore would trip errexit (set -e) and take the shell
+          # down; on the left of || errexit does not apply and the user prompt
+          # command still sees the status in $?.
+          __firn_restore_status "$s" || eval "$__firn_user_prompt_command"
+        fi
       fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
-      return $s
+      # Returning $s here trips errexit in the caller for any command that left
+      # a non-zero status without failing (e.g. `! true`); bash ignores a
+      # prompt command's exit status, and the status already reached the user
+      # prompt command and the D marker above.
+      return 0
     }
     trap '__firn_preexec' DEBUG
     PROMPT_COMMAND="__firn_precmd"

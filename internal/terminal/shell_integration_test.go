@@ -330,6 +330,128 @@ func TestBashPromptCommandSeesOriginalStatus(t *testing.T) {
 	}
 }
 
+// TestBashIntegrationShellOptions covers #649: with errexit, functrace or
+// nounset turned on, the integration must behave the way plain bash does, and
+// the OSC 133 markers must stay correct in every case.
+func TestBashIntegrationShellOptions(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bashrc := filepath.Join(dir, "firn.bashrc")
+
+	// run sources the integration in a hermetic HOME whose .bashrc sets the
+	// user prompt command (if any), then runs script with the rcfile as $1.
+	run := func(t *testing.T, promptCommand, script string) (string, string, error) {
+		t.Helper()
+		home := t.TempDir()
+		if promptCommand != "" {
+			if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(promptCommand), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script, "bash", bashrc)
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
+
+	const (
+		recordStatus = `PROMPT_COMMAND='printf "userpc-status=%s\n" "$?"'`
+		cMarker      = "\033]133;C\007"
+		doneOne      = "\033]133;D;1\007"
+	)
+
+	t.Run("errexit does not exit the shell", func(t *testing.T) {
+		out, errOut, err := run(t, recordStatus,
+			`source "$1"; set -e; ! true; __firn_precmd; printf 'reached\n'`)
+		if err != nil {
+			t.Fatalf("shell exited under errexit: %v\n%s%s", err, out, errOut)
+		}
+		if !strings.Contains(out, "reached") {
+			t.Fatalf("script did not finish under errexit:\n%q", out)
+		}
+		if !strings.Contains(out, doneOne) {
+			t.Errorf("missing D;1 marker:\n%q", out)
+		}
+		if !strings.Contains(out, "userpc-status=1") {
+			t.Errorf("user prompt command did not see status 1:\n%q", out)
+		}
+	})
+
+	t.Run("errexit still exits when the user prompt command fails", func(t *testing.T) {
+		// Plain bash exits here, so the integration must too: the fix may only
+		// stop our own status handoff from tripping errexit, not mask a real
+		// failure in the user's prompt command.
+		_, _, plainErr := run(t, "", `set -e; PROMPT_COMMAND=false; ! true; eval "$PROMPT_COMMAND"; printf 'reached\n'`)
+		if plainErr == nil {
+			t.Fatal("plain bash did not exit on a failing PROMPT_COMMAND; test premise is wrong")
+		}
+		out, errOut, err := run(t, "PROMPT_COMMAND=false",
+			`source "$1"; set -e; ! true; __firn_precmd; printf 'reached\n'`)
+		if err == nil {
+			t.Fatalf("shell survived a failing prompt command:\n%s%s", out, errOut)
+		}
+		if strings.Contains(out, "reached") {
+			t.Fatalf("script continued past the failing prompt command:\n%q", out)
+		}
+	})
+
+	t.Run("functrace emits no marker without a command", func(t *testing.T) {
+		out, errOut, err := run(t, recordStatus, `source "$1"; set -T; __firn_precmd`)
+		if err != nil {
+			t.Fatalf("precmd failed under functrace: %v\n%s%s", err, out, errOut)
+		}
+		if strings.Contains(out, cMarker) {
+			t.Fatalf("bare prompt emitted a C marker under functrace:\n%q", out)
+		}
+	})
+
+	t.Run("functrace still emits one marker for the next command", func(t *testing.T) {
+		out, errOut, err := run(t, recordStatus, `source "$1"; set -T; __firn_precmd >/dev/null; true`)
+		if err != nil {
+			t.Fatalf("shell failed under functrace: %v\n%s%s", err, out, errOut)
+		}
+		if got := strings.Count(out, cMarker); got != 1 {
+			t.Fatalf("C markers after one command = %d, want 1:\n%q", got, out)
+		}
+	})
+
+	t.Run("nounset does not error in preexec", func(t *testing.T) {
+		out, errOut, err := run(t, recordStatus, `source "$1"; set -u; __firn_preexec; printf 'reached\n'`)
+		if err != nil {
+			t.Fatalf("preexec failed under nounset: %v\n%s%s", err, out, errOut)
+		}
+		if strings.Contains(errOut, "unbound variable") {
+			t.Fatalf("nounset reported an unbound variable: %q", errOut)
+		}
+		if !strings.Contains(out, "reached") {
+			t.Fatalf("script did not finish under nounset:\n%q", out)
+		}
+	})
+
+	t.Run("markers unchanged with no shell options", func(t *testing.T) {
+		out, errOut, err := run(t, recordStatus, `source "$1"; false; __firn_precmd; true`)
+		if err != nil {
+			t.Fatalf("shell failed with no options set: %v\n%s%s", err, out, errOut)
+		}
+		if !strings.Contains(out, doneOne) || !strings.Contains(out, "userpc-status=1") {
+			t.Fatalf("default status handoff changed:\n%q", out)
+		}
+		if got := strings.Count(out, cMarker); got != 1 {
+			t.Fatalf("C markers after one command = %d, want 1:\n%q", got, out)
+		}
+	})
+}
+
 // TestIntegratedShellEmitsOSC133 spawns the integrated shell in a real PTY and
 // asserts the embedded scripts emit the OSC 133 "command finished" marker with a
 // non-zero exit code. PTY-gated (skipped on headless CI) and shell-gated via
