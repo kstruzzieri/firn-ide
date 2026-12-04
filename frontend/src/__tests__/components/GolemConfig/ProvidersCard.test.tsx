@@ -357,6 +357,36 @@ it('opens and closes an applied strip and a staged add of the same name separate
   expect(appliedReports.at(-1)).toEqual(['applied:llama-swap', true]);
 });
 
+describe('an applied provider and a staged add of the same name', () => {
+  const sameName = {
+    stagedProviders: [{ ...provider, endpoint: 'http://staged.local/v1' }],
+    changes: [
+      { kind: 'provider-add', name: 'llama-swap', endpoint: 'http://staged.local/v1' },
+    ] as Change[],
+  };
+
+  it('seeds the applied editor from the applied provider, never from the add', async () => {
+    // Seeded from the add, a format-only Done on the applied row would stage the
+    // add's endpoint as an update, even after the add is unstaged.
+    render(<ProvidersCard {...cardProps(sameName)} />);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Edit provider llama-swap' })[0]);
+    const applied = screen.getByRole('group', { name: 'Edit provider llama-swap' });
+    expect(within(applied).getByLabelText('Endpoint')).toHaveValue('http://127.0.0.1:9292/v1');
+  });
+
+  it('opens the staged strip from its new-provider chip', async () => {
+    render(
+      <ProvidersCard
+        {...cardProps({ ...sameName, focusRequest: { changeId: 'provider:llama-swap', nonce: 1 } })}
+      />
+    );
+    expect(
+      await screen.findByRole('group', { name: 'Staged provider llama-swap' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Edit provider llama-swap' })).toBeNull();
+  });
+});
+
 it('keeps an unstaged provider addition mounted when Add provider is clicked again', async () => {
   render(
     <ProvidersCard

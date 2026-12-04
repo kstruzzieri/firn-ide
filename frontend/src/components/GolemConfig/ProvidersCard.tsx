@@ -236,20 +236,22 @@ export function ProvidersCard({
       return;
     }
     const name = focusRequest.changeId.slice(separator + 1);
+    const change = stagedFor(focusRequest.changeId);
     const applied = providers.findIndex((entry) => entry.name === name);
     const staged = stagedProviders.findIndex((entry) => entry.name === name);
-    const editorId =
-      applied >= 0
+    // A `provider-add` chip names the staged strip, also when a reload has put an
+    // applied provider of the same name beside it.
+    const toStaged = staged >= 0 && (applied < 0 || change?.kind === 'provider-add');
+    const editorId = toStaged
+      ? stagedEditorID(staged)
+      : applied >= 0
         ? appliedEditorID(applied)
-        : staged >= 0
-          ? stagedEditorID(staged)
-          : ADD_EDITOR_ID;
-    const rowKey = applied >= 0 ? `applied:${name}` : staged >= 0 ? `staged:${name}` : ADD_ROW_KEY;
+        : ADD_EDITOR_ID;
+    const rowKey = toStaged ? `staged:${name}` : applied >= 0 ? `applied:${name}` : ADD_ROW_KEY;
     setOpen((current) => (current.has(rowKey) ? current : new Set(current).add(rowKey)));
     // [C24] Land on an ENABLED control named by the change itself. A staged key
     // clear disables the key input, so a key change lands on the editor fieldset
     // — the honest target — rather than on something that cannot take focus.
-    const change = stagedFor(focusRequest.changeId);
     setPendingFocus({
       elementId:
         change?.kind === 'provider-update' && change.endpoint !== undefined
@@ -664,7 +666,14 @@ export function ProvidersCard({
                         <ProviderEditor
                           id={editorId}
                           provider={applied}
-                          staged={stagedFor(`provider:${provider.name}`)}
+                          staged={
+                            // An add belongs to its own strip: seeded from it, the
+                            // applied editor would restage the add's endpoint.
+                            applied !== null &&
+                            stagedFor(`provider:${provider.name}`)?.kind === 'provider-add'
+                              ? undefined
+                              : stagedFor(`provider:${provider.name}`)
+                          }
                           stagedKey={stagedFor(`provider-key:${provider.name}`)}
                           takenNames={takenNames}
                           inUse={usedProviders.includes(provider.name)}
