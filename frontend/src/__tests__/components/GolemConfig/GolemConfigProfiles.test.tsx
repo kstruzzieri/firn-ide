@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
+import { expectIdentifierInput } from '../../helpers/identifierInput';
 import { confirmConfigClose } from '../../../components/GolemConfig/configCloseGuard';
 
 jest.mock('../../../wails/bindings', () => ({
@@ -556,6 +557,12 @@ const openMenu = async (user: ReturnType<typeof userEvent.setup>) => {
 
 describe('Save as profile', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it('keeps the profile name exactly as typed (#642)', async () => {
+    await mountReady();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save as profile…' }));
+    expectIdentifierInput(screen.getByLabelText('Profile name'));
+  });
 
   it('is a plain masthead button with no Start actions behind it', async () => {
     await mountReady();

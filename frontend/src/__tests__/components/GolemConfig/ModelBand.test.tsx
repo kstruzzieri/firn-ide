@@ -6,6 +6,7 @@ import { ModelBand, type ModelBandProps } from '../../../components/GolemConfig/
 import { buildModelRows } from '../../../components/GolemConfig/modelRows';
 import { CAPABILITY_NAMES, type CapabilityName, type ModelProjection } from '../../../types/golem';
 import { floorShortfalls } from '../../../types/golemConfig';
+import { expectIdentifierInput } from '../../helpers/identifierInput';
 
 const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   role: 'chat-role',
@@ -417,6 +418,12 @@ describe('ModelBand declare path', () => {
     renderBand();
     await userEvent.type(screen.getByLabelText('Filter models'), 'gpt-5-mini');
     expect(screen.queryByRole('option', { name: /Declare/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps the manual model name and the model filter exactly as typed (#642)', () => {
+    renderBand({ manual: { model: '', type: '', caps: ['chat', 'stream'] } });
+    expectIdentifierInput(screen.getByLabelText('Model name'));
+    expectIdentifierInput(screen.getByLabelText('Filter models'));
   });
 
   it('renders the manual fields with the floor capabilities pre-checked and locked', () => {

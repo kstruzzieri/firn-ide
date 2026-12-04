@@ -14,6 +14,7 @@ import { PROFILE_SLUG } from '../../types/golemConfig';
 import { formatProfileDiagnostic } from '../../utils/settingsDiagnostics';
 import { TRANSPORT_UNAVAILABLE_COPY } from './profileSelect';
 import styles from './GolemConfig.module.css';
+import { IDENTIFIER_INPUT_PROPS } from '../../utils/identifierInput';
 
 export type AcquireRevisionOutcome =
   | { kind: 'revision'; revision: string }
@@ -490,6 +491,7 @@ export function SaveProfileButton({
                 </span>
                 <input
                   id="golem-profile-name"
+                  {...IDENTIFIER_INPUT_PROPS}
                   // The surface's one control box (`.input`), plus the flex
                   // sizing that lets it share the row with the fixed prefix.
                   className={`${styles.input} ${styles.menuNameInput}`}

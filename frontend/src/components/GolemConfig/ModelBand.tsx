@@ -52,6 +52,7 @@ import {
   usedByOf,
   type ManualModel,
 } from './routeEdit';
+import { IDENTIFIER_INPUT_PROPS } from '../../utils/identifierInput';
 
 /** How long the match count waits after the band mounts before it is first set (#314). */
 const COUNT_ANNOUNCE_DELAY_MS = 100;
@@ -641,6 +642,7 @@ export function ModelBand({
           <input
             className={styles.input}
             id={`${id}-manual-model`}
+            {...IDENTIFIER_INPUT_PROPS}
             value={manual.model}
             onChange={(event) => patch({ model: event.target.value })}
             onBlur={() => onManual(manual, true)}
@@ -787,7 +789,7 @@ export function ModelBand({
           ref={filterRef}
           className={styles.input}
           id={`${id}-filter`}
-          autoComplete="off"
+          {...IDENTIFIER_INPUT_PROPS}
           placeholder={
             golem === undefined
               ? 'Filter models — or type a new name to declare it'

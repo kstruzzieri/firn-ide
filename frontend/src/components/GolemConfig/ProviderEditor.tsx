@@ -38,6 +38,7 @@ import {
 import { formatSettingsDiagnostic, storeName } from '../../utils/settingsDiagnostics';
 import styles from './GolemConfig.module.css';
 import { CUSTOM_PRESET_ID, PROVIDER_PRESETS, keyLine, listingLine } from './providerPresets';
+import { IDENTIFIER_INPUT_PROPS } from '../../utils/identifierInput';
 
 /** The one copy vocabulary, shared with the diagnostics the backend returns. */
 const copy = (code: Parameters<typeof formatSettingsDiagnostic>[0]): string =>
@@ -641,6 +642,7 @@ export function ProviderEditor({
               <input
                 className={styles.input}
                 id={`${id}-name`}
+                {...IDENTIFIER_INPUT_PROPS}
                 aria-invalid={problems.name === undefined ? undefined : true}
                 aria-describedby={ids(presetMarkId('name'), errorId('name'))}
                 value={fields.name}
@@ -675,6 +677,7 @@ export function ProviderEditor({
           <input
             className={styles.input}
             id={`${id}-endpoint`}
+            {...IDENTIFIER_INPUT_PROPS}
             aria-invalid={problems.endpoint === undefined ? undefined : true}
             aria-describedby={ids(
               presetMarkId('endpoint'),
