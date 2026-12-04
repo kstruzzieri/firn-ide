@@ -206,7 +206,7 @@ it('keeps an unstaged provider edit mounted when Edit is clicked again', async (
   const editor = screen.getByRole('group', { name: 'Edit provider llama-swap' });
   const endpoint = screen.getByLabelText('Endpoint');
   await userEvent.type(endpoint, '-draft');
-  expect(onUnstagedChange).toHaveBeenLastCalledWith('llama-swap', true);
+  expect(onUnstagedChange).toHaveBeenLastCalledWith('applied:llama-swap', true);
 
   // [C6] Re-query: expanding wrapped the row in a rowgroup with a different React
   // key, so the node captured above is detached and clicking it reaches nothing.
@@ -318,6 +318,43 @@ it('returns Done focus to the same staged add after restaging moves it in the li
     'provider-row-alpha',
   ]);
   expect(screen.getByRole('button', { name: 'Edit provider alpha' })).toHaveFocus();
+});
+
+it('opens and closes an applied strip and a staged add of the same name separately', async () => {
+  // A profile_source reload that keeps the draft can leave both strips under one
+  // name. Keyed on the name, Edit opened both, and Done on one closed both,
+  // discarding the other's unstaged edit.
+  const onUnstagedChange = jest.fn();
+  render(
+    <ProvidersCard
+      {...cardProps({
+        stagedProviders: [{ ...provider, endpoint: 'http://staged.local/v1' }],
+        changes: [{ kind: 'provider-add', name: 'llama-swap', endpoint: 'http://staged.local/v1' }],
+        onUnstagedChange,
+      })}
+    />
+  );
+  const [appliedEdit] = screen.getAllByRole('button', { name: 'Edit provider llama-swap' });
+  await userEvent.click(appliedEdit);
+  expect(screen.getAllByRole('group', { name: /provider llama-swap/ })).toHaveLength(1);
+  const appliedEndpoint = screen.getByLabelText('Endpoint');
+  await userEvent.type(appliedEndpoint, '-draft');
+  const typed = (appliedEndpoint as HTMLInputElement).value;
+
+  await userEvent.click(screen.getAllByRole('button', { name: 'Edit provider llama-swap' })[1]);
+  const staged = screen.getByRole('group', { name: 'Staged provider llama-swap' });
+  await userEvent.selectOptions(within(staged).getByLabelText('API format'), 'ollama');
+  await userEvent.click(within(staged).getByRole('button', { name: 'Done' }));
+
+  expect(screen.queryByRole('group', { name: 'Staged provider llama-swap' })).toBeNull();
+  expect(screen.getByRole('group', { name: 'Edit provider llama-swap' })).toBeInTheDocument();
+  expect(appliedEndpoint).toBeInTheDocument();
+  expect(appliedEndpoint).toHaveValue(typed);
+  // The applied editor still holds the Apply gate: the staged row reports apart.
+  const appliedReports = onUnstagedChange.mock.calls.filter(
+    ([key]) => key === 'applied:llama-swap'
+  );
+  expect(appliedReports.at(-1)).toEqual(['applied:llama-swap', true]);
 });
 
 it('keeps an unstaged provider addition mounted when Add provider is clicked again', async () => {
