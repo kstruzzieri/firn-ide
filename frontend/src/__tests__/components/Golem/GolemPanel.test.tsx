@@ -1514,6 +1514,31 @@ describe('GolemPanel transcript', () => {
     expect(liveRegion()).toHaveTextContent(/the provider refused/);
   });
 
+  it('shows the whole failure reason a failed run carries and puts it in the polite status region (#640)', async () => {
+    await startRun();
+    // The Go presenter caps every message at 200 UTF-16 units, the
+    // transcript's own error cap, so no part of the reason is cut here. This
+    // is its longest sentence with 40-unit provider and model names.
+    const reason =
+      'The conversation is too long for model ' +
+      'm'.repeat(40) +
+      ' on ' +
+      'p'.repeat(40) +
+      ' (HTTP 413). Start a new chat or send a shorter message.';
+    expect(reason.length).toBeLessThanOrEqual(200);
+
+    act(() => {
+      store().ingestEvent(
+        eventPayload({ seq: 2, type: 'run.failed', payload: { code: 'internal', message: reason } })
+      );
+    });
+
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    const region = liveRegion();
+    expect(region).toHaveAttribute('role', 'status');
+    expect(region).toHaveTextContent(`Golem run failed. ${reason}`);
+  });
+
   it('announces an error that arrives without moving any phase', async () => {
     await startRun();
     expect(liveRegion()).toHaveTextContent('Golem is working.');

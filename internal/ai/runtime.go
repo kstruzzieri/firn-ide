@@ -168,7 +168,9 @@ func newGolemRunner(
 		Budget:          agent.Budget{InputCeiling: inputCeiling},
 		ModelOptions:    modelOptionsFor(target),
 		MaxMessageBytes: MaxTurnMessageBytes,
-		FailureMessage:  publicRunFailureMessage,
+		FailureMessage: func(code string, err error) string {
+			return runFailureMessage(target, code, err)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -415,8 +417,14 @@ func (c *fixedModelCaller) Chat(
 	err := c.backend.ChatStream(ctx, req, wrapped)
 	final := getFinal()
 	final.RouteOutcome = outcome
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		// http.Client.Timeout errors match context.DeadlineExceeded. Left as
+		// they are, golem and the service read the provider's silence as a
+		// cancel the user never asked for.
+		err = providerTimeoutError{text: err.Error()}
+	}
 	// The concrete provider's error stays intact for host logging;
-	// publicRunFailureMessage is the presentation boundary.
+	// runFailureMessage is the presentation boundary.
 	return agent.ModelResult{Response: final, RouteOutcome: outcome}, err
 }
 
@@ -455,22 +463,4 @@ func (c *fixedModelCaller) sessionHeaderID(threadID string) string {
 	mac.Write([]byte{0})
 	mac.Write(binary.BigEndian.AppendUint64(nil, c.generation(threadID)))
 	return "firn-" + hex.EncodeToString(mac.Sum(nil))
-}
-
-// publicRunFailureMessage is the presentation boundary for run.failed events.
-// It ignores err entirely: no code, endpoint, provider response, or error
-// text ever reaches the payload. Run still returns the raw error to the host.
-func publicRunFailureMessage(code string, _ error) string {
-	switch code {
-	case "run_conflict":
-		return "A Golem run is already active."
-	case "runtime_closed":
-		return "Golem is shutting down."
-	case "invalid_request":
-		return "The Golem request is invalid."
-	case "provider_unavailable":
-		return "The model provider is unavailable."
-	default: // observer_failed, internal, and anything unknown collapse
-		return "The Golem run failed."
-	}
 }
