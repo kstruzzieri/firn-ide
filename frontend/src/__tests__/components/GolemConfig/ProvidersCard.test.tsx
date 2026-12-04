@@ -235,6 +235,25 @@ it('returns focus to the header button when the add form is cancelled', async ()
   expect(screen.getByRole('button', { name: 'Add provider' })).toHaveFocus();
 });
 
+it('closes the editor on Done and returns focus to its Edit button', async () => {
+  // Done stages and is finished: an editor left open beside its own staged
+  // change, with Done greyed, read as if nothing had happened.
+  const onStage = jest.fn();
+  render(<ProvidersCard {...cardProps({ onStage })} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Edit provider llama-swap' }));
+  await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  expect(onStage).toHaveBeenCalledWith(
+    [{ kind: 'provider-update', name: 'llama-swap', apiFormat: 'ollama' }],
+    expect.any(Array)
+  );
+  expect(screen.queryByRole('group', { name: 'Edit provider llama-swap' })).toBeNull();
+  const edit = screen.getByRole('button', { name: 'Edit provider llama-swap' });
+  expect(edit).toHaveAttribute('aria-expanded', 'false');
+  expect(edit).toHaveFocus();
+});
+
 it('keeps an unstaged provider addition mounted when Add provider is clicked again', async () => {
   render(
     <ProvidersCard

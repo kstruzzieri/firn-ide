@@ -301,7 +301,7 @@ describe('ProviderEditor', () => {
     await stage();
 
     expect(keys.get('llama-swap')).toBe('sk-live-value');
-    expect(screen.getByLabelText('New API key')).toHaveValue('');
+    expect(screen.queryByLabelText('New API key')).not.toBeInTheDocument();
     expect(onStage).toHaveBeenCalledWith(
       [{ kind: 'provider-key-set', name: 'llama-swap' }],
       ['provider:llama-swap']
@@ -313,8 +313,6 @@ describe('ProviderEditor', () => {
     await openEditor();
     await userEvent.type(screen.getByLabelText('New API key'), 'sk-live-value');
     await stage();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByLabelText('New API key')).not.toBeInTheDocument();
     await openEditor();
     expect(screen.getByLabelText('New API key')).toHaveValue('');
@@ -355,8 +353,9 @@ describe('ProviderEditor', () => {
       ['provider:llama-swap']
     );
 
-    // Valid mixed Bearer ${T} -> accepted.
-    await userEvent.click(key);
+    // Valid mixed Bearer ${T} -> accepted. Done closed the editor; reopen it.
+    await openEditor();
+    await userEvent.click(screen.getByLabelText('New API key'));
     await userEvent.paste('Bearer ${T}');
     await stage();
     expect(keys.get('llama-swap')).toBe('Bearer ${T}');
@@ -452,19 +451,15 @@ describe('ProviderEditor', () => {
 
     expect(key).toHaveValue('');
     expect(endpoint).toHaveAccessibleDescription(/Type the API key again for this endpoint/);
-    await stage();
-    expect(keys.size).toBe(0);
-    expect(onStage.mock.lastCall?.[0]).toEqual([
-      { kind: 'provider-update', name: 'llama-swap', endpoint: 'https://second.example/v1' },
-    ]);
 
     await userEvent.type(key, 'second-key');
     await stage();
-    expect(keys.get('llama-swap')).toBe('second-key');
-    expect(onStage.mock.lastCall?.[0]).toContainEqual({
-      kind: 'provider-key-set',
-      name: 'llama-swap',
-    });
+    // Only the replacement reaches the vault; the first key was never handed over.
+    expect([...keys]).toEqual([['llama-swap', 'second-key']]);
+    expect(onStage.mock.lastCall?.[0]).toEqual([
+      { kind: 'provider-update', name: 'llama-swap', endpoint: 'https://second.example/v1' },
+      { kind: 'provider-key-set', name: 'llama-swap' },
+    ]);
   });
 
   it('leaves an empty key field as no key operation at all', async () => {
@@ -710,6 +705,7 @@ describe('GolemConfigWorkspace provider editing', () => {
     expect(screen.getByText('1 staged change')).toBeInTheDocument();
     expect(screen.queryByText(/unstaged/i)).not.toBeInTheDocument();
 
+    await openEditor();
     await userEvent.type(screen.getByLabelText('Endpoint'), '-more');
     expect(
       screen.getByText(/Apply is unavailable while an editor has unstaged changes/)
@@ -722,7 +718,7 @@ describe('GolemConfigWorkspace provider editing', () => {
     expect(screen.getByText('1 staged change')).toBeInTheDocument();
   });
 
-  it('keeps a staged key when the same editor then stages another field', async () => {
+  it('keeps a staged key when the editor is reopened to stage another field', async () => {
     const editor = jest.spyOn(ProviderEditorModule, 'ProviderEditor');
     render(<GolemConfigWorkspace onClose={() => {}} />);
     await screen.findByTestId('provider-row-llama-swap');
@@ -733,8 +729,9 @@ describe('GolemConfigWorkspace provider editing', () => {
     const vault = editor.mock.calls[0][0].vault;
     expect(vault.has('llama-swap')).toBe(true);
 
-    // The password field is empty again — which must not read as "revert it".
+    // The reopened password field is empty — which must not read as "revert it".
     // (An endpoint edit does drop it: the key belongs to the endpoint it was typed for.)
+    await openEditor();
     await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
     await stage();
 

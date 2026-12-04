@@ -698,13 +698,8 @@ export function ProvidersCard({
             sourceOrigin={sourceOrigin}
             credentialStore={credentialStore}
             rowKey={ADD_ROW_KEY}
-            // Staging hands the change to its own strip above, so the blank
-            // form closes rather than lingering as a second copy of a provider
-            // that now exists in the draft.
-            onStage={(changes, drop) => {
-              onStage(changes, drop);
-              close(ADD_ROW_KEY, ADD_TRIGGER_ID);
-            }}
+            // Done closes the form: the change now lives on its own strip above.
+            onStage={onStage}
             onClose={() => close(ADD_ROW_KEY, ADD_TRIGGER_ID)}
             onUnstagedChange={onUnstagedChange}
           />

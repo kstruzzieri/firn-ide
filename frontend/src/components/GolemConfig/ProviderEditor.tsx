@@ -6,9 +6,9 @@
  *
  * The key value lives in this component's state while it is typed and nowhere
  * else. **Done** validates it, hands it to the workspace-root KeyVault,
- * and clears the input; collapsing and reopening never brings it back, because
- * there is nothing to bring back. Clearing the vault is NOT this component's
- * job — that is the reducer's single terminal path (§3.2).
+ * stages the change and closes the editor; reopening never brings the key
+ * back, because there is nothing to bring back. Clearing the vault is NOT this
+ * component's job — that is the reducer's single terminal path (§3.2).
  *
  * Every check here is a pre-check: the backend independently re-validates the
  * name, the endpoint, and the key, and owns every verdict this cannot reach
@@ -507,12 +507,10 @@ export function ProviderEditor({
     // Recorded per key, so Apply sends it only where the editor said (#435).
     if (fields.keyValue !== '') vault.set(name, fields.keyValue, storeShown);
     onStage(changes, drop);
-
-    setPinnedDestination(null);
-    setKeyClearedForEndpoint(false);
-    const next = { ...fields, keyValue: '' };
-    setFields(next);
-    setCommitted(next);
+    // Staged is finished: an editor left open beside its own change, with Done
+    // greyed, read as if nothing had happened. The row's Undo takes it back,
+    // and closing unmounts the editor, so the typed key goes with it.
+    onClose();
   };
 
   const stageRemoval = (deleteKey: boolean) =>
