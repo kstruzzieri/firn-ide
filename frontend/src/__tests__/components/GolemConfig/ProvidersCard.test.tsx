@@ -275,6 +275,51 @@ it('closes the editor on Done and returns focus to its Edit button', async () =>
   expect(edit).toHaveFocus();
 });
 
+it('returns Done focus to the same staged add after restaging moves it in the list', async () => {
+  // Staged strips take positional ids, and restaging an add moves it to the end
+  // of the draft: an id resolved before the restage would name the next strip.
+  const staged = (name: string): ProviderProjection => ({
+    ...provider,
+    name,
+    endpoint: `http://${name}.local/v1`,
+  });
+  function Harness() {
+    const [changes, setChanges] = useState<Change[]>([
+      { kind: 'provider-add', name: 'alpha', endpoint: 'http://alpha.local/v1' },
+      { kind: 'provider-add', name: 'beta', endpoint: 'http://beta.local/v1' },
+    ]);
+    const onStage = (next: Change[], drop: string[]) => {
+      const replaced = new Set([...next.map(changeStableID), ...drop]);
+      setChanges((current) => [
+        ...current.filter((change) => !replaced.has(changeStableID(change))),
+        ...next,
+      ]);
+    };
+    const adds = changes.filter((change) => change.kind === 'provider-add');
+    return (
+      <ProvidersCard
+        {...cardProps({
+          providers: [],
+          stagedProviders: adds.map((change) => staged(change.name)),
+          changes,
+          onStage,
+        })}
+      />
+    );
+  }
+  render(<Harness />);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Edit provider alpha' }));
+  await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  expect(screen.getAllByTestId(/^provider-row-/).map((row) => row.dataset.testid)).toEqual([
+    'provider-row-beta',
+    'provider-row-alpha',
+  ]);
+  expect(screen.getByRole('button', { name: 'Edit provider alpha' })).toHaveFocus();
+});
+
 it('keeps an unstaged provider addition mounted when Add provider is clicked again', async () => {
   render(
     <ProvidersCard

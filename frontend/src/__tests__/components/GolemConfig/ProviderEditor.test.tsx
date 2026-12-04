@@ -440,6 +440,21 @@ describe('ProviderEditor', () => {
     expect(key).toHaveValue('');
   });
 
+  it('stages an endpoint edit without the key it cleared when Done follows directly', async () => {
+    const { onStage, keys } = renderCard();
+    await openEditor();
+    await userEvent.type(screen.getByLabelText('New API key'), 'first-key');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://second.example/v1');
+    await stage();
+
+    expect(keys.size).toBe(0);
+    expect(onStage.mock.lastCall?.[0]).toEqual([
+      { kind: 'provider-update', name: 'llama-swap', endpoint: 'https://second.example/v1' },
+    ]);
+  });
+
   it('clears a key typed before an endpoint edit and accepts a replacement for the new endpoint', async () => {
     const { onStage, keys } = renderCard();
     await openEditor();

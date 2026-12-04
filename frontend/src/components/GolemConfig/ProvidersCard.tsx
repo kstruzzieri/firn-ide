@@ -179,6 +179,12 @@ export function ProvidersCard({
    */
   const [pendingFocus, setPendingFocus] = useState<{
     elementId: string;
+    /**
+     * A strip's identity: `elementId` is then a suffix of that strip's editor id
+     * as the next render has it. Staged strips take positional ids, and Done can
+     * restage an add to the end of the draft, so an id read before it is stale.
+     */
+    strip?: string;
     /** Only when focus was lost to <body>: never take it from where the user moved it. */
     ifLost?: boolean;
   } | null>(null);
@@ -205,14 +211,14 @@ export function ProvidersCard({
    * row's Edit button; Unstage passes nothing, because the row it closes is the
    * row it removes.
    */
-  const close = (rowKey: string, elementId?: string) => {
+  const close = (rowKey: string, elementId?: string, strip?: string) => {
     setOpen((current) => {
       if (!current.has(rowKey)) return current;
       const next = new Set(current);
       next.delete(rowKey);
       return next;
     });
-    if (elementId !== undefined) setPendingFocus({ elementId });
+    if (elementId !== undefined) setPendingFocus({ elementId, strip });
   };
 
   // Two effects, because the editor does not exist until the open state has
@@ -265,9 +271,16 @@ export function ProvidersCard({
 
   useEffect(() => {
     if (pendingFocus === null) return;
-    if (!pendingFocus.ifLost || document.activeElement === document.body)
-      document.getElementById(pendingFocus.elementId)?.focus();
+    const prefix =
+      pendingFocus.strip === undefined
+        ? ''
+        : strips.find((entry) => entry.identity === pendingFocus.strip)?.editorId;
+    if (prefix !== undefined && (!pendingFocus.ifLost || document.activeElement === document.body))
+      document.getElementById(`${prefix}${pendingFocus.elementId}`)?.focus();
     setPendingFocus(null);
+    // Runs once per request, reading `strips` from the render that request
+    // committed with; a strips change alone must not move focus again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingFocus]);
 
   const stagedFor = (identity: string): Change | undefined =>
@@ -658,7 +671,7 @@ export function ProvidersCard({
                           credentialStore={credentialStore}
                           rowKey={provider.name}
                           onStage={onStage}
-                          onClose={() => close(provider.name, `${editorId}-edit`)}
+                          onClose={() => close(provider.name, '-edit', identity)}
                           onUnstagedChange={onUnstagedChange}
                         />
                       </div>
