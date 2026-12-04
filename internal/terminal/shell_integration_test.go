@@ -383,6 +383,47 @@ func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
 	}
 }
 
+// A PROMPT_COMMAND that cannot be replaced (readonly, or an associative array)
+// must leave integration off without errors, so a `set -e` rc file survives.
+func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rc := range map[string]string{
+		"readonly string": `declare -r PROMPT_COMMAND='true'; set -e`,
+		"readonly array":  `declare -ar PROMPT_COMMAND=('true'); set -e`,
+		"associative":     `declare -A PROMPT_COMMAND=([x]='true'); set -e`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(rc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(
+				bash,
+				"--noprofile",
+				"--norc",
+				"-c",
+				`source "$1"; [[ -z $FIRN_SHELL_INTEGRATION ]] || exit 3; echo survived`,
+				"bash",
+				filepath.Join(dir, "firn.bashrc"),
+			)
+			cmd.Env = append(os.Environ(), "HOME="+home)
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != "survived\n" {
+				t.Fatalf("want clean skip, got err=%v output=%q", err, out)
+			}
+		})
+	}
+}
+
 // TestIntegratedShellEmitsOSC133 spawns the integrated shell in a real PTY and
 // asserts the embedded scripts emit the OSC 133 "command finished" marker with a
 // non-zero exit code. PTY-gated (skipped on headless CI) and shell-gated via
