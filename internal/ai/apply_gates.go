@@ -91,13 +91,13 @@ func (g *applyGates) floors() map[string]provider.Capability {
 // source document and compares every default before and after. Gates only
 // refuse, they never shape a mutation, so the gated run that follows writes
 // the same document the scratch one did, or refuses.
-func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool) (*applyGates, *SettingsApplyResult) {
+func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision) (*applyGates, *SettingsApplyResult) {
 	scratch, result := scratchSourceDocument(ctx, req, active)
 	if result != nil {
 		return nil, result
 	}
 	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}}
-	if result := applyStagedChanges(scratch, req, consumed, dry); result != nil {
+	if result := applyStagedChanges(scratch, req, consumed, dry, store, nil); result != nil {
 		return nil, result
 	}
 	before, after := doc.Config(), scratch.Config()

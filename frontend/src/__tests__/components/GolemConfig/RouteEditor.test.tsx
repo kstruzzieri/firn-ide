@@ -22,6 +22,7 @@ import {
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
 }));
 import { ReloadGolemSettings } from '../../../wails/bindings';
 
@@ -63,6 +64,8 @@ const providerRow = (over: Partial<ProviderProjection> = {}): ProviderProjection
   classification: 'remote',
   apiFormat: 'openai-compat',
   credentialState: 'available',
+  credentialSource: 'file',
+  keyMigratable: false,
   ...over,
 });
 
@@ -628,7 +631,7 @@ describe('RouteEditor', () => {
     expect(screen.queryByLabelText('Think mode')).not.toBeInTheDocument();
 
     // …and so does the request.
-    const request = buildApplyRequest({ routes, models }, draft, vault(), 'apply');
+    const request = buildApplyRequest({ routes, models }, draft, vault(), 'apply', 'store');
     const staged = request.changes.find(
       (change): change is RouteChange => change.kind === 'route' && change.useCase === 'chat'
     );
@@ -1343,7 +1346,8 @@ describe('RouteEditor', () => {
         base,
         stageChange(draft, joined, vault()),
         vault(),
-        'apply'
+        'apply',
+        'store'
       );
       expect(
         request.changes.find((change) => change.kind === 'route' && change.useCase === 'chat')
@@ -5017,7 +5021,8 @@ describe('[#506] the Declare form context window', () => {
       { routes: [{ useCase: 'chat', role: 'chat-role' }], models: [model(), other] },
       draftWith(staged),
       vault(),
-      'apply'
+      'apply',
+      'store'
     );
     expect(JSON.stringify(request)).not.toContain('contextWindow');
   });

@@ -238,6 +238,7 @@ export class Change {
     "name"?: string;
     "endpoint"?: string | null;
     "apiFormat"?: string | null;
+    "deleteStoredKey"?: boolean;
     "modelFacts"?: ModelFacts | null;
     "capabilityFacts"?: CapabilityFacts | null;
     "exposedCaps"?: string[];
@@ -259,26 +260,26 @@ export class Change {
      * Creates a new Change instance from a string or object.
      */
     static createFrom($$source: any = {}): Change {
-        const $$createField6_0 = $$createType5;
-        const $$createField7_0 = $$createType7;
-        const $$createField8_0 = $$createType3;
-        const $$createField11_0 = $$createType3;
+        const $$createField7_0 = $$createType5;
+        const $$createField8_0 = $$createType7;
+        const $$createField9_0 = $$createType3;
         const $$createField12_0 = $$createType3;
+        const $$createField13_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("modelFacts" in $$parsedSource) {
-            $$parsedSource["modelFacts"] = $$createField6_0($$parsedSource["modelFacts"]);
+            $$parsedSource["modelFacts"] = $$createField7_0($$parsedSource["modelFacts"]);
         }
         if ("capabilityFacts" in $$parsedSource) {
-            $$parsedSource["capabilityFacts"] = $$createField7_0($$parsedSource["capabilityFacts"]);
+            $$parsedSource["capabilityFacts"] = $$createField8_0($$parsedSource["capabilityFacts"]);
         }
         if ("exposedCaps" in $$parsedSource) {
-            $$parsedSource["exposedCaps"] = $$createField8_0($$parsedSource["exposedCaps"]);
+            $$parsedSource["exposedCaps"] = $$createField9_0($$parsedSource["exposedCaps"]);
         }
         if ("confirmUnknownUseCases" in $$parsedSource) {
-            $$parsedSource["confirmUnknownUseCases"] = $$createField11_0($$parsedSource["confirmUnknownUseCases"]);
+            $$parsedSource["confirmUnknownUseCases"] = $$createField12_0($$parsedSource["confirmUnknownUseCases"]);
         }
         if ("confirmDrops" in $$parsedSource) {
-            $$parsedSource["confirmDrops"] = $$createField12_0($$parsedSource["confirmDrops"]);
+            $$parsedSource["confirmDrops"] = $$createField13_0($$parsedSource["confirmDrops"]);
         }
         return new Change($$parsedSource as Partial<Change>);
     }
@@ -464,6 +465,42 @@ export class ConversationIdentity {
     static createFrom($$source: any = {}): ConversationIdentity {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new ConversationIdentity($$parsedSource as Partial<ConversationIdentity>);
+    }
+}
+
+/**
+ * CredentialStoreProjection describes the host OS credential store backend and
+ * its last-probed availability state.
+ */
+export class CredentialStoreProjection {
+    /**
+     * keychain | credential_manager | secret_service | none
+     */
+    "backend": string;
+
+    /**
+     * available | unavailable | locked | unchecked (never observed)
+     */
+    "state": string;
+
+    /** Creates a new CredentialStoreProjection instance. */
+    constructor($$source: Partial<CredentialStoreProjection> = {}) {
+        if (!("backend" in $$source)) {
+            this["backend"] = "";
+        }
+        if (!("state" in $$source)) {
+            this["state"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CredentialStoreProjection instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CredentialStoreProjection {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CredentialStoreProjection($$parsedSource as Partial<CredentialStoreProjection>);
     }
 }
 
@@ -1024,11 +1061,9 @@ export class ProviderDestination {
 /**
  * ProviderProjection is one provider. Endpoint is the NormalizeEndpoint
  * canonical form, "" when not derivable (Classification then "unknown").
- * CredentialState is presence, not a usability promise. reference_unavailable
- * is not producible by the current loader (an unresolved ${ENV} key
- * reference hard-fails the whole document load, so no provider ever reaches
- * this projection with a dangling reference); it is retained because the
- * spec closes the enum.
+ * An unresolved environment reference fails the document load. Settings shows
+ * the affected provider from the typed, sanitized diagnostic alone; the
+ * invalid projection contains no provider records.
  */
 export class ProviderProjection {
     "name": string;
@@ -1041,9 +1076,15 @@ export class ProviderProjection {
     "apiFormat": string;
 
     /**
-     * none | available | reference_unavailable
+     * none | available | reference_unavailable | store_unavailable | store_locked | store_skipped | store_unchecked
      */
     "credentialState": string;
+
+    /**
+     * none | store | file | env
+     */
+    "credentialSource": string;
+    "keyMigratable": boolean;
 
     /** Creates a new ProviderProjection instance. */
     constructor($$source: Partial<ProviderProjection> = {}) {
@@ -1061,6 +1102,12 @@ export class ProviderProjection {
         }
         if (!("credentialState" in $$source)) {
             this["credentialState"] = "";
+        }
+        if (!("credentialSource" in $$source)) {
+            this["credentialSource"] = "";
+        }
+        if (!("keyMigratable" in $$source)) {
+            this["keyMigratable"] = false;
         }
 
         Object.assign(this, $$source);
@@ -1210,6 +1257,7 @@ export class SettingsApplyRequest {
     "source": ApplySource;
     "changes": Change[];
     "keys": { [_ in string]?: string };
+    "keyDestination"?: string;
 
     /** Creates a new SettingsApplyRequest instance. */
     constructor($$source: Partial<SettingsApplyRequest> = {}) {
@@ -1258,6 +1306,7 @@ export class SettingsApplyResult {
     "drops"?: ChangeDropSet[];
     "conflict"?: string;
     "consentOutcome"?: string;
+    "credentialOutcome"?: string;
     "diagnostics"?: Diagnostic[];
 
     /** Creates a new SettingsApplyResult instance. */
@@ -1276,7 +1325,7 @@ export class SettingsApplyResult {
         const $$createField1_0 = $$createType33;
         const $$createField3_0 = $$createType11;
         const $$createField4_0 = $$createType35;
-        const $$createField7_0 = $$createType27;
+        const $$createField8_0 = $$createType27;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("projection" in $$parsedSource) {
             $$parsedSource["projection"] = $$createField1_0($$parsedSource["projection"]);
@@ -1288,7 +1337,7 @@ export class SettingsApplyResult {
             $$parsedSource["drops"] = $$createField4_0($$parsedSource["drops"]);
         }
         if ("diagnostics" in $$parsedSource) {
-            $$parsedSource["diagnostics"] = $$createField7_0($$parsedSource["diagnostics"]);
+            $$parsedSource["diagnostics"] = $$createField8_0($$parsedSource["diagnostics"]);
         }
         return new SettingsApplyResult($$parsedSource as Partial<SettingsApplyResult>);
     }
@@ -1315,6 +1364,7 @@ export class SettingsProjection {
     "revision"?: string;
     "readOnly": boolean;
     "editable": boolean;
+    "credentialStore"?: CredentialStoreProjection | null;
     "routes": RouteProjection[];
     "models": ModelProjection[];
     "providers": ProviderProjection[];
@@ -1354,22 +1404,26 @@ export class SettingsProjection {
      * Creates a new SettingsProjection instance from a string or object.
      */
     static createFrom($$source: any = {}): SettingsProjection {
-        const $$createField5_0 = $$createType21;
-        const $$createField6_0 = $$createType23;
-        const $$createField7_0 = $$createType25;
-        const $$createField8_0 = $$createType27;
+        const $$createField5_0 = $$createType37;
+        const $$createField6_0 = $$createType21;
+        const $$createField7_0 = $$createType23;
+        const $$createField8_0 = $$createType25;
+        const $$createField9_0 = $$createType27;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("credentialStore" in $$parsedSource) {
+            $$parsedSource["credentialStore"] = $$createField5_0($$parsedSource["credentialStore"]);
+        }
         if ("routes" in $$parsedSource) {
-            $$parsedSource["routes"] = $$createField5_0($$parsedSource["routes"]);
+            $$parsedSource["routes"] = $$createField6_0($$parsedSource["routes"]);
         }
         if ("models" in $$parsedSource) {
-            $$parsedSource["models"] = $$createField6_0($$parsedSource["models"]);
+            $$parsedSource["models"] = $$createField7_0($$parsedSource["models"]);
         }
         if ("providers" in $$parsedSource) {
-            $$parsedSource["providers"] = $$createField7_0($$parsedSource["providers"]);
+            $$parsedSource["providers"] = $$createField8_0($$parsedSource["providers"]);
         }
         if ("diagnostics" in $$parsedSource) {
-            $$parsedSource["diagnostics"] = $$createField8_0($$parsedSource["diagnostics"]);
+            $$parsedSource["diagnostics"] = $$createField9_0($$parsedSource["diagnostics"]);
         }
         return new SettingsProjection($$parsedSource as Partial<SettingsProjection>);
     }
@@ -1449,10 +1503,10 @@ export class Status {
      * Creates a new Status instance from a string or object.
      */
     static createFrom($$source: any = {}): Status {
-        const $$createField2_0 = $$createType36;
-        const $$createField3_0 = $$createType37;
-        const $$createField5_0 = $$createType39;
-        const $$createField6_0 = $$createType41;
+        const $$createField2_0 = $$createType38;
+        const $$createField3_0 = $$createType39;
+        const $$createField5_0 = $$createType41;
+        const $$createField6_0 = $$createType43;
         const $$createField7_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("identity" in $$parsedSource) {
@@ -1540,8 +1594,8 @@ export class TurnAdmission {
     static createFrom($$source: any = {}): TurnAdmission {
         const $$createField1_0 = $$createType0;
         const $$createField2_0 = $$createType9;
-        const $$createField3_0 = $$createType42;
-        const $$createField4_0 = $$createType39;
+        const $$createField3_0 = $$createType44;
+        const $$createField4_0 = $$createType41;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("identity" in $$parsedSource) {
             $$parsedSource["identity"] = $$createField1_0($$parsedSource["identity"]);
@@ -1638,10 +1692,12 @@ const $$createType32 = SettingsProjection.createFrom;
 const $$createType33 = $Create.Nullable($$createType32);
 const $$createType34 = ChangeDropSet.createFrom;
 const $$createType35 = $Create.Array($$createType34);
-const $$createType36 = ConversationIdentity.createFrom;
-const $$createType37 = $Create.Nullable($$createType9);
-const $$createType38 = ConsentChallenge.createFrom;
-const $$createType39 = $Create.Nullable($$createType38);
-const $$createType40 = ActiveRunStatus.createFrom;
-const $$createType41 = $Create.Array($$createType40);
-const $$createType42 = ContextReceipt.createFrom;
+const $$createType36 = CredentialStoreProjection.createFrom;
+const $$createType37 = $Create.Nullable($$createType36);
+const $$createType38 = ConversationIdentity.createFrom;
+const $$createType39 = $Create.Nullable($$createType9);
+const $$createType40 = ConsentChallenge.createFrom;
+const $$createType41 = $Create.Nullable($$createType40);
+const $$createType42 = ActiveRunStatus.createFrom;
+const $$createType43 = $Create.Array($$createType42);
+const $$createType44 = ContextReceipt.createFrom;

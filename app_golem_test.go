@@ -56,6 +56,64 @@ var golemPublicMessages = map[string]bool{
 	"Golem is unavailable.":                  true,
 }
 
+// memCredentialStore is a deterministic in-memory ai.CredentialStore so root-
+// package tests never read from or write to the host OS credential store.
+type memCredentialStore struct {
+	mu    sync.Mutex
+	items map[string]string
+}
+
+func newMemCredentialStore() *memCredentialStore {
+	return &memCredentialStore{items: make(map[string]string)}
+}
+
+func (m *memCredentialStore) Backend() string              { return "keychain" }
+func (m *memCredentialStore) Probe(context.Context) string { return "available" }
+
+func (m *memCredentialStore) Get(_ context.Context, account string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.items[account]
+	if !ok {
+		return "", ai.ErrCredentialNotFound
+	}
+	return v, nil
+}
+
+func (m *memCredentialStore) Set(_ context.Context, account, secret string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.items[account] = secret
+	return nil
+}
+
+func (m *memCredentialStore) Delete(_ context.Context, account string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.items[account]; !ok {
+		return ai.ErrCredentialNotFound
+	}
+	delete(m.items, account)
+	return nil
+}
+
+func (m *memCredentialStore) containsSecret(secret string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, v := range m.items {
+		if v == secret {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *memCredentialStore) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.items)
+}
+
 // newGolemApp starts an App whose Golem service is live but deterministic:
 // GO_LLM_CONFIG is pinned empty so config discovery can never reach the
 // developer's real go-llm configuration.
@@ -68,6 +126,7 @@ func newGolemApp(t *testing.T) *App {
 	if app.aiService == nil {
 		t.Fatal("startup did not create the Golem service")
 	}
+	app.aiService.SetCredentialStore(newMemCredentialStore())
 	t.Cleanup(app.closeAIService)
 	return app
 }
@@ -276,6 +335,8 @@ func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 		{"GetGolemStatus", reflect.TypeOf(ai.StatusRequest{}), reflect.TypeOf(ai.Status{})},
 		{"RunGolemTurn", reflect.TypeOf(ai.TurnRequest{}), reflect.TypeOf(ai.TurnAdmission{})},
 		{"CancelGolemRun", reflect.TypeOf(ai.RunIdentity{}), reflect.TypeOf(false)},
+		// The provider name only orders the retry: it is the projection's own.
+		{"RetryGolemCredentials", reflect.TypeOf(""), reflect.TypeOf(ai.SettingsProjection{})},
 	}
 	for _, tc := range cases {
 		method, ok := appType.MethodByName(tc.method)
@@ -349,7 +410,8 @@ func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 	}
 
 	// Settings RESPONSE types may expose endpoints (like ProviderDestination)
-	// but never paths, roots, keys, or tokens.
+	// but never paths, roots, keys, or tokens. ProviderProjection.KeyMigratable
+	// is a boolean eligibility flag, never a credential value.
 	forbiddenResponse := []string{"path", "root", "dir", "key", "token"}
 	for _, responseType := range []reflect.Type{
 		reflect.TypeOf(ai.SettingsProjection{}),
@@ -361,18 +423,22 @@ func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 		reflect.TypeOf(ai.Diagnostic{}),
 	} {
 		for i := range responseType.NumField() {
-			name := strings.ToLower(responseType.Field(i).Name)
+			field := responseType.Field(i)
+			if responseType.Name() == "ProviderProjection" && field.Name == "KeyMigratable" && field.Type.Kind() == reflect.Bool {
+				continue
+			}
+			name := strings.ToLower(field.Name)
 			for _, bad := range forbiddenResponse {
 				if strings.Contains(name, bad) {
 					t.Errorf("%s.%s would carry a %s across the settings boundary",
-						responseType.Name(), responseType.Field(i).Name, bad)
+						responseType.Name(), field.Name, bad)
 				}
 			}
 		}
 	}
 }
 
-// The two settings methods share the same pre-startup guard as the other
+// The settings methods share the same pre-startup guard as the other
 // Golem-bound methods: no service means the fixed unavailable projection, not
 // a nil-pointer panic.
 func TestGolemSettingsMethodsUninitializedService(t *testing.T) {
@@ -382,6 +448,9 @@ func TestGolemSettingsMethodsUninitializedService(t *testing.T) {
 	}
 	if _, err := app.ReloadGolemSettings(); err == nil || err.Error() != "Golem is unavailable." {
 		t.Fatalf("ReloadGolemSettings uninitialized = %v", err)
+	}
+	if _, err := app.RetryGolemCredentials(""); err == nil || err.Error() != "Golem is unavailable." {
+		t.Fatalf("RetryGolemCredentials uninitialized = %v", err)
 	}
 }
 
@@ -1190,6 +1259,7 @@ func newGolemAppWithTarget(t *testing.T, body string) (*App, string) {
 	if app.aiService == nil {
 		t.Fatal("startup did not create the Golem service")
 	}
+	app.aiService.SetCredentialStore(newMemCredentialStore())
 	t.Cleanup(app.closeAIService)
 	return app, path
 }
@@ -1311,7 +1381,16 @@ func TestGolemWriteBoundaryPerTypeAllowlists(t *testing.T) {
 		// Keys cross frontend→backend only, inside the one request map.
 		// WorkspaceInfo.RepoKey is a SHA-256 digest of that root — an identity,
 		// never a credential (TestGetWorkspaceInfo… pins its digest shape).
-		"key": {"SettingsApplyRequest.Keys": true, "WorkspaceInfo.RepoKey": true},
+		// ProviderProjection.KeyMigratable and Change.DeleteStoredKey are
+		// booleans, and SettingsApplyRequest.KeyDestination is the "store"|"file"
+		// destination enum; none of the three carries a credential.
+		"key": {
+			"SettingsApplyRequest.Keys":           true,
+			"SettingsApplyRequest.KeyDestination": true,
+			"Change.DeleteStoredKey":              true,
+			"ProviderProjection.KeyMigratable":    true,
+			"WorkspaceInfo.RepoKey":               true,
+		},
 		// Tokens live in the challenge the backend issues, the Confirm request
 		// that resends it, and nowhere else. Cancel takes its token as a bare
 		// string argument, pinned by the signature test above.
@@ -1458,12 +1537,14 @@ func golemStagedRevision(t *testing.T, app *App) string {
 func golemApplyRequestJSON(revision, key string) string {
 	return `{"targetRevision":"` + revision + `","source":{"kind":"applied"},"changes":[` +
 		`{"kind":"provider-add","name":"extra","endpoint":"http://localhost:11700"},` +
-		`{"kind":"provider-key-set","name":"extra"}],"keys":{"extra":"` + key + `"}}`
+		`{"kind":"provider-key-set","name":"extra"}],"keys":{"extra":"` + key + `"},"keyDestination":"store"}`
 }
 
 // A key crosses frontend→backend, is applied, and never comes back: not in the
-// result, not in the host log. The applied row also proves the binding really
-// publishes, so the refused row's "no bytes written" is not vacuous.
+// result, not in the host log, and not in models.json when stored in the
+// credential store. The applied row also proves the binding really publishes
+// and writes the key to the store, so the refused row's "no bytes written" is
+// not vacuous.
 func TestGolemWriteBindingsApplyKeysWithoutEchoingThem(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -1480,6 +1561,8 @@ func TestGolemWriteBindingsApplyKeysWithoutEchoingThem(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, path := newGolemAppWithTarget(t, golemTargetConfigJSON)
+			store := newMemCredentialStore()
+			app.aiService.SetCredentialStore(store)
 			before, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read staged target: %v", err)
@@ -1513,8 +1596,14 @@ func TestGolemWriteBindingsApplyKeysWithoutEchoingThem(t *testing.T) {
 			if wrote := !bytes.Equal(before, after); wrote != tc.wantWrite {
 				t.Fatalf("target written = %v, want %v", wrote, tc.wantWrite)
 			}
-			if tc.wantWrite && !bytes.Contains(after, []byte(golemMarker)) {
-				t.Fatal("the applied key never reached the configuration; the leak assertions above are vacuous")
+			if bytes.Contains(after, []byte(golemMarker)) {
+				t.Fatal("stored API key must not be written to models.json")
+			}
+			if tc.wantWrite && !store.containsSecret(golemMarker) {
+				t.Fatal("the applied key never reached the credential store; the leak assertions above are vacuous")
+			}
+			if !tc.wantWrite && store.count() != 0 {
+				t.Fatalf("refused apply wrote %d credential store entries, want 0", store.count())
 			}
 		})
 	}
@@ -1920,4 +2009,104 @@ func TestGolemChatAndCommitMessagesSendTheLoadedModel(t *testing.T) {
 		t.Fatalf("ReloadGolemSettings = %+v, %v", res, err)
 	}
 	expect("after Refresh", "second-model")
+}
+
+// promptStore is memCredentialStore whose Set waits on an unlock prompt the
+// user never answers: it returns only when its caller stops waiting.
+type promptStore struct {
+	*memCredentialStore
+	inSet chan struct{}
+}
+
+func (p *promptStore) Set(ctx context.Context, _, _ string) error {
+	close(p.inSet)
+	<-ctx.Done()
+	return ai.ErrCredentialStoreTimeout
+}
+
+// Quit pressed while Apply waits on an unanswered credential prompt: the
+// frontend awaits Apply before it acknowledges the quit, so the first close
+// request must end Apply's store wait, or the backstop forces the drain and
+// skips the close confirmation and the workspace flush.
+func TestFirstCloseRequestEndsApplyStoreWait(t *testing.T) {
+	app, _ := newGolemAppWithTarget(t, golemTargetConfigJSON)
+	app.closeBackstopOverride = time.Hour
+	t.Cleanup(app.CancelBeforeClose)
+	store := &promptStore{memCredentialStore: newMemCredentialStore(), inSet: make(chan struct{})}
+	app.aiService.SetCredentialStore(store)
+
+	done := make(chan ai.SettingsApplyResult, 1)
+	raw := golemApplyRequestJSON(golemStagedRevision(t, app), golemMarker)
+	go func() {
+		out, err := golemCallBinding(t, app, "ApplyGolemSettings", raw)
+		if err != nil {
+			t.Errorf("ApplyGolemSettings: %v", err)
+		}
+		res, _ := out.(ai.SettingsApplyResult)
+		done <- res
+	}()
+	select {
+	case <-store.inSet:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply never reached the store")
+	}
+
+	if app.shouldQuit() {
+		t.Fatal("the first quit request must be refused while the frontend prepares")
+	}
+	select {
+	case res := <-done:
+		if res.CredentialOutcome != "uncertain" {
+			t.Fatalf("ApplyGolemSettings = %+v, want the uncertain outcome of an abandoned Set", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply still waits on the credential prompt after the close request")
+	}
+}
+
+// Quit pressed after Apply was clicked but before it reached the backend:
+// that Apply must not wait on an unlock prompt either, or the backstop forces
+// the drain. Cancelling the close lets the next Apply wait on the store again.
+func TestCloseRequestEndsStoreWaitOfApplyNotYetStarted(t *testing.T) {
+	app, _ := newGolemAppWithTarget(t, golemTargetConfigJSON)
+	app.closeBackstopOverride = time.Hour
+	t.Cleanup(app.CancelBeforeClose)
+	store := &promptStore{memCredentialStore: newMemCredentialStore(), inSet: make(chan struct{})}
+	app.aiService.SetCredentialStore(store)
+
+	if app.shouldQuit() {
+		t.Fatal("the first quit request must be refused while the frontend prepares")
+	}
+	apply := func() <-chan ai.SettingsApplyResult {
+		done := make(chan ai.SettingsApplyResult, 1)
+		raw := golemApplyRequestJSON(golemStagedRevision(t, app), golemMarker)
+		go func() {
+			out, err := golemCallBinding(t, app, "ApplyGolemSettings", raw)
+			if err != nil {
+				t.Errorf("ApplyGolemSettings: %v", err)
+			}
+			res, _ := out.(ai.SettingsApplyResult)
+			done <- res
+		}()
+		return done
+	}
+	select {
+	case res := <-apply():
+		if res.CredentialOutcome == "applied" {
+			t.Fatalf("ApplyGolemSettings = %+v, want its store call ended by the pending close", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an Apply begun after the close request still waits on the credential prompt")
+	}
+
+	app.CancelBeforeClose()
+	app.aiService.SetCredentialStore(newMemCredentialStore())
+	select {
+	case res := <-apply():
+		if res.CredentialOutcome != "applied" {
+			t.Fatalf("ApplyGolemSettings after the close was cancelled = %+v, want applied", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Apply after the cancelled close never returned")
+	}
 }

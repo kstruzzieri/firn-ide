@@ -152,6 +152,16 @@ var ErrRunFailed = errors.New("golem run failed")
 // allowlist case is ordered ahead of the ErrRunFailed catch.
 var ErrAssistantOutputLimit = errors.New("golem assistant output limit exceeded")
 
+// ErrAgentCredentialLocked refuses a send to a remote agent whose key belongs
+// in the credential store but could not be read from it: the store is locked,
+// access was denied, the lookup timed out, or no lookup has settled. A local
+// agent sends keyless instead.
+var ErrAgentCredentialLocked = errors.New("golem: agent API key is in a locked credential store")
+
+// errSettingsApplying is returned when StartTurn or StagedScope arrives while
+// Apply is executing its unlocked credential-store window.
+var errSettingsApplying = errors.New("golem: settings apply in progress")
+
 // SanitizeError projects any error onto the fixed public allowlist using only
 // errors.Is against package sentinels. There is no pass-through fallback: an
 // unrecognized error collapses to the generic catch-all. Raw error text —
@@ -165,6 +175,10 @@ func SanitizeError(err error) PublicError {
 		return PublicError{Code: "config_key_reference_refused", Message: "Golem configuration in Firn's working directory cannot use ${NAME} API-key references. Set GO_LLM_CONFIG to its path to allow them."}
 	case errors.Is(err, ErrAgentConfigInvalid):
 		return PublicError{Code: "config_invalid", Message: "Golem configuration is invalid."}
+	case errors.Is(err, ErrAgentCredentialLocked):
+		return PublicError{Code: "credential_store_locked", Message: "Golem could not read the API key from the credential store. Unlock it and try again."}
+	case errors.Is(err, errSettingsApplying):
+		return PublicError{Code: "settings_applying", Message: "Settings are being applied. Try again in a moment."}
 	case errors.Is(err, ErrConsentUnavailable):
 		return PublicError{Code: "consent_unavailable", Message: "Remote consent storage is unavailable; open Golem configuration for repair steps."}
 	case errors.Is(err, ErrRequestRejected):
@@ -180,4 +194,15 @@ func SanitizeError(err error) PublicError {
 	default:
 		return PublicError{Code: "golem_unavailable", Message: "Golem is unavailable."}
 	}
+}
+
+// PublicRefusal gives a credential-store or Apply refusal chat's public
+// wording (SanitizeError), for callers outside chat such as commit-message
+// generation; any other error is returned as it is.
+func PublicRefusal(err error) error {
+	switch public := SanitizeError(err); public.Code {
+	case "credential_store_locked", "settings_applying":
+		return errors.New(public.Message)
+	}
+	return err
 }

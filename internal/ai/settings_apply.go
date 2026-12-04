@@ -46,21 +46,23 @@ const (
 
 // Change kinds. The set is closed: an unknown kind is a contract break.
 const (
-	changeKindRoute            = "route"
-	changeKindRouteUnassign    = "route-unassign"
-	changeKindProviderAdd      = "provider-add"
-	changeKindProviderUpdate   = "provider-update"
-	changeKindProviderRemove   = "provider-remove"
-	changeKindProviderKeySet   = "provider-key-set"
-	changeKindProviderKeyClear = "provider-key-clear"
-	changeKindRoleRemove       = "role-remove"
+	changeKindRoute              = "route"
+	changeKindRouteUnassign      = "route-unassign"
+	changeKindProviderAdd        = "provider-add"
+	changeKindProviderUpdate     = "provider-update"
+	changeKindProviderRemove     = "provider-remove"
+	changeKindProviderKeySet     = "provider-key-set"
+	changeKindProviderKeyClear   = "provider-key-clear"
+	changeKindProviderKeyMigrate = "provider-key-migrate"
+	changeKindRoleRemove         = "role-remove"
 )
 
 var changeKinds = map[string]bool{
 	changeKindRoute: true, changeKindRouteUnassign: true,
 	changeKindProviderAdd: true, changeKindProviderUpdate: true,
 	changeKindProviderRemove: true, changeKindProviderKeySet: true,
-	changeKindProviderKeyClear: true, changeKindRoleRemove: true,
+	changeKindProviderKeyClear: true, changeKindProviderKeyMigrate: true,
+	changeKindRoleRemove: true,
 }
 
 // Stable change-identity namespaces (spec §3.3). There are exactly four, and
@@ -84,6 +86,14 @@ const (
 	applySourceApplied = "applied"
 	applySourceProfile = "profile"
 	applySourceBlank   = "blank"
+
+	keyDestinationStore = "store"
+	keyDestinationFile  = "file"
+
+	credentialOutcomeUnchanged = "unchanged"
+	credentialOutcomeApplied   = "applied"
+	credentialOutcomePartial   = "partial"
+	credentialOutcomeUncertain = "uncertain"
 )
 
 // Drop fields (§5.2b): the model-specific members a real retarget would lose.
@@ -115,7 +125,7 @@ var (
 	errApplyBounds            = errors.New("settings apply: collection is out of bounds")
 	errApplyDuplicateChange   = errors.New("settings apply: duplicate or contradictory change identity")
 	errApplyKeyCorrespondence = errors.New("settings apply: keys do not correspond 1:1 with key-set changes")
-	errApplyKeyValue          = errors.New("settings apply: key values must be non-empty literals")
+	errApplyKeyValue          = errors.New("settings apply: key values must be non-empty and within the size limit")
 )
 
 // applyMode distinguishes the entry points. Apply targets an existing
@@ -281,6 +291,7 @@ type SettingsApplyRequest struct {
 	Source         ApplySource       `json:"source"`
 	Changes        []Change          `json:"changes"`
 	Keys           map[string]string `json:"keys"`
+	KeyDestination string            `json:"keyDestination,omitempty"`
 }
 
 func (r *SettingsApplyRequest) UnmarshalJSON(data []byte) error {
@@ -289,15 +300,20 @@ func (r *SettingsApplyRequest) UnmarshalJSON(data []byte) error {
 		Source         ApplySource       `json:"source"`
 		Changes        optionalChanges   `json:"changes"`
 		Keys           map[string]string `json:"keys"`
+		KeyDestination optionalString    `json:"keyDestination"`
 	}
 	if err := strictUnmarshal(data, &wire); err != nil {
 		return err
+	}
+	if wire.KeyDestination.Set && wire.KeyDestination.Value == "" {
+		return errApplyInvalidField
 	}
 	*r = SettingsApplyRequest{
 		TargetRevision: wire.TargetRevision.pointer(),
 		Source:         wire.Source,
 		Changes:        wire.Changes.slice(),
 		Keys:           wire.Keys,
+		KeyDestination: wire.KeyDestination.Value,
 	}
 	return nil
 }
@@ -375,6 +391,27 @@ func (f *ModelFacts) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// optionalTrue is a wire boolean that may only be absent or true: an explicit
+// false or null is out of contract.
+type optionalTrue struct {
+	Value bool
+}
+
+func (o *optionalTrue) UnmarshalJSON(data []byte) error {
+	if isJSONNull(data) {
+		return errApplyNullField
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err != nil {
+		return err
+	}
+	if !b {
+		return errApplyInvalidField
+	}
+	o.Value = true
+	return nil
+}
+
 // Change is one staged mutation. Only the members its Kind declares are ever
 // populated: UnmarshalJSON decodes each variant through its own strict struct,
 // so a member borrowed from another variant is an unknown field. Required
@@ -389,6 +426,7 @@ type Change struct {
 	Name                   string           `json:"name,omitempty"`
 	Endpoint               *string          `json:"endpoint,omitempty"`
 	APIFormat              *string          `json:"apiFormat,omitempty"`
+	DeleteStoredKey        bool             `json:"deleteStoredKey,omitempty"`
 	ModelFacts             *ModelFacts      `json:"modelFacts,omitempty"`
 	CapabilityFacts        *CapabilityFacts `json:"capabilityFacts,omitempty"`
 	ExposedCaps            []string         `json:"exposedCaps,omitempty"`
@@ -444,7 +482,17 @@ func (c *Change) UnmarshalJSON(data []byte) error {
 		}
 		*c = Change{Kind: wire.Kind, Name: wire.Name,
 			Endpoint: wire.Endpoint.pointer(), APIFormat: wire.APIFormat.pointer()}
-	case changeKindProviderRemove, changeKindProviderKeySet, changeKindProviderKeyClear:
+	case changeKindProviderRemove:
+		var wire struct {
+			Kind            string       `json:"kind"`
+			Name            string       `json:"name"`
+			DeleteStoredKey optionalTrue `json:"deleteStoredKey"`
+		}
+		if err := strictUnmarshal(data, &wire); err != nil {
+			return err
+		}
+		*c = Change{Kind: wire.Kind, Name: wire.Name, DeleteStoredKey: wire.DeleteStoredKey.Value}
+	case changeKindProviderKeySet, changeKindProviderKeyClear, changeKindProviderKeyMigrate:
 		var wire struct {
 			Kind string `json:"kind"`
 			Name string `json:"name"`
@@ -526,14 +574,15 @@ func (r *ConfirmSettingsApplyRequest) UnmarshalJSON(data []byte) error {
 
 // SettingsApplyResult is the closed apply/create/confirm outcome.
 type SettingsApplyResult struct {
-	Status         string              `json:"status"`
-	Projection     *SettingsProjection `json:"projection,omitempty"`
-	Warning        string              `json:"warning,omitempty"`
-	Challenge      *ApplyChallenge     `json:"challenge,omitempty"`
-	Drops          []ChangeDropSet     `json:"drops,omitempty"`
-	Conflict       string              `json:"conflict,omitempty"`
-	ConsentOutcome string              `json:"consentOutcome,omitempty"`
-	Diagnostics    []Diagnostic        `json:"diagnostics,omitempty"`
+	Status            string              `json:"status"`
+	Projection        *SettingsProjection `json:"projection,omitempty"`
+	Warning           string              `json:"warning,omitempty"`
+	Challenge         *ApplyChallenge     `json:"challenge,omitempty"`
+	Drops             []ChangeDropSet     `json:"drops,omitempty"`
+	Conflict          string              `json:"conflict,omitempty"`
+	ConsentOutcome    string              `json:"consentOutcome,omitempty"`
+	CredentialOutcome string              `json:"credentialOutcome,omitempty"`
+	Diagnostics       []Diagnostic        `json:"diagnostics,omitempty"`
 }
 
 // ApplyChallenge is the consent handshake. The token is opaque and single-use;
@@ -638,6 +687,28 @@ type GolemProfileLoadResult struct {
 // the expansion is discarded either way. Malformed references still fail:
 // go-llm rejects them before the lookup runs.
 const profileEnvSentinel = "firn-profile-env-sentinel"
+
+// keyReferenceUnset reports whether value has a ${NAME} reference to a
+// variable that is unset or empty now, go-llm's rule for an unavailable one.
+// Only presence is checked and no value is kept. A malformed reference is
+// left to go-llm, which refuses it before this runs.
+func keyReferenceUnset(value string) bool {
+	for rest := value; ; {
+		i := strings.Index(rest, "${")
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+2:]
+		j := strings.IndexByte(rest, '}')
+		if j < 0 {
+			return false
+		}
+		if v, ok := os.LookupEnv(rest[:j]); !ok || v == "" {
+			return true
+		}
+		rest = rest[j+1:]
+	}
+}
 
 // profileStoreOptions is the §5.3 sanitization seam threaded into every profile
 // Document the store parses.
@@ -786,12 +857,12 @@ func validRevision(value string) bool { return revisionPattern.MatchString(value
 
 func validProfileID(value string) bool { return profileIDPattern.MatchString(value) }
 
-// validKeyValue: 1..4096 UTF-8 bytes and literal-only. A value containing
-// "${" is refused backend-side even though go-llm would expand it — Firn
-// stages literals, and an environment reference here would be a credential
-// the user cannot see.
+// validKeyValue: 1..4096 UTF-8 bytes. Environment references (${NAME}) are
+// permitted and validated by go-llm's SetProviderAPIKey; literal values routed
+// to the OS credential store are additionally capped at maxStoreKeyBytes in
+// applyStagedChanges.
 func validKeyValue(value string) bool {
-	return value != "" && len(value) <= maxApplyKeyValueBytes && !strings.Contains(value, "${")
+	return value != "" && len(value) <= maxApplyKeyValueBytes
 }
 
 // canonicalCapabilityNames reports whether values are known capability names
@@ -894,6 +965,7 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	if req.Keys == nil || len(req.Keys) > maxProjectionEntries {
 		return errApplyBounds
 	}
+	hasLiteralKey := false
 	for name, value := range req.Keys {
 		if !validRequestIdentifier(name) {
 			return errApplyInvalidField
@@ -901,12 +973,24 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 		if !validKeyValue(value) {
 			return errApplyKeyValue
 		}
+		if !strings.Contains(value, "${") {
+			hasLiteralKey = true
+		}
+	}
+	if hasLiteralKey {
+		if req.KeyDestination != keyDestinationStore && req.KeyDestination != keyDestinationFile {
+			return errApplyInvalidField
+		}
+	} else if req.KeyDestination != "" {
+		return errApplyInvalidField
 	}
 
 	identities := map[string]bool{}
 	keySets := map[string]bool{}
 	removedProviders := map[string]bool{}
 	keyedProviders := map[string]bool{}
+	migratedProviders := map[string]bool{}
+	endpointUpdatedProviders := map[string]bool{}
 	for _, change := range req.Changes {
 		if err := validateChange(change); err != nil {
 			return err
@@ -917,6 +1001,10 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 		}
 		identities[id] = true
 		switch change.Kind {
+		case changeKindProviderUpdate:
+			if change.Endpoint != nil {
+				endpointUpdatedProviders[change.Name] = true
+			}
 		case changeKindProviderRemove:
 			removedProviders[change.Name] = true
 		case changeKindProviderKeySet:
@@ -924,6 +1012,9 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 			keyedProviders[change.Name] = true
 		case changeKindProviderKeyClear:
 			keyedProviders[change.Name] = true
+		case changeKindProviderKeyMigrate:
+			keyedProviders[change.Name] = true
+			migratedProviders[change.Name] = true
 		}
 	}
 	// Removing a provider and touching its key in the same Apply contradict:
@@ -931,6 +1022,13 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	for name := range removedProviders {
 		if keyedProviders[name] {
 			return errApplyDuplicateChange
+		}
+	}
+	// Moving a file key to the store cannot share an Apply with an endpoint
+	// change for that provider, so a migration never moves a key to another host.
+	for name := range migratedProviders {
+		if endpointUpdatedProviders[name] {
+			return errApplyInvalidField
 		}
 	}
 	// Exact 1:1 correspondence: every provider-key-set carries exactly one
@@ -981,7 +1079,7 @@ func changeStableID(change Change) string {
 		return identityRoute + ":" + change.UseCase
 	case changeKindProviderAdd, changeKindProviderUpdate, changeKindProviderRemove:
 		return identityProvider + ":" + change.Name
-	case changeKindProviderKeySet, changeKindProviderKeyClear:
+	case changeKindProviderKeySet, changeKindProviderKeyClear, changeKindProviderKeyMigrate:
 		return identityProviderKey + ":" + change.Name
 	case changeKindRoleRemove:
 		return identityRole + ":" + change.Role
@@ -991,6 +1089,9 @@ func changeStableID(change Change) string {
 }
 
 func validateChange(change Change) error {
+	if change.DeleteStoredKey && change.Kind != changeKindProviderRemove {
+		return errApplyInvalidField
+	}
 	switch change.Kind {
 	case changeKindRoute:
 		return validateRouteChange(change)
@@ -1020,7 +1121,7 @@ func validateChange(change Change) error {
 		if change.APIFormat != nil && !applyAPIFormats[*change.APIFormat] {
 			return errApplyInvalidField
 		}
-	case changeKindProviderRemove, changeKindProviderKeySet, changeKindProviderKeyClear:
+	case changeKindProviderRemove, changeKindProviderKeySet, changeKindProviderKeyClear, changeKindProviderKeyMigrate:
 		if !validRequestIdentifier(change.Name) {
 			return errApplyInvalidField
 		}
@@ -1150,34 +1251,128 @@ func createTargetPath() (string, error) {
 	return filepath.Join(dir, "go-llm", "models.json"), nil
 }
 
+type storeDecision struct {
+	State            string                 // probe result: available | unavailable | locked
+	WorkingDirectory bool                   // target.origin == originWorkingDirectory
+	Authored         map[string]authoredKey // the pre-mutation applied config's kinds (loaded.AuthoredKeys); nil off the applied source
+}
+
+// storeOpKind is what a storeOp does. The zero value is no kind, so an
+// operation built without one is refused (runStoreOps), never run as a delete.
+type storeOpKind uint8
+
+const (
+	storeOpSet storeOpKind = iota + 1
+	storeOpDelete
+	storeOpMigrate
+)
+
+type storeOp struct {
+	Kind     storeOpKind
+	Provider string
+	Account  string
+	Secret   string // set or migrate
+}
+
+func keyDestinationFor(state string) string {
+	if state == storeUnavailable {
+		return keyDestinationFile
+	}
+	return keyDestinationStore
+}
+
 // preparedSettingsApply is one non-writing preparation outcome: the complete
 // mutated document plus the metadata the save and consent steps need. prior is
 // the freshly loaded active config as it was BEFORE the mutations (nil for
 // Create), so the caller can resolve the pre- and post-apply destinations.
+// unchanged is set when the request changes only the credential store, so the
+// document is exactly the file and there is nothing to save.
 type preparedSettingsApply struct {
-	doc    *config.Document
-	target settingsWriteTarget
-	prior  *config.Config
+	doc       *config.Document
+	target    settingsWriteTarget
+	prior     *config.Config
+	storeOps  []storeOp
+	unchanged bool
 }
 
-func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode) (*preparedSettingsApply, *SettingsApplyResult) {
+// prepareSettingsApply validates the request and prepares the mutated document
+// without writing anything. storeState is the probe result Apply decides key
+// destinations by. On refusal, rows are the credential rows of
+// the target the refusal reloaded (nil when none was), so a conflict
+// projection overlays the cache for the same document it was built from.
+func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
+	return prepareSettingsApplyFor(ctx, req, mode, storeState, nil)
+}
+
+// prepareSettingsApplyFor is prepareSettingsApply for an Apply that decided
+// its store probe by the origin discovery gave then (nil when it needed no
+// probe). A target loaded under another origin is a conflict before any rule
+// of that origin applies: the key destination was settled for another file,
+// and the draft is reviewed against the one now active.
+func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string, probeOrigin *sourceOrigin) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
 		// A bad key VALUE earns its own code. The editor pre-checks the rule, so
 		// a request that still carries one came from a caller that bypassed the
-		// UI, and "API keys must be non-empty literal values" is the answer they
-		// need. Every other boundary break stays the deliberately opaque
+		// UI, and "API keys must be non-empty and at most 4096 bytes" is the
+		// answer they need. Every other boundary break stays the deliberately opaque
 		// invalid_argument: the request is a trust boundary, not a linter.
 		code := codeInvalidArgument
 		if errors.Is(err, errApplyKeyValue) {
 			code = codeKeyValueInvalid
 		}
-		return nil, blockingDiagnostics(Diagnostic{Code: code})
+		return nil, blockingDiagnostics(Diagnostic{Code: code}), nil
 	}
-	target, active, result := loadApplyTarget(mode, req.TargetRevision)
+	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision)
+	// Discovery fills Origin even when the load fails, and a failure only the
+	// new origin raises (a working-directory copy refusing a ${NAME} reference)
+	// must not stand in for the conflict. Only a target that loaded carries a
+	// projection.
+	if probeOrigin != nil && loaded.Origin != *probeOrigin {
+		if loaded.Config == nil {
+			return nil, conflictTarget(nil), buildCredentialRows(loaded)
+		}
+		projection := buildSettingsProjection(loaded, nil)
+		return nil, conflictTarget(&projection), buildCredentialRows(loaded)
+	}
 	if result != nil {
-		return nil, result
+		return nil, result, buildCredentialRows(loaded)
+	}
+	decision := storeDecision{
+		State:            storeState,
+		WorkingDirectory: target.origin == originWorkingDirectory,
+	}
+	if req.Source.Kind == applySourceApplied {
+		decision.Authored = loaded.AuthoredKeys
+	}
+	if decision.WorkingDirectory {
+		for _, change := range req.Changes {
+			if change.Kind == changeKindProviderKeySet ||
+				change.Kind == changeKindProviderKeyMigrate ||
+				(change.Kind == changeKindProviderRemove && change.DeleteStoredKey) {
+				return nil, blockingDiagnostics(Diagnostic{
+					Code:        codeKeyWorkingDirectoryRefused,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				}), nil
+			}
+		}
+	}
+	if req.KeyDestination != "" && req.KeyDestination != keyDestinationFor(decision.State) {
+		return nil, blockingDiagnostics(Diagnostic{Code: codeKeyDestinationChanged}), nil
+	}
+	if keyDestinationFor(decision.State) != keyDestinationStore {
+		for _, change := range req.Changes {
+			if change.Kind == changeKindProviderKeyMigrate ||
+				(change.Kind == changeKindProviderRemove && change.DeleteStoredKey) {
+				return nil, blockingDiagnostics(Diagnostic{
+					Code:        codeKeyDestinationChanged,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				}), nil
+			}
+		}
 	}
 	var prior *config.Config
 	if active != nil {
@@ -1185,19 +1380,95 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 	}
 	doc, consumed, result := applySourceDocument(ctx, req, active)
 	if result != nil {
-		return nil, result
+		return nil, result, nil
 	}
-	gates, result := deriveApplyGates(ctx, req, active, doc, consumed)
+	gates, result := deriveApplyGates(ctx, req, active, doc, consumed, decision)
 	if result != nil {
-		return nil, result
+		return nil, result, nil
 	}
-	if result := applyStagedChanges(doc, req, consumed, gates); result != nil {
-		return nil, result
+	var ops []storeOp
+	if result := applyStagedChanges(doc, req, consumed, gates, decision, &ops); result != nil {
+		return nil, result, nil
 	}
 	if result := checkPreparedDocument(doc, req, gates); result != nil {
-		return nil, result
+		return nil, result, nil
 	}
-	return &preparedSettingsApply{doc: doc, target: target, prior: prior}, nil
+	return &preparedSettingsApply{
+		doc:       doc,
+		target:    target,
+		prior:     prior,
+		storeOps:  ops,
+		unchanged: documentUnchanged(req, mode, decision),
+	}, nil, nil
+}
+
+// documentUnchanged reports whether req leaves the applied document as it is:
+// every change sets or clears the stored key of a provider whose models.json
+// entry holds no api_key, and a set goes to the store. Saving such a document
+// would only rewrite the file in canonical form, discarding its formatting.
+func documentUnchanged(req SettingsApplyRequest, mode applyMode, store storeDecision) bool {
+	if mode != applyModeExisting || req.Source.Kind != applySourceApplied || len(req.Changes) == 0 {
+		return false
+	}
+	for _, change := range req.Changes {
+		if authored, ok := store.Authored[change.Name]; !ok || authored.Kind != authoredKeyNone {
+			return false
+		}
+		switch change.Kind {
+		case changeKindProviderKeySet:
+			if strings.Contains(req.Keys[change.Name], "${") || keyDestinationFor(store.State) != keyDestinationStore {
+				return false
+			}
+		case changeKindProviderKeyClear:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// targetStillActive reports whether discovery still resolves to the prepared
+// target: the same origin and canonical file, or for Create still nothing.
+// Between preparation and the save the GO_LLM_CONFIG link may come to name
+// another file, the file may move away, or a file may appear where discovery
+// looks first; each is a target conflict, as an edit outside Firn would be.
+func targetStillActive(mode applyMode, target settingsWriteTarget) bool {
+	source, origin, err := discoverAgentConfigSource()
+	if mode == applyModeCreate {
+		return errors.Is(err, ErrAgentConfigMissing)
+	}
+	if err != nil || origin != target.origin {
+		return false
+	}
+	resolved, err := canonicalizeConfigSource(source)
+	return err == nil && resolved == target.path
+}
+
+// replaceTarget saves the document over the target. A target moved away since
+// targetStillActive looked is a conflict, as it is in verifyTargetRevision.
+func replaceTarget(doc *config.Document, target settingsWriteTarget) error {
+	err := doc.SaveReplace(target.path, target.revision)
+	if errors.Is(err, os.ErrNotExist) {
+		return config.ErrRevisionConflict
+	}
+	return err
+}
+
+// verifyTargetRevision checks that the target file still has the revision the
+// request was prepared from, as a save would, for a write with nothing to save.
+// A target moved away meanwhile is a conflict too.
+func verifyTargetRevision(target settingsWriteTarget) error {
+	raw, err := readConfigSource(target.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return config.ErrRevisionConflict
+	}
+	if err != nil {
+		return err
+	}
+	if sha256Hex(raw) != target.revision {
+		return config.ErrRevisionConflict
+	}
+	return nil
 }
 
 // loadApplyTarget freshly loads the active target and compares the caller's
@@ -1211,7 +1482,7 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 // newly unreadable -> config_invalid; it is newly read-only or carries an
 // identifier Firn cannot write -> limited. Only the conflict raised on a target
 // that DID reload safely may carry a projection.
-func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget, *config.Document, *SettingsApplyResult) {
+func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget, *config.Document, loadedAgentConfig, *SettingsApplyResult) {
 	doc, loaded, err := loadAgentConfigDocument()
 	if mode == applyModeCreate {
 		// Create is offered only for config_missing. A target that appeared —
@@ -1225,45 +1496,45 @@ func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget,
 			// target identity to bind consent to.
 			path, perr := createTargetPath()
 			if perr != nil {
-				return settingsWriteTarget{}, nil, blockingDiagnostics(Diagnostic{Code: codeConfigSaveFailed})
+				return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeConfigSaveFailed})
 			}
-			return settingsWriteTarget{path: path, origin: originNone}, nil, nil
+			return settingsWriteTarget{path: path, origin: originNone}, nil, loaded, nil
 		}
 		if err != nil {
-			return settingsWriteTarget{}, nil, conflictTarget(nil)
+			return settingsWriteTarget{}, nil, loaded, conflictTarget(nil)
 		}
 		projection := buildSettingsProjection(loaded, nil)
-		return settingsWriteTarget{}, nil, conflictTarget(&projection)
+		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
 	if err != nil {
 		// Gone or moved. Existence is the honest test, not the sentinel: a set
 		// $GO_LLM_CONFIG naming a deleted file fails discovery as "invalid",
 		// because the override always decides the source.
 		if errors.Is(err, ErrAgentConfigMissing) || !targetPathExists(loaded.LexicalPath) {
-			return settingsWriteTarget{}, nil, conflictTarget(nil)
+			return settingsWriteTarget{}, nil, loaded, conflictTarget(nil)
 		}
 		// Newly invalid: the draft was built on a document that no longer
 		// parses or validates. Not a conflict — there is nothing to reconcile
 		// against until the file is repaired externally.
 		if errors.Is(err, errWorkingDirectoryKeyReference) {
-			return settingsWriteTarget{}, nil, blockingDiagnostics(Diagnostic{Code: codeKeyReferenceRefused})
+			return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeKeyReferenceRefused})
 		}
-		return settingsWriteTarget{}, nil, blockingDiagnostics(Diagnostic{Code: codeConfigInvalid})
+		return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeConfigInvalid})
 	}
 	projection := buildSettingsProjection(loaded, nil)
 	if wantRevision == nil || *wantRevision != loaded.Revision {
-		return settingsWriteTarget{}, nil, conflictTarget(&projection)
+		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
 	// Both write gates, recomputed on the document as it is right now: go-llm's
 	// own ReadOnly and Firn's identity-safety editable, which together are what
 	// "state is not ready" means. A cached snapshot is never consulted, so a UI
 	// that was bypassed cannot smuggle a stale gate through.
 	if projection.State != "ready" {
-		return settingsWriteTarget{}, nil, limitedResult(projection.Diagnostics)
+		return settingsWriteTarget{}, nil, loaded, limitedResult(projection.Diagnostics)
 	}
 	return settingsWriteTarget{
 		path: loaded.SourcePath, origin: loaded.Origin, revision: loaded.Revision,
-	}, doc, nil
+	}, doc, loaded, nil
 }
 
 // targetPathExists reports whether the discovered source is still there at all.
@@ -1529,7 +1800,7 @@ func sameSelectorFields(a, b Change) bool {
 // unbind and guarded role removal -> provider removal.
 // ---------------------------------------------------------------------------
 
-func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed map[string]bool, gates *applyGates) *SettingsApplyResult {
+func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed map[string]bool, gates *applyGates, store storeDecision, ops *[]storeOp) *SettingsApplyResult {
 	base := doc.Config() // pre-mutation view: classification only
 	plans, result := planRouteChanges(base, req.Changes, consumed, gates)
 	if result != nil {
@@ -1563,13 +1834,126 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 	}
 	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeySet) {
 		// The 1:1 keys bijection is a validated request invariant.
-		if err := doc.SetProviderAPIKey(change.Name, req.Keys[change.Name]); err != nil {
+		val := req.Keys[change.Name]
+		if strings.Contains(val, "${") || keyDestinationFor(store.State) == keyDestinationFile {
+			if err := doc.SetProviderAPIKey(change.Name, val); err != nil {
+				return actionDiagnostics(err)
+			}
+			// A profile document's LookupEnv says every variable exists, so
+			// the real environment decides whether the saved reference will
+			// load: the applied source's own parse refuses the same way.
+			if keyReferenceUnset(val) {
+				return blockingDiagnostics(Diagnostic{
+					Code:        codeKeyReferenceUnavailable,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
+			continue
+		}
+		if len(val) > maxStoreKeyBytes {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeKeyStoreLimit,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		spec, err := doc.AuthoredProvider(change.Name)
+		if err != nil {
 			return actionDiagnostics(err)
+		}
+		acct, ok := credentialAccountForURL(change.Name, spec.BaseURL)
+		if !ok {
+			return noAccountRefusal(change.Name)
+		}
+		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
+			return actionDiagnostics(err)
+		}
+		if ops != nil {
+			*ops = append(*ops, storeOp{
+				Kind:     storeOpSet,
+				Provider: change.Name,
+				Account:  acct,
+				Secret:   val,
+			})
 		}
 	}
 	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeyClear) {
 		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
 			return actionDiagnostics(err)
+		}
+		// Only a key the applied config reads from the store is deleted: a
+		// profile or blank draft never deletes the applied config's stored key.
+		authored := store.Authored[change.Name]
+		if req.Source.Kind != applySourceApplied || store.WorkingDirectory ||
+			authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
+			continue
+		}
+		priorProv, ok := base.Providers[change.Name]
+		if !ok {
+			continue
+		}
+		acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
+		if !ok {
+			continue
+		}
+		if store.State == storeUnavailable {
+			// No store can run the delete, and whether it holds this key is
+			// unknown (a refresh that probes unavailable overwrites what the
+			// cache found): clearing the file alone would report success and
+			// the stored key would come back with the store.
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeKeyDestinationChanged,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		if ops != nil {
+			*ops = append(*ops, storeOp{
+				Kind:     storeOpDelete,
+				Provider: change.Name,
+				Account:  acct,
+			})
+		}
+	}
+	for _, change := range stagedChanges(req.Changes, consumed, changeKindProviderKeyMigrate) {
+		authored := store.Authored[change.Name]
+		if req.Source.Kind != applySourceApplied || authored.Kind != authoredKeyFile {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeInvalidArgument,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		if authored.ExceedsStoreLimit {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeKeyStoreLimit,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		priorProv, ok := base.Providers[change.Name]
+		if !ok {
+			return blockingDiagnostics(Diagnostic{
+				Code:        codeProviderNotFound,
+				SubjectKind: "provider",
+				SubjectName: change.Name,
+			})
+		}
+		acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
+		if !ok {
+			return noAccountRefusal(change.Name)
+		}
+		if err := doc.ClearProviderAPIKey(change.Name); err != nil {
+			return actionDiagnostics(err)
+		}
+		if ops != nil {
+			*ops = append(*ops, storeOp{
+				Kind:     storeOpMigrate,
+				Provider: change.Name,
+				Account:  acct,
+				Secret:   priorProv.APIKey,
+			})
 		}
 	}
 	if result := applyRoutePlans(doc, plans, gates); result != nil {
@@ -1604,8 +1988,46 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		if err := doc.RemoveProvider(change.Name); err != nil {
 			return actionDiagnostics(err)
 		}
+		if change.DeleteStoredKey {
+			// key-migrate's guard: only the applied config's own store-read key.
+			authored := store.Authored[change.Name]
+			if req.Source.Kind != applySourceApplied ||
+				authored.Kind == authoredKeyFile || authored.Kind == authoredKeyEnv {
+				return blockingDiagnostics(Diagnostic{
+					Code:        codeInvalidArgument,
+					SubjectKind: "provider",
+					SubjectName: change.Name,
+				})
+			}
+			priorProv, ok := base.Providers[change.Name]
+			if !ok {
+				continue
+			}
+			acct, ok := credentialAccountForURL(change.Name, priorProv.BaseURL)
+			if !ok {
+				return noAccountRefusal(change.Name)
+			}
+			if ops != nil {
+				*ops = append(*ops, storeOp{
+					Kind:     storeOpDelete,
+					Provider: change.Name,
+					Account:  acct,
+				})
+			}
+		}
 	}
 	return nil
+}
+
+// noAccountRefusal refuses a store operation for a provider with no store
+// account: a name the golem CLI cannot address, or an endpoint that does not
+// normalize.
+func noAccountRefusal(name string) *SettingsApplyResult {
+	code := codeProviderEndpointInvalid
+	if !golemAddressable(name) {
+		code = codeProviderNameInvalid
+	}
+	return blockingDiagnostics(Diagnostic{Code: code, SubjectKind: "provider", SubjectName: name})
 }
 
 // dropRedundantListBeforeRemoval clears, on a role about to be removed, an
@@ -2253,12 +2675,14 @@ func canonicalApplyDigest(req SettingsApplyRequest, mode applyMode, targetDigest
 		Source         ApplySource           `json:"source"`
 		Changes        []Change              `json:"changes"`
 		KeyNames       []string              `json:"keyNames"`
+		KeyDestination string                `json:"keyDestination,omitempty"`
 		TargetDigest   string                `json:"targetDigest"`
 		Pre            []ProviderDestination `json:"pre"`
 		Post           []ProviderDestination `json:"post"`
 	}{
 		Operation: int(mode), TargetRevision: derefString(req.TargetRevision), Source: req.Source,
-		Changes: changes, KeyNames: keyNames, TargetDigest: targetDigest, Pre: pre, Post: post,
+		Changes: changes, KeyNames: keyNames, KeyDestination: req.KeyDestination,
+		TargetDigest: targetDigest, Pre: pre, Post: post,
 	})
 	if err != nil {
 		// Unreachable: every member above is a plain JSON value. Fail closed

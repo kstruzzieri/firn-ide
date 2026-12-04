@@ -33,15 +33,18 @@ import {
   ConfirmGolemDestinationGrants,
   ConfirmGolemSettingsApply,
   CreateGolemSettings,
+  GetGolemSettings,
   ListGolemProfiles,
   LoadGolemProfile,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RetryGolemCredentials,
   SaveGolemProfileAs,
 } from '../../wails/bindings';
 import type { ai } from '../../wails/bindings';
 import {
   boundedGolemMessage,
+  parseSettingsProjection,
   parseSettingsReloadResult,
   type ProviderProjection,
   type SettingsDiagnostic,
@@ -79,14 +82,21 @@ import {
   type Change,
   type ChangeDropSet,
   type ConsentPromptIntent,
+  type CredentialOutcome,
   type DestinationGrantsStatus,
   type DraftEvent,
   type GolemProfileSaveResult,
+  type KeyDestination,
   type ProfileDraftProjection,
   type SettingsApplyRequest,
   type SettingsApplyResult,
 } from '../../types/golemConfig';
-import { formatProfileDiagnostic, formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
+import {
+  capitalizeStoreName,
+  formatProfileDiagnostic,
+  formatSettingsDiagnostic,
+  storeName,
+} from '../../utils/settingsDiagnostics';
 import { ApplyBar, type EditorFocusRequest } from './ApplyBar';
 import { SaveProfileButton, type AcquireRevisionOutcome } from './SaveProfileButton';
 import { registerConfigCloseHandler, type ConfigCloseIntent } from './configCloseGuard';
@@ -110,7 +120,7 @@ import {
 import { GOLEM_CHANGE_ID, GOLEM_ROW_KEY, GolemModelCard } from './GolemModelCard';
 import { GOLEM_USE_CASE } from './golemModel';
 import { endpointScope } from '../../utils/golemConsentScope';
-import { ProvidersCard } from './ProvidersCard';
+import { PROVIDERS_HEADING_ID, ProvidersCard } from './ProvidersCard';
 import { RoutingCard } from './RoutingCard';
 import { routeRowKey, routingOwnsDiagnostic } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
@@ -178,6 +188,8 @@ const REFRESH_BUSY =
 /** §5.2 fixed copy for the outcome-unknown recovery state. */
 const OUTCOME_UNKNOWN = 'The Apply result is unknown. Refresh before making more changes.';
 const BUILD_REFUSED = `${copy('invalid_argument')} Review the changes waiting for Apply, then try again.`;
+/** #435: the typed keys are dropped, so the refusal is a notice: shown and announced. */
+const KEY_DESTINATION_CHANGED = copy('key_destination_changed');
 
 const UNSTAGED_GATE =
   'Apply is unavailable while an editor has unstaged changes. Stage or cancel them first.';
@@ -185,7 +197,7 @@ const REVIEW_GATE =
   'Apply is unavailable until every change marked Needs review is re-staged or discarded.';
 /** A `target` or `profile_source` conflict: a document moved under the draft. */
 const DOCUMENT_CONFLICT =
-  'The configuration moved while this draft was open, so nothing was written. Reload and re-stage each retained change against the fresh document, or discard the draft.';
+  'The configuration moved while this draft was open, so models.json was not written. Reload and re-stage each retained change against the fresh document, or discard the draft.';
 /**
  * A `challenge` conflict is a different animal: nothing moved, the approval
  * simply no longer matches the request it was granted for. The token is spent
@@ -208,6 +220,13 @@ const SHARED_BLOCKED_BY_GOLEM =
   'The Golem model picker has a model chosen but not used. Use it or cancel it under Golem model first.';
 const BOOTSTRAP_GATE =
   'A blank configuration needs one provider and an agent route that meets chat, stream, and tool_call.';
+/** #435: staged literals were shown going to different places; one request sends one destination. */
+const mixedKeysGate = (sName: string, retype: readonly string[]): string =>
+  `Apply is unavailable: some staged API keys were entered for ${sName}, others for models.json in plaintext. ${
+    retype.length === 1
+      ? `Enter the API key for provider ${retype[0]} again.`
+      : `Enter the API keys for providers ${retype.join(', ')} again.`
+  }`;
 
 /**
  * The grant-only approval (spec D13, I15). It approves destinations for the
@@ -266,9 +285,18 @@ const promptLead = (intent: ConsentPromptIntent, count: number): string => {
     : `Approve ${subject} before the configuration is written.`;
 };
 
+/**
+ * Says only what discarding does. Whether the draft reached disk is not always
+ * known: Confirm can save a destination approval before Apply is cancelled, and
+ * a lost Apply reply keeps the draft for review though the file may be saved.
+ */
 const DISCARD_BODY =
-  'The staged changes and any API key you entered are dropped. Nothing has been written, and the file on disk does not change.';
-const DISCARD_BODY_CHALLENGED = `${DISCARD_BODY} The pending destination approval is cancelled first.`;
+  'The staged changes and any API key you entered are dropped, and models.json does not change.';
+const CHALLENGE_CANCELLED_FIRST = 'The pending destination approval is cancelled first.';
+const DISCARD_BODY_CHALLENGED = `${DISCARD_BODY} ${CHALLENGE_CANCELLED_FIRST}`;
+/** #435: a kept result already changed the store, so "nothing has been written" would be false. */
+const discardBodyStoreChanged = (sName: string): string =>
+  `The staged changes and any API key you entered are dropped, and models.json does not change. Key changes ${sName} already made stay.`;
 /**
  * A grant-only prompt with a CLEAN draft behind it: closing, refreshing, or
  * switching source has nothing staged to discard — the only thing `unsaved`
@@ -281,7 +309,10 @@ const DISCARD_BODY_CHALLENGED = `${DISCARD_BODY} The pending destination approva
  * changes and an API key are dropped would be a lie. It says what actually goes.
  */
 const SOURCE_ONLY_BODY =
-  'This draft only replaces the source; switching drops that replacement. Nothing has been written, and the file on disk does not change.';
+  'This draft only replaces the source; switching drops that replacement, and models.json does not change.';
+/** #435: a result dropped the key edits it wrote to the store and kept only the source. */
+const sourceOnlyBodyStoreChanged = (sName: string): string =>
+  `This draft only replaces the source; switching drops that replacement, and models.json does not change. Key changes ${sName} already made stay.`;
 const CANCEL_GRANT_TITLE = 'Cancel the pending approval?';
 const CANCEL_GRANT_BODY = 'The destination approval is cancelled. Nothing staged is dropped.';
 const CANCEL_GRANT_CONFIRM = 'Cancel approval';
@@ -333,6 +364,8 @@ interface WriteOutcome {
   /** Outcome-unknown recovery: every write is disabled (§4.6a). */
   unknown: boolean;
   notice: string;
+  /** #435: a credential Retry's line, shown after `notice` and taken back alone. */
+  retryNotice: string;
   diagnostics: SettingsDiagnostic[];
 }
 
@@ -344,6 +377,7 @@ const NO_OUTCOME: WriteOutcome = {
   busy: false,
   unknown: false,
   notice: '',
+  retryNotice: '',
   diagnostics: [],
 };
 
@@ -365,6 +399,22 @@ function bootstrapComplete(changes: readonly Change[]): boolean {
   return agent?.kind === 'route' && meetsUseCaseFloor('agent', agent.exposedCaps);
 }
 
+/**
+ * #435: a diagnostics result with nothing else to say still says, aloud, that
+ * nothing was applied and why: row diagnostics are not a live region. A
+ * subjectless one is listed with the page's (or the picker's) diagnostics,
+ * not with a setting, so its own sentence is said here.
+ */
+function nothingApplied(diagnostics: readonly SettingsDiagnostic[]): string {
+  if (diagnostics.length !== 1)
+    return `Nothing was applied: ${diagnostics.length} problems were found.`;
+  const [only] = diagnostics;
+  const { text, subject } = formatSettingsDiagnostic(only.code, only.subjectKind, only.subjectName);
+  return subject === ''
+    ? `Nothing was applied. ${text}`
+    : `Nothing was applied. The reason is shown with ${subject}.`;
+}
+
 /** §5.6: `recorded` and `uncertain` both prepend their own sentence. */
 const consentCopy = (outcome: 'unchanged' | 'recorded' | 'uncertain'): string =>
   outcome === 'recorded' ? CONSENT_RECORDED : outcome === 'uncertain' ? CONSENT_UNCERTAIN : '';
@@ -374,14 +424,32 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const [inFlight, setInFlight] = useState(false);
   const [sourceLoading, setSourceLoading] = useState(false);
   const generation = useRef(0);
+  /**
+   * #435: bumped by every credential Retry. A column repaint started before
+   * one is dropped; `generation` is not reused, as a Retry must not cancel a load.
+   */
+  const credentialEpoch = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   // The draft and the pending key VALUES live here and nowhere else (§3.2):
   // the values in a plain ref, reachable only through the KeyVault facade, so
   // they never enter React state, a store, or anything serializable.
-  const keyRefs = useRef(new Map<string, string>());
-  const vault = useMemo(() => new KeyVault(keyRefs.current), []);
+  // The vault itself lives in a ref, not useMemo: it also records which keys
+  // were typed under the credential store's copy, which a recomputed memo
+  // would forget.
+  const vaultRef = useRef<KeyVault | null>(null);
+  vaultRef.current ??= new KeyVault(new Map<string, string>());
+  const vault = vaultRef.current;
   const [draft, setDraft] = useState(cleanDraft);
+  /**
+   * #435: a result this draft kept had already changed the store (its
+   * credentialOutcome was applied, partial or uncertain), so Discard cannot say
+   * nothing was written. Gone once the draft is clean, applied or discarded.
+   */
+  const [storeChanged, setStoreChanged] = useState(false);
+  if (storeChanged && !isDraftDirty(draft)) setStoreChanged(false);
+  /** #435: the mixed-destination gate last announced, so it is announced once as it appears. */
+  const [spokenKeyGate, setSpokenKeyGate] = useState<string | null>(null);
   /** Editors holding fields the user has not staged (§4.2: Apply is blocked). */
   const [unstagedEditors, setUnstagedEditors] = useState<ReadonlySet<string>>(new Set());
   /** Bumped by every draft reset, to remount the cards and their editors. */
@@ -414,21 +482,29 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     [outcome]
   );
   const liveConflictAnnouncement = useLiveAnnouncement(conflictAnnouncement, true);
+  /** The page conflict's recovery action: Reload & review draft, or Return to draft. */
+  const conflictActionRef = useRef<HTMLButtonElement>(null);
   const announce = useCallback((text: string) => {
     if (text !== '') setAnnouncement({ text });
   }, []);
   useEffect(() => {
-    // Success removes Apply; a Use model conflict replaces the focused card.
-    // Recover lost focus before publishing, without taking it from another control.
+    // Success removes Apply; a Use model conflict replaces the focused card;
+    // a page conflict can settle the whole draft away (#435: a key move that
+    // landed in the store), taking Apply. Recover lost focus before publishing,
+    // without taking it from another control.
     if (
       (announcement.text === APPLIED ||
         announcement.text === APPLIED_UNCERTAIN ||
-        (applyOriginRef.current === 'golem' && conflictAnnouncement.text !== '')) &&
+        conflictAnnouncement.text !== '') &&
       document.activeElement === document.body
     ) {
       // [#490] Use model returns focus to Change after its card is replaced.
       if (applyOriginRef.current === 'golem') {
         document.getElementById(GOLEM_CHANGE_ID)?.focus();
+        return;
+      }
+      if (conflictAnnouncement.text !== '') {
+        conflictActionRef.current?.focus();
         return;
       }
       const source = document.getElementById(SOURCE_PICKER_ID);
@@ -452,6 +528,15 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   /** True while an Apply/Confirm/Cancel owns the surface (§3.3). */
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  /**
+   * #435: a credential Retry in flight. It holds `sendingRef` — one store
+   * prompt or write at a time — but never `sending`: Retry leaves the draft
+   * alone, and `locked` would remount the providers card under the very button
+   * that was pressed, dropping its focus and any open editor's unstaged input.
+   */
+  const [retrying, setRetrying] = useState(false);
+  /** An Apply result may have removed the focused Apply bar (see its effect below). */
+  const [resultFocusPending, setResultFocusPending] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [focusRequest, setFocusRequest] = useState<EditorFocusRequest | null>(null);
   /**
@@ -490,12 +575,44 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * awaits every outstanding write registered SO FAR — a write registered
    * DURING that await is not in the awaited promise, which is why the close
    * handler drains in a loop (below) instead of awaiting once.
+   *
+   * A write counts as settled once React has committed what it left (#435):
+   * its result is set as state, and the close handler reads the draft through
+   * refs a render updates, so deciding before that commit asks to discard a
+   * draft the write already saved. The tick forces the commit. A surface
+   * that unmounted commits nothing more, so its waiters resolve at once.
    */
+  const commitWaitersRef = useRef<Array<() => void>>([]);
+  const mountedRef = useRef(false);
+  const [, setWriteTick] = useState(0);
+  useEffect(() => {
+    for (const resolve of commitWaitersRef.current.splice(0)) resolve();
+  });
+  useEffect(() => {
+    mountedRef.current = true; // set here, so a remount sets it again
+    const waiters = commitWaitersRef.current; // one array for the surface's life
+    return () => {
+      mountedRef.current = false;
+      for (const resolve of waiters.splice(0)) resolve();
+    };
+  }, []);
   const registerWrite = (run: Promise<unknown>): void => {
-    const settled = run.then(
-      () => undefined,
-      () => undefined
-    );
+    const settled = run
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .then(
+        () =>
+          new Promise<void>((resolve) => {
+            if (!mountedRef.current) {
+              resolve();
+              return;
+            }
+            commitWaitersRef.current.push(resolve);
+            setWriteTick((tick) => tick + 1);
+          })
+      );
     writeRef.current = Promise.all([writeRef.current, settled]).then(() => undefined);
   };
 
@@ -559,6 +676,53 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       if (gen === generation.current) setInFlight(false);
     }
   }, [announce]);
+
+  /**
+   * The result is a line beside the outcome notice: the announcement retires
+   * once its line leaves the screen, so an announce alone would say nothing.
+   * It never replaces an Apply notice (partial's "Apply again to finish"), and
+   * a Retry that unlocks everything takes back only the line a Retry left.
+   */
+  const showRetryNotice = useCallback(
+    (notice: string): void => {
+      setOutcome((current) =>
+        current.retryNotice === notice ? current : { ...current, retryNotice: notice }
+      );
+      announce(notice);
+    },
+    [announce]
+  );
+
+  const retryCredentials = useCallback(
+    async (provider: string): Promise<void> => {
+      if (sendingRef.current) return;
+      sendingRef.current = true;
+      // A column repaint already on its way would land older than this answer.
+      credentialEpoch.current += 1;
+      setRetrying(true);
+      try {
+        // The provider asked about is read first: a prompt denied for another
+        // one ends the retry before later rows are read.
+        const next = parseSettingsProjection(await RetryGolemCredentials(provider));
+        setPhase((current) =>
+          current.kind === 'ready'
+            ? { ...current, projection: next }
+            : { kind: 'ready', projection: next, busyNotice: false }
+        );
+        showRetryNotice(
+          next.providers.some((row) => row.credentialState === 'store_locked')
+            ? `${capitalizeStoreName(next.credentialStore?.backend)} is still locked.`
+            : ''
+        );
+      } catch (err) {
+        showRetryNotice(boundedGolemMessage(err));
+      } finally {
+        sendingRef.current = false;
+        setRetrying(false);
+      }
+    },
+    [showRetryNotice]
+  );
 
   useEffect(() => {
     void load();
@@ -644,6 +808,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     invalidateLoads();
     recordApplyProvenance(draftRef.current.source, event);
     setDraft((current) => settleDraft(current, event, vault));
+    // A source switch can make the discarded draft dirty again in the same batch.
+    if (event.kind === 'discard') setStoreChanged(false);
     if (!retainsKeys(event)) {
       pendingRequestRef.current = null;
       resetCards();
@@ -778,11 +944,20 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       draft.changes.length === 0 &&
       unstagedEditors.size === 0 &&
       draft.source.kind !== 'applied';
+    const sName = storeName(
+      phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined
+    );
     const discardBody = sourceOnly
-      ? SOURCE_ONLY_BODY
-      : challenge === null
-        ? DISCARD_BODY
-        : DISCARD_BODY_CHALLENGED;
+      ? storeChanged
+        ? sourceOnlyBodyStoreChanged(sName)
+        : SOURCE_ONLY_BODY
+      : storeChanged
+        ? challenge === null
+          ? discardBodyStoreChanged(sName)
+          : `${discardBodyStoreChanged(sName)} ${CHALLENGE_CANCELLED_FIRST}`
+        : challenge === null
+          ? DISCARD_BODY
+          : DISCARD_BODY_CHALLENGED;
     const dialog = grantOnlyCancel
       ? { title: CANCEL_GRANT_TITLE, body: CANCEL_GRANT_BODY, confirmLabel: CANCEL_GRANT_CONFIRM }
       : { title, body: discardBody, confirmLabel };
@@ -810,6 +985,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         await pending.catch(() => undefined);
         if (writeRef.current === pending) break;
       }
+      // A tab close took the surface while this close waited: its draft went
+      // with it, and no dialog can open on it.
+      if (!mountedRef.current) return true;
       if (!unsavedRef.current) return true; // clean: acknowledge, no dialog
       const confirmLabel = intent === 'quit' ? 'Discard & quit' : 'Discard & close';
       const ok = await clearForTransitionRef.current(
@@ -1032,6 +1210,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const projection = phase.kind === 'ready' ? phase.projection : null;
   const body: Body | null = preview ?? projection;
+  const store = projection?.credentialStore;
+  const storedKeyNote =
+    store === undefined || store.backend === 'none'
+      ? ''
+      : ` A provider with the same name and endpoint can still use a key ${storeName(store.backend)} holds.`;
   const mode: ApplyMode = projection?.state === 'missing' ? 'create' : 'apply';
 
   const projected = useMemo(
@@ -1050,6 +1233,71 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     // never reported as `not routed`.
     return providerUsage(effectiveRoutes(base, projected.changes), base, projected.changes);
   }, [body, projected]);
+
+  const credentialOutcomeNotice = (result: SettingsApplyResult): string => {
+    const backend = phase.kind === 'ready' ? phase.projection.credentialStore?.backend : undefined;
+    const sNameCap = capitalizeStoreName(backend);
+    // The store operations may have been saves, deletes, or both: the copy names neither.
+    if (result.status === 'conflict') {
+      if (result.credentialOutcome === 'applied') {
+        return `${sNameCap} finished the key changes, but models.json was not changed.`;
+      }
+      return '';
+    }
+    if (result.status === 'diagnostics') {
+      // The draft keeps its keys and changes (retainsKeys), so Apply finishes the job.
+      // "finished", not "updated": a repeated delete of an absent key changes nothing.
+      if (result.credentialOutcome === 'applied') {
+        return `${sNameCap} finished the key changes, but models.json was not changed. Apply again to finish.`;
+      }
+      if (result.credentialOutcome === 'partial') {
+        if (result.diagnostics.some((d) => d.code === 'key_migration_conflict')) {
+          return `${sNameCap} made some of the other key changes. models.json is unchanged. Undo the conflicting move before applying the remaining changes.`;
+        }
+        return `${sNameCap} made some of the key changes before it stopped; models.json was not changed. Apply again to finish.`;
+      }
+      // Never "open Settings again": closing Settings discards the kept keys. Nor
+      // "check the API key column": a kept key change shows "Key staged" there.
+      if (result.credentialOutcome === 'uncertain') {
+        return `${sNameCap} may or may not have made the change; models.json was not changed. Apply again to finish.`;
+      }
+      if (
+        result.credentialOutcome === 'unchanged' &&
+        result.diagnostics.some((d) => d.code === 'credential_store_failed')
+      ) {
+        // The failed operation may have been a save or a delete; the result cannot tell.
+        // Scoped to the store and models.json: a destination approval may still have been saved.
+        return `${sNameCap} did not make the change, and models.json was not changed; try Apply again.`;
+      }
+    }
+    return '';
+  };
+
+  const joinNotices = (...parts: string[]): string => parts.filter((p) => p !== '').join(' ');
+
+  /**
+   * #435: a result that wrote nothing may still have changed the store. Its
+   * column is repainted from the settings in effect — never the draft, and
+   * only while they are still the revision on screen.
+   */
+  const refreshCredentialColumns = async (): Promise<void> => {
+    const gen = generation.current;
+    const epoch = credentialEpoch.current;
+    try {
+      const next = parseSettingsProjection(await GetGolemSettings());
+      // A reload or a later result owns the phase; a later Retry painted newer columns.
+      if (gen !== generation.current || epoch !== credentialEpoch.current) return;
+      setPhase((current) =>
+        current.kind === 'ready' && current.projection.revision === next.revision
+          ? { ...current, projection: next }
+          : current
+      );
+    } catch {
+      // The outcome notice already says the store may have changed; Refresh repaints it.
+    }
+  };
+  const storeMayHaveChanged = (outcome?: CredentialOutcome): boolean =>
+    outcome === 'applied' || outcome === 'partial' || outcome === 'uncertain';
 
   const receive = (result: SettingsApplyResult): void => {
     switch (result.status) {
@@ -1071,15 +1319,50 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       case 'conflict':
         settle(
           { kind: 'result', result },
-          { conflict: result.conflict, notice: consentCopy(result.consentOutcome) }
+          {
+            conflict: result.conflict,
+            notice: joinNotices(
+              credentialOutcomeNotice(result),
+              consentCopy(result.consentOutcome)
+            ),
+          }
         );
+        if (storeMayHaveChanged(result.credentialOutcome)) {
+          setStoreChanged(true);
+          void refreshCredentialColumns();
+        }
         return;
-      case 'diagnostics':
+      case 'diagnostics': {
+        const destinationChanged = result.diagnostics.some(
+          (d) => d.code === 'key_destination_changed'
+        );
+        // The notice says the subjectless one; a provider's stays on its row.
+        const requestRefused = result.diagnostics.some(
+          (d) => d.code === 'key_destination_changed' && d.subjectName === ''
+        );
+        const diagnostics = result.diagnostics.filter(
+          (d) => d.code !== 'key_destination_changed' || d.subjectName !== ''
+        );
         settle(
           { kind: 'result', result },
-          { diagnostics: result.diagnostics, notice: consentCopy(result.consentOutcome) }
+          {
+            diagnostics,
+            notice:
+              joinNotices(
+                requestRefused ? KEY_DESTINATION_CHANGED : '',
+                credentialOutcomeNotice(result),
+                consentCopy(result.consentOutcome)
+              ) || nothingApplied(diagnostics),
+          }
         );
+        setResultFocusPending(applyOriginRef.current === 'page');
+        if (storeMayHaveChanged(result.credentialOutcome)) setStoreChanged(true);
+        // Same revision only: a reload could adopt settings another editor moved,
+        // and a kept stored-key delete would then reach a different endpoint's key.
+        if (destinationChanged || storeMayHaveChanged(result.credentialOutcome))
+          void refreshCredentialColumns();
         return;
+      }
       case 'busy':
         if (
           outcomeRef.current.challenge !== null &&
@@ -1103,6 +1386,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           { kind: 'result', result },
           { diagnostics: result.diagnostics, notice: LIMITED_NOTICE }
         );
+        setResultFocusPending(applyOriginRef.current === 'page');
         return;
     }
   };
@@ -1150,7 +1434,20 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     setApplyOrigin(origin);
     let request: SettingsApplyRequest;
     try {
-      request = buildApplyRequest({ routes: body.routes, models: body.models }, draft, vault, mode);
+      // #435: a literal goes only where its editor said it would when it was
+      // staged, whatever the store's state now. If the store has since come or
+      // gone, the backend refuses rather than writing it elsewhere. Literals
+      // shown going to different places never share a request (`keyGate`).
+      const destinations = new Set(vault.literalDestinations().values());
+      if (destinations.size > 1) return;
+      const keyDestination: KeyDestination = destinations.has('file') ? 'file' : 'store';
+      request = buildApplyRequest(
+        { routes: body.routes, models: body.models },
+        draft,
+        vault,
+        mode,
+        keyDestination
+      );
     } catch {
       // A drafting bug the transport refuses: a local refusal, never a call.
       setOutcome({ ...NO_OUTCOME, notice: BUILD_REFUSED });
@@ -1336,30 +1633,38 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * stranded with `Needs review` rows and no action otherwise. Same shape as
    * `recover`: clear the outcome only once the reload actually succeeded.
    */
+  /** #435: the panel takes its focused button with it; Providers takes the focus. */
+  const closeConflict = () => {
+    setOutcome(NO_OUTCOME);
+    setResultFocusPending(true);
+  };
+
   const reviewConflict = async () => {
     const kind = outcome.conflict;
     if (kind === 'profile_source') {
       const source = draftRef.current.source;
       if (source.kind !== 'profile') return;
-      if (await adoptProfile(source.profileId, true)) setOutcome(NO_OUTCOME);
+      if (await adoptProfile(source.profileId, true)) closeConflict();
       return;
     }
     if (kind === 'target') {
-      if (await load()) setOutcome(NO_OUTCOME);
+      if (await load()) closeConflict();
       return;
     }
     // A `challenge` conflict has nothing to reload — no document moved, and the
     // token is already spent — so `Return to draft` dismisses the panel and
     // hands the retained `Needs review` rows back for re-staging. The next
     // Apply mints a fresh challenge, which is exactly the recovery §4.6a wants.
-    setOutcome(NO_OUTCOME);
+    closeConflict();
   };
 
   const discardConflict = async () => {
     // A discard that could not cancel its challenge left the draft standing;
     // reloading on top of it would show a fresh document under changes the user
     // still holds.
-    if (await discard()) await load();
+    if (!(await discard())) return;
+    setResultFocusPending(true); // the discard closed the panel
+    await load();
   };
 
   const recover = async () => {
@@ -1374,6 +1679,21 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const recovery = outcome.unknown;
   /**
+   * #435: staged literals the editors showed going to different places (one
+   * typed under the plaintext warning, one under the store's copy) cannot share
+   * a request, so Apply waits until the keys whose destination has changed since
+   * are typed again under what the editor shows now.
+   */
+  const literalDestinations = vault.literalDestinations();
+  const shownNow: KeyDestination = store?.state === 'unavailable' ? 'file' : 'store';
+  const keyGate =
+    new Set(literalDestinations.values()).size > 1
+      ? mixedKeysGate(
+          storeName(store?.backend),
+          [...literalDestinations].filter(([, shown]) => shown !== shownNow).map(([name]) => name)
+        )
+      : null;
+  /**
    * An announcement is retired as soon as its notice leaves the screen, so it
    * cannot be read back later, and a notice that returns without a new result
    * (a failed reload recovering under a standing outcome) is not announced again.
@@ -1382,9 +1702,17 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     grantNotice,
     phase.kind === 'ready' && phase.busyNotice ? REFRESH_BUSY : '',
     projection ? outcome.notice : '',
+    projection ? outcome.retryNotice : '',
+    keyGate ?? '',
   ];
   if (announcement.text !== '' && !visibleNotices.includes(announcement.text)) {
     setAnnouncement({ text: '' });
+  }
+  // After the cleanup above: a gate that replaces the one being retired is
+  // queued last, so the clear cannot overwrite it.
+  if (keyGate !== spokenKeyGate) {
+    setSpokenKeyGate(keyGate);
+    announce(keyGate ?? '');
   }
   /**
    * §4.6a: while challenged, the only enabled draft actions are Confirm,
@@ -1411,7 +1739,21 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * so every button that runs one of these would drop the user who pressed it.
    * Native `disabled` stays for what cannot be done at all.
    */
-  const busy = inFlight || sourceLoading || sending;
+  const busy = inFlight || sourceLoading || sending || retrying;
+
+  /**
+   * A diagnostics or limited result drops the typed keys; when they were the
+   * whole draft the Apply bar goes, and the focus it held falls to <body>. Once
+   * the surface unlocks (a reload may follow), the Providers heading takes it —
+   * the card the dropped keys belong to. Never from where the user moved it.
+   * Closing a conflict panel takes its focused recovery button the same way.
+   */
+  useEffect(() => {
+    if (!resultFocusPending || locked) return;
+    setResultFocusPending(false);
+    if (document.activeElement === document.body)
+      (document.getElementById(PROVIDERS_HEADING_ID) ?? headingRef.current)?.focus();
+  }, [resultFocusPending, locked]);
 
   /**
    * [#550] An approval opened by a press makes that button impossible (natively
@@ -1516,9 +1858,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * [#490] Use model applies in one step only when nothing is staged on the
    * page and no other editor holds unstaged edits, so the request carries the
    * picker's change and nothing else — not even an earlier edit to the agent
-   * route the picker would otherwise re-send. Otherwise it reads Done.
+   * route the picker would otherwise re-send. Otherwise it reads Done, as it
+   * does while a credential Retry holds the write gate (#435): the pick is
+   * staged for the page's Apply rather than sent behind the Retry.
    */
   const golemApplies =
+    !retrying &&
     draft.source.kind === 'applied' &&
     draft.changes.length === 0 &&
     draft.needsReview.length === 0 &&
@@ -1539,7 +1884,23 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       classification: 'unknown',
       apiFormat: change.apiFormat ?? 'openai-compat',
       credentialState: 'none',
+      credentialSource: 'none',
+      keyMigratable: false,
     }));
+  // A failed load can identify the provider with an unresolved key. Only its
+  // sanitized diagnostic is available. Keep it out of editable/routable data.
+  const unavailableKeyProviders =
+    projection?.state === 'invalid' && preview === null
+      ? projection.diagnostics
+          .filter(
+            (item) =>
+              item.code === 'key_reference_unavailable' &&
+              item.blocking &&
+              item.subjectKind === 'provider' &&
+              item.subjectName !== ''
+          )
+          .map((item) => item.subjectName)
+      : [];
   const routableProviders = [...(body?.providers ?? []), ...stagedProviders];
 
   // A diagnostic about a provider or a use case that has a row belongs inside
@@ -1562,13 +1923,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // A profile source with no row changes is a complete write on its own — the
   // loaded, scrubbed profile document is the change — so nothing gates it here.
   const blocked =
-    unstagedEditors.size > 0
+    keyGate ??
+    (unstagedEditors.size > 0
       ? UNSTAGED_GATE
       : draft.needsReview.length > 0
         ? REVIEW_GATE
         : draft.source.kind === 'blank' && !bootstrapComplete(projected.changes)
           ? BOOTSTRAP_GATE
-          : null;
+          : null);
 
   // Hoisted out of the masthead JSX (was an inline IIFE) so the description
   // it carries can render on its own full-width line beneath `.controls`,
@@ -1791,6 +2153,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
           </p>
           <div className={styles.panelActions}>
             <button
+              ref={conflictActionRef}
               type="button"
               className={styles.button}
               disabled={sending || inFlight || sourceLoading}
@@ -1810,7 +2173,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         </div>
       )}
 
-      {outcome.notice !== '' && <p className={styles.notice}>{outcome.notice}</p>}
+      {(outcome.notice !== '' || outcome.retryNotice !== '') && (
+        <p className={styles.notice}>{joinNotices(outcome.notice, outcome.retryNotice)}</p>
+      )}
 
       {outcome.busy && (
         <div className={styles.panelActions}>
@@ -2194,11 +2559,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 <p className={styles.panelText}>
                   {/* A blank draft is offered over a Ready configuration too, where
                       Apply runs in `apply` mode and the result replaces the file. */}
+                  {/* #435: a stored key is not in the file, so a provider recreated
+                      with the same name and endpoint still finds it. The projection
+                      omits the store for ./models.json, which never uses it. */}
                   {draft.source.kind === 'blank'
                     ? mode === 'create'
                       ? 'This draft builds a new configuration from nothing. Applying it creates the file; the rows below are all pending.'
-                      : 'This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and API keys are not kept. The rows below are all pending.'
-                    : `This draft comes from profile ${draft.source.profileId} at revision ${draft.source.sourceRevision.slice(0, REVISION_HEAD)}. Applying it replaces the active configuration, and every provider key it carries is cleared unless you stage a replacement.`}
+                      : `This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and the API keys saved in models.json are not kept.${storedKeyNote} The rows below are all pending.`
+                    : `This draft comes from profile ${draft.source.profileId} at revision ${draft.source.sourceRevision.slice(0, REVISION_HEAD)}. Applying it replaces the active configuration, and the API keys saved in models.json are not kept.${storedKeyNote}`}
                 </p>
               </div>
             )}
@@ -2286,6 +2654,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   // mounted across a reload could re-stage stale values.
                   key={`providers-${draftEpoch}:${projection.revision ?? ''}:${locked}`}
                   providers={body.providers}
+                  unavailableKeyProviders={unavailableKeyProviders}
                   usedProviders={usedProviders}
                   usage={usage}
                   changes={draft.changes}
@@ -2295,6 +2664,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   vault={vault}
                   editable={canEdit}
                   sourceOrigin={projection.sourceOrigin}
+                  credentialStore={projection.credentialStore}
+                  onRetryCredentials={retryCredentials}
+                  busy={busy}
+                  // Retry's result takes the outcome's notice line, so it also waits
+                  // out a drop review or conflict panel, as Check destinations does.
+                  locked={locked || outcome.drops !== null || outcome.conflict !== null}
                   focusRequest={focusRequest}
                   onStage={stage}
                   onUnstagedChange={noteUnstaged}

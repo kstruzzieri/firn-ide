@@ -112,6 +112,32 @@ func TestWorkingDirectoryKeyReferenceIsRefused(t *testing.T) {
 	}
 }
 
+// A working-directory source whose read fails reports go-llm's io diagnostic
+// without ever parsing the file with Firn's environment: if the file became
+// readable after the failed read, the diagnostic must not depend on whether
+// the variable it references exists.
+func TestUnreadableWorkingDirectoryConfigNeverConsultsEnvironment(t *testing.T) {
+	for _, secretSet := range []bool{true, false} {
+		t.Run(fmt.Sprintf("secret set=%v", secretSet), func(t *testing.T) {
+			stageWorkdirConfig(t, workdirAgentConfig("http://127.0.0.1:1", "${"+workdirSecretName+"}"), false)
+			if !secretSet {
+				unsetenv(t, workdirSecretName)
+			}
+			orig := readConfigSource
+			t.Cleanup(func() { readConfigSource = orig })
+			readConfigSource = func(string) ([]byte, error) { return nil, os.ErrPermission } // readable again by the fallback
+
+			loaded, err := loadDefaultAgentConfig()
+			if !errors.Is(err, ErrAgentConfigInvalid) {
+				t.Fatalf("error = %v, want ErrAgentConfigInvalid", err)
+			}
+			if !loaded.HasConfigDiagnostic || loaded.ConfigDiagnostic != (config.Diagnostic{Code: config.CodeIO}) {
+				t.Fatalf("ConfigDiagnostic = %+v (has %v), want only code %q", loaded.ConfigDiagnostic, loaded.HasConfigDiagnostic, config.CodeIO)
+			}
+		})
+	}
+}
+
 func TestWorkingDirectoryConfigNamedByGoLLMConfigExpands(t *testing.T) {
 	work, _ := stageWorkdirConfig(t, workdirAgentConfig("http://127.0.0.1:1", "${"+workdirSecretName+"}"), false)
 	t.Setenv("GO_LLM_CONFIG", filepath.Join(work, "models.json"))
@@ -172,6 +198,7 @@ func TestWorkingDirectoryKeyReferenceSendsNoRequest(t *testing.T) {
 				stageWorkdirConfig(t, workdirAgentConfig(endpoint, "${"+workdirSecretName+"}"), form.viaSymlink)
 				svc := NewService(context.Background(), filesystem.NewOS(),
 					filepath.Join(t.TempDir(), "consent", "grants.json"), (&emitRecorder{}).emit, "")
+				svc.credStore = newFakeCredentialStore()
 				t.Cleanup(func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
@@ -231,8 +258,12 @@ func TestStagedScopeKeepsTheLoadedKey(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		scope.Release()
-		return scope.Model.target.apiKey, nil
+		defer scope.Release()
+		model, err := scope.Model(context.Background())
+		if err != nil {
+			return "", err
+		}
+		return model.target.apiKey, nil
 	}
 	if got, err := key(); err != nil || got != "literal-key" {
 		t.Fatalf("model key = %q, %v, want the literal", got, err)
@@ -260,6 +291,7 @@ func TestWorkingDirectoryKeyReferenceRefusedOnEveryReload(t *testing.T) {
 			_, raw := stageWorkdirConfig(t, workdirAgentConfig("http://127.0.0.1:1", "${"+workdirSecretName+"}"), form.viaSymlink)
 			svc := NewService(context.Background(), filesystem.NewOS(),
 				filepath.Join(t.TempDir(), "consent", "grants.json"), (&emitRecorder{}).emit, "")
+			svc.credStore = newFakeCredentialStore()
 			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
@@ -327,6 +359,7 @@ func newBoundScopeService(t *testing.T) (*Service, string) {
 	t.Helper()
 	svc := NewService(context.Background(), filesystem.NewOS(),
 		filepath.Join(t.TempDir(), "consent", "grants.json"), (&emitRecorder{}).emit, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

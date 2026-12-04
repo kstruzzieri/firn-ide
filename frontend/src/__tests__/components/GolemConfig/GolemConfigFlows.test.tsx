@@ -26,12 +26,14 @@ import type { CapabilityName, ModelProjection, ProviderProjection } from '../../
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   ApplyGolemSettings: jest.fn(),
   CreateGolemSettings: jest.fn(),
   ConfirmGolemSettingsApply: jest.fn(),
   CancelGolemSettingsApply: jest.fn(),
   ConfirmGolemDestinationGrants: jest.fn(),
   PrepareGolemDestinationGrants: jest.fn(),
+  GetGolemSettings: jest.fn(),
   ListGolemProfiles: jest.fn(),
   LoadGolemProfile: jest.fn(),
 }));
@@ -41,10 +43,12 @@ import {
   ConfirmGolemDestinationGrants,
   ConfirmGolemSettingsApply,
   CreateGolemSettings,
+  GetGolemSettings,
   ListGolemProfiles,
   LoadGolemProfile,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RetryGolemCredentials,
 } from '../../../wails/bindings';
 
 const testRevision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -87,6 +91,8 @@ const hosted = (over: Partial<ProviderProjection> = {}): ProviderProjection => (
   classification: 'remote',
   apiFormat: 'openai-compat',
   credentialState: 'available',
+  credentialSource: 'file',
+  keyMigratable: false,
   ...over,
 });
 
@@ -123,7 +129,7 @@ const loadedProfile = {
     editable: true,
     routes: [{ useCase: 'chat', role: 'chat-role' }],
     models: [model({ hasThinkTags: false })],
-    providers: [hosted({ credentialState: 'none' })],
+    providers: [hosted({ credentialState: 'none', credentialSource: 'none' })],
     diagnostics: [],
   },
 };
@@ -375,9 +381,7 @@ describe('Apply bar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
     expect(screen.queryByTestId('golem-config-draft')).not.toBeInTheDocument();
-    expect(
-      within(screen.getByTestId('provider-row-hosted')).getByText('Key present')
-    ).toBeVisible();
+    expect(within(screen.getByTestId('provider-row-hosted')).getByText('File')).toBeVisible();
   });
 
   it('refuses locally when the draft cannot form a valid request', async () => {
@@ -438,6 +442,7 @@ describe('terminal apply results', () => {
       source: { kind: 'applied' },
       changes: [{ kind: 'provider-key-set', name: 'hosted' }],
       keys: { hosted: KEY },
+      keyDestination: 'store',
     });
 
     expect(await screen.findByText('Configuration applied.', { selector: 'p' })).toBeVisible();
@@ -841,6 +846,7 @@ describe('nonterminal apply results', () => {
         source: { kind: 'applied' },
         changes: [{ kind: 'provider-key-set', name: 'hosted' }],
         keys: { hosted: KEY },
+        keyDestination: 'store',
       },
     });
     expect(await screen.findByText('Configuration applied.', { selector: 'p' })).toBeVisible();
@@ -1776,7 +1782,9 @@ describe('alert regions mounted before their messages', () => {
     await clickApply();
 
     await waitFor(() =>
-      expect(region).toHaveTextContent(/configuration moved while this draft was open/)
+      expect(region).toHaveTextContent(
+        'The configuration moved while this draft was open, so models.json was not written.'
+      )
     );
     expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
   });
@@ -1825,6 +1833,18 @@ describe('outcome-unknown recovery', () => {
     expect(
       within(screen.getByTestId('provider-row-hosted')).getByText('Needs review')
     ).toBeInTheDocument();
+
+    // #435: the lost Apply may have saved the retained change, so quitting
+    // cannot claim it was never written; only that discarding writes nothing.
+    const pending = confirmConfigClose('quit');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(
+      within(dialog).getByText(
+        'The staged changes and any API key you entered are dropped, and models.json does not change.'
+      )
+    ).toBeVisible();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    await expect(pending).resolves.toBe(false);
   });
 
   it('keeps the recovery state while the reload is busy', async () => {
@@ -1940,6 +1960,104 @@ describe('unsaved-work transitions', () => {
     expect(hasUnsavedConfigWork()).toBe(false);
     await expect(confirmConfigClose('quit')).resolves.toBe(true);
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  // #435: the close waits out an in-flight Apply, then decides from the draft
+  // that Apply's result left, not the one React has yet to re-render.
+  it('closes without a dialog once an in-flight Apply saved the draft', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    await mountWorkspace();
+    await stageEndpoint();
+    await clickApply();
+    expect(hasUnsavedConfigWork()).toBe(true);
+
+    const pending = confirmConfigClose('quit');
+    // Outside act: React renders on its own schedule, as it does in the app,
+    // after the close handler's continuation has already run.
+    settleApply({ status: 'applied', projection: { ...readyProjection, revision: movedRevision } });
+    await waitFor(() => expect(hasUnsavedConfigWork()).toBe(false));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('lets a waiting close finish when the surface unmounts before the write settles', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    const { unmount } = render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByTestId('provider-row-hosted');
+    await stageEndpoint();
+    await clickApply();
+
+    const pending = confirmConfigClose('quit');
+    unmount(); // a tab close took the surface while the quit waited
+    settleApply({ status: 'applied', projection: { ...readyProjection, revision: movedRevision } });
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('lets a waiting close finish when the surface unmounts before its result commits', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    const { unmount } = render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByTestId('provider-row-hosted');
+    await stageEndpoint();
+    await clickApply();
+
+    const pending = confirmConfigClose('quit');
+    settleApply({ status: 'applied', projection: { ...readyProjection, revision: movedRevision } });
+    // The result is set and the write waits for its commit; React has not rendered.
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    unmount();
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it('says the store may have changed when an in-flight Apply ended uncertain', async () => {
+    let settleApply!: (value: unknown) => void;
+    (ApplyGolemSettings as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleApply = resolve;
+        })
+    );
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+
+    const pending = confirmConfigClose('quit');
+    settleApply({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'uncertain',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(
+      within(dialog).getByText(/Key changes the credential store already made stay\./)
+    ).toBeVisible();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    await expect(pending).resolves.toBe(false);
   });
 
   it('asks before a dirty shutdown and lands focus on Keep editing', async () => {
@@ -2070,12 +2188,43 @@ describe('blank draft source panel', () => {
   };
 
   it('says Apply replaces the active configuration when one exists', async () => {
+    reload({ ...readyProjection, credentialStore: { backend: 'keychain', state: 'available' } });
     await mountWorkspace();
     await openBlankSourcePanel();
 
-    expect(screen.getByText(/Applying it replaces the active configuration/)).toBeInTheDocument();
-    expect(screen.getByText(/providers, routes and API keys are not kept/)).toBeInTheDocument();
+    // #435: a recreated provider with the same name and endpoint still finds its stored key.
+    expect(
+      screen.getByText(
+        'This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and the API keys saved in models.json are not kept. A provider with the same name and endpoint can still use a key Keychain holds. The rows below are all pending.'
+      )
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Applying it creates the file/)).not.toBeInTheDocument();
+  });
+
+  it('says a profile drops the keys saved in models.json, not a key the store holds', async () => {
+    reload({ ...readyProjection, credentialStore: { backend: 'keychain', state: 'available' } });
+    (LoadGolemProfile as jest.Mock).mockResolvedValueOnce(loadedProfile);
+    await mountWorkspace();
+    await pickSource('local', 'Curated');
+    await userEvent.click(await screen.findByRole('button', { name: 'source → curated/local' }));
+
+    expect(
+      screen.getByText(
+        `This draft comes from profile curated/local at revision ${profileRevision.slice(0, 12)}. Applying it replaces the active configuration, and the API keys saved in models.json are not kept. A provider with the same name and endpoint can still use a key Keychain holds.`
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('names no stored key where no credential store is in use', async () => {
+    reload({ ...readyProjection, credentialStore: { backend: 'none', state: 'unavailable' } });
+    await mountWorkspace();
+    await openBlankSourcePanel();
+
+    expect(
+      screen.getByText(
+        'This draft builds a new configuration from nothing. Applying it replaces the active configuration: its providers, routes and the API keys saved in models.json are not kept. The rows below are all pending.'
+      )
+    ).toBeInTheDocument();
   });
 
   it('says Apply creates the file when no configuration exists', async () => {
@@ -2982,5 +3131,1277 @@ describe('busy buttons keep keyboard focus (#550)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Cancel approval' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toHaveFocus());
+  });
+
+  it('Retry calls RetryGolemCredentials and renders the returned projection without discarding a dirty draft', async () => {
+    const lockedProjection = {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain' as const, state: 'locked' as const },
+      providers: [
+        hosted({
+          credentialState: 'store_locked',
+          credentialSource: 'none',
+          keyMigratable: false,
+        }),
+      ],
+    };
+    const unlockedProjection = {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain' as const, state: 'available' as const },
+      providers: [
+        hosted({
+          credentialState: 'available',
+          credentialSource: 'store',
+          keyMigratable: false,
+        }),
+      ],
+    };
+    (ReloadGolemSettings as jest.Mock).mockResolvedValueOnce({
+      busy: false,
+      projection: lockedProjection,
+    });
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(unlockedProjection);
+
+    render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByText('Keychain locked');
+
+    // A format edit keeps this endpoint's Retry available while the draft is dirty.
+    await openProvider();
+    await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+    await stage();
+    await cancelEditor();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider hosted' })
+    );
+    await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
+    await screen.findByText('Keychain');
+    // Dirty draft survived Retry.
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
+  });
+
+  it('Apply sends keyDestination "store" for a literal and omits it for a ${K}-only request', async () => {
+    const keychainProjection = {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain', state: 'available' },
+    };
+    reload(keychainProjection);
+    applyReturns({
+      status: 'applied',
+      projection: { ...keychainProjection, revision: movedRevision },
+    });
+    await mountWorkspace();
+
+    // 1. Literal key sends keyDestination: 'store'.
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toEqual({
+      targetRevision: testRevision,
+      source: { kind: 'applied' },
+      changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+      keys: { hosted: KEY },
+      keyDestination: 'store',
+    });
+
+    // 2. ${K}-only request omits keyDestination.
+    await openProvider('hosted');
+    const keyInput = screen.getByLabelText('New API key');
+    await userEvent.click(keyInput);
+    await userEvent.paste('${OPENAI_API_KEY}');
+    await stage();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toEqual({
+      targetRevision: movedRevision,
+      source: { kind: 'applied' },
+      changes: [{ kind: 'provider-key-set', name: 'hosted' }],
+      keys: { hosted: '${OPENAI_API_KEY}' },
+    });
+  });
+
+  it('keeps staged key after credential_store_failed and renders all credentialOutcome notices including capitalized fallback', async () => {
+    // credential_store_failed with unchanged keeps staged key in vault & draft.
+    reload({
+      ...readyProjection,
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    expect(
+      await screen.findByText(
+        'Keychain did not make the change, and models.json was not changed; try Apply again.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+    // Staged key is retained -> Apply button stays enabled and resends the same key.
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
+
+    // partial notice
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'partial',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await clickApply();
+    // The second request carries the very key the first one did.
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'store' });
+    // The store operations may have been saves or deletes: the copy names neither.
+    expect(
+      await screen.findByText(
+        'Keychain made some of the key changes before it stopped; models.json was not changed. Apply again to finish.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+
+    // applied-with-failed-save notice (conflict)
+    applyReturns({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+    });
+    await clickApply();
+    expect(
+      await screen.findByText(
+        'Keychain finished the key changes, but models.json was not changed.',
+        {
+          selector: 'p',
+        }
+      )
+    ).toBeVisible();
+  });
+
+  it('capitalizes fallback store name in uncertain notice and repaints the store after key_destination_changed', async () => {
+    // Fallback backend (no credentialStore -> "the credential store" -> "The credential store ...")
+    reload(readyProjection);
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'uncertain',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    const reloadsBefore = (ReloadGolemSettings as jest.Mock).mock.calls.length;
+    await stageKey();
+    await clickApply();
+    expect(
+      await screen.findByText(
+        'The credential store may or may not have made the change; models.json was not changed. Apply again to finish.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+
+    // key_destination_changed repaints AFTER settle: settle's invalidateLoads()
+    // would discard a read started before it, leaving the stale store state.
+    // It reads the settings in effect, never a reload that could adopt a newer revision.
+    (GetGolemSettings as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: { backend: 'keychain', state: 'unavailable' },
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: '',
+          subjectName: '',
+          blocking: true,
+        },
+      ],
+    });
+    const readsBefore = (GetGolemSettings as jest.Mock).mock.calls.length;
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(readsBefore + 1));
+    expect(ReloadGolemSettings).toHaveBeenCalledTimes(reloadsBefore);
+    expect(
+      await screen.findByText(
+        'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.',
+        { selector: 'p' }
+      )
+    ).toBeVisible();
+    await openProvider();
+    expect(
+      await screen.findByText(
+        'No credential store is available. This key will be written to models.json in plaintext.'
+      )
+    ).toBeVisible();
+  });
+});
+
+describe('#435 credential Retry and the key destination Apply sends', () => {
+  const keychain = (state: 'available' | 'locked' | 'unavailable') => ({
+    backend: 'keychain' as const,
+    state,
+  });
+  /** `hosted` holds a stored key the locked store cannot read; `spare` keeps a Retry row. */
+  const lockedProjection = (over: Record<string, unknown> = {}) => ({
+    ...readyProjection,
+    credentialStore: keychain('locked'),
+    providers: [
+      hosted({ credentialState: 'store_locked', credentialSource: 'none' }),
+      hosted({
+        name: 'spare',
+        endpoint: 'https://spare.example.com/v1',
+        credentialState: 'store_locked',
+        credentialSource: 'none',
+      }),
+    ],
+    ...over,
+  });
+  const retryButton = (name = 'hosted') =>
+    screen.getByRole('button', { name: `Retry stored key for provider ${name}` });
+  const announcement = () => screen.getByTestId('golem-config-notice-announcement');
+
+  it('shows and announces a Retry that fails', async () => {
+    reload(lockedProjection());
+    (RetryGolemCredentials as jest.Mock).mockRejectedValueOnce(
+      new Error('Keychain did not answer.')
+    );
+    await mountWorkspace();
+    await userEvent.click(retryButton());
+
+    expect(await screen.findByText('Keychain did not answer.', { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent('Keychain did not answer.'));
+  });
+
+  it('says the store is still locked after a Retry that leaves it locked, and takes that back once it opens', async () => {
+    reload(lockedProjection());
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(lockedProjection());
+    await mountWorkspace();
+    await userEvent.click(retryButton());
+
+    expect(await screen.findByText('Keychain is still locked.', { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent('Keychain is still locked.'));
+
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ credentialState: 'available', credentialSource: 'store' })],
+    });
+    await userEvent.click(retryButton());
+    await waitFor(() =>
+      expect(screen.queryByText('Keychain is still locked.', { selector: 'p' })).toBeNull()
+    );
+  });
+
+  it('keeps focus on Retry and an open editor’s unstaged input while the store stays locked', async () => {
+    const retry = pending();
+    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(retry.promise);
+    reload(lockedProjection());
+    await mountWorkspace();
+    await openProvider('spare');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.type(endpoint, '-draft');
+
+    const button = retryButton();
+    pressKeepingFocus(button);
+    expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
+    // [#550] In flight it is inert, never natively disabled, so focus stays.
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+
+    await act(async () => retry.settle(lockedProjection()));
+    expect(retryButton()).toBe(button);
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByLabelText('Endpoint')).toBe(endpoint);
+    expect(endpoint).toHaveValue('https://spare.example.com/v1-draft');
+  });
+
+  it('lands focus on the row when Retry unlocks it', async () => {
+    reload(lockedProjection());
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      lockedProjection({
+        credentialStore: keychain('available'),
+        providers: [
+          hosted({ credentialState: 'available', credentialSource: 'store' }),
+          hosted({
+            name: 'spare',
+            endpoint: 'https://spare.example.com/v1',
+            credentialState: 'store_locked',
+            credentialSource: 'none',
+          }),
+        ],
+      })
+    );
+    await mountWorkspace();
+    await userEvent.click(retryButton());
+    await waitFor(() => expect(screen.getByTestId('provider-row-hosted')).toHaveFocus());
+  });
+
+  it('sends keyDestination "store" for a key typed under the store destination after the store goes away', async () => {
+    reload(lockedProjection());
+    applyReturns({
+      status: 'applied',
+      projection: { ...readyProjection, revision: movedRevision },
+    });
+    await mountWorkspace();
+    await stageKey(); // typed while "Saved in Keychain" was shown
+    // Retry repaints the store as gone without touching the draft.
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      lockedProjection({ credentialStore: keychain('unavailable') })
+    );
+    await userEvent.click(retryButton('spare'));
+    await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(retryButton('spare')).not.toHaveAttribute('aria-disabled', 'true'));
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'store' });
+  });
+
+  it('sends keyDestination "file" for a key typed under the plaintext warning', async () => {
+    reload({ ...readyProjection, credentialStore: keychain('unavailable') });
+    applyReturns({
+      status: 'applied',
+      projection: { ...readyProjection, revision: movedRevision },
+    });
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
+  });
+});
+
+describe('#435 review: removal, store results, focus and staged keys', () => {
+  const keychain = (state: 'available' | 'locked' | 'unavailable') => ({
+    backend: 'keychain' as const,
+    state,
+  });
+  const spare = (over: Partial<ProviderProjection> = {}) =>
+    hosted({ name: 'spare', endpoint: 'https://spare.example.com/v1', ...over });
+  const announcement = () => screen.getByTestId('golem-config-notice-announcement');
+  const applied = () => ({
+    status: 'applied',
+    projection: { ...readyProjection, revision: movedRevision },
+  });
+  const deleteBox = () =>
+    screen.getByRole('checkbox', { name: /Also delete the stored key from Keychain/ });
+  const escape = (text: string) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+  it.each([
+    ['unchecks', true, false],
+    ['checks', false, true],
+  ])(
+    'sends the delete choice a reopened removal %s, even when it is closed with Cancel',
+    async (_verb, before, after) => {
+      reload({
+        ...readyProjection,
+        credentialStore: keychain('available'),
+        providers: [hosted(), spare({ credentialSource: 'store' })],
+      });
+      applyReturns(applied());
+      await mountWorkspace();
+      await openProvider('spare');
+      if (before) await userEvent.click(deleteBox());
+      await userEvent.click(screen.getByRole('button', { name: 'Remove provider' }));
+
+      await openProvider('spare');
+      expect(deleteBox()).toHaveProperty('checked', before);
+      await userEvent.click(deleteBox());
+      await cancelEditor();
+      await clickApply();
+
+      await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+      expect(lastApply().changes).toEqual([
+        { kind: 'provider-remove', name: 'spare', ...(after ? { deleteStoredKey: true } : {}) },
+      ]);
+    }
+  );
+
+  it('keeps the typed key and its change after a failed save the store had already taken, and repaints only the column', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted(), spare()],
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+      diagnostics: [
+        { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+      ],
+    });
+    (GetGolemSettings as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted(), spare({ credentialSource: 'store' })],
+    });
+    await mountWorkspace();
+    await stageEndpoint();
+    await stageKey();
+    await clickApply();
+
+    const text =
+      'Keychain finished the key changes, but models.json was not changed. Apply again to finish.';
+    expect(await screen.findByText(text, { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent(text));
+    await waitFor(() =>
+      expect(within(screen.getByTestId('provider-row-spare')).getByText('Keychain')).toBeVisible()
+    );
+    expect(GetGolemSettings).toHaveBeenCalledTimes(1);
+    // The draft is untouched: the endpoint change and the typed key still wait for Apply.
+    const row = screen.getByTestId('provider-row-hosted');
+    expect(within(row).getByText('https://api.example.com/v2')).toBeVisible();
+    expect(within(row).getByText('Key staged')).toBeVisible();
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toMatchObject({
+      changes: [
+        { kind: 'provider-update', name: 'hosted', endpoint: 'https://api.example.com/v2' },
+        { kind: 'provider-key-set', name: 'hosted' },
+      ],
+      keys: { hosted: KEY },
+      keyDestination: 'store',
+    });
+  });
+
+  it('leaves the columns alone when the refreshed settings are on another revision', async () => {
+    reload({ ...readyProjection, credentialStore: keychain('available') });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'uncertain',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    (GetGolemSettings as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      revision: movedRevision,
+      credentialStore: keychain('available'),
+      providers: [hosted({ credentialSource: 'store' }), spare()],
+    });
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(screen.queryByTestId('provider-row-spare')).toBeNull();
+  });
+
+  it('keeps a staged Move and the Apply bar when the store’s loss stops it, and never asks for the key again', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ keyMigratable: true })],
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Move to Keychain provider hosted' }));
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply().changes).toEqual([{ kind: 'provider-key-migrate', name: 'hosted' }]);
+
+    const row = screen.getByTestId('provider-row-hosted');
+    expect(
+      await within(row.parentElement!).findByText(
+        "The credential store is no longer available, so this provider's stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back."
+      )
+    ).toBeVisible();
+    expect(within(row).getByText('Key staged')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
+    expect(screen.queryByText(/Enter any API key you typed again/)).toBeNull();
+    expect(announcement()).not.toHaveTextContent(/Enter any API key you typed again/);
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply().changes).toEqual([{ kind: 'provider-key-migrate', name: 'hosted' }]);
+  });
+
+  it.each(['unchanged', 'partial'])(
+    'offers Undo for a conflicting migration (%s)',
+    async (credentialOutcome) => {
+      const projection = {
+        ...readyProjection,
+        credentialStore: keychain('available'),
+        providers: [hosted({ keyMigratable: true })],
+      };
+      reload(projection);
+      if (credentialOutcome === 'partial') {
+        (GetGolemSettings as jest.Mock).mockResolvedValueOnce(projection);
+      }
+      applyReturns({
+        status: 'diagnostics',
+        consentOutcome: 'unchanged',
+        credentialOutcome,
+        diagnostics: [
+          {
+            code: 'key_migration_conflict',
+            subjectKind: 'provider',
+            subjectName: 'hosted',
+            blocking: true,
+          },
+        ],
+      });
+      await mountWorkspace();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Move to Keychain provider hosted' })
+      );
+      await clickApply();
+      const row = screen.getByTestId('provider-row-hosted');
+      expect(
+        await within(row.parentElement!).findByText(/already holds a different key/)
+      ).toBeVisible();
+      if (credentialOutcome === 'partial') {
+        expect(announcement()).toHaveTextContent('Undo the conflicting move');
+      }
+      await userEvent.click(within(row).getByRole('button', { name: /^Undo/ }));
+      expect(within(row).getByText('File')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    }
+  );
+
+  it('keeps the draft on its revision when the settings move under a refused stored-key delete', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted(), spare({ credentialSource: 'store' })],
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: 'provider',
+          subjectName: 'spare',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    await openProvider('spare');
+    await userEvent.click(deleteBox());
+    await userEvent.click(screen.getByRole('button', { name: 'Remove provider' }));
+
+    // Another editor changes the settings while the refusal is on its way back.
+    const moved = {
+      ...readyProjection,
+      revision: movedRevision,
+      credentialStore: keychain('unavailable'),
+      providers: [hosted(), spare({ credentialSource: 'none' }), hosted({ name: 'third' })],
+    };
+    (ReloadGolemSettings as jest.Mock).mockResolvedValue({ busy: false, projection: moved });
+    (GetGolemSettings as jest.Mock).mockResolvedValue(moved);
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+
+    expect(screen.queryByTestId('provider-row-third')).toBeNull();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toMatchObject({
+      targetRevision: testRevision,
+      changes: [{ kind: 'provider-remove', name: 'spare', deleteStoredKey: true }],
+    });
+  });
+
+  it('drops a column repaint that a later credential Retry overtook', async () => {
+    const locked = (over: Record<string, unknown> = {}) => ({
+      ...readyProjection,
+      credentialStore: keychain('locked'),
+      providers: [
+        hosted({ credentialState: 'store_locked', credentialSource: 'none' }),
+        spare({ credentialState: 'store_locked', credentialSource: 'none' }),
+      ],
+      ...over,
+    });
+    reload(locked());
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'uncertain',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    const columns = pending();
+    (GetGolemSettings as jest.Mock).mockReturnValueOnce(columns.promise);
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
+
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      locked({
+        credentialStore: keychain('available'),
+        providers: [
+          hosted({ credentialState: 'available', credentialSource: 'store' }),
+          spare({ credentialState: 'available', credentialSource: 'store' }),
+        ],
+      })
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Retry stored key for provider spare' })
+      ).toBeNull()
+    );
+
+    // The repaint the Apply result started lands last, with the older projection.
+    await act(async () => columns.settle(locked()));
+    expect(
+      screen.queryByRole('button', { name: 'Retry stored key for provider spare' })
+    ).toBeNull();
+    expect(within(screen.getByTestId('provider-row-spare')).getByText('Keychain')).toBeVisible();
+  });
+
+  it.each([
+    [
+      'one problem with a subject',
+      [{ code: 'provider_in_use', subjectKind: 'provider', subjectName: 'hosted', blocking: true }],
+      'Nothing was applied. The reason is shown with provider hosted.',
+    ],
+    [
+      'one problem without a subject',
+      [{ code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true }],
+      // Its own sentence: a subjectless one is listed with the page's diagnostics, not a setting.
+      'Nothing was applied. Configuration could not be saved.',
+    ],
+    [
+      'several problems',
+      [
+        { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+        { code: 'provider_in_use', subjectKind: 'provider', subjectName: 'hosted', blocking: true },
+      ],
+      'Nothing was applied: 2 problems were found.',
+    ],
+  ])(
+    'shows and announces a diagnostics result that says nothing else: %s',
+    async (_case, diagnostics, text) => {
+      applyReturns({ status: 'diagnostics', consentOutcome: 'unchanged', diagnostics });
+      await mountWorkspace();
+      await stageEndpoint();
+      await clickApply();
+
+      expect(await screen.findByText(text, { selector: 'p' })).toBeVisible();
+      await waitFor(() => expect(announcement()).toHaveTextContent(text));
+    }
+  );
+
+  it('shows and announces a changed key destination, and lands focus on Providers', async () => {
+    reload({ ...readyProjection, credentialStore: keychain('available') });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        { code: 'key_destination_changed', subjectKind: '', subjectName: '', blocking: true },
+      ],
+    });
+    await mountWorkspace();
+    await stageKey();
+    (GetGolemSettings as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: keychain('unavailable'),
+    });
+    await clickApply();
+
+    const text =
+      'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.';
+    expect(await screen.findByText(text, { selector: 'p' })).toBeVisible();
+    // Said once on the page: the subjectless diagnostic is the notice, not a list item too.
+    expect(screen.queryByRole('list', { name: 'Configuration diagnostics' })).toBeNull();
+    await waitFor(() => expect(announcement()).toHaveTextContent(text));
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Providers' })).toHaveFocus());
+  });
+
+  it('lands focus on the row when Move to Keychain stages and its button goes', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ keyMigratable: true })],
+    });
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Move to Keychain provider hosted' }));
+
+    const row = screen.getByTestId('provider-row-hosted');
+    expect(within(row).getByText('Key staged')).toBeVisible();
+    await waitFor(() => expect(row).toHaveFocus());
+  });
+
+  it('hands focus to Reload & review draft when a conflict settles the whole draft away', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ keyMigratable: true })],
+    });
+    // The key moved; models.json changed under the prompt, so the save conflicts.
+    applyReturns({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+    });
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Move to Keychain provider hosted' }));
+    screen.getByRole('button', { name: 'Apply' }).focus();
+    await userEvent.keyboard('{Enter}');
+
+    const review = await screen.findByRole('button', { name: 'Reload & review draft' });
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    await waitFor(() => expect(review).toHaveFocus());
+  });
+
+  // #435: the recovery button goes with the panel once its reload lands; the
+  // Providers heading, where the moved key's row is, takes the focus it held.
+  it.each(['Reload & review draft', 'Discard draft'])(
+    'hands focus to Providers once %s settles the conflict',
+    async (action) => {
+      reload({
+        ...readyProjection,
+        credentialStore: keychain('available'),
+        providers: [hosted({ keyMigratable: true })],
+      });
+      applyReturns({
+        status: 'conflict',
+        conflict: 'target',
+        consentOutcome: 'unchanged',
+        credentialOutcome: 'applied',
+      });
+      await mountWorkspace();
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Move to Keychain provider hosted' })
+      );
+      screen.getByRole('button', { name: 'Apply' }).focus();
+      await userEvent.keyboard('{Enter}');
+      const recovery = await screen.findByRole('button', { name: action });
+      recovery.focus();
+      await userEvent.keyboard('{Enter}');
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: action })).toBeNull());
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Providers' })).toHaveFocus());
+    }
+  );
+
+  it('undoes only a refused key change from its row while the store is unavailable, and lands focus on the row', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: keychain('available'),
+      providers: [hosted({ keyMigratable: true })],
+    });
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    // The column repaint after the refusal: the store has gone.
+    (GetGolemSettings as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: keychain('unavailable'),
+      providers: [hosted()],
+    });
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Move to Keychain provider hosted' }));
+    await openProvider();
+    await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
+    await screen.findByText(/Undo that change/);
+
+    const row = screen.getByTestId('provider-row-hosted');
+    await userEvent.click(
+      within(row).getByRole('button', { name: 'Undo key change for provider hosted' })
+    );
+    expect(within(row).queryByText('Key staged')).toBeNull();
+    await waitFor(() => expect(row).toHaveFocus());
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply().changes).toEqual([
+      { kind: 'provider-update', name: 'hosted', apiFormat: 'ollama' },
+    ]);
+  });
+
+  it('takes an undone Clear out of the open editor too, so Done cannot send it again', async () => {
+    reload({ ...readyProjection, credentialStore: keychain('available') });
+    await mountWorkspace();
+    await openProvider();
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    await stage();
+
+    const row = screen.getByTestId('provider-row-hosted');
+    await userEvent.click(
+      within(row).getByRole('button', { name: 'Undo key change for provider hosted' })
+    );
+    expect(screen.getByLabelText('Clear the stored API key')).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+  });
+
+  const DISCARD_WRITES_NOTHING =
+    'The staged changes and any API key you entered are dropped, and models.json does not change.';
+  it.each([
+    [
+      'a result that changed the store',
+      'unchanged',
+      'applied',
+      'The staged changes and any API key you entered are dropped, and models.json does not change. Key changes Keychain already made stay.',
+    ],
+    ['a result that did not', 'unchanged', 'unchanged', DISCARD_WRITES_NOTHING],
+    // #435: Confirm saved the destination approval before the store call was
+    // cancelled, so the copy cannot claim nothing has been written.
+    ['a result that recorded an approval', 'recorded', 'unchanged', DISCARD_WRITES_NOTHING],
+  ] as const)(
+    'says what Discard keeps after %s',
+    async (_case, consentOutcome, credentialOutcome, body) => {
+      reload({ ...readyProjection, credentialStore: keychain('available') });
+      applyReturns({
+        status: 'diagnostics',
+        consentOutcome,
+        credentialOutcome,
+        diagnostics: [
+          { code: 'config_save_failed', subjectKind: '', subjectName: '', blocking: true },
+        ],
+      });
+      await mountWorkspace();
+      await stageEndpoint();
+      await stageKey();
+      await clickApply();
+      await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+      await screen.findByText(
+        /models.json was not changed|Nothing was applied|configuration not applied/,
+        {
+          selector: 'p',
+        }
+      );
+
+      await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      let dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText(body)).toBeVisible();
+
+      // Discarded: the next draft carries no store change.
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Discard & reload' }));
+      await waitFor(() => expect(screen.queryByTestId('golem-config-draft')).toBeNull());
+      await stageEndpoint();
+      await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText(DISCARD_WRITES_NOTHING)).toBeVisible();
+    }
+  );
+
+  it('keeps an Apply notice when a Retry adds its line, and takes back only that line', async () => {
+    const locked = (over: Record<string, unknown> = {}) => ({
+      ...readyProjection,
+      credentialStore: keychain('locked'),
+      providers: [
+        hosted({ credentialState: 'store_locked', credentialSource: 'none' }),
+        spare({ credentialState: 'store_locked', credentialSource: 'none' }),
+      ],
+      ...over,
+    });
+    reload(locked());
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'partial',
+      diagnostics: [
+        {
+          code: 'credential_store_failed',
+          subjectKind: 'provider',
+          subjectName: 'hosted',
+          blocking: true,
+        },
+      ],
+    });
+    await mountWorkspace();
+    await stageKey();
+    await clickApply();
+    const partial =
+      'Keychain made some of the key changes before it stopped; models.json was not changed. Apply again to finish.';
+    expect(await screen.findByText(partial, { selector: 'p' })).toBeVisible();
+
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(locked());
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
+    expect(
+      await screen.findByText(`${partial} Keychain is still locked.`, { selector: 'p' })
+    ).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent('Keychain is still locked.'));
+
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      locked({
+        credentialStore: keychain('available'),
+        providers: [
+          hosted({ credentialState: 'available', credentialSource: 'store' }),
+          spare({ credentialState: 'available', credentialSource: 'store' }),
+        ],
+      })
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/Keychain is still locked\./, { selector: 'p' })).toBeNull()
+    );
+    expect(screen.getByText(partial, { selector: 'p' })).toBeVisible();
+  });
+
+  it('asks for the store for a key typed under its copy, even when a Retry hides it before Done', async () => {
+    const locked = (over: Record<string, unknown> = {}) => ({
+      ...readyProjection,
+      credentialStore: keychain('locked'),
+      providers: [hosted(), spare({ credentialState: 'store_locked', credentialSource: 'none' })],
+      ...over,
+    });
+    reload(locked());
+    applyReturns(applied());
+    await mountWorkspace();
+    await openProvider();
+    await userEvent.type(screen.getByLabelText('New API key'), KEY);
+    expect(
+      screen.getByText('Saved in Keychain. Your system may ask you to unlock it.')
+    ).toBeVisible();
+
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(
+      locked({ credentialStore: keychain('unavailable') })
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
+    await waitFor(() => expect(RetryGolemCredentials).toHaveBeenCalledTimes(1));
+    // The editor keeps saying where this key goes, not the plaintext warning.
+    expect(
+      await screen.findByText(
+        /^Firn now finds Keychain unavailable\. This key still goes to Keychain/
+      )
+    ).toBeVisible();
+
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'store' });
+  });
+
+  it('drops a staged key when the endpoint it was typed for changes', async () => {
+    applyReturns(applied());
+    await mountWorkspace();
+    await stageKey();
+    await openProvider();
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://api.example.com/v2');
+
+    const caution =
+      'Changing the endpoint drops the key you typed. Type it again for the new endpoint.';
+    expect(screen.getByText(caution)).toBeVisible();
+    expect(endpoint).toHaveAccessibleDescription(escape(caution));
+    await stage();
+    await cancelEditor();
+    await clickApply();
+
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toEqual({
+      targetRevision: testRevision,
+      source: { kind: 'applied' },
+      changes: [
+        { kind: 'provider-update', name: 'hosted', endpoint: 'https://api.example.com/v2' },
+      ],
+      keys: {},
+    });
+  });
+
+  it('drops the key staged with a new provider when that provider’s endpoint changes', async () => {
+    applyReturns(applied());
+    await mountWorkspace();
+    await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+    await userEvent.type(screen.getByLabelText('Provider name'), 'fresh');
+    await userEvent.type(screen.getByLabelText('Endpoint'), 'https://fresh.example.com/v1');
+    await userEvent.type(screen.getByLabelText('New API key'), KEY);
+    await stage();
+
+    await openProvider('fresh');
+    const endpoint = screen.getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'https://other.example.com/v1');
+    expect(endpoint).toHaveAccessibleDescription(
+      escape('Changing the endpoint drops the key you typed. Type it again for the new endpoint.')
+    );
+    await stage();
+    await cancelEditor();
+    await clickApply();
+
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toEqual({
+      targetRevision: testRevision,
+      source: { kind: 'applied' },
+      changes: [
+        {
+          kind: 'provider-add',
+          name: 'fresh',
+          endpoint: 'https://other.example.com/v1',
+          apiFormat: 'openai-compat',
+        },
+      ],
+      keys: {},
+    });
+  });
+});
+
+describe('#435 review: where a staged key goes, and Check', () => {
+  const secretService = (state: 'available' | 'unavailable' | 'unchecked' | 'locked') => ({
+    backend: 'secret_service' as const,
+    state,
+  });
+  const spare = (over: Partial<ProviderProjection> = {}) =>
+    hosted({ name: 'spare', endpoint: 'https://spare.example.com/v1', ...over });
+  const keyless = (name: string) =>
+    hosted({
+      name,
+      endpoint: `https://${name}.example.com/v1`,
+      credentialState: 'none',
+      credentialSource: 'none',
+    });
+  const settings = (state: 'available' | 'unavailable', spareSource: 'store' | 'none') => ({
+    ...readyProjection,
+    credentialStore: secretService(state),
+    providers: [
+      hosted(),
+      spare({
+        credentialSource: spareSource,
+        credentialState: spareSource === 'store' ? 'available' : 'store_unavailable',
+      }),
+      keyless('third'),
+      keyless('zeta'),
+    ],
+  });
+  const PLAINTEXT =
+    'No credential store is available. This key will be written to models.json in plaintext.';
+  const STORE_SHOWN = 'Saved in Secret Service, not in models.json.';
+  const MIXED =
+    'Apply is unavailable: some staged API keys were entered for Secret Service, others for models.json in plaintext. Enter the API key for provider hosted again.';
+  const announcement = () => screen.getByTestId('golem-config-notice-announcement');
+
+  async function typeKeyFor(name: string, shown: string, value = KEY): Promise<void> {
+    await openProvider(name);
+    expect(await screen.findByText(shown)).toBeVisible();
+    await userEvent.type(screen.getByLabelText('New API key'), value);
+    await stage();
+    await cancelEditor();
+  }
+
+  /**
+   * spare's stored-key delete is refused while Secret Service is down; hosted's
+   * key is typed under the plaintext warning and kept by the second refusal;
+   * Secret Service is back before that refusal's column refresh probes.
+   */
+  async function typedUnderWarningThenStoreReturns(alsoUnderWarning?: string): Promise<void> {
+    reload(settings('available', 'store'));
+    applyReturns({
+      status: 'diagnostics',
+      consentOutcome: 'unchanged',
+      diagnostics: [
+        {
+          code: 'key_destination_changed',
+          subjectKind: 'provider',
+          subjectName: 'spare',
+          blocking: true,
+        },
+      ],
+    });
+    (GetGolemSettings as jest.Mock)
+      .mockResolvedValueOnce(settings('unavailable', 'none'))
+      .mockResolvedValueOnce(settings('available', 'store'));
+    await mountWorkspace();
+    await openProvider('spare');
+    await userEvent.click(screen.getByLabelText('Clear the stored API key'));
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
+
+    await typeKeyFor('hosted', PLAINTEXT);
+    if (alsoUnderWarning !== undefined) await typeKeyFor(alsoUnderWarning, PLAINTEXT);
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(2));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
+    await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(2));
+  }
+
+  it('sends a key typed under the plaintext warning to the file even after the store returns', async () => {
+    await typedUnderWarningThenStoreReturns();
+    await openProvider('hosted');
+    expect(await screen.findByText(STORE_SHOWN)).toBeVisible();
+    await cancelEditor();
+
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(3));
+    expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'file' });
+  });
+
+  it('blocks Apply, and says so, while staged keys were shown going to different places; re-entering the changed key sends the store', async () => {
+    await typedUnderWarningThenStoreReturns();
+    await typeKeyFor('third', STORE_SHOWN, 'sk-third');
+
+    expect(screen.getByText(MIXED, { selector: 'p' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    await waitFor(() => expect(announcement()).toHaveTextContent(MIXED));
+
+    await typeKeyFor('hosted', STORE_SHOWN, 'sk-again');
+    expect(screen.queryByText(MIXED)).toBeNull(); // nor its announcement
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(3));
+    expect(lastApply()).toMatchObject({
+      keys: { hosted: 'sk-again', third: 'sk-third' },
+      keyDestination: 'store',
+    });
+  });
+
+  // The visible gate and the cleanup of the gate it replaced change in one render.
+  it('announces the gate naming the next key when one of several mixed keys is entered again', async () => {
+    await typedUnderWarningThenStoreReturns('third');
+    await typeKeyFor('zeta', STORE_SHOWN, 'sk-zeta');
+    await waitFor(() => expect(announcement()).toHaveTextContent(/providers hosted, third again/));
+
+    await typeKeyFor('hosted', STORE_SHOWN, 'sk-again');
+    const next =
+      'Apply is unavailable: some staged API keys were entered for Secret Service, others for models.json in plaintext. Enter the API key for provider third again.';
+    expect(screen.getByText(next, { selector: 'p' })).toBeVisible();
+    await waitFor(() => expect(announcement()).toHaveTextContent(next));
+  });
+
+  it('keeps a key typed for Secret Service going there, and size-checked for it, after Retry on another row finds it unavailable', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: secretService('locked'),
+      providers: [hosted(), spare({ credentialState: 'store_locked', credentialSource: 'none' })],
+    });
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce(settings('unavailable', 'none'));
+    await mountWorkspace();
+    await openProvider('hosted');
+    expect(
+      screen.getByText('Saved in Secret Service. Your system may ask you to unlock it.')
+    ).toBeVisible();
+    const field = screen.getByLabelText('New API key');
+    await userEvent.click(field);
+    await userEvent.paste('k'.repeat(2561));
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider spare' })
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Retry stored key for provider spare' })
+      ).toBeNull()
+    );
+    expect(RetryGolemCredentials).toHaveBeenCalledWith('spare');
+    expect(screen.queryByText(PLAINTEXT)).toBeNull();
+    const pinned =
+      'Firn now finds Secret Service unavailable. This key still goes to Secret Service, as shown when you typed it: if Secret Service is still unavailable when you Apply, Apply stops without saving anything, and you enter this key again. To write it to models.json in plaintext instead, clear this field and type it again.';
+    expect(screen.getByText(pinned)).toBeVisible();
+    expect(field.getAttribute('aria-describedby')).toContain(screen.getByText(pinned).id);
+    await stage();
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('This key is longer than Secret Service allows (2560 bytes).')
+    ).toBeVisible();
+
+    // Typed again under the warning it now shows, the key goes to the file.
+    await userEvent.clear(field);
+    expect(screen.getByText(PLAINTEXT)).toBeVisible();
+    await userEvent.click(field);
+    await userEvent.paste('k'.repeat(2561));
+    await stage();
+    await cancelEditor();
+    await clickApply();
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply()).toMatchObject({
+      keys: { hosted: 'k'.repeat(2561) },
+      keyDestination: 'file',
+    });
+  });
+
+  it('runs Check through the credential Retry, repaints the row, and lands focus on it', async () => {
+    reload({
+      ...readyProjection,
+      credentialStore: secretService('unchecked'),
+      providers: [hosted({ credentialState: 'store_unchecked', credentialSource: 'none' })],
+    });
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce({
+      ...readyProjection,
+      credentialStore: secretService('available'),
+      providers: [hosted({ credentialState: 'available', credentialSource: 'store' })],
+    });
+    await mountWorkspace();
+    const row = screen.getByTestId('provider-row-hosted');
+    expect(within(row).getByText('Not checked')).toBeVisible();
+
+    await userEvent.click(
+      within(row).getByRole('button', { name: 'Check stored key for provider hosted' })
+    );
+    expect(RetryGolemCredentials).toHaveBeenCalledTimes(1);
+    expect(RetryGolemCredentials).toHaveBeenCalledWith('hosted');
+    expect(await within(row).findByText('Secret Service')).toBeVisible();
+    await waitFor(() => expect(row).toHaveFocus());
   });
 });

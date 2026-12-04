@@ -16,6 +16,7 @@ import * as golemModel from '../../../components/GolemConfig/golemModel';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   ApplyGolemSettings: jest.fn(),
   CreateGolemSettings: jest.fn(),
   ConfirmGolemSettingsApply: jest.fn(),
@@ -31,6 +32,7 @@ import {
   ListGolemProfiles,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RetryGolemCredentials,
 } from '../../../wails/bindings';
 
 const fixtureDir = path.resolve(__dirname, '../../../../../internal/ai/testdata/golem_model_row');
@@ -1044,5 +1046,42 @@ describe('passive selector updates in the Golem picker', () => {
     const fold = await openPicker();
     expect(within(fold).getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(within(fold).queryByRole('button', { name: 'Done' })).toBeNull();
+  });
+});
+
+describe('#435: the picker during a credential Retry', () => {
+  // A Retry holds the write gate, so the picker only stages: nothing is sent
+  // behind it, to land after a discard or remount an editor opened meanwhile.
+  it('reads Done and leaves the pick staged, before and after the Retry', async () => {
+    const reload = hybrid();
+    reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
+    const providers = reload.projection.providers as Array<Record<string, unknown>>;
+    reload.projection.providers = providers.map((provider) =>
+      provider.name === 'commandcode'
+        ? { ...provider, credentialSource: 'none', credentialState: 'store_locked' }
+        : provider
+    );
+    let settleRetry: (value: unknown) => void = () => {};
+    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleRetry = resolve;
+      })
+    );
+    await mount(reload);
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider commandcode' })
+    );
+    const fold = await openPicker();
+    await userEvent.click(
+      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
+    );
+    await tickApplyAnywayIfAsked(fold);
+    expect(within(fold).queryByRole('button', { name: 'Use model' })).toBeNull();
+    await userEvent.click(within(fold).getByRole('button', { name: 'Done' }));
+
+    await act(async () => settleRetry(reload.projection));
+    expect(ApplyGolemSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeInTheDocument();
   });
 });

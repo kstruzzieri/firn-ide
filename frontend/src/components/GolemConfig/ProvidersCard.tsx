@@ -11,19 +11,25 @@
  * vault, and every staged change live at the workspace root (spec §3.2).
  */
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type {
+  CredentialStoreProjection,
   ProviderProjection,
   SettingsDiagnostic,
   SettingsSourceOrigin,
 } from '../../types/golem';
 import {
+  MAX_STORE_KEY_BYTES,
   changeStableID,
   type Change,
   type KeyVault,
   type RowMarkers,
 } from '../../types/golemConfig';
-import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
+import {
+  capitalizeStoreName,
+  formatSettingsDiagnostic,
+  storeName,
+} from '../../utils/settingsDiagnostics';
 import type { EditorFocusRequest } from './ApplyBar';
 import { Cell, HeadRow, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
@@ -45,14 +51,36 @@ const CLASSIFICATION_LABEL: Record<ProviderProjection['classification'], string>
   unknown: 'Unknown',
 };
 
-const CREDENTIAL: Record<
-  ProviderProjection['credentialState'],
-  { label: string; tone: StatusTone }
-> = {
-  none: { label: 'No key', tone: 'dim' },
-  available: { label: 'Key present', tone: 'ok' },
-  reference_unavailable: { label: 'Key reference unavailable', tone: 'bad' },
-};
+const KEY_REFERENCE_UNAVAILABLE = 'Key reference unavailable';
+
+function credentialLabel(
+  provider: ProviderProjection,
+  store?: CredentialStoreProjection
+): { label: string; tone: StatusTone } {
+  if (provider.credentialSource === 'store' && provider.credentialState === 'available') {
+    return { label: capitalizeStoreName(store?.backend), tone: 'ok' };
+  }
+  if (provider.credentialSource === 'file') {
+    return { label: 'File', tone: 'ok' };
+  }
+  if (provider.credentialSource === 'env') {
+    return { label: 'Environment', tone: 'ok' };
+  }
+  switch (provider.credentialState) {
+    case 'store_locked':
+      return { label: `${capitalizeStoreName(store?.backend)} locked`, tone: 'warn' };
+    case 'store_unavailable':
+      return { label: 'No key (no credential store)', tone: 'dim' };
+    case 'store_skipped':
+      return { label: 'No key (store not used for ./models.json)', tone: 'dim' };
+    case 'store_unchecked':
+      return { label: 'Not checked', tone: 'dim' };
+    case 'reference_unavailable':
+      return { label: KEY_REFERENCE_UNAVAILABLE, tone: 'bad' };
+    default:
+      return { label: 'No key', tone: 'dim' };
+  }
+}
 
 /**
  * The add editor's gate key. A provider name can never collide with it: NUL is
@@ -63,11 +91,16 @@ const ADD_EDITOR_ID = 'golem-provider-add';
 /** [F6] The control the add form was opened from, so closing it lands focus back there. */
 const ADD_TRIGGER_ID = 'golem-provider-add-button';
 
+/** The card heading: where focus lands when an Apply result removes the control that held it. */
+export const PROVIDERS_HEADING_ID = 'golem-config-providers';
+
 const appliedEditorID = (index: number): string => `golem-provider-editor-${index}`;
 const stagedEditorID = (index: number): string => `golem-provider-staged-editor-${index}`;
 
 export interface ProvidersCardProps {
   providers: ProviderProjection[];
+  /** Sanitized names from a failed load. No provider metadata or actions are available. */
+  unavailableKeyProviders?: readonly string[];
   /** Providers a defined model still references; removal is refused for these. */
   usedProviders: readonly string[];
   /**
@@ -92,8 +125,26 @@ export interface ProvidersCardProps {
   vault: KeyVault;
   /** False while the document is Limited, Invalid, or otherwise unwritable. */
   editable: boolean;
-  /** Where the loaded configuration came from: the key field warns for a working directory. */
+  /** Where the loaded configuration came from: the key field refuses keys for a working directory. */
   sourceOrigin: SettingsSourceOrigin;
+  /** Host OS credential store backend and last-probed state, if applicable. */
+  credentialStore?: CredentialStoreProjection;
+  /**
+   * Prompt the OS credential store for locked entries without discarding the
+   * draft, reading `provider` first. Resolves once the retried projection has
+   * been handed back.
+   */
+  onRetryCredentials?: (provider: string) => Promise<void>;
+  /**
+   * [#550] A load or write in flight (a Retry included). Retry is aria-disabled
+   * and its press ignored, never natively disabled, so it keeps keyboard focus.
+   */
+  busy?: boolean;
+  /**
+   * Retry cannot run: an approval, a result panel, a busy result or recovery
+   * holds the surface (or anything `busy` covers), so it is disabled.
+   */
+  locked?: boolean;
   /** The Apply bar asking for one of this card's editors (§3.3 chips). */
   focusRequest?: EditorFocusRequest | null;
   onStage: (changes: Change[], drop: string[]) => void;
@@ -102,6 +153,7 @@ export interface ProvidersCardProps {
 
 export function ProvidersCard({
   providers,
+  unavailableKeyProviders = [],
   usedProviders,
   usage,
   changes,
@@ -111,6 +163,10 @@ export function ProvidersCard({
   vault,
   editable,
   sourceOrigin,
+  credentialStore,
+  onRetryCredentials,
+  busy = false,
+  locked = false,
   focusRequest = null,
   onStage,
   onUnstagedChange,
@@ -121,7 +177,11 @@ export function ProvidersCard({
    * a plain element id, not an editor id: [C22] closing a row hands focus back to
    * that row's Edit button, so one effect serves both directions.
    */
-  const [pendingFocus, setPendingFocus] = useState<{ elementId: string } | null>(null);
+  const [pendingFocus, setPendingFocus] = useState<{
+    elementId: string;
+    /** Only when focus was lost to <body>: never take it from where the user moved it. */
+    ifLost?: boolean;
+  } | null>(null);
   /**
    * The provider a jump just landed on, for ~1.4s (ruling 7). [K4] The nonce rides
    * along because a SECOND jump to the same row inside the flash window is an
@@ -205,7 +265,8 @@ export function ProvidersCard({
 
   useEffect(() => {
     if (pendingFocus === null) return;
-    document.getElementById(pendingFocus.elementId)?.focus();
+    if (!pendingFocus.ifLost || document.activeElement === document.body)
+      document.getElementById(pendingFocus.elementId)?.focus();
     setPendingFocus(null);
   }, [pendingFocus]);
 
@@ -234,18 +295,37 @@ export function ProvidersCard({
       provider,
       applied: provider,
       editorId: appliedEditorID(index),
+      identity: `applied:${provider.name}`,
     })),
     ...stagedProviders.map((provider, index) => ({
       provider,
       applied: null,
       editorId: stagedEditorID(index),
+      identity: `staged:${provider.name}`,
     })),
   ];
 
+  /**
+   * #435: a repaint (an Apply result, a background column refresh, Retry) can
+   * take an API key action away while it holds focus. Focus would fall to
+   * <body>; that action's row takes it instead. Cleared when focus moves to
+   * another element, so it never takes focus from where the user moved it.
+   * The row is looked up by identity: an index-derived id can shift.
+   */
+  const focusedKeyAction = useRef<{ element: Element; identity: string } | null>(null);
+  useEffect(() => {
+    const held = focusedKeyAction.current;
+    if (held === null || held.element.isConnected) return;
+    focusedKeyAction.current = null;
+    const strip = strips.find((entry) => entry.identity === held.identity);
+    if (strip !== undefined && document.activeElement === document.body)
+      document.getElementById(`${strip.editorId}-row`)?.focus();
+  });
+
   return (
-    <section className={styles.card} aria-labelledby="golem-config-providers">
+    <section className={styles.card} aria-labelledby={PROVIDERS_HEADING_ID}>
       <div className={styles.cardHead}>
-        <h3 id="golem-config-providers" className={styles.cardTitle}>
+        <h3 id={PROVIDERS_HEADING_ID} tabIndex={-1} className={styles.cardTitle}>
           Providers
         </h3>
         <span className={styles.hint}>where models run — add these first</span>
@@ -266,7 +346,7 @@ export function ProvidersCard({
         )}
       </div>
       <div className={styles.cardBody}>
-        {strips.length === 0 ? (
+        {strips.length === 0 && unavailableKeyProviders.length === 0 ? (
           <p className={styles.empty}>
             Add a provider first — a provider is the endpoint a model actually runs on, and nothing
             can be routed until one exists.
@@ -278,15 +358,25 @@ export function ProvidersCard({
             aria-label="Providers"
           >
             <HeadRow columns={COLUMNS} />
-            {strips.map(({ provider, applied, editorId }) => {
+            {unavailableKeyProviders.map((name) => (
+              <div key={`diagnostic:${name}`} className={styles.row} role="row">
+                <Cell className={styles.identifier}>{name}</Cell>
+                {/* An invalid document supplies neither an endpoint nor a type. */}
+                <span role="cell" />
+                <span role="cell" />
+                <Cell label="API key" className={styles.metaCell}>
+                  <StatusText tone="bad">{KEY_REFERENCE_UNAVAILABLE}</StatusText>
+                </Cell>
+                <span role="cell" />
+              </div>
+            ))}
+            {strips.map(({ provider, applied, editorId, identity }) => {
               // [N2] React identity is the LIST + NAME, never the positional
               // `editorId`: unstaging one staged add shifts every later index, and an
               // index-keyed strip is remounted — silently discarding the unstaged edits
               // in its open editor (§4.6a). Names are unique within each list
               // (`takenNames` refuses a collision), and the list half keeps an applied
               // strip apart from a staged add of the same name [K6].
-              const identity = `${applied === null ? 'staged' : 'applied'}:${provider.name}`;
-              const credential = CREDENTIAL[provider.credentialState];
               const markers = rows.get(provider.name);
               const expanded = open.has(provider.name);
               const notices = rowDiagnostics(provider.name);
@@ -294,6 +384,13 @@ export function ProvidersCard({
               const stagedUpdate = stagedFor(`provider:${provider.name}`);
               // The row shows what is WAITING for Apply, as the routing card already does.
               const update = stagedUpdate?.kind === 'provider-update' ? stagedUpdate : undefined;
+              // A move cannot share an Apply with a removal or an endpoint edit
+              // (the request builder refuses both), so neither row offers one.
+              const movable =
+                editable &&
+                applied !== null &&
+                stagedUpdate?.kind !== 'provider-remove' &&
+                update?.endpoint === undefined;
               const endpoint = update?.endpoint ?? provider.endpoint;
               const apiFormat = update?.apiFormat ?? provider.apiFormat;
               // Ruling 7: a `WAS` line per field whose DRAFT BASE value differs [A2].
@@ -303,6 +400,16 @@ export function ProvidersCard({
                 update.endpoint !== applied.endpoint
                   ? applied.endpoint
                   : null;
+              // Store lookups belong to the applied endpoint. File and environment
+              // references belong to the provider and survive an endpoint-only edit.
+              const lookupPending =
+                (applied === null || wasEndpoint !== null) &&
+                sourceOrigin !== 'working_directory' &&
+                provider.credentialState !== 'reference_unavailable' &&
+                (provider.credentialSource === 'store' || provider.credentialSource === 'none');
+              const credential = lookupPending
+                ? { label: 'Checked after Apply', tone: 'dim' as const }
+                : credentialLabel(provider, credentialStore);
               const wasFormat =
                 update?.apiFormat !== undefined &&
                 applied !== null &&
@@ -316,6 +423,7 @@ export function ProvidersCard({
                   key={`row:${identity}`}
                   id={`${editorId}-row`}
                   role="row"
+                  tabIndex={-1}
                   data-testid={`provider-row-${provider.name}`}
                   className={styles.row}
                   data-expanded={expanded || undefined}
@@ -344,11 +452,133 @@ export function ProvidersCard({
                     <span className={styles.metaSub}>{apiFormat}</span>
                     {wasFormat !== null && <Was value={wasFormat} />}
                   </Cell>
-                  <Cell label="API key" className={styles.metaCell}>
+                  <Cell
+                    label="API key"
+                    className={styles.metaCell}
+                    onFocus={(event) => {
+                      focusedKeyAction.current = { element: event.target, identity };
+                    }}
+                    onBlur={(event) => {
+                      // A removed element's blur, where a webview fires one, has no
+                      // relatedTarget; focus moving to another element does.
+                      if (event.relatedTarget !== null) focusedKeyAction.current = null;
+                    }}
+                  >
+                    {/* Keyed branches: matched by position, React reused a focused
+                        Undo <button> as Retry, and focus stayed on it. */}
                     {markers?.keyStaged === true ? (
-                      <StatusText tone="warn">Key staged</StatusText>
+                      <Fragment key="staged">
+                        <StatusText tone="warn">Key staged</StatusText>
+                        {/* #435: a refused move or stored-key delete says "Undo that
+                            change"; this is that undo, store or no store. It only
+                            unstages, so like Move it waits for no load or write. */}
+                        {editable &&
+                          applied !== null &&
+                          stagedFor(`provider-key:${provider.name}`) !== undefined && (
+                            <button
+                              type="button"
+                              className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                              onClick={() => {
+                                onStage([], [`provider-key:${provider.name}`]);
+                                // The cell stops reading "Key staged", taking this
+                                // button and its focus with it; the row takes focus back.
+                                setPendingFocus({ elementId: `${editorId}-row`, ifLost: true });
+                              }}
+                            >
+                              Undo
+                              <span
+                                className={styles.srOnly}
+                              >{` key change for provider ${provider.name}`}</span>
+                            </button>
+                          )}
+                      </Fragment>
                     ) : (
-                      <StatusText tone={credential.tone}>{credential.label}</StatusText>
+                      <Fragment key="credential">
+                        <StatusText tone={credential.tone}>{credential.label}</StatusText>
+                        {/* Retry and Check run the same credential retry. Neither
+                            remounts this card, so a button keeps focus while its row
+                            is unchanged; a row the answer repaints loses the button,
+                            and `focusedKeyAction` hands focus to the row that held
+                            it, which need not be the row the press came from. */}
+                        {!lookupPending &&
+                          (provider.credentialState === 'store_locked' ||
+                            provider.credentialState === 'store_unchecked') &&
+                          onRetryCredentials !== undefined && (
+                            <button
+                              type="button"
+                              className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                              // [#550] the busy/locked ladder Refresh and Apply use.
+                              disabled={locked && !busy}
+                              aria-disabled={busy}
+                              title={busy ? 'Wait for the current operation to finish.' : undefined}
+                              onClick={
+                                busy ? undefined : () => void onRetryCredentials(provider.name)
+                              }
+                            >
+                              {provider.credentialState === 'store_locked' ? (
+                                <>
+                                  Retry
+                                  <span
+                                    className={styles.srOnly}
+                                  >{` stored key for provider ${provider.name}`}</span>
+                                </>
+                              ) : (
+                                <>
+                                  Check
+                                  <span
+                                    className={styles.srOnly}
+                                  >{` stored key for provider ${provider.name}`}</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        {movable && provider.keyMigratable && (
+                          <button
+                            type="button"
+                            className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                            onClick={() => {
+                              onStage([{ kind: 'provider-key-migrate', name: provider.name }], []);
+                              // The cell becomes "Key staged", taking this button
+                              // and its focus with it; the row takes focus back.
+                              setPendingFocus({ elementId: `${editorId}-row`, ifLost: true });
+                            }}
+                          >
+                            {`Move to ${storeName(credentialStore?.backend)}`}
+                            <span className={styles.srOnly}>{` provider ${provider.name}`}</span>
+                          </button>
+                        )}
+                        {/* keyMigratable is also false for an endpoint that cannot be
+                            normalized or a name golem cannot address; that row's own
+                            diagnostic says why, and no length reason may claim otherwise. */}
+                        {movable &&
+                          !provider.keyMigratable &&
+                          provider.credentialSource === 'file' &&
+                          provider.endpoint !== '' &&
+                          !notices.some(
+                            (notice) =>
+                              notice.code.startsWith('provider_endpoint') ||
+                              notice.code === 'provider_name_invalid'
+                          ) &&
+                          credentialStore?.state === 'available' &&
+                          sourceOrigin !== 'working_directory' && (
+                            <>
+                              <button
+                                type="button"
+                                className={`${styles.button} ${styles.small} ${styles.quiet}`}
+                                disabled
+                                aria-describedby={`${editorId}-move-reason`}
+                              >
+                                {`Move to ${storeName(credentialStore.backend)}`}
+                                <span
+                                  className={styles.srOnly}
+                                >{` provider ${provider.name}`}</span>
+                              </button>
+                              <span className={styles.metaSub} id={`${editorId}-move-reason`}>
+                                {`This key is longer than ${storeName(credentialStore.backend)} allows (${MAX_STORE_KEY_BYTES} bytes).`}
+                              </span>
+                            </>
+                          )}
+                      </Fragment>
                     )}
                   </Cell>
                   <Cell className={styles.actionsCell}>
@@ -425,6 +655,7 @@ export function ProvidersCard({
                           inUse={usedProviders.includes(provider.name)}
                           vault={vault}
                           sourceOrigin={sourceOrigin}
+                          credentialStore={credentialStore}
                           rowKey={provider.name}
                           onStage={onStage}
                           onClose={() => close(provider.name, `${editorId}-edit`)}
@@ -465,6 +696,7 @@ export function ProvidersCard({
             inUse={false}
             vault={vault}
             sourceOrigin={sourceOrigin}
+            credentialStore={credentialStore}
             rowKey={ADD_ROW_KEY}
             // Staging hands the change to its own strip above, so the blank
             // form closes rather than lingering as a second copy of a provider

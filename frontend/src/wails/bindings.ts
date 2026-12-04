@@ -64,6 +64,7 @@ export const GOLEM_RAW_CALL_IDS = {
   LoadGolemProfile: 1561429884,
   PrepareGolemDestinationGrants: 4086758063,
   ReloadGolemSettings: 1366669581,
+  RetryGolemCredentials: 2978155499,
   RunGolemTurn: 2592072505,
   SaveGolemProfileAs: 354391537,
 } as const;
@@ -112,6 +113,10 @@ export const LoadGolemProfile = (profileID: string): CancellablePromise<unknown>
 
 export const ReloadGolemSettings = (): CancellablePromise<unknown> =>
   Call.ByID(GOLEM_RAW_CALL_IDS.ReloadGolemSettings);
+
+/** `provider` (the row whose Retry was used) is read first. */
+export const RetryGolemCredentials = (provider: string): CancellablePromise<unknown> =>
+  Call.ByID(GOLEM_RAW_CALL_IDS.RetryGolemCredentials, provider);
 
 export const RunGolemTurn = (req: TurnRequest): CancellablePromise<unknown> =>
   Call.ByID(GOLEM_RAW_CALL_IDS.RunGolemTurn, req);

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"firn/internal/ai"
 	"firn/internal/git"
 	"log"
 	"time"
@@ -282,5 +283,6 @@ func (a *App) GitCommitMessageAvailable() bool {
 func (a *App) GitGenerateCommitMessage(root string) (git.CommitMessageResult, error) {
 	ctx, cancel := a.gitCtx(gitGenerateTimeout)
 	defer cancel()
-	return a.gitMsgGen.GenerateStaged(ctx, a.gitService, root)
+	result, err := a.gitMsgGen.GenerateStaged(ctx, a.gitService, root)
+	return result, ai.PublicRefusal(err)
 }

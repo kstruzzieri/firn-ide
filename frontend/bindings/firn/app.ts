@@ -959,6 +959,18 @@ export function RestartRunProfile(profileID: string): $CancellablePromise<void> 
 }
 
 /**
+ * RetryGolemCredentials prompts the OS credential store for any locked
+ * provider entries without reloading models.json or swapping the snapshot,
+ * reading provider (the row whose Retry was used) first.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function RetryGolemCredentials(provider: string): $CancellablePromise<ai$0.SettingsProjection> {
+    return $Call.ByID(2978155499, provider).then(($result: any) => {
+        return $$createType9($result);
+    });
+}
+
+/**
  * RunGolemTurn submits one chat turn for admission. It returns as soon as the
  * turn is accepted or a consent decision is needed; run output arrives on the
  * golem:event and golem:run-status events.

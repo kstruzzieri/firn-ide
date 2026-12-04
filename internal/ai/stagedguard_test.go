@@ -14,6 +14,7 @@ import (
 func newStagedGuardService(t *testing.T) *Service {
 	t.Helper()
 	svc := NewService(context.Background(), filesystem.NewOS(), "", nil, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -87,8 +88,8 @@ func TestStagedScope_AppliesTheBoundChatPolicy(t *testing.T) {
 		t.Fatalf("StagedScope: %v", err)
 	}
 	t.Cleanup(scope.Release)
-	if scope.Model == nil || scope.Model.target.model.Name != "wire-model" {
-		t.Errorf("model = %+v, want the loaded configuration's", scope.Model)
+	if model, err := scope.Model(context.Background()); err != nil || model.target.model.Name != "wire-model" {
+		t.Errorf("model = (%+v, %v), want the loaded configuration's", model, err)
 	}
 	assertDenied(t, scope.Guard, ".env", "keys/deploy.pem", "fixtures/private/customers.csv", "models.json")
 	assertAllowed(t, scope.Guard, "main.go", "fixtures/public/data.csv")
@@ -246,6 +247,7 @@ func TestStagedScope_UnresolvableConfigIsAnError(t *testing.T) {
 func TestStagedScope_ClosedServiceIsAnError(t *testing.T) {
 	outsideConfig(t)
 	svc := NewService(context.Background(), filesystem.NewOS(), "", nil, "")
+	svc.credStore = newFakeCredentialStore()
 	root := t.TempDir()
 	bindStaged(t, svc, root)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -18,14 +18,36 @@
         "modelName": "dense-model-a",
         "provider": "hosted",
         "type": "dense",
-        "effectiveCapabilities": ["chat", "stream", "tool_call"],
+        "effectiveCapabilities": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
         "capabilityFacts": {
-          "caps": ["chat", "stream", "tool_call"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["chat", "stream", "tool_call"],
+        "exposedCapabilities": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
         "thinkMode": "auto",
-        "routedUseCases": ["agent"],
+        "routedUseCases": [
+          "agent"
+        ],
         "hasThinkTags": false,
         "hasSlots": false,
         "removable": false
@@ -35,12 +57,29 @@
         "modelName": "dense-model-b",
         "provider": "hosted",
         "type": "dense",
-        "effectiveCapabilities": ["chat", "stream"],
+        "effectiveCapabilities": [
+          "chat",
+          "stream"
+        ],
         "capabilityFacts": {
-          "caps": ["chat", "stream"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["chat", "stream"],
+        "exposedCapabilities": [
+          "chat",
+          "stream"
+        ],
         "thinkMode": "toggle",
         "routedUseCases": [],
         "hasThinkTags": false,
@@ -53,12 +92,26 @@
         "provider": "hosted",
         "type": "embedding",
         "dimensions": 768,
-        "effectiveCapabilities": ["embed"],
+        "effectiveCapabilities": [
+          "embed"
+        ],
         "capabilityFacts": {
-          "caps": ["embed"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "embed"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["embed"],
+        "exposedCapabilities": [
+          "embed"
+        ],
         "thinkMode": "",
         "routedUseCases": [],
         "hasThinkTags": false,
@@ -70,12 +123,35 @@
         "modelName": "moe-model-a",
         "provider": "hosted",
         "type": "moe",
-        "effectiveCapabilities": ["chat", "generate", "stream", "tool_call"],
+        "effectiveCapabilities": [
+          "chat",
+          "generate",
+          "stream",
+          "tool_call"
+        ],
         "capabilityFacts": {
-          "caps": ["chat", "generate", "stream", "tool_call"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["chat", "generate", "stream", "tool_call"],
+        "exposedCapabilities": [
+          "chat",
+          "generate",
+          "stream",
+          "tool_call"
+        ],
         "thinkMode": "always",
         "routedUseCases": [],
         "hasThinkTags": false,
@@ -87,12 +163,26 @@
         "modelName": "moe-model-b",
         "provider": "hosted",
         "type": "moe",
-        "effectiveCapabilities": ["chat"],
+        "effectiveCapabilities": [
+          "chat"
+        ],
         "capabilityFacts": {
-          "caps": ["chat"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["chat"],
+        "exposedCapabilities": [
+          "chat"
+        ],
         "thinkMode": "none",
         "routedUseCases": [],
         "hasThinkTags": false,
@@ -106,7 +196,9 @@
         "endpoint": "https://api.example.com/v1",
         "classification": "remote",
         "apiFormat": "openai-compat",
-        "credentialState": "none"
+        "credentialState": "none",
+        "credentialSource": "none",
+        "keyMigratable": false
       }
     ],
     "diagnostics": []

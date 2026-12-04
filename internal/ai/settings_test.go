@@ -1250,9 +1250,32 @@ func validateSettingsProjection(p SettingsProjection) error {
 		}
 	}
 
+	if p.CredentialStore != nil {
+		backends := map[string]bool{
+			storeBackendKeychain:          true,
+			storeBackendCredentialManager: true,
+			storeBackendSecretService:     true,
+			storeBackendNone:              true,
+		}
+		storeStates := map[string]bool{
+			storeAvailable:   true,
+			storeUnavailable: true,
+			storeLocked:      true,
+			storeUnchecked:   true,
+		}
+		if !backends[p.CredentialStore.Backend] || !storeStates[p.CredentialStore.State] {
+			return fmt.Errorf("credentialStore = %+v", *p.CredentialStore)
+		}
+	}
+
 	classifications := map[string]bool{"local": true, "remote": true, "unknown": true}
 	apiFormats := map[string]bool{"ollama": true, "openai-compat": true}
-	credentials := map[string]bool{"none": true, "available": true, "reference_unavailable": true}
+	credentials := map[string]bool{
+		"none": true, "available": true, "reference_unavailable": true,
+		"store_unavailable": true, "store_locked": true, "store_skipped": true,
+		"store_unchecked": true,
+	}
+	credentialSources := map[string]bool{"none": true, "store": true, "file": true, "env": true}
 	for i, projectedProvider := range p.Providers {
 		if !contractIdentifier(projectedProvider.Name) ||
 			len(projectedProvider.Endpoint) > maxProjectionEndpointLen ||
@@ -1261,7 +1284,8 @@ func validateSettingsProjection(p SettingsProjection) error {
 			})) ||
 			!classifications[projectedProvider.Classification] ||
 			!apiFormats[projectedProvider.APIFormat] ||
-			!credentials[projectedProvider.CredentialState] {
+			!credentials[projectedProvider.CredentialState] ||
+			!credentialSources[projectedProvider.CredentialSource] {
 			return fmt.Errorf("provider[%d] = %+v", i, projectedProvider)
 		}
 		if i > 0 && p.Providers[i-1].Name >= projectedProvider.Name {
@@ -1436,6 +1460,17 @@ func structuralCheck(projection json.RawMessage) error {
 			return err
 		}
 	}
+	if _, hasStore := root["credentialStore"]; hasStore {
+		cs, err := contractObjectField(root, "credentialStore", "projection")
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"backend", "state"} {
+			if _, err := contractStringField(cs, key, "projection.credentialStore"); err != nil {
+				return err
+			}
+		}
+	}
 
 	return projectionEntitiesStructuralCheck(root, "projection")
 }
@@ -1451,7 +1486,7 @@ func draftStructuralCheck(projection json.RawMessage) error {
 	if _, err := contractStringField(root, "state", "draft"); err != nil {
 		return err
 	}
-	for _, key := range []string{"sourceOrigin", "revision"} {
+	for _, key := range []string{"sourceOrigin", "revision", "credentialStore"} {
 		if _, ok := root[key]; ok {
 			return fmt.Errorf("draft carries %q", key)
 		}
@@ -1544,10 +1579,13 @@ func projectionEntitiesStructuralCheck(root map[string]json.RawMessage, where st
 		if err != nil {
 			return err
 		}
-		for _, key := range []string{"name", "endpoint", "classification", "apiFormat", "credentialState"} {
+		for _, key := range []string{"name", "endpoint", "classification", "apiFormat", "credentialState", "credentialSource"} {
 			if _, err := contractStringField(fields, key, where); err != nil {
 				return err
 			}
+		}
+		if err := contractBoolField(fields, "keyMigratable", where); err != nil {
+			return err
 		}
 	}
 
@@ -1793,6 +1831,8 @@ func TestSettingsDiagnosticCodesContractOrder(t *testing.T) {
 		"provider_in_use", "eligibility_ineligible", "eligibility_unknown",
 		"key_value_invalid", "profile_source_unavailable",
 		"consent_store_failed", "config_save_failed",
+		"key_store_limit", "key_destination_changed",
+		"key_working_directory_refused", "credential_store_failed", "key_migration_conflict",
 	}
 	if fmt.Sprint(settingsDiagnosticCodes) != fmt.Sprint(want) {
 		t.Fatalf("diagnostic codes = %v, want %v", settingsDiagnosticCodes, want)

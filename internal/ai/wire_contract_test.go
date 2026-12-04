@@ -467,3 +467,27 @@ func TestContractResultCollectionsNeverMarshalNull(t *testing.T) {
 
 	assertNoRequiredNilCollections(t, "Service.CancelSettingsApply", h.svc.CancelSettingsApply("no-such-token"))
 }
+
+func TestWireContractCredentialFields(t *testing.T) {
+	// Zero-valued ProviderProjection must emit required credentialSource and keyMigratable.
+	raw, err := json.Marshal(ProviderProjection{})
+	if err != nil {
+		t.Fatalf("marshal ProviderProjection: %v", err)
+	}
+	keys := topLevelKeys(t, raw, "ProviderProjection{}")
+	for _, req := range []string{"credentialSource", "keyMigratable"} {
+		if !keys[req] {
+			t.Errorf("zero-valued ProviderProjection omitted required key %q: %s", req, raw)
+		}
+	}
+
+	// Zero-valued SettingsProjection must omit optional credentialStore.
+	rawProj, err := json.Marshal(SettingsProjection{})
+	if err != nil {
+		t.Fatalf("marshal SettingsProjection: %v", err)
+	}
+	projKeys := topLevelKeys(t, rawProj, "SettingsProjection{}")
+	if projKeys["credentialStore"] {
+		t.Errorf("zero-valued SettingsProjection emitted optional credentialStore: %s", rawProj)
+	}
+}

@@ -1,6 +1,10 @@
 {
   "busy": false,
   "projection": {
+    "credentialStore": {
+      "backend": "keychain",
+      "state": "available"
+    },
     "diagnostics": [],
     "editable": true,
     "models": [
@@ -677,15 +681,19 @@
       {
         "apiFormat": "openai-compat",
         "classification": "remote",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "https://api.commandcode.ai/provider",
+        "keyMigratable": false,
         "name": "commandcode"
       },
       {
         "apiFormat": "openai-compat",
         "classification": "local",
+        "credentialSource": "none",
         "credentialState": "none",
         "endpoint": "http://127.0.0.1:8090",
+        "keyMigratable": false,
         "name": "llamacpp"
       }
     ],

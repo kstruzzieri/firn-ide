@@ -54,8 +54,10 @@ import {
   type ThinkMode,
 } from './golem';
 
-/** §5.6: key values are 1..4096 UTF-8 bytes, literal-only. */
-const MAX_KEY_VALUE_BYTES = 4096;
+/** §5.6: key values (a literal or a `${NAME}` reference) are 1..4096 UTF-8 bytes. */
+export const MAX_KEY_VALUE_BYTES = 4096;
+/** #435: the most UTF-8 bytes of a literal key the OS credential store accepts. */
+export const MAX_STORE_KEY_BYTES = 2560;
 /** §5.6: the consent challenge token is opaque, 1..256 UTF-8 bytes. */
 const MAX_CHALLENGE_TOKEN_BYTES = 256;
 /**
@@ -123,14 +125,17 @@ export interface RouteChange {
   confirmDrops?: DropField[];
 }
 
+export type KeyDestination = 'store' | 'file';
+
 export type Change =
   | RouteChange
   | { kind: 'route-unassign'; useCase: string }
   | { kind: 'provider-add'; name: string; endpoint: string; apiFormat?: APIFormat }
   | { kind: 'provider-update'; name: string; endpoint?: string; apiFormat?: APIFormat }
-  | { kind: 'provider-remove'; name: string }
+  | { kind: 'provider-remove'; name: string; deleteStoredKey?: true }
   | { kind: 'provider-key-set'; name: string }
   | { kind: 'provider-key-clear'; name: string }
+  | { kind: 'provider-key-migrate'; name: string }
   | { kind: 'role-remove'; role: string };
 
 export interface SettingsApplyRequest {
@@ -138,6 +143,7 @@ export interface SettingsApplyRequest {
   source: ApplySource;
   changes: Change[];
   keys: Record<string, string>;
+  keyDestination?: KeyDestination;
 }
 
 export interface ConfirmSettingsApplyRequest {
@@ -203,10 +209,16 @@ export interface ChangeDropSet {
 }
 
 export type ConsentOutcome = 'unchanged' | 'recorded' | 'uncertain';
+export type CredentialOutcome = 'unchanged' | 'applied' | 'partial' | 'uncertain';
 export type ApplyConflictKind = 'target' | 'profile_source' | 'challenge';
 
 export type SettingsApplyResult =
-  | { status: 'applied'; projection: SettingsProjection; warning?: 'durability_uncertain' }
+  | {
+      status: 'applied';
+      projection: SettingsProjection;
+      warning?: 'durability_uncertain';
+      credentialOutcome?: CredentialOutcome;
+    }
   | { status: 'consent_required'; challenge: ApplyChallenge }
   | { status: 'drop_confirmation_required'; drops: ChangeDropSet[] }
   | {
@@ -214,8 +226,14 @@ export type SettingsApplyResult =
       conflict: ApplyConflictKind;
       projection?: SettingsProjection;
       consentOutcome: ConsentOutcome;
+      credentialOutcome?: CredentialOutcome;
     }
-  | { status: 'diagnostics'; diagnostics: SettingsDiagnostic[]; consentOutcome: ConsentOutcome }
+  | {
+      status: 'diagnostics';
+      diagnostics: SettingsDiagnostic[];
+      consentOutcome: ConsentOutcome;
+      credentialOutcome?: CredentialOutcome;
+    }
   | { status: 'busy' }
   | { status: 'limited'; diagnostics: SettingsDiagnostic[] };
 
@@ -288,15 +306,12 @@ const isEndpoint = (value: unknown): value is string =>
   isBoundedString(value, MAX_ENDPOINT_BYTES) && value !== '' && !NON_ASCII_RUNE.test(value);
 
 /**
- * Literal-only: `${` is refused even though go-llm would expand it. Exported
- * for ProviderEditor, which must reach this verdict BEFORE the vault is
- * touched (plan amendment 12) — one definition of the rule, not two.
+ * Bounded non-empty key value (literal or `${ENV}` reference). Exported for
+ * ProviderEditor, which must reach this verdict BEFORE the vault is touched
+ * (plan amendment 12) — one definition of the rule, not two.
  */
 export const isKeyValue = (value: unknown): value is string =>
-  typeof value === 'string' &&
-  value !== '' &&
-  utf8Length(value) <= MAX_KEY_VALUE_BYTES &&
-  !value.includes('${');
+  typeof value === 'string' && value !== '' && utf8Length(value) <= MAX_KEY_VALUE_BYTES;
 
 const isChallengeToken = (value: unknown): value is string =>
   isCleanIdentifier(value, MAX_CHALLENGE_TOKEN_BYTES) && value !== '';
@@ -523,9 +538,20 @@ function readChange(value: unknown): Change | null {
         ...(apiFormat.present ? { apiFormat: apiFormat.value } : {}),
       };
     }
-    case 'provider-remove':
+    case 'provider-remove': {
+      if (!hasOnlyKeys(value, ['kind', 'name', 'deleteStoredKey']) || !isIdentifier(value.name))
+        return null;
+      const hasDelete = hasPresentKey(value, 'deleteStoredKey');
+      if (hasDelete && value.deleteStoredKey !== true) return null;
+      return {
+        kind: 'provider-remove',
+        name: value.name,
+        ...(hasDelete ? { deleteStoredKey: true as const } : {}),
+      };
+    }
     case 'provider-key-set':
     case 'provider-key-clear':
+    case 'provider-key-migrate':
       if (!hasOnlyKeys(value, ['kind', 'name']) || !isIdentifier(value.name)) return null;
       return { kind: value.kind, name: value.name };
     case 'role-remove':
@@ -553,6 +579,7 @@ export function changeStableID(change: Change): string {
       return `provider:${change.name}`;
     case 'provider-key-set':
     case 'provider-key-clear':
+    case 'provider-key-migrate':
       return `provider-key:${change.name}`;
     case 'role-remove':
       return `role:${change.role}`;
@@ -564,19 +591,30 @@ function changesAreConsistent(changes: readonly Change[], keys: Record<string, s
   const keySets = new Set<string>();
   const removedProviders = new Set<string>();
   const keyedProviders = new Set<string>();
+  const migratedProviders = new Set<string>();
+  const endpointUpdatedProviders = new Set<string>();
   for (const change of changes) {
     const identity = changeStableID(change);
     if (identities.has(identity)) return false;
     identities.add(identity);
+    if (change.kind === 'provider-update' && change.endpoint !== undefined) {
+      endpointUpdatedProviders.add(change.name);
+    }
     if (change.kind === 'provider-remove') removedProviders.add(change.name);
     if (change.kind === 'provider-key-set') {
       keySets.add(change.name);
       keyedProviders.add(change.name);
     }
     if (change.kind === 'provider-key-clear') keyedProviders.add(change.name);
+    if (change.kind === 'provider-key-migrate') {
+      keyedProviders.add(change.name);
+      migratedProviders.add(change.name);
+    }
   }
   // Removing a provider and touching its key in the same Apply contradict.
   for (const name of removedProviders) if (keyedProviders.has(name)) return false;
+  // Moving a file key to the store cannot share an Apply with an endpoint edit.
+  for (const name of migratedProviders) if (endpointUpdatedProviders.has(name)) return false;
   // Exact 1:1: every provider-key-set carries one key value, and no other
   // change (and no stray entry) may carry one.
   const keyNames = Object.keys(keys);
@@ -584,9 +622,12 @@ function changesAreConsistent(changes: readonly Change[], keys: Record<string, s
   return keyNames.every((name) => keySets.has(name));
 }
 
+const KEY_DESTINATIONS: readonly KeyDestination[] = ['store', 'file'];
+
 export function parseSettingsApplyRequest(value: unknown, mode: ApplyMode): SettingsApplyRequest {
   if (!isRecord(value)) return contractError();
-  if (!hasOnlyKeys(value, ['targetRevision', 'source', 'changes', 'keys'])) return contractError();
+  if (!hasOnlyKeys(value, ['targetRevision', 'source', 'changes', 'keys', 'keyDestination']))
+    return contractError();
 
   const hasTargetRevision = hasPresentKey(value, 'targetRevision');
   if (mode === 'apply' && !(hasTargetRevision && isRevision(value.targetRevision)))
@@ -620,11 +661,23 @@ export function parseSettingsApplyRequest(value: unknown, mode: ApplyMode): Sett
   const keys = { ...rawKeys } as Record<string, string>;
   if (!changesAreConsistent(changes, keys)) return contractError();
 
+  const hasLiteralKey = Object.values(keys).some((v) => !v.includes('${'));
+  const hasKeyDestination = hasPresentKey(value, 'keyDestination');
+  let keyDestination: KeyDestination | undefined;
+  if (hasLiteralKey) {
+    if (!hasKeyDestination || !isOneOf(value.keyDestination, KEY_DESTINATIONS))
+      return contractError();
+    keyDestination = value.keyDestination;
+  } else if (hasKeyDestination) {
+    return contractError();
+  }
+
   return {
     ...(hasTargetRevision ? { targetRevision: value.targetRevision as string } : {}),
     source,
     changes,
     keys,
+    ...(keyDestination !== undefined ? { keyDestination } : {}),
   };
 }
 
@@ -647,11 +700,11 @@ export function parseConfirmSettingsApplyRequest(
 
 /** Which optional members each status owns; every other member must be absent. */
 const RESULT_MEMBERS: Record<string, readonly string[]> = {
-  applied: ['projection', 'warning'],
+  applied: ['projection', 'warning', 'credentialOutcome'],
   consent_required: ['challenge'],
   drop_confirmation_required: ['drops'],
-  conflict: ['conflict', 'projection', 'consentOutcome'],
-  diagnostics: ['diagnostics', 'consentOutcome'],
+  conflict: ['conflict', 'projection', 'consentOutcome', 'credentialOutcome'],
+  diagnostics: ['diagnostics', 'consentOutcome', 'credentialOutcome'],
   busy: [],
   limited: ['diagnostics'],
 };
@@ -715,6 +768,21 @@ function readResultDiagnostics(value: unknown, blockingOnly: boolean): SettingsD
   return isStrictlyOrdered(diagnostics, order) ? diagnostics : null;
 }
 
+const CREDENTIAL_OUTCOMES: readonly CredentialOutcome[] = [
+  'unchanged',
+  'applied',
+  'partial',
+  'uncertain',
+];
+
+function readOptionalCredentialOutcome(
+  value: Record<string, unknown>
+): CredentialOutcome | undefined {
+  if (!hasPresentKey(value, 'credentialOutcome')) return undefined;
+  if (!isOneOf(value.credentialOutcome, CREDENTIAL_OUTCOMES)) return contractError();
+  return value.credentialOutcome;
+}
+
 export function parseSettingsApplyResult(value: unknown): SettingsApplyResult {
   if (!isRecord(value) || typeof value.status !== 'string') return contractError();
   // Own properties only: a plain object inherits `toString`, `constructor` and
@@ -729,9 +797,15 @@ export function parseSettingsApplyResult(value: unknown): SettingsApplyResult {
     case 'applied': {
       if (!hasPresentKey(value, 'projection')) return contractError();
       const projection = parseSettingsProjection(value.projection);
-      if (!hasPresentKey(value, 'warning')) return { status: 'applied', projection };
-      if (value.warning !== 'durability_uncertain') return contractError();
-      return { status: 'applied', projection, warning: 'durability_uncertain' };
+      const credentialOutcome = readOptionalCredentialOutcome(value);
+      const hasWarning = hasPresentKey(value, 'warning');
+      if (hasWarning && value.warning !== 'durability_uncertain') return contractError();
+      return {
+        status: 'applied',
+        projection,
+        ...(hasWarning ? { warning: 'durability_uncertain' as const } : {}),
+        ...(credentialOutcome !== undefined ? { credentialOutcome } : {}),
+      };
     }
     case 'consent_required': {
       const challenge = readApplyChallenge(value.challenge);
@@ -748,20 +822,28 @@ export function parseSettingsApplyResult(value: unknown): SettingsApplyResult {
       if (!isOneOf(value.consentOutcome, CONSENT_OUTCOMES)) return contractError();
       const conflict = value.conflict;
       const consentOutcome = value.consentOutcome;
-      if (!hasPresentKey(value, 'projection'))
-        return { status: 'conflict', conflict, consentOutcome };
+      const credentialOutcome = readOptionalCredentialOutcome(value);
       return {
         status: 'conflict',
         conflict,
-        projection: parseSettingsProjection(value.projection),
+        ...(hasPresentKey(value, 'projection')
+          ? { projection: parseSettingsProjection(value.projection) }
+          : {}),
         consentOutcome,
+        ...(credentialOutcome !== undefined ? { credentialOutcome } : {}),
       };
     }
     case 'diagnostics': {
       if (!isOneOf(value.consentOutcome, CONSENT_OUTCOMES)) return contractError();
       const diagnostics = readResultDiagnostics(value.diagnostics, true);
       if (diagnostics === null) return contractError();
-      return { status: 'diagnostics', diagnostics, consentOutcome: value.consentOutcome };
+      const credentialOutcome = readOptionalCredentialOutcome(value);
+      return {
+        status: 'diagnostics',
+        diagnostics,
+        consentOutcome: value.consentOutcome,
+        ...(credentialOutcome !== undefined ? { credentialOutcome } : {}),
+      };
     }
     case 'busy':
       return { status: 'busy' };
@@ -840,7 +922,14 @@ export function parseProfileDraftProjection(value: unknown): ProfileDraftProject
   });
   // Every loaded draft is credential-free: the loader clears every provider
   // key before the preview is built.
-  if (projection.providers.some((provider) => provider.credentialState !== 'none'))
+  if (
+    projection.providers.some(
+      (provider) =>
+        provider.credentialState !== 'none' ||
+        provider.credentialSource !== 'none' ||
+        provider.keyMigratable
+    )
+  )
     return contractError();
   return {
     state,
@@ -1126,32 +1215,56 @@ export const meetsUseCaseFloor = (useCase: string, caps: readonly CapabilityName
 /**
  * Dumb storage plus lifecycle over the caller's `useRef<Map<string,string>>`.
  *
- * The vault validates NOTHING and never silently drops an entry: non-empty,
- * literal-only, `${`-free is enforced in ProviderEditor before `set`, and the
- * rejection is surfaced at the input. `extractForApply` never clears, because
- * Confirm resends the complete request; the ONLY clearing path is
- * `settleDraft`'s terminal table below.
+ * The vault validates NOTHING and never silently drops an entry: a non-empty,
+ * bounded literal or well-formed `${NAME}` reference is enforced in
+ * ProviderEditor before `set`, and the rejection is surfaced at the input.
+ * `extractForApply` never clears, because Confirm resends the complete request;
+ * the ONLY clearing path is `settleDraft`'s terminal table below.
  *
  * A stray entry is never skipped: `extractForApply` hands the whole map to
  * `parseSettingsApplyRequest`, whose exact 1:1 rule fails the Apply loudly.
+ *
+ * #435: each entry also records whether it was staged while the editor showed
+ * the credential store as its destination. A literal goes only where the user
+ * was told it would go, so Apply's destination comes from these records
+ * (`literalDestinations`), never from the store's state at Apply.
  */
 export class KeyVault {
+  /** Names whose value was staged while the store was the destination shown. */
+  private readonly sawStore = new Set<string>();
+
   constructor(private readonly entries: Map<string, string>) {}
 
-  set(name: string, value: string): void {
+  set(name: string, value: string, sawStore: boolean): void {
     this.entries.set(name, value);
+    if (sawStore) this.sawStore.add(name);
+    else this.sawStore.delete(name);
   }
 
   delete(name: string): void {
     this.entries.delete(name);
+    this.sawStore.delete(name);
   }
 
   clear(): void {
     this.entries.clear();
+    this.sawStore.clear();
   }
 
   has(name: string): boolean {
     return this.entries.has(name);
+  }
+
+  /**
+   * Each staged LITERAL and the destination shown when it was staged; a
+   * reference goes to models.json wherever the store is, so it is not listed.
+   */
+  literalDestinations(): Map<string, KeyDestination> {
+    return new Map(
+      [...this.entries]
+        .filter(([, value]) => !value.includes('${'))
+        .map(([name]) => [name, this.sawStore.has(name) ? 'store' : 'file'])
+    );
   }
 
   /**
@@ -1177,7 +1290,11 @@ export function stageChange(draft: Draft, change: Change, vault: KeyVault): Draf
   // Removing a provider evicts its staged key change (§3.3); staging a key
   // clear replaces a pending set, so its value goes too.
   const evictedProvider =
-    change.kind === 'provider-remove' || change.kind === 'provider-key-clear' ? change.name : null;
+    change.kind === 'provider-remove' ||
+    change.kind === 'provider-key-clear' ||
+    change.kind === 'provider-key-migrate'
+      ? change.name
+      : null;
   const evicted = evictedProvider === null ? null : `${KEY_IDENTITY_PREFIX}${evictedProvider}`;
   if (evictedProvider !== null) vault.delete(evictedProvider);
   const changes = draft.changes.filter((staged) => {
@@ -1260,15 +1377,36 @@ export type DraftEvent =
   | { kind: 'rejected' };
 
 /**
- * The three nonterminal results, and only those, keep key refs alive: each one
- * is answered by resending the same request. Everything else — applied,
- * conflict, diagnostics, limited, expiry, cancel, Discard, teardown, and a
- * transport rejection — is terminal for keys.
+ * The three nonterminal results keep key refs alive: each one is answered by
+ * resending the same request.
  */
 const KEY_RETAINING_STATUSES = ['consent_required', 'drop_confirmation_required', 'busy'] as const;
 
-export const retainsKeys = (event: DraftEvent): boolean =>
-  event.kind === 'result' && isOneOf(event.result.status, KEY_RETAINING_STATUSES);
+/**
+ * #435: a diagnostics result keeps the keys AND every change (provider-key-*
+ * included) whenever Apply can be retried safely:
+ * - it carries a credentialOutcome, so the store was reached: whatever it did,
+ *   resending the same request finishes the job (a set or delete repeats
+ *   harmlessly) and the user never has to retype a key the store may hold;
+ * - or the store's loss stopped one provider's move or stored-key delete
+ *   (key_destination_changed naming that provider): no key was refused, and the
+ *   user can undo that one change or Apply once the store is back.
+ * A request-wide key_destination_changed still drops the keys: they were typed
+ * under the store's copy, and must be retyped under the plaintext warning.
+ * Everything else — applied, conflict, other diagnostics, limited, expiry,
+ * cancel, Discard, teardown, and a transport rejection — is terminal for keys.
+ */
+export const retainsKeys = (event: DraftEvent): boolean => {
+  if (event.kind !== 'result') return false;
+  const result = event.result;
+  if (isOneOf(result.status, KEY_RETAINING_STATUSES)) return true;
+  if (result.status !== 'diagnostics') return false;
+  const destinationChanged = result.diagnostics.filter(
+    (diagnostic) => diagnostic.code === 'key_destination_changed'
+  );
+  if (destinationChanged.some((diagnostic) => diagnostic.subjectName === '')) return false;
+  return result.credentialOutcome !== undefined || destinationChanged.length > 0;
+};
 
 function retainNonKeyChanges(draft: Draft, review: boolean): Draft {
   const changes = draft.changes.filter(
@@ -1314,8 +1452,8 @@ export function settleDraft(draft: Draft, event: DraftEvent, vault: KeyVault): D
           // supplies the new revision through setTargetRevision.
           return retainNonKeyChanges(draft, true);
         default:
-          // diagnostics and limited: nothing was written, and the staged rows
-          // are still what the user meant.
+          // diagnostics (the ones retainsKeys does not keep whole) and limited:
+          // nothing was written, and the staged rows are still what the user meant.
           return retainNonKeyChanges(draft, false);
       }
   }
@@ -2465,6 +2603,7 @@ export function projectDraft(base: DraftBaseProjection, draft: Draft): Projected
         break;
       case 'provider-key-set':
       case 'provider-key-clear':
+      case 'provider-key-migrate':
         markRow(providerRows, change.name, { keyStaged: true, needsReview });
         break;
       case 'role-remove':
@@ -2882,8 +3021,11 @@ export function buildApplyRequest(
   base: DraftBaseProjection,
   draft: Draft,
   vault: KeyVault,
-  mode: ApplyMode
+  mode: ApplyMode,
+  keyDestination: KeyDestination
 ): SettingsApplyRequest {
+  const keys = vault.extractForApply();
+  const hasLiteralKey = Object.values(keys).some((v) => !v.includes('${'));
   return parseSettingsApplyRequest(
     {
       ...(mode === 'apply' && draft.targetRevision !== undefined
@@ -2891,7 +3033,8 @@ export function buildApplyRequest(
         : {}),
       source: draft.source,
       changes: projectDraft(base, draft).changes,
-      keys: vault.extractForApply(),
+      keys,
+      ...(hasLiteralKey ? { keyDestination } : {}),
     },
     mode
   );

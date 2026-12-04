@@ -25,14 +25,37 @@
         "parameters": "7b",
         "contextWindow": 32768,
         "dimensions": 1536,
-        "effectiveCapabilities": ["chat", "stream", "tool_call"],
+        "effectiveCapabilities": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
         "capabilityFacts": {
-          "caps": ["chat", "stream", "tool_call"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
-        "exposedCapabilities": ["chat", "stream", "tool_call"],
+        "exposedCapabilities": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
         "thinkMode": "",
-        "routedUseCases": ["", "𐀀"],
+        "routedUseCases": [
+          "",
+          "𐀀"
+        ],
         "hasThinkTags": false,
         "hasSlots": false,
         "removable": false
@@ -44,7 +67,9 @@
         "endpoint": "https://api.example.com/v1",
         "classification": "remote",
         "apiFormat": "openai-compat",
-        "credentialState": "none"
+        "credentialState": "none",
+        "credentialSource": "none",
+        "keyMigratable": false
       }
     ],
     "diagnostics": []

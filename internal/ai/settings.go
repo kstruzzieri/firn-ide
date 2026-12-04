@@ -36,15 +36,15 @@ const (
 	// review). appendDiagnostic always emits, in order, at most one
 	// agent/document-state diagnostic (agentRouteDiagnostics or
 	// selectedAgentBlockingDiagnostic), then the readOnly diagnostic, then
-	// the not-editable diagnostic, BEFORE the up-to-maxProjectionEntries
-	// per-provider provider_endpoint_unsupported notices. The builder can
-	// therefore want up to maxProjectionEntries+3 entries; appendDiagnostic
+	// the not-editable diagnostic, BEFORE the per-provider
+	// provider_endpoint_unsupported and provider_name_invalid notices (up to
+	// two for each of maxProjectionEntries providers). The builder can
+	// therefore want up to 2*maxProjectionEntries+3 entries; appendDiagnostic
 	// silently drops whatever doesn't fit past the cap. That's safe: a
 	// blocking agent/readOnly/not-editable diagnostic always lands within
 	// the first few appends and is never the one truncated, and a dropped
 	// non-blocking provider notice is cosmetic — that provider's row still
-	// projects (classification "unknown", endpoint ""), just without its
-	// own diagnostic line.
+	// projects, just without its own diagnostic line.
 	maxProjectionDiagnostics = maxProjectionEntries + 1
 )
 
@@ -73,22 +73,28 @@ const (
 	codeKeyReferenceRefused         = "key_reference_refused"
 	codeSelectorConflict            = "selector_conflict"
 	codeIdentifierNotEditable       = "identifier_not_editable"
-	// Slice B write/action codes. They never arise from a load: the apply
-	// pipeline maps upstream action failures onto them, and request validation
-	// maps its one caller-actionable break — a key value that is empty or not a
-	// literal — onto codeKeyValueInvalid. They share one vocabulary with the
-	// projection because they share one SettingsDiagnostic type across the
-	// boundary (spec §5.6).
-	codeInvalidArgument          = "invalid_argument"
-	codeRoleNotFound             = "role_not_found"
-	codeProviderExists           = "provider_exists"
-	codeProviderInUse            = "provider_in_use"
-	codeEligibilityIneligible    = "eligibility_ineligible"
-	codeEligibilityUnknown       = "eligibility_unknown"
-	codeKeyValueInvalid          = "key_value_invalid"
-	codeProfileSourceUnavailable = "profile_source_unavailable"
-	codeConsentStoreFailed       = "consent_store_failed"
-	codeConfigSaveFailed         = "config_save_failed"
+	// Write/action codes. They never arise from a load: the apply pipeline
+	// maps upstream action failures and its own refusals (consent and save
+	// failures, credential-store refusals and failures) onto them, and request
+	// validation maps its one caller-actionable break — a key value that is
+	// empty or over the size limit — onto codeKeyValueInvalid. They share one
+	// vocabulary with the projection because they share one SettingsDiagnostic
+	// type across the boundary (spec §5.6).
+	codeInvalidArgument            = "invalid_argument"
+	codeRoleNotFound               = "role_not_found"
+	codeProviderExists             = "provider_exists"
+	codeProviderInUse              = "provider_in_use"
+	codeEligibilityIneligible      = "eligibility_ineligible"
+	codeEligibilityUnknown         = "eligibility_unknown"
+	codeKeyValueInvalid            = "key_value_invalid"
+	codeProfileSourceUnavailable   = "profile_source_unavailable"
+	codeConsentStoreFailed         = "consent_store_failed"
+	codeConfigSaveFailed           = "config_save_failed"
+	codeKeyStoreLimit              = "key_store_limit"
+	codeKeyDestinationChanged      = "key_destination_changed"
+	codeKeyWorkingDirectoryRefused = "key_working_directory_refused"
+	codeCredentialStoreFailed      = "credential_store_failed"
+	codeKeyMigrationConflict       = "key_migration_conflict"
 )
 
 // settingsDiagnosticCodes enumerates every code the builder can emit, in the
@@ -126,6 +132,11 @@ var settingsDiagnosticCodes = []string{
 	codeProfileSourceUnavailable,
 	codeConsentStoreFailed,
 	codeConfigSaveFailed,
+	codeKeyStoreLimit,
+	codeKeyDestinationChanged,
+	codeKeyWorkingDirectoryRefused,
+	codeCredentialStoreFailed,
+	codeKeyMigrationConflict,
 }
 
 // firnUseCaseFloors is THE Firn capability floor table: the minimum a model
@@ -152,6 +163,13 @@ var firnUseCaseFloors = map[string]provider.Capability{
 // useCaseAgent is the one use case Firn's own run path resolves.
 const useCaseAgent = "agent"
 
+// CredentialStoreProjection describes the host OS credential store backend and
+// its last-probed availability state.
+type CredentialStoreProjection struct {
+	Backend string `json:"backend"` // keychain | credential_manager | secret_service | none
+	State   string `json:"state"`   // available | unavailable | locked | unchecked (never observed)
+}
+
 // SettingsProjection is the Wails-facing read-only view of the effective Golem
 // configuration. It never carries filesystem paths, raw JSON, API keys,
 // environment variable names, or raw go-llm error text. Revision is present
@@ -159,15 +177,16 @@ const useCaseAgent = "agent"
 // fact, Editable is the Firn identity-safety fact — they can diverge (a
 // duplicate-only document is ReadOnly but still Editable).
 type SettingsProjection struct {
-	State        string               `json:"state"`        // missing | invalid | limited | ready
-	SourceOrigin string               `json:"sourceOrigin"` // none | env | working_directory | user_config | legacy
-	Revision     string               `json:"revision,omitempty"`
-	ReadOnly     bool                 `json:"readOnly"`
-	Editable     bool                 `json:"editable"`
-	Routes       []RouteProjection    `json:"routes"`
-	Models       []ModelProjection    `json:"models"`
-	Providers    []ProviderProjection `json:"providers"`
-	Diagnostics  []Diagnostic         `json:"diagnostics"`
+	State           string                     `json:"state"`        // missing | invalid | limited | ready
+	SourceOrigin    string                     `json:"sourceOrigin"` // none | env | working_directory | user_config | legacy
+	Revision        string                     `json:"revision,omitempty"`
+	ReadOnly        bool                       `json:"readOnly"`
+	Editable        bool                       `json:"editable"`
+	CredentialStore *CredentialStoreProjection `json:"credentialStore,omitempty"`
+	Routes          []RouteProjection          `json:"routes"`
+	Models          []ModelProjection          `json:"models"`
+	Providers       []ProviderProjection       `json:"providers"`
+	Diagnostics     []Diagnostic               `json:"diagnostics"`
 }
 
 // CapabilityFacts pairs a model's resolved capabilities with the full
@@ -250,6 +269,10 @@ type ModelProjection struct {
 // the next caller reads.
 func (p SettingsProjection) clone() SettingsProjection {
 	out := p
+	if p.CredentialStore != nil {
+		cs := *p.CredentialStore
+		out.CredentialStore = &cs
+	}
 	out.Routes = slices.Clone(p.Routes)
 	out.Providers = slices.Clone(p.Providers)
 	out.Diagnostics = slices.Clone(p.Diagnostics)
@@ -269,17 +292,17 @@ func (p SettingsProjection) clone() SettingsProjection {
 
 // ProviderProjection is one provider. Endpoint is the NormalizeEndpoint
 // canonical form, "" when not derivable (Classification then "unknown").
-// CredentialState is presence, not a usability promise. reference_unavailable
-// is not producible by the current loader (an unresolved ${ENV} key
-// reference hard-fails the whole document load, so no provider ever reaches
-// this projection with a dangling reference); it is retained because the
-// spec closes the enum.
+// An unresolved environment reference fails the document load. Settings shows
+// the affected provider from the typed, sanitized diagnostic alone; the
+// invalid projection contains no provider records.
 type ProviderProjection struct {
-	Name            string `json:"name"`
-	Endpoint        string `json:"endpoint"`
-	Classification  string `json:"classification"` // local | remote | unknown
-	APIFormat       string `json:"apiFormat"`
-	CredentialState string `json:"credentialState"` // none | available | reference_unavailable
+	Name             string `json:"name"`
+	Endpoint         string `json:"endpoint"`
+	Classification   string `json:"classification"` // local | remote | unknown
+	APIFormat        string `json:"apiFormat"`
+	CredentialState  string `json:"credentialState"`  // none | available | reference_unavailable | store_unavailable | store_locked | store_skipped | store_unchecked
+	CredentialSource string `json:"credentialSource"` // none | store | file | env
+	KeyMigratable    bool   `json:"keyMigratable"`
 }
 
 // Diagnostic is one allowlisted configuration finding. SubjectName is a
@@ -626,9 +649,23 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 	agentProvider := selectedAgentProvider(cfg)
 	for _, name := range providerNames {
 		pc := cfg.Providers[name]
-		row := ProviderProjection{Name: name, APIFormat: pc.APIFormat, CredentialState: "none"}
-		if pc.APIKey != "" {
+		row := ProviderProjection{
+			Name:             name,
+			APIFormat:        pc.APIFormat,
+			CredentialState:  "none",
+			CredentialSource: "none",
+		}
+		ak, hasAuthored := loaded.AuthoredKeys[name]
+		switch {
+		case hasAuthored && ak.Kind == authoredKeyEnv:
 			row.CredentialState = "available"
+			row.CredentialSource = "env"
+		case hasAuthored && ak.Kind == authoredKeyFile:
+			row.CredentialState = "available"
+			row.CredentialSource = "file"
+		case !hasAuthored && pc.APIKey != "":
+			row.CredentialState = "available"
+			row.CredentialSource = "file"
 		}
 		endpoint, local, err := NormalizeEndpoint(pc.BaseURL)
 		switch {
@@ -642,6 +679,10 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 			row.Endpoint, row.Classification = endpoint, "local"
 		default:
 			row.Endpoint, row.Classification = endpoint, "remote"
+		}
+		if !golemAddressable(name) {
+			// No store account: its key can never be stored or read there.
+			appendDiagnostic(Diagnostic{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: name})
 		}
 		p.Providers = append(p.Providers, row)
 	}

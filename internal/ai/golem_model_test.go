@@ -45,6 +45,7 @@ func newGolemModelServiceEmitting(t *testing.T, path string, emit func(string, a
 	t.Setenv("GO_LLM_CONFIG", path)
 	svc := NewService(context.Background(), filesystem.NewOS(),
 		filepath.Join(t.TempDir(), "consent", "grants.json"), emit, "")
+	svc.credStore = newFakeCredentialStore()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -69,13 +70,12 @@ func stagedModel(t *testing.T, svc *Service, repo string) *GolemModel {
 	}
 	// Released at once: an unreleased scope is a generation in flight, which
 	// holds the idle barrier (#610). The model's target stays readable.
-	if scope.Release != nil {
-		scope.Release()
+	model, err := scope.Model(context.Background())
+	scope.Release()
+	if err != nil || model == nil {
+		t.Fatalf("Model = (%v, %v), want the model", model, err)
 	}
-	if scope.Model == nil {
-		t.Fatal("StagedScope returned no model")
-	}
-	return scope.Model
+	return model
 }
 
 // #610: a commit generation holds the idle barrier from StagedScope until its

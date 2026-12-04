@@ -87,6 +87,7 @@
   "ResizeTerminal",
   "RestartRunInstance",
   "RestartRunProfile",
+  "RetryGolemCredentials",
   "RunGolemTurn",
   "SaveGolemProfileAs",
   "SaveRunProfile",

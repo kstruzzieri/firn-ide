@@ -287,6 +287,9 @@ func (a *App) wireLSPProvisioners() {
 //   - idle: enter awaiting_frontend, emit one app:beforeclose, arm the
 //     backstop, and refuse the quit. No teardown, no deadline — the frontend
 //     may still finish a settings write, resolve an unsaved draft, or cancel.
+//     The one thing it ends is an Apply's wait on the credential store, until
+//     the frontend cancels the close, so a write in flight or still on its way
+//     to the backend returns before the backstop.
 //   - awaiting_frontend: a second request is the user asking again
 //     (amendment 11), so it forces the drain. It emits no second event.
 //   - draining: refuse; the teardown is still running and only the drain's own
@@ -310,6 +313,15 @@ func (a *App) shouldQuit() bool {
 		a.closeBackstopTimer = time.AfterFunc(a.backstopDelay(), func() {
 			a.enterCloseDrain("frontend never answered")
 		})
+		// The frontend awaits an in-flight Apply before it answers, and Apply's
+		// unlock prompt may outlast the backstop: end that wait now, and for
+		// any Apply that reaches the backend before the frontend answers, so
+		// Apply returns its outcome and the handshake can finish. Under closeMu,
+		// so CancelBeforeClose's resume cannot run between the phase change and
+		// the cancel.
+		if a.aiService != nil {
+			a.aiService.CancelApplyStoreWait()
+		}
 		a.closeMu.Unlock()
 		a.emit("app:beforeclose", nil)
 		return false
@@ -370,6 +382,16 @@ func (a *App) CancelBeforeClose() {
 	}
 	a.closePhase = closeIdle
 	a.stopCloseBackstopLocked()
+	a.resumeApplyStoreWaitLocked()
+}
+
+// resumeApplyStoreWaitLocked lets Applies wait on the credential store again
+// once a close is cancelled: the app stays open. The caller holds closeMu, so
+// it cannot cross shouldQuit's cancel.
+func (a *App) resumeApplyStoreWaitLocked() {
+	if a.aiService != nil {
+		a.aiService.ResumeApplyStoreWait()
+	}
 }
 
 // enterCloseDrain moves awaiting_frontend → draining exactly once and starts
@@ -696,6 +718,21 @@ func (a *App) ReloadGolemSettings() (ai.SettingsReloadResult, error) {
 		return ai.SettingsReloadResult{}, a.golemError(err)
 	}
 	return result, nil
+}
+
+// RetryGolemCredentials prompts the OS credential store for any locked
+// provider entries without reloading models.json or swapping the snapshot,
+// reading provider (the row whose Retry was used) first.
+// This is exposed to the frontend via Wails bindings.
+func (a *App) RetryGolemCredentials(provider string) (ai.SettingsProjection, error) {
+	if a.aiService == nil {
+		return ai.SettingsProjection{}, a.golemError(errGolemUnavailable)
+	}
+	projection, err := a.aiService.RetryCredentials(provider)
+	if err != nil {
+		return ai.SettingsProjection{}, a.golemError(err)
+	}
+	return projection, nil
 }
 
 // ApplyGolemSettings is Call 1 of the §5.2 write handshake against the existing

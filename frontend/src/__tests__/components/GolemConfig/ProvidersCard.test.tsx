@@ -1,9 +1,9 @@
-import type { ComponentProps } from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { useState, type ComponentProps } from 'react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ProvidersCard } from '../../../components/GolemConfig/ProvidersCard';
 import type { ProviderProjection } from '../../../types/golem';
-import { KeyVault, type Change } from '../../../types/golemConfig';
+import { KeyVault, changeStableID, type Change } from '../../../types/golemConfig';
 import { expectSpansMatchHeaders, headerLabels } from '../../helpers/tableHeaders';
 
 const provider: ProviderProjection = {
@@ -12,6 +12,8 @@ const provider: ProviderProjection = {
   classification: 'local',
   apiFormat: 'openai-compat',
   credentialState: 'none',
+  credentialSource: 'none',
+  keyMigratable: false,
 };
 
 const cardProps = (over: Partial<ComponentProps<typeof ProvidersCard>> = {}) => ({
@@ -96,6 +98,72 @@ describe('usage and change trace (ruling 7)', () => {
     expect(within(row).getByText('Pending')).toBeInTheDocument();
     expect(within(row).queryByText('Local')).toBeNull();
     expect(within(row).getByText('openai-compat')).toBeInTheDocument(); // the Type sub-line survives
+  });
+
+  it.each([
+    ['store', 'available', 'Checked after Apply'],
+    ['none', 'store_locked', 'Checked after Apply'],
+    ['none', 'store_unchecked', 'Checked after Apply'],
+    ['none', 'none', 'Checked after Apply'],
+    ['file', 'available', 'File'],
+    ['env', 'available', 'Environment'],
+    ['none', 'store_skipped', 'No key (store not used for ./models.json)'],
+  ] as const)(
+    'shows the key for a staged endpoint when the old source and state were %s/%s',
+    (source, state, label) => {
+      const onRetryCredentials = jest.fn();
+      render(
+        <ProvidersCard
+          {...cardProps({
+            providers: [{ ...provider, credentialSource: source, credentialState: state }],
+            sourceOrigin: state === 'store_skipped' ? 'working_directory' : 'user_config',
+            credentialStore: { backend: 'keychain', state: 'available' },
+            changes: [
+              { kind: 'provider-update', name: provider.name, endpoint: 'https://new.example/v1' },
+            ],
+            onRetryCredentials,
+          })}
+        />
+      );
+      const row = within(screen.getByTestId('provider-row-llama-swap'));
+      expect(row.getByText(label)).toBeVisible();
+      expect(row.queryByRole('button', { name: /Retry|Check/ })).toBeNull();
+    }
+  );
+
+  it('keeps the new account pending when another account has been checked', () => {
+    const checked = {
+      ...provider,
+      credentialSource: 'store' as const,
+      credentialState: 'available' as const,
+    };
+    const added = {
+      ...provider,
+      name: 'new-provider',
+      credentialSource: 'none' as const,
+      credentialState: 'none' as const,
+    };
+    const props = cardProps({
+      stagedProviders: [added],
+      changes: [
+        {
+          kind: 'provider-add',
+          name: added.name,
+          endpoint: added.endpoint,
+          apiFormat: 'openai-compat',
+        },
+      ],
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    const { rerender } = render(<ProvidersCard {...props} />);
+    const staged = within(screen.getByTestId('provider-row-new-provider'));
+    expect(staged.getByText('Checked after Apply')).toBeVisible();
+    rerender(<ProvidersCard {...props} providers={[checked]} />);
+    expect(staged.getByText('Checked after Apply')).toBeVisible();
+    expect(staged.queryByText('No key')).toBeNull();
+    expect(
+      within(screen.getByTestId('provider-row-llama-swap')).getByText('Keychain')
+    ).toBeVisible();
   });
 
   it('leaves a jump inert while the card cannot be edited', () => {
@@ -317,4 +385,462 @@ it('spans a diagnostic and an open editor across every header column (#318)', as
 it('names its columns, Actions for assistive technology only (#318)', () => {
   render(<ProvidersCard {...cardProps()} />);
   expect(headerLabels()).toEqual([['Provider', 'Endpoint', 'Type', 'API key', '(Actions)']]);
+});
+
+describe('#435 credential source column and Move to store', () => {
+  it.each([
+    ['keychain' as const, 'Keychain'],
+    ['credential_manager' as const, 'Credential Manager'],
+    ['secret_service' as const, 'Secret Service'],
+  ])('shows %s as %s for a stored key', (backend, expectedLabel) => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [{ ...provider, credentialState: 'available', credentialSource: 'store' }],
+          credentialStore: { backend, state: 'available' },
+        })}
+      />
+    );
+    expect(screen.getByText(expectedLabel)).toBeVisible();
+  });
+
+  it('offers Move to Keychain only when keyMigratable and no endpoint update is staged, and stages provider-key-migrate', async () => {
+    const onStage = jest.fn();
+    const migratable: ProviderProjection = {
+      ...provider,
+      credentialState: 'available',
+      credentialSource: 'file',
+      keyMigratable: true,
+    };
+    const { rerender } = render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [migratable],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          onStage,
+        })}
+      />
+    );
+    const moveBtn = screen.getByRole('button', { name: /Move to Keychain/i });
+    expect(moveBtn).toBeEnabled();
+    await userEvent.click(moveBtn);
+    expect(onStage).toHaveBeenCalledWith(
+      [{ kind: 'provider-key-migrate', name: 'llama-swap' }],
+      []
+    );
+
+    // When an endpoint update is staged for the same provider, Move is not offered.
+    rerender(
+      <ProvidersCard
+        {...cardProps({
+          providers: [migratable],
+          changes: [
+            { kind: 'provider-update', name: 'llama-swap', endpoint: 'http://127.0.0.1:9393/v1' },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          onStage,
+        })}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Move to Keychain/i })).not.toBeInTheDocument();
+  });
+
+  it('shows a disabled Move action with oversize reason when file key exceeds 2560 bytes', () => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [
+            {
+              ...provider,
+              credentialState: 'available',
+              credentialSource: 'file',
+              keyMigratable: false,
+            },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          sourceOrigin: 'user_config',
+        })}
+      />
+    );
+    const moveBtn = screen.getByRole('button', { name: /Move to Keychain/i });
+    expect(moveBtn).toBeDisabled();
+    expect(screen.getByText('This key is longer than Keychain allows (2560 bytes).')).toBeVisible();
+    expect(moveBtn).toHaveAccessibleDescription(
+      'This key is longer than Keychain allows (2560 bytes).'
+    );
+  });
+
+  it.each([
+    'provider_endpoint_unsupported',
+    'provider_endpoint_invalid',
+    'provider_name_invalid',
+  ] as const)('offers no Move and no length reason for a file key whose row has %s', (code) => {
+    const fileKey: ProviderProjection = {
+      ...provider,
+      credentialState: 'available',
+      credentialSource: 'file',
+      keyMigratable: false,
+    };
+    const { rerender } = render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [fileKey],
+          diagnostics: [
+            { code, subjectKind: 'provider', subjectName: 'llama-swap', blocking: false },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+        })}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(screen.queryByText(/longer than Keychain allows/)).toBeNull();
+
+    // A diagnostic about another provider says nothing about this one's key.
+    rerender(
+      <ProvidersCard
+        {...cardProps({
+          providers: [fileKey],
+          diagnostics: [{ code, subjectKind: 'provider', subjectName: 'other', blocking: false }],
+          credentialStore: { backend: 'keychain', state: 'available' },
+        })}
+      />
+    );
+    expect(screen.getByText('This key is longer than Keychain allows (2560 bytes).')).toBeVisible();
+  });
+
+  it('names Retry and Move after their provider, as Edit and Unstage are', () => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [
+            { ...provider, credentialState: 'store_locked', credentialSource: 'none' },
+            {
+              ...provider,
+              name: 'hosted',
+              credentialState: 'available',
+              credentialSource: 'file',
+              keyMigratable: true,
+            },
+          ],
+          credentialStore: { backend: 'keychain', state: 'available' },
+          onRetryCredentials: async () => {},
+        })}
+      />
+    );
+    expect(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Move to Keychain provider hosted' })
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['store_locked' as const, 'Keychain locked', true],
+    ['store_unavailable' as const, 'No key (no credential store)', false],
+    ['store_skipped' as const, 'No key (store not used for ./models.json)', false],
+  ])('labels a %s row "%s" and offers Retry only when locked', (state, label, retry) => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [{ ...provider, credentialState: state, credentialSource: 'none' }],
+          credentialStore: { backend: 'keychain', state: 'locked' },
+          onRetryCredentials: async () => {},
+        })}
+      />
+    );
+    const row = screen.getByTestId('provider-row-llama-swap');
+    expect(within(row).getByText(label)).toBeVisible();
+    expect(within(row).queryByRole('button', { name: /Retry/ }) !== null).toBe(retry);
+  });
+
+  it('keeps Retry focusable but inert while busy, and disables it while the surface is locked', async () => {
+    const onRetryCredentials = jest.fn(async () => {});
+    const locked: ProviderProjection = {
+      ...provider,
+      credentialState: 'store_locked',
+      credentialSource: 'none',
+    };
+    const { rerender } = render(
+      <ProvidersCard
+        {...cardProps({ providers: [locked], onRetryCredentials, busy: true, locked: true })}
+      />
+    );
+    const retry = screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' });
+    expect(retry).toBeEnabled();
+    expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(retry);
+    expect(onRetryCredentials).not.toHaveBeenCalled();
+
+    // An approval, a busy result or recovery holds the surface: Retry cannot run.
+    rerender(
+      <ProvidersCard
+        {...cardProps({ providers: [locked], onRetryCredentials, busy: false, locked: true })}
+      />
+    );
+    expect(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    ).toBeDisabled();
+
+    rerender(
+      <ProvidersCard
+        {...cardProps({ providers: [locked], onRetryCredentials, busy: false, locked: false })}
+      />
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    );
+    // The row's provider is read first (#435).
+    expect(onRetryCredentials).toHaveBeenCalledTimes(1);
+    expect(onRetryCredentials).toHaveBeenCalledWith('llama-swap');
+  });
+
+  it('lands focus on the row when Retry unlocks it and its button goes', async () => {
+    let finish!: () => void;
+    const onRetryCredentials = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const props = (credentialState: ProviderProjection['credentialState']) =>
+      cardProps({
+        providers: [
+          {
+            ...provider,
+            credentialState,
+            credentialSource: credentialState === 'available' ? 'store' : 'none',
+          },
+        ],
+        credentialStore: { backend: 'keychain', state: 'available' },
+        onRetryCredentials,
+      });
+    const { rerender } = render(<ProvidersCard {...props('store_locked')} />);
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    );
+
+    // The workspace repaints the unlocked row before the retry settles.
+    rerender(<ProvidersCard {...props('available')} />);
+    expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
+    await act(async () => finish());
+    expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
+  });
+
+  // The Retry started on one row; the user tabbed to another row's Retry before
+  // it finished. Both rows unlock in the same repaint: the row that held focus
+  // takes it, not the row the Retry started from.
+  it('lands focus on the row whose Retry held focus when one Retry unlocks several rows', async () => {
+    let finish!: () => void;
+    const onRetryCredentials = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const props = (credentialState: ProviderProjection['credentialState']) =>
+      cardProps({
+        providers: ['llama-swap', 'hosted'].map((name) => ({
+          ...provider,
+          name,
+          credentialState,
+          credentialSource: credentialState === 'available' ? 'store' : 'none',
+        })),
+        credentialStore: { backend: 'keychain', state: 'available' },
+        onRetryCredentials,
+        busy: false,
+      });
+    const { rerender } = render(<ProvidersCard {...props('store_locked')} />);
+    const first = screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' });
+    act(() => first.focus());
+    await userEvent.keyboard('{Enter}');
+    act(() => screen.getByRole('button', { name: 'Retry stored key for provider hosted' }).focus());
+
+    await act(async () => {
+      rerender(<ProvidersCard {...props('available')} />);
+      finish();
+    });
+    expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
+    expect(screen.getByTestId('provider-row-hosted')).toHaveFocus();
+  });
+
+  it('labels a provider whose stored key Firn has not looked up "Not checked" and offers Check', async () => {
+    const onRetryCredentials = jest.fn(async () => {});
+    const unchecked: ProviderProjection = {
+      ...provider,
+      credentialState: 'store_unchecked',
+      credentialSource: 'none',
+    };
+    const props = (busy: boolean, locked: boolean) =>
+      cardProps({
+        providers: [unchecked],
+        credentialStore: { backend: 'keychain', state: 'unchecked' },
+        onRetryCredentials,
+        busy,
+        locked,
+      });
+    const { rerender } = render(<ProvidersCard {...props(true, true)} />);
+    const row = screen.getByTestId('provider-row-llama-swap');
+    expect(within(row).getByText('Not checked')).toBeVisible();
+    const check = within(row).getByRole('button', {
+      name: 'Check stored key for provider llama-swap',
+    });
+    expect(check).toHaveTextContent(/^Check/);
+    // [#550] Busy: focusable but inert. Locked: disabled.
+    expect(check).toBeEnabled();
+    expect(check).toHaveAttribute('aria-disabled', 'true');
+    await userEvent.click(check);
+    expect(onRetryCredentials).not.toHaveBeenCalled();
+    rerender(<ProvidersCard {...props(false, true)} />);
+    expect(check).toBeDisabled();
+
+    rerender(<ProvidersCard {...props(false, false)} />);
+    await userEvent.click(check);
+    expect(onRetryCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  it('lands focus on the row when Check answers and its button goes', async () => {
+    let finish!: () => void;
+    const onRetryCredentials = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const props = (credentialState: ProviderProjection['credentialState']) =>
+      cardProps({
+        providers: [
+          {
+            ...provider,
+            credentialState,
+            credentialSource: credentialState === 'available' ? 'store' : 'none',
+          },
+        ],
+        credentialStore: {
+          backend: 'keychain',
+          state: credentialState === 'available' ? 'available' : 'unchecked',
+        },
+        onRetryCredentials,
+      });
+    const { rerender } = render(<ProvidersCard {...props('store_unchecked')} />);
+    const check = screen.getByRole('button', { name: 'Check stored key for provider llama-swap' });
+    act(() => check.focus());
+    await userEvent.keyboard('{Enter}');
+
+    await act(async () => {
+      rerender(<ProvidersCard {...props('available')} />);
+      finish();
+    });
+    expect(screen.queryByRole('button', { name: /Check/ })).toBeNull();
+    expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
+  });
+
+  // React matched the "Key staged" cell to the credential cell by position and
+  // reused the focused Undo <button> as Retry: focus stayed on a button, the
+  // row handoff skipped, and the next Enter could start an OS unlock prompt.
+  it('lands focus on the row, never on Retry, when Undo takes a staged key off a locked row', async () => {
+    const onRetryCredentials = jest.fn(async () => {});
+    function Staging() {
+      const [changes, setChanges] = useState<Change[]>([
+        { kind: 'provider-key-set', name: 'llama-swap' },
+      ]);
+      return (
+        <ProvidersCard
+          {...cardProps({
+            providers: [{ ...provider, credentialState: 'store_locked', credentialSource: 'none' }],
+            changes,
+            rows: new Map(
+              changes.length > 0
+                ? [['llama-swap', { modified: false, keyStaged: true, needsReview: false }]]
+                : []
+            ),
+            credentialStore: { backend: 'keychain', state: 'locked' },
+            onRetryCredentials,
+            onStage: (_add, drop) =>
+              setChanges((current) =>
+                current.filter((change) => !drop.includes(changeStableID(change)))
+              ),
+          })}
+        />
+      );
+    }
+    render(<Staging />);
+    act(() =>
+      screen.getByRole('button', { name: 'Undo key change for provider llama-swap' }).focus()
+    );
+    await userEvent.keyboard('{Enter}');
+
+    expect(
+      screen.getByRole('button', { name: 'Retry stored key for provider llama-swap' })
+    ).not.toHaveFocus();
+    expect(screen.getByTestId('provider-row-llama-swap')).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(onRetryCredentials).not.toHaveBeenCalled();
+  });
+
+  // A background column refresh repaints every row: a Move it takes away from
+  // under focus hands focus to its row, not to <body>.
+  it('lands focus on the row when a repaint takes away its focused Move', () => {
+    const props = (keyMigratable: boolean) =>
+      cardProps({
+        providers: [
+          provider,
+          {
+            ...provider,
+            name: 'hosted',
+            credentialState: 'available',
+            credentialSource: 'file',
+            keyMigratable,
+          },
+        ],
+        credentialStore: {
+          backend: 'keychain',
+          state: keyMigratable ? 'available' : 'unavailable',
+        },
+      });
+    const { rerender } = render(<ProvidersCard {...props(true)} />);
+    act(() => screen.getByRole('button', { name: 'Move to Keychain provider hosted' }).focus());
+
+    rerender(<ProvidersCard {...props(false)} />);
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(screen.getByTestId('provider-row-hosted')).toHaveFocus();
+  });
+
+  it('leaves focus where the user moved it when a repaint takes away a Move', () => {
+    const props = (keyMigratable: boolean) =>
+      cardProps({
+        providers: [
+          { ...provider, credentialState: 'available', credentialSource: 'file', keyMigratable },
+        ],
+        credentialStore: {
+          backend: 'keychain',
+          state: keyMigratable ? 'available' : 'unavailable',
+        },
+      });
+    const { rerender } = render(<ProvidersCard {...props(true)} />);
+    act(() => screen.getByRole('button', { name: 'Move to Keychain provider llama-swap' }).focus());
+    const edit = screen.getByRole('button', { name: 'Edit provider llama-swap' });
+    act(() => edit.focus());
+
+    rerender(<ProvidersCard {...props(false)} />);
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(edit).toHaveFocus();
+  });
+
+  it.each([
+    [
+      'a migratable file key',
+      { credentialState: 'available', credentialSource: 'file', keyMigratable: true },
+    ],
+    [
+      'an oversize file key',
+      { credentialState: 'available', credentialSource: 'file', keyMigratable: false },
+    ],
+  ] as const)('offers no Move for %s on a row staged for removal', (_name, credential) => {
+    render(
+      <ProvidersCard
+        {...cardProps({
+          providers: [{ ...provider, ...credential }],
+          changes: [{ kind: 'provider-remove', name: 'llama-swap' }],
+          credentialStore: { backend: 'keychain', state: 'available' },
+        })}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Move to Keychain/ })).toBeNull();
+    expect(screen.queryByText(/longer than Keychain allows/)).toBeNull();
+  });
 });

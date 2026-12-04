@@ -61,6 +61,19 @@ const (
 	originLegacy           sourceOrigin = "legacy"
 )
 
+type authoredKeyKind string
+
+const (
+	authoredKeyNone authoredKeyKind = "none"
+	authoredKeyFile authoredKeyKind = "file"
+	authoredKeyEnv  authoredKeyKind = "env"
+)
+
+type authoredKey struct {
+	Kind              authoredKeyKind
+	ExceedsStoreLimit bool
+}
+
 // loadedAgentConfig couples a validated go-llm config with the file it came
 // from and the document-level facts LoadDocument exposes. SourcePath
 // (canonical) and LexicalPath (as discovered, pre-symlink resolution) are
@@ -80,6 +93,7 @@ type loadedAgentConfig struct {
 	ReadOnlyDiagnostic  config.Diagnostic
 	ConfigDiagnostic    config.Diagnostic
 	HasConfigDiagnostic bool
+	AuthoredKeys        map[string]authoredKey
 }
 
 // loadDefaultAgentConfig discovers the go-llm provider config exactly the way
@@ -111,9 +125,13 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 		return nil, loaded, fmt.Errorf("%w: source is not a readable regular file", ErrAgentConfigInvalid)
 	}
 	loaded.SourcePath = resolved
-	doc, err := loadConfigDocument(resolved, origin)
+	doc, authoredKeys, err := loadConfigDocument(resolved, origin)
 	if err != nil {
-		if d, ok := config.DiagnosticOf(err); ok {
+		d, ok := config.DiagnosticOf(err)
+		if !ok && errors.Is(err, errConfigUnreadable) {
+			d, ok = config.Diagnostic{Code: config.CodeIO}, true // go-llm's own read diagnostic
+		}
+		if ok {
 			loaded.ConfigDiagnostic = d
 			loaded.HasConfigDiagnostic = true
 			log.Printf("ai: agent config load failed: code=%s", d.Code)
@@ -131,6 +149,7 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 	}
 	loaded.Config = doc.Config()
 	loaded.Revision = doc.Revision()
+	loaded.AuthoredKeys = authoredKeys
 	if d, ok := doc.ReadOnly(); ok {
 		loaded.ReadOnly = true
 		loaded.ReadOnlyDiagnostic = d
@@ -138,21 +157,70 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 	return doc, loaded, nil
 }
 
-// loadConfigDocument loads a canonical config source. A working-directory
-// source is parsed with an environment lookup that finds nothing, for the load
-// and every later mutation of the document, so each ${NAME} api_key reference
+// classifyAuthoredKeys inspects the raw models.json bytes and classifies each
+// provider's authored api_key without retaining key bytes or env var names.
+func classifyAuthoredKeys(data []byte) map[string]authoredKey {
+	var raw struct {
+		Providers map[string]struct {
+			APIKey string `json:"api_key"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	if len(raw.Providers) == 0 {
+		return nil
+	}
+	out := make(map[string]authoredKey, len(raw.Providers))
+	for name, prov := range raw.Providers {
+		switch {
+		case prov.APIKey == "":
+			out[name] = authoredKey{Kind: authoredKeyNone}
+		case strings.Contains(prov.APIKey, "${"):
+			out[name] = authoredKey{Kind: authoredKeyEnv}
+		default:
+			out[name] = authoredKey{
+				Kind:              authoredKeyFile,
+				ExceedsStoreLimit: len(prov.APIKey) > maxStoreKeyBytes,
+			}
+		}
+	}
+	return out
+}
+
+// readConfigSource reads a canonical config source; a test seam.
+var readConfigSource = os.ReadFile
+
+// errConfigUnreadable is a failed read of the config source, which
+// loadAgentConfigDocument reports with go-llm's io diagnostic.
+var errConfigUnreadable = errors.New("config source unreadable")
+
+// loadConfigDocument loads a canonical config source once and classifies each
+// provider's authored api_key from the same bytes. A working-directory source
+// is parsed with an environment lookup that finds nothing, for the load and
+// every later mutation of the document, so each ${NAME} api_key reference
 // fails as unavailable and the load is refused with
-// errWorkingDirectoryKeyReference. Any other source loads exactly as before.
+// errWorkingDirectoryKeyReference. Any other source loads with default options.
 // Both keep LoadDocument's origin, so identity and revision do not change.
-func loadConfigDocument(path string, origin sourceOrigin) (*config.Document, error) {
-	if origin != originWorkingDirectory {
-		return config.LoadDocument(path)
-	}
-	data, err := os.ReadFile(path)
+func loadConfigDocument(path string, origin sourceOrigin) (*config.Document, map[string]authoredKey, error) {
+	data, err := readConfigSource(path)
 	if err != nil {
-		return nil, err
+		// Not config.LoadDocument for its coded error: it reads again, and a
+		// file that became readable meanwhile would be parsed with Firn's
+		// environment, which a working-directory source must never see.
+		return nil, nil, fmt.Errorf("%w: %w", errConfigUnreadable, err)
 	}
-	return parseWorkingDirectoryConfig(path, data)
+	var doc *config.Document
+	if origin == originWorkingDirectory {
+		doc, err = parseWorkingDirectoryConfig(path, data)
+	} else {
+		doc, err = config.ParseDocument(data, config.Origin{Source: config.OriginExplicit, Path: path}, config.DocumentOptions{})
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	authored := classifyAuthoredKeys(data)
+	return doc, authored, nil
 }
 
 // parseWorkingDirectoryConfig parses a working-directory source's bytes with

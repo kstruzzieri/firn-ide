@@ -125,20 +125,21 @@ func validateApplyChallenge(c *ApplyChallenge) error {
 // break, not a harmless extra).
 func validateSettingsApplyResult(r SettingsApplyResult) error {
 	present := map[string]bool{
-		"projection":     r.Projection != nil,
-		"warning":        r.Warning != "",
-		"challenge":      r.Challenge != nil,
-		"drops":          r.Drops != nil,
-		"conflict":       r.Conflict != "",
-		"consentOutcome": r.ConsentOutcome != "",
-		"diagnostics":    r.Diagnostics != nil,
+		"projection":        r.Projection != nil,
+		"warning":           r.Warning != "",
+		"challenge":         r.Challenge != nil,
+		"drops":             r.Drops != nil,
+		"conflict":          r.Conflict != "",
+		"consentOutcome":    r.ConsentOutcome != "",
+		"credentialOutcome": r.CredentialOutcome != "",
+		"diagnostics":       r.Diagnostics != nil,
 	}
 	allowed := map[string][]string{
-		"applied":                    {"projection", "warning"},
+		"applied":                    {"projection", "warning", "credentialOutcome"},
 		"consent_required":           {"challenge"},
 		"drop_confirmation_required": {"drops"},
-		"conflict":                   {"conflict", "projection", "consentOutcome"},
-		"diagnostics":                {"diagnostics", "consentOutcome"},
+		"conflict":                   {"conflict", "projection", "consentOutcome", "credentialOutcome"},
+		"diagnostics":                {"diagnostics", "consentOutcome", "credentialOutcome"},
 		"busy":                       {},
 		"limited":                    {"diagnostics"},
 	}
@@ -149,6 +150,17 @@ func validateSettingsApplyResult(r SettingsApplyResult) error {
 	for name, isPresent := range present {
 		if isPresent && !contains(names, name) {
 			return fmt.Errorf("status %q carries %q", r.Status, name)
+		}
+	}
+	if r.CredentialOutcome != "" {
+		validCredOutcomes := map[string]bool{
+			credentialOutcomeUnchanged: true,
+			credentialOutcomeApplied:   true,
+			credentialOutcomePartial:   true,
+			credentialOutcomeUncertain: true,
+		}
+		if !validCredOutcomes[r.CredentialOutcome] {
+			return fmt.Errorf("credentialOutcome %q", r.CredentialOutcome)
 		}
 	}
 
@@ -212,8 +224,8 @@ func validateProfileDraftProjection(d ProfileDraftProjection) error {
 		return fmt.Errorf("draft state %q", d.State)
 	}
 	for i, p := range d.Providers {
-		if p.CredentialState != "none" {
-			return fmt.Errorf("draft provider[%d] carries credential state %q", i, p.CredentialState)
+		if p.CredentialState != "none" || p.CredentialSource != "none" || p.KeyMigratable {
+			return fmt.Errorf("draft provider[%d] carries credential metadata (%q/%q/%v)", i, p.CredentialState, p.CredentialSource, p.KeyMigratable)
 		}
 	}
 	return validateSettingsProjection(SettingsProjection{
@@ -382,6 +394,9 @@ func applyResultStructuralCheck(raw json.RawMessage) error {
 		return err
 	}
 	if err := nonEmptyOptionalString(root, "warning", "result"); err != nil {
+		return err
+	}
+	if err := nonEmptyOptionalString(root, "credentialOutcome", "result"); err != nil {
 		return err
 	}
 	if _, ok := root["diagnostics"]; ok {
@@ -978,8 +993,8 @@ func TestApplyRequestKeyValueRules(t *testing.T) {
 		{name: "at limit", value: strings.Repeat("k", 4096), want: true},
 		{name: "empty", value: ""},
 		{name: "over limit", value: strings.Repeat("k", 4097)},
-		{name: "interpolated", value: "${OPENAI_API_KEY}"},
-		{name: "embedded interpolation", value: "prefix-${X}"},
+		{name: "interpolated", value: "${OPENAI_API_KEY}", want: true},
+		{name: "embedded interpolation", value: "prefix-${X}", want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1251,9 +1266,16 @@ func runPrepareCase(t *testing.T, tc prepareCase) {
 	if keys == nil {
 		keys = map[string]string{}
 	}
-	prepared, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
-		TargetRevision: revision, Source: source, Changes: tc.changes, Keys: keys,
-	}, mode)
+	keyDest := ""
+	for _, v := range keys {
+		if !strings.Contains(v, "${") {
+			keyDest = keyDestinationFile
+			break
+		}
+	}
+	prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: revision, Source: source, Changes: tc.changes, Keys: keys, KeyDestination: keyDest,
+	}, mode, storeUnavailable)
 
 	if after, stillThere := readTargetBytes(t, path); stillThere != hadTarget || !bytes.Equal(before, after) {
 		t.Fatal("preparation wrote to the target file")
@@ -1955,8 +1977,8 @@ func TestPrepareProfileSourceRevisionsAreIndependent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			prepared, result := prepareSettingsApply(context.Background(),
-				profileSourceRequest(tc.target, tc.source, changes, nil), applyModeExisting)
+			prepared, result, _ := prepareSettingsApply(context.Background(),
+				profileSourceRequest(tc.target, tc.source, changes, nil), applyModeExisting, storeUnavailable)
 			if tc.wantConflict == "" {
 				if result != nil {
 					t.Fatalf("prepare refused a matching pair: %+v", *result)
@@ -1999,10 +2021,12 @@ func TestPrepareProfileApplyClearsCredentialsUnlessReplaced(t *testing.T) {
 	stageUserProfile(t, "staged", keyedProfileJSON)
 
 	const replacement = "sk-restaged-literal"
-	prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
+	req := profileSourceRequest(
 		targetRevision, profileBodyRevision(keyedProfileJSON),
 		[]Change{{Kind: changeKindProviderKeySet, Name: "literal"}},
-		map[string]string{"literal": replacement}), applyModeExisting)
+		map[string]string{"literal": replacement})
+	req.KeyDestination = keyDestinationFile
+	prepared, result, _ := prepareSettingsApply(context.Background(), req, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2050,8 +2074,8 @@ func TestPrepareProfileSourceWithNoChangesPublishesTheScrubbedProfile(t *testing
 	unsetenv(t, profileUnsetEnvName)
 	stageUserProfile(t, "staged", keyedProfileJSON)
 
-	prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
-		targetRevision, profileBodyRevision(keyedProfileJSON), nil, nil), applyModeExisting)
+	prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
+		targetRevision, profileBodyRevision(keyedProfileJSON), nil, nil), applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("a zero-change profile apply is a write, not a refusal: %+v", *result)
 	}
@@ -2117,8 +2141,8 @@ func TestPrepareSettingsApplyRejectsZeroChangeProfileWithoutRunnableAgent(t *tes
 			targetRevision := stagedTargetRevision(t)
 			stageUserProfile(t, "staged", tt.profile)
 
-			prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
-				targetRevision, profileBodyRevision(tt.profile), nil, nil), applyModeExisting)
+			prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
+				targetRevision, profileBodyRevision(tt.profile), nil, nil), applyModeExisting, storeUnavailable)
 
 			if prepared != nil {
 				t.Errorf("prepareSettingsApply(%q) prepared a document, want refusal", tt.name)
@@ -2144,16 +2168,17 @@ func TestPrepareRefusesABadKeyValueByItsOwnCode(t *testing.T) {
 		name  string
 		value string
 	}{
-		{"interpolation", "${OPENAI_API_KEY}"},
+		{"over_limit", strings.Repeat("k", maxApplyKeyValueBytes+1)},
 		{"empty", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prepared, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+			prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 				TargetRevision: stringPtr(targetRevision),
 				Source:         ApplySource{Kind: applySourceApplied},
 				Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "ollama"}},
 				Keys:           map[string]string{"ollama": tc.value},
-			}, applyModeExisting)
+				KeyDestination: keyDestinationFile,
+			}, applyModeExisting, storeUnavailable)
 			if prepared != nil {
 				t.Fatal("a refused request must not produce a document")
 			}
@@ -2168,12 +2193,13 @@ func TestPrepareRefusesABadKeyValueByItsOwnCode(t *testing.T) {
 	}
 
 	// Every other boundary break stays deliberately opaque.
-	_, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	_, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: stringPtr(targetRevision),
 		Source:         ApplySource{Kind: applySourceApplied},
 		Changes:        []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
 		Keys:           map[string]string{"ollama": "sk-stray"},
-	}, applyModeExisting)
+		KeyDestination: keyDestinationFile,
+	}, applyModeExisting, storeUnavailable)
 	if result.Diagnostics[0].Code != codeInvalidArgument {
 		t.Fatalf("a stray key entry = %+v, want invalid_argument", *result)
 	}
@@ -2224,9 +2250,9 @@ func TestPrepareProfileSourceStoreUnsafe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "profiles"), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	prepared, result := prepareSettingsApply(context.Background(), profileSourceRequest(
+	prepared, result, _ := prepareSettingsApply(context.Background(), profileSourceRequest(
 		targetRevision, strings.Repeat("d", 64),
-		[]Change{{Kind: changeKindProviderRemove, Name: "unused"}}, nil), applyModeExisting)
+		[]Change{{Kind: changeKindProviderRemove, Name: "unused"}}, nil), applyModeExisting, storeUnavailable)
 	if prepared != nil {
 		t.Fatal("an unsafe store must not produce a document")
 	}
@@ -2424,7 +2450,7 @@ func TestPrepareGeneratesDistinctRoleNames(t *testing.T) {
 
 	stageApplyTarget(t, applyTargetConfigJSON)
 	revision := stagedTargetRevision(t)
-	prepared, result := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+	prepared, result, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
 		TargetRevision: &revision, Source: ApplySource{Kind: applySourceApplied},
 		Changes: []Change{
 			confirmUnknown(routeChange(first, "ollama", "one", "chat", "stream"), first),
@@ -2432,7 +2458,7 @@ func TestPrepareGeneratesDistinctRoleNames(t *testing.T) {
 			confirmUnknown(routeChange(multibyte, "ollama", "three", "chat", "stream"), multibyte),
 		},
 		Keys: map[string]string{},
-	}, applyModeExisting)
+	}, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2491,7 +2517,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 		Changes: []Change{{Kind: changeKindProviderRemove, Name: "unused"}},
 		Keys:    map[string]string{},
 	}
-	prepared, result := prepareSettingsApply(context.Background(), request, applyModeExisting)
+	prepared, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
 	if result != nil {
 		t.Fatalf("prepare refused: %+v", *result)
 	}
@@ -2510,7 +2536,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	swapped, result := prepareSettingsApply(context.Background(), request, applyModeExisting)
+	swapped, result, _ := prepareSettingsApply(context.Background(), request, applyModeExisting, storeUnavailable)
 	if swapped != nil || result == nil || result.Status != "conflict" || result.Conflict != "target" {
 		t.Fatalf("swapped source prepared %v with result %+v", swapped != nil, result)
 	}
@@ -2657,9 +2683,10 @@ func wantFallbackDestinations() []ApplyDestination {
 }
 
 type applyHarness struct {
-	svc  *Service
-	rec  *emitRecorder
-	path string // the staged target ("" for a Create sandbox)
+	svc       *Service
+	rec       *emitRecorder
+	credStore *fakeCredentialStore
+	path      string // the staged target ("" for a Create sandbox)
 }
 
 // newApplyHarness stages body as the active target — body "" leaves the
@@ -2673,7 +2700,7 @@ func newApplyHarness(t *testing.T, body string) *applyHarness {
 // an empty one makes every Grant fail, which is the uncertain-outcome case.
 func newApplyHarnessWithConsent(t *testing.T, body, consentPath string) *applyHarness {
 	t.Helper()
-	h := &applyHarness{rec: &emitRecorder{}}
+	h := &applyHarness{rec: &emitRecorder{}, credStore: newFakeCredentialStore()}
 	if body == "" {
 		sandboxAgentConfigEnv(t)
 		t.Chdir(t.TempDir())
@@ -2681,6 +2708,7 @@ func newApplyHarnessWithConsent(t *testing.T, body, consentPath string) *applyHa
 		h.path = stageApplyTarget(t, body)
 	}
 	h.svc = NewService(context.Background(), filesystem.NewOS(), consentPath, h.rec.emit, "")
+	h.svc.credStore = h.credStore
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -4098,8 +4126,10 @@ func TestSettingsWriteBusyRetainsTheToken(t *testing.T) {
 func TestSettingsChallengeRetainsNothingSecret(t *testing.T) {
 	const staged = "sk-staged-secret"
 	h := newApplyHarness(t, applyTargetConfigJSON)
+	h.credStore.probe = storeUnavailable
 	req := h.request(t, remoteAgentRoute(), Change{Kind: changeKindProviderKeySet, Name: "remote"})
 	req.Keys = map[string]string{"remote": staged}
+	req.KeyDestination = keyDestinationFile
 	res, err := h.svc.ApplySettings(req)
 	if err != nil {
 		t.Fatalf("ApplySettings: %v", err)
@@ -4493,5 +4523,402 @@ func TestSettingsWriteConcurrency(t *testing.T) {
 	// Whatever landed, the target is one complete document.
 	if _, err := loadDefaultAgentConfig(); err != nil {
 		t.Fatalf("target no longer loads: %v", err)
+	}
+}
+
+func TestValidKeyValueAcceptsEnvReference(t *testing.T) {
+	if !validKeyValue("${OPENAI_KEY}") {
+		t.Error("expected ${OPENAI_KEY} to be valid")
+	}
+	if !validKeyValue("Bearer ${T}") {
+		t.Error("expected Bearer ${T} to be valid")
+	}
+	if validKeyValue("") {
+		t.Error("expected empty key to be invalid")
+	}
+	if validKeyValue(strings.Repeat("x", maxApplyKeyValueBytes+1)) {
+		t.Error("expected 4097-byte key to be invalid")
+	}
+}
+
+func TestKeyDestinationRequiredForLiteralOnly(t *testing.T) {
+	rev := testSettingsRevision
+	// Literal key-set without keyDestination -> errApplyInvalidField.
+	err := validateSettingsApplyRequest(SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "hosted"}},
+		Keys:           map[string]string{"hosted": "sk-literal"},
+	}, applyModeExisting)
+	if !errors.Is(err, errApplyInvalidField) {
+		t.Fatalf("literal without keyDestination = %v, want errApplyInvalidField", err)
+	}
+
+	// ${ENV}-only request with keyDestination -> invalid.
+	err = validateSettingsApplyRequest(SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "hosted"}},
+		Keys:           map[string]string{"hosted": "${OPENAI_API_KEY}"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting)
+	if !errors.Is(err, errApplyInvalidField) {
+		t.Fatalf("env-only with keyDestination = %v, want errApplyInvalidField", err)
+	}
+
+	// Explicit null or "" keyDestination on wire -> rejected.
+	for _, rawDest := range []string{`null`, `""`} {
+		raw := fmt.Sprintf(`{
+			"targetRevision": %q,
+			"source": {"kind": "applied"},
+			"changes": [{"kind": "provider-key-set", "name": "hosted"}],
+			"keys": {"hosted": "sk-literal"},
+			"keyDestination": %s
+		}`, rev, rawDest)
+		var req SettingsApplyRequest
+		if err := json.Unmarshal([]byte(raw), &req); err == nil {
+			t.Fatalf("unmarshal with keyDestination=%s succeeded, want error", rawDest)
+		}
+	}
+}
+
+func TestStagedLiteralKeyGoesToStoreAndClearsFile(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat", "api_key": "old"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable)
+	if res != nil {
+		t.Fatalf("prepareSettingsApply failed: %+v", res)
+	}
+	if got := prepared.doc.Config().Providers["b"].APIKey; got != "" {
+		t.Fatalf("doc api_key = %q, want empty", got)
+	}
+	wantAcct, _ := credentialAccountForURL("b", "https://api.example.com/v1")
+	want := []storeOp{{Kind: storeOpSet, Provider: "b", Account: wantAcct, Secret: "new"}}
+	if !slices.Equal(prepared.storeOps, want) {
+		t.Fatalf("storeOps = %+v, want %+v", prepared.storeOps, want)
+	}
+}
+
+func TestStagedLiteralKeyFileFallbackWhenUnavailable(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "new"},
+		KeyDestination: keyDestinationFile,
+	}, applyModeExisting, storeUnavailable)
+	if res != nil {
+		t.Fatalf("prepareSettingsApply failed: %+v", res)
+	}
+	if got := prepared.doc.Config().Providers["b"].APIKey; got != "new" {
+		t.Fatalf("doc api_key = %q, want new", got)
+	}
+	if len(prepared.storeOps) != 0 {
+		t.Fatalf("storeOps = %+v, want empty", prepared.storeOps)
+	}
+}
+
+func TestStagedEnvReferenceGoesToFile(t *testing.T) {
+	t.Setenv("FIRN_TEST_STAGED_ENV_REF", "expanded-secret")
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "${FIRN_TEST_STAGED_ENV_REF}"},
+	}, applyModeExisting, storeAvailable)
+	if res != nil {
+		t.Fatalf("prepareSettingsApply failed: %+v", res)
+	}
+	if got := prepared.doc.Config().Providers["b"].APIKey; got != "expanded-secret" {
+		t.Fatalf("doc expanded api_key = %q, want expanded-secret", got)
+	}
+	if len(prepared.storeOps) != 0 {
+		t.Fatalf("storeOps = %+v, want empty", prepared.storeOps)
+	}
+}
+
+func TestStagedKeyOverStoreLimitRefused(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": strings.Repeat("k", maxStoreKeyBytes+1)},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable)
+	if prepared != nil || res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyStoreLimit {
+		t.Fatalf("got (%+v, %+v), want single %q diagnostic", prepared, res, codeKeyStoreLimit)
+	}
+}
+
+func TestStagedKeySetFinalEndpointAccount(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://old.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	newURL := "https://new.example.com/v2/"
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes: []Change{
+			{Kind: changeKindProviderUpdate, Name: "b", Endpoint: &newURL},
+			{Kind: changeKindProviderKeySet, Name: "b"},
+		},
+		Keys:           map[string]string{"b": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable)
+	if res != nil {
+		t.Fatalf("prepareSettingsApply failed: %+v", res)
+	}
+	wantAcct, _ := credentialAccountForURL("b", newURL)
+	want := []storeOp{{Kind: storeOpSet, Provider: "b", Account: wantAcct, Secret: "sk-new"}}
+	if !slices.Equal(prepared.storeOps, want) {
+		t.Fatalf("storeOps = %+v, want %+v", prepared.storeOps, want)
+	}
+}
+
+func TestStagedClearStoreKeyDeletesPriorEndpointAccount(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://old.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	newURL := "https://new.example.com/v2"
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes: []Change{
+			{Kind: changeKindProviderUpdate, Name: "b", Endpoint: &newURL},
+			{Kind: changeKindProviderKeyClear, Name: "b"},
+		},
+		Keys: map[string]string{},
+	}, applyModeExisting, storeAvailable)
+	if res != nil {
+		t.Fatalf("prepareSettingsApply failed: %+v", res)
+	}
+	wantAcct, _ := credentialAccountForURL("b", "https://old.example.com/v1")
+	want := []storeOp{{Kind: storeOpDelete, Provider: "b", Account: wantAcct}}
+	if !slices.Equal(prepared.storeOps, want) {
+		t.Fatalf("storeOps = %+v, want %+v", prepared.storeOps, want)
+	}
+}
+
+func TestStagedClearFileKeyMakesNoStoreOp(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat", "api_key": "sk-file"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "b"}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable)
+	if res != nil {
+		t.Fatalf("prepareSettingsApply failed: %+v", res)
+	}
+	if len(prepared.storeOps) != 0 {
+		t.Fatalf("storeOps = %+v, want empty", prepared.storeOps)
+	}
+	if got := prepared.doc.Config().Providers["b"].APIKey; got != "" {
+		t.Fatalf("doc api_key = %q, want empty", got)
+	}
+}
+
+func TestKeySetUnnormalizableEndpointRefused(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://user@api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable)
+	if prepared != nil || res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeProviderEndpointInvalid {
+		t.Fatalf("got (%+v, %+v), want single %q diagnostic", prepared, res, codeProviderEndpointInvalid)
+	}
+}
+
+func TestWorkingDirectoryRefusesKeySetAllowsClearWithoutStoreOp(t *testing.T) {
+	sandboxAgentConfigEnv(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	body := `{
+  "providers": {
+    "a": {"base_url": "https://a.example.com/v1", "api_format": "openai-compat"},
+    "b": {"base_url": "https://b.example.com/v1", "api_format": "openai-compat", "api_key": "sk-file"}
+  },
+  "models": {"m": {"name": "m", "provider": "a", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`
+	if err := os.WriteFile(filepath.Join(work, "models.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rev := stagedTargetRevision(t)
+
+	// Literal key-set refused.
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "a"}},
+		Keys:           map[string]string{"a": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+		t.Fatalf("literal key-set in workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
+	}
+
+	// ${ENV} key-set refused.
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "a"}},
+		Keys:           map[string]string{"a": "${OPENAI_KEY}"},
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+		t.Fatalf("env key-set in workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
+	}
+
+	// Blank source targeting workdir also refused for key-set.
+	ep := "https://a.example.com/v1"
+	fmtOAI := "openai-compat"
+	if _, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceBlank},
+		Changes: []Change{
+			{Kind: changeKindProviderAdd, Name: "a", Endpoint: &ep, APIFormat: &fmtOAI},
+			{Kind: changeKindProviderKeySet, Name: "a"},
+		},
+		Keys:           map[string]string{"a": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeAvailable); res == nil || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyWorkingDirectoryRefused {
+		t.Fatalf("blank key-set into workdir = %+v, want %q", res, codeKeyWorkingDirectoryRefused)
+	}
+
+	// key-clear on file key succeeds with zero storeOps.
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "b"}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable)
+	if res != nil || len(prepared.storeOps) != 0 {
+		t.Fatalf("clear file key in workdir = (%+v, %+v), want ok and no ops", prepared, res)
+	}
+
+	// key-clear on keyless provider in workdir also queues NO store delete op.
+	prepared2, res2, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeyClear, Name: "a"}},
+		Keys:           map[string]string{},
+	}, applyModeExisting, storeAvailable)
+	if res2 != nil || len(prepared2.storeOps) != 0 {
+		t.Fatalf("clear keyless provider in workdir = (%+v, %+v), want ok and no ops", prepared2, res2)
+	}
+}
+
+func TestKeyDestinationMismatchRefused(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	prepared, res, _ := prepareSettingsApply(context.Background(), SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}, applyModeExisting, storeUnavailable)
+	if prepared != nil || res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeKeyDestinationChanged {
+		t.Fatalf("got (%+v, %+v), want single %q diagnostic", prepared, res, codeKeyDestinationChanged)
+	}
+}
+
+func TestDryAndRealRunsProduceSameOps(t *testing.T) {
+	stageApplyTarget(t, `{
+  "providers": {"b": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "m", "provider": "b", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	rev := stagedTargetRevision(t)
+	req := SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "sk-new"},
+		KeyDestination: keyDestinationStore,
+	}
+	_, active, loaded, res := loadApplyTarget(applyModeExisting, req.TargetRevision)
+	if res != nil {
+		t.Fatalf("loadApplyTarget: %+v", res)
+	}
+	decision := storeDecision{State: storeAvailable, Authored: loaded.AuthoredKeys}
+	doc1, consumed1, _ := applySourceDocument(context.Background(), req, active)
+	var dryOps, realOps []storeOp
+	if r := applyStagedChanges(doc1, req, consumed1, &applyGates{dry: true, wrote: map[modelSelector]bool{}}, decision, &dryOps); r != nil {
+		t.Fatalf("dry run: %+v", r)
+	}
+	doc2, consumed2, _ := applySourceDocument(context.Background(), req, active)
+	if r := applyStagedChanges(doc2, req, consumed2, &applyGates{wrote: map[modelSelector]bool{}}, decision, &realOps); r != nil {
+		t.Fatalf("real run: %+v", r)
+	}
+	if !slices.Equal(dryOps, realOps) || len(realOps) != 1 {
+		t.Fatalf("dryOps=%+v realOps=%+v, want equal single op", dryOps, realOps)
+	}
+}
+
+func TestApplyDigestBindsKeyDestination(t *testing.T) {
+	rev := testSettingsRevision
+	base := SettingsApplyRequest{
+		TargetRevision: &rev,
+		Source:         ApplySource{Kind: applySourceApplied},
+		Changes:        []Change{{Kind: changeKindProviderKeySet, Name: "b"}},
+		Keys:           map[string]string{"b": "sk-1"},
+		KeyDestination: keyDestinationStore,
+	}
+	alt := base
+	alt.KeyDestination = keyDestinationFile
+	d1 := canonicalApplyDigest(base, applyModeExisting, "tgt", nil, nil)
+	d2 := canonicalApplyDigest(alt, applyModeExisting, "tgt", nil, nil)
+	if d1 == d2 {
+		t.Fatal("canonicalApplyDigest must differ when only keyDestination differs")
 	}
 }

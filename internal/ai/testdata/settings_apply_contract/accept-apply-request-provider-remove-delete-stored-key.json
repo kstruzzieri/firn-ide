@@ -1,5 +1,5 @@
 {
-  "verdict": "reject",
+  "verdict": "accept",
   "document": "apply_request",
   "mode": "apply",
   "value": {
@@ -9,12 +9,11 @@
     },
     "changes": [
       {
-        "kind": "provider-key-set",
-        "name": "hosted"
+        "kind": "provider-remove",
+        "name": "stale",
+        "deleteStoredKey": true
       }
     ],
-    "keys": {
-      "hosted": "prefix-${OPENAI_API_KEY}-suffix"
-    }
+    "keys": {}
   }
 }

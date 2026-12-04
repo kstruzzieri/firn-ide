@@ -58,6 +58,8 @@ function renderBand(over: Partial<ModelBandProps> = {}) {
         classification: 'remote',
         apiFormat: 'openai-compat',
         credentialState: 'available',
+        credentialSource: 'file',
+        keyMigratable: false,
       },
     ],
     selected: null,
@@ -522,6 +524,8 @@ describe('ModelBand provider', () => {
           classification: 'remote',
           apiFormat: 'openai-compat',
           credentialState: 'available',
+          credentialSource: 'file',
+          keyMigratable: false,
         },
         {
           name: 'lan',
@@ -529,6 +533,8 @@ describe('ModelBand provider', () => {
           classification: 'local',
           apiFormat: 'openai-compat',
           credentialState: 'none',
+          credentialSource: 'none',
+          keyMigratable: false,
         },
       ],
     });

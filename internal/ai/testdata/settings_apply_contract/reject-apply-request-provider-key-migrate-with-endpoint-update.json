@@ -9,12 +9,15 @@
     },
     "changes": [
       {
-        "kind": "provider-key-set",
+        "kind": "provider-update",
+        "name": "hosted",
+        "endpoint": "https://api2.example.com/v1"
+      },
+      {
+        "kind": "provider-key-migrate",
         "name": "hosted"
       }
     ],
-    "keys": {
-      "hosted": "${OPENAI_API_KEY}"
-    }
+    "keys": {}
   }
 }

@@ -559,7 +559,23 @@ export function parseRunStatus(value: unknown): GolemRunStatusEvent | null {
 export type SettingsState = 'missing' | 'invalid' | 'limited' | 'ready';
 export type SettingsSourceOrigin = 'none' | 'env' | 'working_directory' | 'user_config' | 'legacy';
 export type ProviderClassification = 'local' | 'remote' | 'unknown';
-export type CredentialState = 'none' | 'available' | 'reference_unavailable';
+export type CredentialState =
+  | 'none'
+  | 'available'
+  | 'reference_unavailable'
+  | 'store_unavailable'
+  | 'store_locked'
+  | 'store_skipped'
+  /** #435: source `none`; Firn has not looked up this provider's stored key yet. */
+  | 'store_unchecked';
+export type CredentialSource = 'none' | 'store' | 'file' | 'env';
+export type CredentialStoreBackend = 'keychain' | 'credential_manager' | 'secret_service' | 'none';
+/** #435: `unchecked` — Firn has not checked the store yet. */
+export type CredentialStoreState = 'available' | 'unavailable' | 'locked' | 'unchecked';
+export interface CredentialStoreProjection {
+  backend: CredentialStoreBackend;
+  state: CredentialStoreState;
+}
 export type DiagnosticSubjectKind = '' | 'role' | 'model' | 'provider' | 'use_case';
 export type SettingsDiagnosticCode =
   | 'config_missing'
@@ -594,7 +610,12 @@ export type SettingsDiagnosticCode =
   | 'key_value_invalid'
   | 'profile_source_unavailable'
   | 'consent_store_failed'
-  | 'config_save_failed';
+  | 'config_save_failed'
+  | 'key_store_limit'
+  | 'key_destination_changed'
+  | 'key_working_directory_refused'
+  | 'credential_store_failed'
+  | 'key_migration_conflict';
 export type CapabilityName =
   | 'chat'
   | 'generate'
@@ -657,6 +678,8 @@ export interface ProviderProjection {
   classification: ProviderClassification;
   apiFormat: APIFormat;
   credentialState: CredentialState;
+  credentialSource: CredentialSource;
+  keyMigratable: boolean;
 }
 
 export interface SettingsDiagnostic {
@@ -672,6 +695,7 @@ export interface SettingsProjection {
   revision?: string;
   readOnly: boolean;
   editable: boolean;
+  credentialStore?: CredentialStoreProjection;
   routes: RouteProjection[];
   models: ModelProjection[];
   providers: ProviderProjection[];
@@ -717,6 +741,23 @@ const CREDENTIAL_STATES: readonly CredentialState[] = [
   'none',
   'available',
   'reference_unavailable',
+  'store_unavailable',
+  'store_locked',
+  'store_skipped',
+  'store_unchecked',
+];
+const CREDENTIAL_SOURCES: readonly CredentialSource[] = ['none', 'store', 'file', 'env'];
+const CREDENTIAL_STORE_BACKENDS: readonly CredentialStoreBackend[] = [
+  'keychain',
+  'credential_manager',
+  'secret_service',
+  'none',
+];
+const CREDENTIAL_STORE_STATES: readonly CredentialStoreState[] = [
+  'available',
+  'unavailable',
+  'locked',
+  'unchecked',
 ];
 const SUBJECT_KINDS: readonly DiagnosticSubjectKind[] = [
   '',
@@ -758,6 +799,11 @@ const DIAGNOSTIC_CODES: readonly SettingsDiagnosticCode[] = [
   'profile_source_unavailable',
   'consent_store_failed',
   'config_save_failed',
+  'key_store_limit',
+  'key_destination_changed',
+  'key_working_directory_refused',
+  'credential_store_failed',
+  'key_migration_conflict',
 ];
 export const CAPABILITY_NAMES: readonly CapabilityName[] = [
   'chat',
@@ -1070,9 +1116,27 @@ function readModel(value: unknown): ModelProjection | null {
 
 function readProvider(value: unknown): ProviderProjection | null {
   if (!isRecord(value)) return null;
-  if (!hasOnlyKeys(value, ['name', 'endpoint', 'classification', 'apiFormat', 'credentialState']))
+  if (
+    !hasOnlyKeys(value, [
+      'name',
+      'endpoint',
+      'classification',
+      'apiFormat',
+      'credentialState',
+      'credentialSource',
+      'keyMigratable',
+    ])
+  )
     return null;
-  const { name, endpoint, classification, apiFormat, credentialState } = value;
+  const {
+    name,
+    endpoint,
+    classification,
+    apiFormat,
+    credentialState,
+    credentialSource,
+    keyMigratable,
+  } = value;
   if (!isIdentifier(name)) return null;
   // Endpoint is not an identifier (so an empty endpoint stays valid), but a
   // non-empty one must still be free of Cc/Cf runes and fully ASCII -- see
@@ -1086,7 +1150,24 @@ function readProvider(value: unknown): ProviderProjection | null {
   if (!isOneOf(classification, CLASSIFICATIONS)) return null;
   if (!isOneOf(apiFormat, API_FORMATS)) return null;
   if (!isOneOf(credentialState, CREDENTIAL_STATES)) return null;
-  return { name, endpoint, classification, apiFormat, credentialState };
+  if (!isOneOf(credentialSource, CREDENTIAL_SOURCES)) return null;
+  if (typeof keyMigratable !== 'boolean') return null;
+  return {
+    name,
+    endpoint,
+    classification,
+    apiFormat,
+    credentialState,
+    credentialSource,
+    keyMigratable,
+  };
+}
+
+function readCredentialStore(value: unknown): CredentialStoreProjection | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['backend', 'state'])) return null;
+  if (!isOneOf(value.backend, CREDENTIAL_STORE_BACKENDS)) return null;
+  if (!isOneOf(value.state, CREDENTIAL_STORE_STATES)) return null;
+  return { backend: value.backend, state: value.state };
 }
 
 export function readSettingsDiagnostic(value: unknown): SettingsDiagnostic | null {
@@ -1109,6 +1190,7 @@ export function parseSettingsProjection(value: unknown): SettingsProjection {
       'revision',
       'readOnly',
       'editable',
+      'credentialStore',
       'routes',
       'models',
       'providers',
@@ -1163,12 +1245,21 @@ export function parseSettingsProjection(value: unknown): SettingsProjection {
   )
     return contractError();
 
+  const hasCredentialStore = hasPresentKey(value, 'credentialStore');
+  let credentialStore: CredentialStoreProjection | undefined;
+  if (hasCredentialStore) {
+    const parsed = readCredentialStore(value.credentialStore);
+    if (parsed === null) return contractError();
+    credentialStore = parsed;
+  }
+
   return {
     state: value.state,
     sourceOrigin: value.sourceOrigin,
     ...(loaded ? { revision: value.revision as string } : {}),
     readOnly: value.readOnly,
     editable: value.editable,
+    ...(credentialStore !== undefined ? { credentialStore } : {}),
     routes,
     models,
     providers,

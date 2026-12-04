@@ -59,14 +59,20 @@ export function changeChipLabel(change: Change): string {
       ].filter((field) => field !== '');
       return `${change.name} · ${fields.join(', ')}`;
     }
+    // Removing a provider can also delete a key other configurations may share;
+    // the chip is the last place that intent shows before Apply.
     case 'provider-remove':
-      return `${change.name} · removed`;
+      return change.deleteStoredKey
+        ? `${change.name} · removed, stored key deleted`
+        : `${change.name} · removed`;
     // [F7] Setting a key and clearing one are opposite intents; one label for both
     // left the chip unable to say which of them Apply would send.
     case 'provider-key-set':
       return `${change.name} · API key`;
     case 'provider-key-clear':
       return `${change.name} · API key cleared`;
+    case 'provider-key-migrate':
+      return `${change.name} · move API key`;
     // [C6] `removed` alone read as a provider removal: a provider and a model role
     // may carry the same name, and the two chips sat side by side saying the same
     // thing about different things.

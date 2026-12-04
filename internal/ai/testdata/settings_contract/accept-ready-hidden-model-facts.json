@@ -56,7 +56,9 @@
         "endpoint": "http://localhost:11434",
         "classification": "local",
         "apiFormat": "ollama",
-        "credentialState": "none"
+        "credentialState": "none",
+        "credentialSource": "none",
+        "keyMigratable": false
       }
     ],
     "diagnostics": [],

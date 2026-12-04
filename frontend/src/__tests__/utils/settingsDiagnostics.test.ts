@@ -1,4 +1,4 @@
-import { formatProfileDiagnostic } from '../../utils/settingsDiagnostics';
+import { formatProfileDiagnostic, formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
 import type { ProfileDiagnosticCode } from '../../types/golemConfig';
 
 // §5.6 forbids collapsing several profile-diagnostic codes onto shared copy,
@@ -39,6 +39,32 @@ describe('formatProfileDiagnostic', () => {
   it('ignores a present profileId -- the sentence is code-derived only', () => {
     expect(formatProfileDiagnostic({ code: 'io', profileId: 'user/mine' })).toBe(
       formatProfileDiagnostic({ code: 'io' })
+    );
+  });
+});
+
+describe('formatSettingsDiagnostic: key_destination_changed (#435)', () => {
+  it('tells a provider whose move or stored-key delete cannot run what to do, not to retype a key', () => {
+    const { text, subject } = formatSettingsDiagnostic(
+      'key_destination_changed',
+      'provider',
+      'hosted'
+    );
+    expect(subject).toBe('provider hosted');
+    expect(text).toBe(
+      "The credential store is no longer available, so this provider's stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back."
+    );
+  });
+
+  it('claims no store failure for credential_store_failed: a delete may have run but not been confirmed', () => {
+    expect(formatSettingsDiagnostic('credential_store_failed', 'provider', 'hosted').text).toBe(
+      'Firn could not complete or confirm the key change for this provider.'
+    );
+  });
+
+  it('keeps the retype sentence for the request-wide refusal', () => {
+    expect(formatSettingsDiagnostic('key_destination_changed', '', '').text).toBe(
+      'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.'
     );
   });
 });

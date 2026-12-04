@@ -12,6 +12,7 @@ import { confirmConfigClose } from '../../../components/GolemConfig/configCloseG
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RetryGolemCredentials: jest.fn(),
   PrepareGolemDestinationGrants: jest.fn(),
   ListGolemProfiles: jest.fn(),
   LoadGolemProfile: jest.fn(),
@@ -90,6 +91,8 @@ const readyProjection = {
       classification: 'local',
       apiFormat: 'openai-compat',
       credentialState: 'none',
+      credentialSource: 'none',
+      keyMigratable: false,
     },
   ],
   diagnostics: [],
@@ -129,7 +132,12 @@ const profileLoadResult = (profileId: string, extraProvider?: string) => ({
     routes: readyProjection.routes,
     models: readyProjection.models,
     providers: [
-      ...readyProjection.providers.map((p) => ({ ...p, credentialState: 'none' })),
+      ...readyProjection.providers.map((p) => ({
+        ...p,
+        credentialState: 'none',
+        credentialSource: 'none',
+        keyMigratable: false,
+      })),
       ...(extraProvider === undefined
         ? []
         : [
@@ -139,6 +147,8 @@ const profileLoadResult = (profileId: string, extraProvider?: string) => ({
               classification: 'local',
               apiFormat: 'openai-compat',
               credentialState: 'none',
+              credentialSource: 'none',
+              keyMigratable: false,
             },
           ]),
     ],
@@ -148,10 +158,10 @@ const profileLoadResult = (profileId: string, extraProvider?: string) => ({
 
 // Parameterized so a test can mount against a different LIST projection
 // without the helper overwriting its mock (the default is the loaded list).
-const mountReady = async (list: unknown = listResult()) => {
+const mountReady = async (list: unknown = listResult(), projection: unknown = readyProjection) => {
   (ReloadGolemSettings as jest.Mock).mockResolvedValue({
     busy: false,
-    projection: readyProjection,
+    projection,
   });
   (ListGolemProfiles as jest.Mock).mockResolvedValue(list);
   render(<GolemConfigWorkspace onClose={jest.fn()} />);
@@ -401,7 +411,7 @@ describe('masthead profile select', () => {
     await pickSource(user, /mine/, 'Yours');
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent(
-      'This draft only replaces the source; switching drops that replacement. Nothing has been written, and the file on disk does not change.'
+      'This draft only replaces the source; switching drops that replacement, and models.json does not change.'
     );
     expect(dialog).not.toHaveTextContent(/API key/);
 
@@ -413,7 +423,40 @@ describe('masthead profile select', () => {
     await user.click(screen.getByRole('button', { name: 'Done' }));
     await pickSource(user, /mine/, 'Yours');
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'The staged changes and any API key you entered are dropped.'
+      'The staged changes and any API key you entered are dropped, and models.json does not change.'
+    );
+  });
+
+  // #435: the store took the key, the file save conflicted, and the result kept
+  // only the replacement source. The plain copy would hide that the store changed.
+  it('says key changes the store already made stay when only the source is left to drop', async () => {
+    (LoadGolemProfile as jest.Mock).mockResolvedValueOnce(profileLoadResult('curated/local'));
+    (ApplyGolemSettings as jest.Mock).mockResolvedValueOnce({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+      credentialOutcome: 'applied',
+    });
+    await mountReady(listResult(), {
+      ...readyProjection,
+      credentialStore: { backend: 'keychain', state: 'available' },
+    });
+    const user = userEvent.setup();
+    await pickSource(user, 'local', 'Curated');
+    await waitFor(() => expect(sourceValue()).toBe('curated/local'));
+    await user.click(screen.getByRole('button', { name: 'Edit provider llama-swap' }));
+    await user.type(screen.getByLabelText('New API key'), 'sk-test-key');
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByText('2 staged changes')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    // The key edit is dropped; the replacement source stays.
+    await screen.findByText('1 staged change');
+
+    await pickSource(user, /mine/, 'Yours');
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      'This draft only replaces the source; switching drops that replacement, and models.json does not change. Key changes Keychain already made stay.'
     );
   });
 

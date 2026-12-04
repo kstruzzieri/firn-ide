@@ -30,8 +30,24 @@
         ],
         "thinkMode": "auto",
         "capabilityFacts": {
-          "caps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"],
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "embed",
+            "tool_call",
+            "thinking",
+            "insert"
+          ]
         },
         "exposedCapabilities": [
           "chat",
@@ -42,7 +58,9 @@
           "thinking",
           "insert"
         ],
-        "routedUseCases": ["agent"],
+        "routedUseCases": [
+          "agent"
+        ],
         "hasThinkTags": false,
         "hasSlots": false,
         "removable": false
@@ -54,21 +72,27 @@
         "endpoint": "",
         "classification": "unknown",
         "apiFormat": "ollama",
-        "credentialState": "reference_unavailable"
+        "credentialState": "reference_unavailable",
+        "credentialSource": "none",
+        "keyMigratable": false
       },
       {
         "name": "hosted",
         "endpoint": "https://api.example.com:8443/v1",
         "classification": "remote",
         "apiFormat": "openai-compat",
-        "credentialState": "available"
+        "credentialState": "available",
+        "credentialSource": "file",
+        "keyMigratable": false
       },
       {
         "name": "local",
         "endpoint": "http://localhost:11434",
         "classification": "local",
         "apiFormat": "ollama",
-        "credentialState": "none"
+        "credentialState": "none",
+        "credentialSource": "none",
+        "keyMigratable": false
       }
     ],
     "diagnostics": [

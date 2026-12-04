@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the file tree. References such as `Buffers.pyt:3:10` in a run's output,
   as linters and type checkers print them, are links that open the file at
   that spot. (#617)
+- Golem settings accept `${NAME}` environment references for API keys, show
+  where each key comes from, and can move a file key into the credential store. On macOS,
+  open Golem settings to load a stored key for the active local model.
+  Keyless local chat starts without an unlock dialog.
+  (#435)
 
 - Golem chat and generated commit messages now say which model they came from.
   A chat answer ends with one quiet line naming the model and provider, such
@@ -317,6 +322,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picked again or moved to another project or folder. (#627)
 
 ### Security
+
+- API keys added in Golem settings are stored in the system credential store
+  (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
+  Linux without a Secret Service, Settings warns that a key will be saved in
+  `models.json` before it is. (#435)
 
 - A `models.json` in the folder Firn was started from can no longer read
   environment variables. Firn checks that folder before your own

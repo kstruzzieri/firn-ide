@@ -8,8 +8,36 @@
  * reader and to any later code that routes an error onto a row.
  */
 
-import type { DiagnosticSubjectKind, SettingsDiagnosticCode } from '../types/golem';
-import type { ProfileDiagnostic } from '../types/golemConfig';
+import type {
+  CredentialStoreProjection,
+  DiagnosticSubjectKind,
+  SettingsDiagnosticCode,
+} from '../types/golem';
+import {
+  MAX_KEY_VALUE_BYTES,
+  MAX_STORE_KEY_BYTES,
+  type ProfileDiagnostic,
+} from '../types/golemConfig';
+
+export function storeName(
+  backend?: CredentialStoreProjection['backend']
+): 'Keychain' | 'Credential Manager' | 'Secret Service' | 'the credential store' {
+  switch (backend) {
+    case 'keychain':
+      return 'Keychain';
+    case 'credential_manager':
+      return 'Credential Manager';
+    case 'secret_service':
+      return 'Secret Service';
+    default:
+      return 'the credential store';
+  }
+}
+
+export function capitalizeStoreName(backend?: CredentialStoreProjection['backend']): string {
+  const name = storeName(backend);
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
 
 /** Total map over the closed code set; the validator guarantees membership, so
  * no fallback branch exists to rot. Copy is verbatim from spec §5.6 — the
@@ -45,11 +73,28 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   provider_in_use: 'This provider is still used by a model.',
   eligibility_ineligible: 'This model does not meet every affected use-case requirement.',
   eligibility_unknown: 'Model eligibility is still unverified.',
-  key_value_invalid: 'API keys must be non-empty literal values.',
+  key_value_invalid: `API keys must be non-empty and at most ${MAX_KEY_VALUE_BYTES} bytes.`,
   profile_source_unavailable: 'The selected profile could not be loaded.',
   consent_store_failed: 'Destination approval may have been saved; configuration was not applied.',
   config_save_failed: 'Configuration could not be saved.',
+  key_store_limit: `This API key is longer than the credential store allows (${MAX_STORE_KEY_BYTES} bytes).`,
+  key_destination_changed:
+    'Credential store availability changed before Apply, so nothing was saved. Enter any API key you typed again, then Apply.',
+  key_working_directory_refused:
+    "Keys can't be added to a models.json in Firn's working directory; set GO_LLM_CONFIG to its path instead.",
+  // Not "could not save or delete": a delete can succeed and its verifying read time out.
+  credential_store_failed: 'Firn could not complete or confirm the key change for this provider.',
+  key_migration_conflict:
+    'The credential store already holds a different key for this provider and endpoint. Both keys were kept. Undo the move to keep using the file key.',
 };
+
+/**
+ * A provider's key_destination_changed is a move or stored-key delete that the
+ * store's loss stopped; retyping a key cannot help there, unlike the
+ * request-wide refusal.
+ */
+const PROVIDER_KEY_DESTINATION_CHANGED =
+  "The credential store is no longer available, so this provider's stored key cannot be moved or deleted. Undo that change, or Apply again once the store is back.";
 
 const SUBJECT_KIND_LABEL: Record<Exclude<DiagnosticSubjectKind, ''>, string> = {
   role: 'role',
@@ -76,7 +121,10 @@ export function formatSettingsDiagnostic(
   subjectName: string
 ): FormattedSettingsDiagnostic {
   return {
-    text: DIAGNOSTIC_TEXT[code],
+    text:
+      code === 'key_destination_changed' && subjectKind === 'provider'
+        ? PROVIDER_KEY_DESTINATION_CHANGED
+        : DIAGNOSTIC_TEXT[code],
     subject:
       subjectName === ''
         ? ''

@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,7 @@ type runnerRecord struct {
 	runner       Runner
 	toolRoot     string
 	rootIdentity fs.FileInfo
+	keyDigest    [32]byte
 	closeOnce    sync.Once
 	closeErr     error
 }
@@ -136,13 +138,18 @@ type loadedSnapshot struct {
 	lexicalPath   string          // backend-only; Phase 3 apply verification
 	canonicalPath string          // backend-only; per-binding protection input
 	epoch         uint64          // configEpoch; monotonic per process
+	credRows      []credentialRow // store metadata for the projected providers and the agent's; no key bytes
+	agentAccount  string          // store account for the active openai-compat agent, if store-eligible
 }
 
 // Service is the consent-gated asynchronous run lifecycle for Golem chat.
 //
 // Lock order: bindingGate -> conversation admission mutex -> snapshotMu;
 // lifecycleMu as before (taken alone or last, never held while acquiring the
-// others); snapshotMu never wraps another lock.
+// others); snapshotMu wraps only the credential cache's mutex, which is a leaf
+// (taken under any of these, never wrapping another lock). No credential-store
+// call (Probe/Get/Set/Delete) runs while bindingGate, a conversation's mutex,
+// snapshotMu, challengeMu or lifecycleMu is held.
 type Service struct {
 	fs       filesystem.FileSystem
 	emit     func(string, any)
@@ -150,8 +157,12 @@ type Service struct {
 	consent  *ConsentStore
 	sessions *MemorySessionStore
 
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
+	baseCtx     context.Context
+	baseCancel  context.CancelFunc
+	storeCtx    context.Context
+	storeCancel context.CancelFunc
+	credStore   CredentialStore
+	creds       *credentialCache
 
 	lifecycleMu   sync.Mutex
 	closing       bool
@@ -165,6 +176,22 @@ type Service struct {
 	// rises under bindingGate's read side, so a writer that reads zero knows
 	// none can start until it releases; it falls in the scope's Release.
 	generations atomic.Int64
+	// applying is true while writeSettings is executing its unlocked OS
+	// credential-store window. Set and cleared only while holding bindingGate's
+	// write side; read under bindingGate's read side in admit and stagedPolicy
+	// so no turn or generation can race with Apply's relock and retirement.
+	applying atomic.Bool
+	// lookupSkippedForApply, nil outside tests, runs when ensureAgentCredential
+	// returns early because applying is set.
+	lookupSkippedForApply func()
+	// applyStoreCtx bounds the store calls of every Apply that starts now, its
+	// probe and post-save refresh included. CancelApplyStoreWait cancels it
+	// with applyStoreCancel and leaves it cancelled, so an Apply that starts
+	// while a close is pending waits on nothing; ResumeApplyStoreWait installs
+	// a fresh pair once the close is cancelled. Both are guarded by
+	// lifecycleMu.
+	applyStoreCtx    context.Context
+	applyStoreCancel context.CancelFunc
 	// challengeMu guards pendingApplies exclusively. It is a LEAF: Call 1
 	// installs while holding bindingGate, so the only nesting is
 	// bindingGate -> challengeMu, and CancelSettingsApply takes it ALONE
@@ -173,7 +200,8 @@ type Service struct {
 	pendingApplies map[string]*settingsChallengeRecord
 	// snapshotMu guards snapshot and configEpoch exclusively. Lock order:
 	// bindingGate -> conv.mu -> snapshotMu; snapshotMu is also taken alone and
-	// never held while acquiring any other Service lock.
+	// never held while acquiring any other Service lock but the credential
+	// cache's leaf mutex.
 	snapshotMu  sync.Mutex
 	snapshot    *loadedSnapshot
 	configEpoch uint64
@@ -211,6 +239,7 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		emit = func(string, any) {}
 	}
 	baseCtx, baseCancel := context.WithCancel(ctx)
+	storeCtx, storeCancel := context.WithCancel(ctx)
 	newRunner := func(ctx context.Context, root string, target providerTarget,
 		guard agenttools.ScopeGuard, sessions sessionStore) (Runner, error) {
 		return NewGolemRunner(ctx, root, target, guard, sessions, userAgent)
@@ -222,6 +251,10 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		sessions:       NewMemorySessionStore(), // the one store every runner shares
 		baseCtx:        baseCtx,
 		baseCancel:     baseCancel,
+		storeCtx:       storeCtx,
+		storeCancel:    storeCancel,
+		credStore:      newPlatformCredentialStore(),
+		creds:          newCredentialCache(),
 		active:         make(map[string]*activeRun),
 		conversations:  make(map[string]*conversationRecord),
 		closeDone:      make(chan struct{}),
@@ -233,10 +266,24 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		newID:          uuid.NewString,
 		userAgent:      userAgent,
 	}
+	s.applyStoreCtx, s.applyStoreCancel = context.WithCancel(storeCtx)
 	consent, err := OpenConsentStore(fs, consentPath)
 	s.consent = consent
 	s.degraded = err // nil when the store opened cleanly; Remote stays blocked otherwise
 	return s
+}
+
+// SetCredentialStore is a test hook that keeps cross-package tests off the
+// host OS credential store. It replaces the credential cache too, so it must be
+// called before the first Settings, StartTurn or StagedScope.
+func (s *Service) SetCredentialStore(store CredentialStore) {
+	if store == nil {
+		return
+	}
+	s.bindingGate.Lock()
+	defer s.bindingGate.Unlock()
+	s.credStore = store
+	s.creds = newCredentialCache()
 }
 
 // publicErr host-logs the raw cause under the calling operation's label and
@@ -294,13 +341,34 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 		epoch:         s.configEpoch,
 	}
 	if err == nil {
+		sn.credRows = buildCredentialRows(loaded)
 		target, terr := ResolveAgentTarget(loaded.Config)
 		if terr != nil {
 			sn.targetErr = terr
 		} else {
 			sn.target = &target
+			if target.apiFormat == "openai-compat" {
+				for _, row := range sn.credRows {
+					if row.Provider == target.destination.Provider && row.StoreEligible {
+						sn.agentAccount = row.Account
+						break
+					}
+				}
+			}
 		}
+		// Every refresh looks up each row, so keep only the providers the
+		// projection shows and the agent's: one over the projection's bounds
+		// shows none and must not cost a store call per provider. The
+		// projection shows sanitized names.
+		shown := make(map[string]bool, len(sn.projection.Providers))
+		for _, p := range sn.projection.Providers {
+			shown[p.Name] = true
+		}
+		sn.credRows = slices.DeleteFunc(sn.credRows, func(r credentialRow) bool {
+			return !shown[sanitizeIdentifier(r.Provider)] && (sn.agentAccount == "" || r.Account != sn.agentAccount)
+		})
 	}
+	s.creds.setAgent(sn.agentAccount)
 	return sn
 }
 
@@ -358,8 +426,13 @@ type StagedScope struct {
 	// open project the full policy, outside it the floor and the config
 	// source, as discovered and as loaded, hard links included.
 	Protected func(path string) bool
-	// Model is the Golem model generation sends to (#491).
-	Model *GolemModel
+	// Model resolves the Golem model generation sends to (#491). It looks the
+	// agent's stored key up first, which may open an unlock prompt, so call it
+	// once, and only when there is content to send. It protects the config
+	// source discovery finds after that lookup too, in Guard and Protected
+	// alike, so check the staged paths again after it. ctx is the
+	// generation's: the lookup ends with it.
+	Model func(ctx context.Context) (*GolemModel, error)
 	// Release drops the model's idle connections once generation is done and
 	// gives back the idle barrier the generation holds until then (#610).
 	// Calling it again does nothing.
@@ -377,7 +450,9 @@ type StagedScope struct {
 // is unbound or replaced, and it denies a staged path outside the bound root,
 // which chat cannot see either. No bound repository, a closing service, a
 // config source that cannot be resolved or protected, or a configuration chat
-// cannot run is an error, and generation sends nothing.
+// cannot run is an error, and generation sends nothing. The agent's stored key
+// is not looked up here: Model does, so staging only protected files never
+// prompts for it.
 func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	top, err := filepath.EvalSymlinks(gitRoot)
 	if err != nil {
@@ -387,7 +462,7 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	if err != nil {
 		return StagedScope{}, err
 	}
-	guard, boundRoot, target, loadedSource, warningsChanged, err := s.stagedPolicy(configPath)
+	policy, boundRoot, loadedSource, warningsChanged, err := s.stagedPolicy(configPath)
 	// A successful stagedPolicy counted this generation. Every exit before the
 	// scope is issued, a panic in the status emit included, gives the count
 	// back, so nothing can leave Refresh and Apply refused as busy (#610).
@@ -407,21 +482,22 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	if err != nil {
 		return StagedScope{}, err
 	}
-	backend, transport, err := buildProvider(*target, s.userAgent)
-	if err != nil {
-		return StagedScope{}, err
+	guard := policy.Guard("")
+	// isConfigSource reports a config source: one discovery found, here or
+	// after Model's credential lookup (a restored working-directory
+	// models.json can become one while a prompt is open), or the one chat
+	// loaded, which a repointed GO_LLM_CONFIG or symlink can make differ, or a
+	// hard link to either. mu guards the sources and the model's transport.
+	var mu sync.Mutex
+	sources := []string{configPath, loadedSource}
+	matcher := configSourceMatcher(s.fs, sources...)
+	var closeIdle func()
+	isConfigSource := func(abs string) bool {
+		mu.Lock()
+		m := matcher
+		mu.Unlock()
+		return m(abs)
 	}
-	// Each generation is a thread of its own that is never reset, so the
-	// opencode session header has no reset generation to mix in.
-	orchestrator, err := newFixedOrchestrator(backend, *target, func(string) uint64 { return 0 })
-	if err != nil {
-		transport.CloseIdleConnections()
-		return StagedScope{}, err
-	}
-	// isConfigSource reports a config source, the one discovery finds now or
-	// the one chat loaded, which a repointed GO_LLM_CONFIG or symlink can make
-	// differ, or a hard link to either.
-	isConfigSource := configSourceMatcher(s.fs, configPath, loadedSource)
 	// toBound maps a top-relative path onto the bound root; ok is false
 	// outside it. A bound root at or below the git top level is located by
 	// identity and spelled as git reports it: on a case-insensitive
@@ -454,6 +530,31 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 	protectedOutside := func(rel string) bool {
 		return floorDenies(rel) || isConfigSource(filepath.Join(top, filepath.FromSlash(rel)))
 	}
+	model := func(ctx context.Context) (*GolemModel, error) {
+		target, found, err := s.stagedTarget(ctx, policy)
+		mu.Lock()
+		sources = append(sources, found...)
+		matcher = configSourceMatcher(s.fs, sources...)
+		mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		backend, transport, err := buildProvider(*target, s.userAgent)
+		if err != nil {
+			return nil, err
+		}
+		// Each generation is a thread of its own that is never reset, so the
+		// opencode session header has no reset generation to mix in.
+		orchestrator, err := newFixedOrchestrator(backend, *target, func(string) uint64 { return 0 })
+		if err != nil {
+			transport.CloseIdleConnections()
+			return nil, err
+		}
+		mu.Lock()
+		closeIdle = transport.CloseIdleConnections
+		mu.Unlock()
+		return &GolemModel{target: *target, orchestrator: orchestrator, consent: s.consent}, nil
+	}
 	issued = true // the scope's Release gives the count back from here
 	return StagedScope{
 		// Outside the bound root every path is denied; one the rules protect
@@ -474,9 +575,14 @@ func (s *Service) StagedScope(gitRoot string) (StagedScope, error) {
 			}
 			return protectedOutside(rel)
 		},
-		Model: &GolemModel{target: *target, orchestrator: orchestrator, consent: s.consent},
+		Model: model,
 		Release: func() {
-			transport.CloseIdleConnections()
+			mu.Lock()
+			closeIdleConns := closeIdle
+			mu.Unlock()
+			if closeIdleConns != nil {
+				closeIdleConns()
+			}
 			leave()
 		},
 	}, nil
@@ -531,41 +637,87 @@ func listedName(fsys filesystem.FileSystem, parent string, info fs.FileInfo) (st
 	return "", false
 }
 
-// stagedPolicy issues the current binding's guard and the Golem model under
-// the binding gate's read side, the way chat admission does: reload the
-// manifests, protect the config source discovery finds now, resolve the
-// target through resolveTargetLocked (which protects the loaded
-// configuration's source too), then issue. loadedSource is that loaded
-// source. warningsChanged tells the caller to announce a status change once
-// the gate is released.
-func (s *Service) stagedPolicy(configPath string) (guard agenttools.ScopeGuard, boundRoot string, target *providerTarget, loadedSource string, warningsChanged bool, err error) {
+// stagedPolicy takes the current binding's policy and the generation's idle
+// barrier under the binding gate's read side, the way chat admission does:
+// reload the manifests, protect the config source discovery finds now, resolve
+// the target through resolveTargetLocked (which protects the loaded
+// configuration's source too), then count the generation. It looks no
+// credential up: StagedScope's Model does, once there is something to send.
+// loadedSource is the loaded configuration's source. warningsChanged tells the
+// caller to announce a status change once the gate is released.
+func (s *Service) stagedPolicy(configPath string) (policy *ScopePolicy, boundRoot, loadedSource string, warningsChanged bool, err error) {
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
 	if s.isClosing() {
-		return nil, "", nil, "", false, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
+		return nil, "", "", false, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
+	}
+	if s.applying.Load() {
+		return nil, "", "", false, errSettingsApplying
 	}
 	b := s.currentBinding()
 	if b == nil {
-		return nil, "", nil, "", false, fmt.Errorf("commit message generation needs the repository open in Firn: %w", errPolicyDetached)
+		return nil, "", "", false, fmt.Errorf("commit message generation needs the repository open in Firn: %w", errPolicyDetached)
 	}
 	warnings := b.policy.Warnings()
 	b.policy.Reload()
 	warningsChanged = !slices.Equal(warnings, b.policy.Warnings())
 	if configPath != "" {
 		if err := b.policy.ProtectConfigSource(configPath); err != nil {
-			return nil, "", nil, "", warningsChanged, fmt.Errorf("%w: config source could not be protected: %w", ErrAgentConfigInvalid, err)
+			return nil, "", "", warningsChanged, fmt.Errorf("%w: config source could not be protected: %w", ErrAgentConfigInvalid, err)
 		}
 	}
 	// Every snapshot swap holds the binding gate's write side, so the snapshot
 	// read here is the one resolveTargetLocked resolves.
 	loadedSource = s.snapshotOrBuild().canonicalPath
-	if target, _, err = s.resolveTargetLocked(b.policy); err != nil {
-		return nil, "", nil, "", warningsChanged, err
+	if _, _, err = s.resolveTargetLocked(b.policy); err != nil {
+		return nil, "", "", warningsChanged, err
 	}
 	// The generation holds the idle barrier from here; StagedScope's Release,
 	// or its own failure, gives it back (#610).
 	s.generations.Add(1)
-	return b.policy.Guard(""), b.repoRoot, target, loadedSource, warningsChanged, nil
+	return b.policy, b.repoRoot, loadedSource, warningsChanged, nil
+}
+
+// stagedTarget resolves the target a generation sends to, once it has
+// something to send. It looks the agent's stored key up with no lock held,
+// which may prompt for a long time, then discovers the config source again
+// and, under the binding gate's read side, protects it in policy and resolves
+// the send target. A lookup that lost a race with a reload ending is made once
+// more. sources is every config source it found. The lookup ends with ctx,
+// the generation's, and so does stagedTarget.
+func (s *Service) stagedTarget(ctx context.Context, policy *ScopePolicy) (target *providerTarget, sources []string, err error) {
+	for range 2 {
+		s.ensureAgentCredentialCtx(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, sources, fmt.Errorf("looking up the agent's stored key: %w", err)
+		}
+		configPath, err := currentConfigSource()
+		if err != nil {
+			return nil, sources, err
+		}
+		sources = append(sources, configPath)
+		if target, err = s.stagedSendTarget(policy, configPath); !errors.Is(err, errCredentialNotReady) {
+			return target, sources, err
+		}
+	}
+	return nil, sources, ErrAgentCredentialLocked
+}
+
+// stagedSendTarget protects configPath in policy and resolves the send target
+// under the binding gate's read side.
+func (s *Service) stagedSendTarget(policy *ScopePolicy, configPath string) (*providerTarget, error) {
+	s.bindingGate.RLock()
+	defer s.bindingGate.RUnlock()
+	if s.isClosing() {
+		return nil, fmt.Errorf("%w: commit message generation rejected", errServiceClosing)
+	}
+	if configPath != "" {
+		if err := policy.ProtectConfigSource(configPath); err != nil {
+			return nil, fmt.Errorf("%w: config source could not be protected: %w", ErrAgentConfigInvalid, err)
+		}
+	}
+	target, _, err := s.resolveSendTargetLocked(policy)
+	return target, err
 }
 
 // configSourceMatcher reports a path that is one of sources, by name or, when
@@ -754,6 +906,118 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 	return sn.target, sn.epoch, nil
 }
 
+// ensureAgentCredential looks up the active openai-compat agent's stored key
+// when the cache has no usable entry. A local agent reads quietly and sends
+// keyless if the store is locked. Retry can then unlock it. A remote agent
+// can prompt once per turn. Must be called with NO Service lock held.
+func (s *Service) ensureAgentCredential() { s.ensureAgentCredentialCtx(s.storeCtx) }
+
+// ensureAgentCredentialCtx is ensureAgentCredential bounded by ctx as well as
+// by the service: the lookup ends with whichever ends first, and one cut short
+// publishes nothing (refreshCredentials).
+func (s *Service) ensureAgentCredentialCtx(ctx context.Context) {
+	if s.isClosing() {
+		return
+	}
+	if s.applying.Load() {
+		if s.lookupSkippedForApply != nil {
+			s.lookupSkippedForApply()
+		}
+		return
+	}
+	s.bindingGate.RLock()
+	if s.isClosing() || s.applying.Load() {
+		s.bindingGate.RUnlock()
+		return
+	}
+	ticket := s.creds.begin()
+	sn := s.snapshotOrBuild()
+	account := sn.agentAccount
+	var row credentialRow
+	foundRow := false
+	if account != "" {
+		for _, r := range sn.credRows {
+			if r.Account == account && r.StoreEligible {
+				row = r
+				foundRow = true
+				break
+			}
+		}
+	}
+	s.bindingGate.RUnlock()
+
+	if !foundRow {
+		return
+	}
+	if entry, ok := s.creds.get(account); ok {
+		switch entry.State {
+		case credFound:
+			if entry.Key != "" {
+				return
+			}
+		case credNotFound, credUnavailable:
+			return
+		case credLocked:
+			if row.Local {
+				return
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.storeCtx, cancel)()
+	if row.Local {
+		ctx = withLocalCredentialRead(ctx)
+	}
+	s.refreshCredentials(ctx, []credentialRow{row}, !row.Local, ticket)
+}
+
+// errCredentialNotReady is resolveSendTargetLocked's answer for a remote agent
+// whose cache entry is missing or holds no key bytes: the lookup lost a race
+// with an Apply or a reload ending, not a locked store. StartTurn and
+// StagedScope look again with no lock held and retry admission once; it never
+// leaves the package.
+var errCredentialNotReady = errors.New("agent credential not looked up yet")
+
+// resolveSendTargetLocked resolves the agent target for an actual send (chat
+// or commit generation) and overlays a cached stored key onto a shallow copy
+// of the target, never mutating the shared snapshot target. A store-eligible
+// agent without a cached key sends keyless only when the store holds none
+// (not found, or no store) or the destination is local. A remote one is
+// refused: with ErrAgentCredentialLocked when the store is locked, else with
+// errCredentialNotReady. Caller holds bindingGate (R or W).
+func (s *Service) resolveSendTargetLocked(policy *ScopePolicy) (*providerTarget, uint64, error) {
+	target, epoch, err := s.resolveTargetLocked(policy)
+	if err != nil {
+		return nil, 0, err
+	}
+	sn := s.snapshotOrBuild()
+	if sn.agentAccount == "" {
+		return target, epoch, nil
+	}
+	i := slices.IndexFunc(sn.credRows, func(r credentialRow) bool {
+		return r.Account == sn.agentAccount && r.StoreEligible
+	})
+	if i < 0 {
+		return target, epoch, nil
+	}
+	entry, ok := s.creds.get(sn.agentAccount)
+	switch {
+	case ok && entry.State == credFound && entry.Key != "":
+		copyTarget := *target
+		copyTarget.apiKey = entry.Key
+		return &copyTarget, epoch, nil
+	case ok && (entry.State == credNotFound || entry.State == credUnavailable):
+		return target, epoch, nil
+	case sn.credRows[i].Local:
+		return target, epoch, nil
+	case ok && entry.State == credLocked:
+		return nil, 0, ErrAgentCredentialLocked
+	default:
+		return nil, 0, errCredentialNotReady
+	}
+}
+
 // dropExpiredChallengeLocked invalidates a past-deadline challenge. The
 // challenge's run UUID stays tombstoned in runClaims. Caller holds conv.mu.
 func (s *Service) dropExpiredChallengeLocked(conv *conversationRecord) {
@@ -898,6 +1162,14 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (TurnAdmission
 	launched := false
 	var after []func()
 	adm, err := s.admit(ctx, req, &launched, &after)
+	if errors.Is(err, errCredentialNotReady) {
+		// The agent's lookup lost a race with an Apply or a reload ending.
+		// admit has released every lock, and its first step looks again.
+		adm, err = s.admit(ctx, req, &launched, &after)
+		if errors.Is(err, errCredentialNotReady) {
+			err = ErrAgentCredentialLocked
+		}
+	}
 	if !launched {
 		s.wg.Done() // every pre-launch return balances the unit
 	}
@@ -994,6 +1266,9 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 	}
 	receipt := ContextReceipt{Included: len(items)}
 
+	// Populate the agent's stored key (if store-eligible) outside every lock.
+	s.ensureAgentCredential()
+
 	// Step 5: bindingGate read is held from re-resolution through launch, so
 	// a later retirement sees `starting` as in flight and an earlier one
 	// makes this re-resolution fail.
@@ -1007,11 +1282,14 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 	if binding == nil || binding.identity.RepoEpoch != resolved.RepoEpoch {
 		return TurnAdmission{}, fmt.Errorf("%w: binding changed during admission", ErrRequestRejected)
 	}
+	if s.applying.Load() {
+		return TurnAdmission{}, errSettingsApplying
+	}
 	conv := s.conversationFor(req.Identity.ConversationID)
 	conv.mu.Lock()
 	defer conv.mu.Unlock()
 	s.dropExpiredChallengeLocked(conv)
-	target, cfgEpoch, err := s.resolveTargetLocked(binding.policy)
+	target, cfgEpoch, err := s.resolveSendTargetLocked(binding.policy)
 	if err != nil {
 		return TurnAdmission{}, err
 	}
@@ -1112,9 +1390,11 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 
 	// Step 7.
 	rec := conv.runner
+	targetKeyDigest := sha256.Sum256([]byte(target.apiKey))
 	rootChanged := rec != nil && (rec.toolRoot != resolved.ToolRoot || !os.SameFile(rec.rootIdentity, rootInfo))
-	if rec != nil && (rootChanged || conv.runnerEpoch != resolved.RepoEpoch || conv.runnerConfigEpoch != cfgEpoch || conv.runnerStale) {
-		if !rootChanged {
+	keyChanged := rec != nil && rec.keyDigest != targetKeyDigest
+	if rec != nil && (rootChanged || keyChanged || conv.runnerEpoch != resolved.RepoEpoch || conv.runnerConfigEpoch != cfgEpoch || conv.runnerStale) {
+		if !rootChanged && !keyChanged {
 			// Retirement normally drops idle runners before admission.
 			log.Printf("ai: golem invariant violated: cached runner repo epoch %d != %d or config epoch %d != %d (stale=%v)",
 				conv.runnerEpoch, resolved.RepoEpoch, conv.runnerConfigEpoch, cfgEpoch, conv.runnerStale)
@@ -1148,7 +1428,7 @@ func (s *Service) admit(ctx context.Context, req TurnRequest, launched *bool, af
 		}
 		// Capture before construction: sampling only afterward can label tools
 		// that pinned the old directory with the replacement's identity.
-		newRec = &runnerRecord{runner: r, toolRoot: resolved.ToolRoot, rootIdentity: rootInfo}
+		newRec = &runnerRecord{runner: r, toolRoot: resolved.ToolRoot, rootIdentity: rootInfo, keyDigest: targetKeyDigest}
 		currentInfo, err := s.runnerRootInfo(resolved.ToolRoot)
 		if err != nil {
 			return TurnAdmission{}, err
@@ -1500,14 +1780,83 @@ func (s *Service) ReloadPolicy(absChangedPath string) bool {
 // rechecks closing under it. No per-binding source protection runs here: no
 // target is published and the projection carries no path or key material. It
 // may briefly block behind a reload or bind writer; Status polls share the
-// same gate, so this adds no new stall class.
+// same gate, so this adds no new stall class. While Apply is in its store
+// window the cache is projected as it stands: a lookup would queue behind
+// Apply's prompt, and Apply refreshes the cache itself when it ends.
 func (s *Service) Settings() (SettingsProjection, error) {
+	s.bindingGate.RLock()
+	if s.isClosing() {
+		s.bindingGate.RUnlock()
+		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
+	}
+	rows, skipStore := s.credentialRowsLocked()
+	skipStore = skipStore || s.applying.Load()
+	ticket := s.creds.begin()
+	s.bindingGate.RUnlock()
+
+	if !skipStore {
+		s.refreshCredentials(s.storeCtx, rows, false, ticket)
+	}
+
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
 	if s.isClosing() {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
-	return s.snapshotOrBuild().projection.clone(), nil
+	sn := s.snapshotOrBuild()
+	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
+}
+
+// RetryCredentials prompts the OS credential store for any store-eligible
+// provider rows currently locked (or not yet queried), without reloading
+// models.json or swapping the snapshot, and returns the merged projection.
+// provider, the projected name whose Retry was used, is read first: the first
+// failed lookup ends the retry, so a prompt the user denies for another
+// provider cannot keep it unread. Like Settings, it leaves the store alone
+// while Apply is in its store window.
+func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) {
+	s.bindingGate.RLock()
+	if s.isClosing() {
+		s.bindingGate.RUnlock()
+		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
+	}
+	rows, skipStore := s.credentialRowsLocked()
+	skipStore = skipStore || s.applying.Load()
+	ticket := s.creds.begin()
+	s.bindingGate.RUnlock()
+
+	if !skipStore {
+		var retryRows []credentialRow
+		for _, r := range rows {
+			if !r.StoreEligible {
+				continue
+			}
+			entry, ok := s.creds.get(r.Account)
+			if !ok || entry.State == credLocked || entry.State == credUnavailable {
+				retryRows = append(retryRows, r)
+			}
+		}
+		if i := slices.IndexFunc(retryRows, func(r credentialRow) bool {
+			return sanitizeIdentifier(r.Provider) == provider
+		}); i > 0 {
+			first := retryRows[i]
+			copy(retryRows[1:i+1], retryRows[:i])
+			retryRows[0] = first
+		}
+		if len(retryRows) > 0 {
+			s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
+		} else {
+			s.refreshCredentials(s.storeCtx, nil, false, ticket)
+		}
+	}
+
+	s.bindingGate.RLock()
+	defer s.bindingGate.RUnlock()
+	if s.isClosing() {
+		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
+	}
+	sn := s.snapshotOrBuild()
+	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
@@ -1534,8 +1883,17 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		return SettingsReloadResult{}, s.publicErr("settings-reload", fmt.Errorf("%w: reload rejected", errServiceClosing))
 	}
 	if s.conversationsBusy() {
-		cur := s.snapshotOrBuild().projection.clone()
+		// The snapshot stays, but its credentials are looked up as a reload's
+		// are, unless Apply is in its store window (as in Settings).
+		sn := s.snapshotOrBuild()
+		rows, skipStore := s.credentialRowsLocked()
+		skipStore = skipStore || s.applying.Load()
+		ticket := s.creds.begin()
 		s.bindingGate.Unlock()
+		if !skipStore {
+			s.refreshCredentials(s.storeCtx, rows, false, ticket)
+		}
+		cur := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
 	}
 
@@ -1544,11 +1902,20 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	sn := s.snapshot
 	s.snapshotMu.Unlock()
 
+	rows := slices.Clone(sn.credRows)
+	skipStore := sn.projection.SourceOrigin == "working_directory"
+	ticket := s.creds.begin()
+
 	s.retireCachedRunners("settings-reload")
 	s.bindingGate.Unlock()
 
+	if !skipStore {
+		s.refreshCredentials(s.storeCtx, rows, false, ticket)
+	}
+
 	s.emit(EventGolemStatusChanged, nil)
-	return SettingsReloadResult{Busy: false, Projection: sn.projection.clone()}, nil
+	proj := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
+	return SettingsReloadResult{Busy: false, Projection: proj}, nil
 }
 
 // conversationsBusy reports whether the idle barrier must refuse: after
@@ -1558,7 +1925,7 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 // StagedScope (#610). Caller holds the bindingGate WRITER, which is what makes
 // the answer stable for the operation that acts on it.
 func (s *Service) conversationsBusy() bool {
-	if s.generations.Load() > 0 {
+	if s.generations.Load() > 0 || s.applying.Load() {
 		return true
 	}
 	for _, conv := range s.conversationsSnapshot() {
@@ -1663,6 +2030,33 @@ func (s *Service) CancelSettingsApply(token string) CancelSettingsApplyResult {
 	return CancelSettingsApplyResult{Status: "cancelled"}
 }
 
+// CancelApplyStoreWait ends the store wait of every Apply running now and of
+// every one that starts before ResumeApplyStoreWait, so a quit is not held up
+// by an unanswered unlock prompt: a call still waiting for the store starts
+// nothing, and one already open is abandoned. An Apply that needs the store
+// and has not reached its store window is busy (writeSettings) and writes
+// nothing; one already past that check opens the window cancelled, its first
+// operation fails, and Apply returns the outcome runStoreOps reports. A
+// post-save credential refresh stops where it is, and Apply returns its saved
+// result. Turns and Settings are untouched. Takes lifecycleMu alone.
+func (s *Service) CancelApplyStoreWait() {
+	s.lifecycleMu.Lock()
+	cancel := s.applyStoreCancel
+	s.lifecycleMu.Unlock()
+	cancel()
+}
+
+// ResumeApplyStoreWait lets Applies that start from now wait on the store
+// again, once the close that called CancelApplyStoreWait is cancelled. Takes
+// lifecycleMu alone.
+func (s *Service) ResumeApplyStoreWait() {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.applyStoreCtx.Err() != nil {
+		s.applyStoreCtx, s.applyStoreCancel = context.WithCancel(s.storeCtx)
+	}
+}
+
 // takeSettingsChallenge atomically removes and returns the record for token,
 // or nil when there is no live one. The scan is linear and compares every key
 // in constant time: a map lookup keyed by the secret would leak it through
@@ -1705,6 +2099,133 @@ func (s *Service) installSettingsChallenge(record *settingsChallengeRecord) stri
 	return token
 }
 
+// needsStoreProbe reports whether the request can write the store or carries
+// a key destination, so Apply probes the store before deciding. A key-clear
+// counts: whether it also deletes a stored key depends on the store's state.
+func needsStoreProbe(req SettingsApplyRequest) bool {
+	if req.KeyDestination != "" {
+		return true
+	}
+	for _, c := range req.Changes {
+		if c.Kind == changeKindProviderKeySet ||
+			c.Kind == changeKindProviderKeyClear ||
+			c.Kind == changeKindProviderKeyMigrate ||
+			(c.Kind == changeKindProviderRemove && c.DeleteStoredKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// storeOpAccounts lists the accounts ops can change: Apply's store window
+// drops older refresh answers for these alone.
+func storeOpAccounts(ops []storeOp) []string {
+	accounts := make([]string, len(ops))
+	for i, op := range ops {
+		accounts[i] = op.Account
+	}
+	return accounts
+}
+
+// applyDoneStoreOpsToCache records the store operations that succeeded, with
+// no extra store read.
+func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
+	for _, op := range done {
+		switch op.Kind {
+		case storeOpSet, storeOpMigrate:
+			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
+		case storeOpDelete:
+			s.creds.put(op.Account, credEntry{State: credNotFound})
+		}
+	}
+	if len(done) > 0 {
+		s.creds.setStoreState(storeAvailable)
+	}
+}
+
+// errUnknownStoreOp refuses a storeOp built without a kind: it fails like a
+// refused store call instead of reaching the store.
+var errUnknownStoreOp = errors.New("ai: store operation has no known kind")
+
+type storeOpFailure struct {
+	storeOp
+	code string
+}
+
+// runStoreOps runs the pending store operations one at a time and stops at
+// the first failure. Only a call the store reported doing is read back, with a
+// quiet Get, and its outcome is what that read shows: go-keyring's Linux Delete
+// reports success when the unlock prompt is dismissed, and a delete whose item
+// is still there cannot be told from a duplicate item, so a read that does not
+// show the wanted state is uncertain. A failed call is never read back:
+// locked means the store did nothing, a timeout's result is unknown, and on
+// Linux an interactive Get can unlock first. done is
+// every operation that reached its wanted state, for the cache; a delete that
+// found nothing or a migration that found the same key is done with no
+// effect, so it never makes a later failure partial. storeCtx ends every call
+// (CancelApplyStoreWait). Must be called with NO Service lock held.
+func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome string, done []storeOp, failed *storeOpFailure) {
+	refusedOutcome := credentialOutcomeUnchanged
+	for i := range ops {
+		op := ops[i]
+		ctx, cancel := context.WithTimeout(storeCtx, storePromptTimeout)
+		if op.Kind == storeOpMigrate {
+			// A file key shadows the shared item, so the projection cannot tell
+			// whether this move would overwrite another configuration's key.
+			// The store interface has no atomic create-if-absent operation.
+			// Another process can populate the account between Get and Set.
+			stored, err := s.credStore.Get(ctx, op.Account)
+			switch {
+			case err == nil:
+				cancel()
+				if stored != op.Secret {
+					return refusedOutcome, done, &storeOpFailure{op, codeKeyMigrationConflict}
+				}
+				done = append(done, op)
+				continue
+			case !errors.Is(err, ErrCredentialNotFound):
+				// Even a timed-out read could not have changed the item.
+				cancel()
+				return refusedOutcome, done, &storeOpFailure{op, codeCredentialStoreFailed}
+			}
+		}
+		var err error
+		switch op.Kind {
+		case storeOpSet, storeOpMigrate:
+			err = s.credStore.Set(ctx, op.Account, op.Secret)
+		case storeOpDelete:
+			err = s.credStore.Delete(ctx, op.Account)
+		default:
+			log.Printf("ai: store operation has no known kind (%d)", op.Kind)
+			err = errUnknownStoreOp
+		}
+		cancel()
+		switch {
+		case errors.Is(err, ErrCredentialStoreTimeout):
+			return credentialOutcomeUncertain, done, &storeOpFailure{op, codeCredentialStoreFailed}
+		case op.Kind == storeOpDelete && errors.Is(err, ErrCredentialNotFound):
+			done = append(done, op)
+			continue
+		case err != nil:
+			return refusedOutcome, done, &storeOpFailure{op, codeCredentialStoreFailed}
+		}
+
+		getCtx, gcancel := context.WithTimeout(withQuietRead(storeCtx), storeQuietTimeout)
+		got, gerr := s.credStore.Get(getCtx, op.Account)
+		gcancel()
+		wanted := gerr == nil && got == op.Secret
+		if op.Kind == storeOpDelete {
+			wanted = errors.Is(gerr, ErrCredentialNotFound)
+		}
+		if !wanted {
+			return credentialOutcomeUncertain, done, &storeOpFailure{op, codeCredentialStoreFailed}
+		}
+		refusedOutcome = credentialOutcomePartial
+		done = append(done, op)
+	}
+	return credentialOutcomeApplied, done, nil
+}
+
 // writeSettings is the whole write path. token is empty for Call 1 and the
 // challenge token for Call 2; mode is the caller's for Call 1 and the
 // record's for Call 2.
@@ -1721,6 +2242,9 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
 	s.wg.Add(1)
+	// Every store call of this Apply, the post-save refresh's too, ends when a
+	// quit cancels this context (CancelApplyStoreWait).
+	storeCtx := s.applyStoreCtx
 	s.lifecycleMu.Unlock()
 	defer s.wg.Done()
 
@@ -1733,14 +2257,62 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}()
 
+	// Probe the store outside bindingGate when the request needs a fresh
+	// destination/availability check, skipping working-directory configs.
+	// Apply decides by this answer whatever else lands meanwhile; the cache
+	// records it under a ticket taken before the probe, so a probe that
+	// stalled cannot overwrite a newer summary. No ticket is taken while
+	// another Apply is in its store window: this one will be refused busy. A
+	// pending close (storeCtx cancelled) starts no probe, and one it cuts short
+	// is no answer: Apply is busy below.
+	storeState := s.creds.storeState()
+	storeBound := false
+	var probeOrigin *sourceOrigin
+	if needsStoreProbe(req) {
+		_, origin, _ := discoverAgentConfigSource()
+		probeOrigin = &origin
+		storeBound = origin != originWorkingDirectory
+	}
+	if storeBound && storeCtx.Err() == nil {
+		var ticket uint64
+		s.bindingGate.RLock()
+		if !s.applying.Load() {
+			ticket = s.creds.begin()
+		}
+		s.bindingGate.RUnlock()
+		probeCtx, cancel := context.WithTimeout(storeCtx, storeProbeTimeout)
+		probeResult := s.credStore.Probe(probeCtx)
+		probed := probeStoreState(probeResult)
+		cancel()
+		if storeCtx.Err() == nil {
+			storeState = probed
+			if probed == storeAvailable || probed == storeLocked {
+				// Seen there by the time the probe returned: an unavailable
+				// read meanwhile is dropped too, as a refresh's probe does.
+				s.creds.reached(s.creds.begin(), probed)
+			}
+			if ticket != 0 {
+				s.creds.publishStoreState(ticket, ticket, probeResult, false)
+			}
+		}
+	}
+
 	s.bindingGate.Lock()
-	defer s.bindingGate.Unlock()
+	gateHeld := true
+	defer func() {
+		if gateHeld {
+			s.bindingGate.Unlock()
+		}
+	}()
 	if s.isClosing() {
 		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
 	}
-	if s.conversationsBusy() {
-		// Busy is the one nonterminal result: nothing is consumed, nothing is
-		// written, and the same token retries.
+	// Busy is the one nonterminal result: nothing is consumed, nothing is
+	// written, and the same token retries. A pending close is busy too for an
+	// Apply that needs the store: it has no fresh answer (the cached state may
+	// be older than the store, so a key could go where a probe would refuse)
+	// and its store calls would fail at once.
+	if s.conversationsBusy() || (storeBound && storeCtx.Err() != nil) {
 		return SettingsApplyResult{Status: "busy"}, nil
 	}
 
@@ -1764,8 +2336,14 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result := prepareSettingsApply(s.baseCtx, req, mode)
+	prepared, result, conflictRows := prepareSettingsApplyFor(s.baseCtx, req, mode, storeState, probeOrigin)
 	if result != nil {
+		if result.Projection != nil {
+			// The conflict projection reads the cache for the target it reloaded
+			// and makes no store call.
+			merged := mergeCredentialProjection(*result.Projection, conflictRows, s.creds, s.credStore.Backend())
+			result.Projection = &merged
+		}
 		return *result, nil
 	}
 	// Both destination sets come from the freshly prepared documents, never
@@ -1807,7 +2385,134 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			outcome = consentRecorded
 		}
 	}
-	return s.publishSettingsWrite(prepared, mode, outcome, &after), nil
+
+	if len(prepared.storeOps) == 0 {
+		res := s.publishSettingsWrite(prepared, mode, outcome, &after)
+		if res.Status == "applied" {
+			sn := s.snapshotOrBuild()
+			rows := slices.Clone(sn.credRows)
+			skipStore := sn.projection.SourceOrigin == "working_directory"
+			ticket := s.creds.begin()
+			s.bindingGate.Unlock()
+			gateHeld = false
+
+			if !skipStore {
+				s.refreshCredentials(storeCtx, rows, false, ticket)
+			}
+
+			s.bindingGate.RLock()
+			if !s.isClosing() {
+				sn2 := s.snapshotOrBuild()
+				merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+				res.Projection = &merged
+			}
+			s.bindingGate.RUnlock()
+		}
+		return res, nil
+	}
+
+	// Pending store operations exist: run prepareCreateTarget before the
+	// unlocked store window so Create races never touch the store.
+	if mode == applyModeCreate {
+		if refusal := s.prepareCreateTarget(prepared.target.path); refusal != nil {
+			res := withConsentOutcome(refusal, outcome)
+			// No store operation ran, so no typed key reached the store. The
+			// form keeps the typed keys for the diagnostics result
+			// (config_save_failed) and drops them for the conflict (something
+			// is already at the target).
+			res.CredentialOutcome = credentialOutcomeUnchanged
+			return *res, nil
+		}
+	}
+
+	s.applying.Store(true)
+	s.creds.openWindow(storeOpAccounts(prepared.storeOps))
+	s.bindingGate.Unlock()
+	gateHeld = false
+
+	credOutcome, doneOps, failedOp := s.runStoreOps(storeCtx, prepared.storeOps)
+
+	s.bindingGate.Lock()
+	gateHeld = true
+	s.applying.Store(false)
+
+	var unchanged []string
+	if failedOp != nil {
+		s.applyDoneStoreOpsToCache(doneOps)
+		// An operation whose result is unknown may still have changed the
+		// store (an uncertain Set can land later), so the next lookup reads
+		// its account again. One refused or never reached left the store as
+		// it was: its window is undone, so the refresh answer it dropped
+		// lands after all instead of the entry outliving the store.
+		settled := make(map[string]bool, len(doneOps))
+		for _, op := range doneOps {
+			settled[op.Account] = true
+		}
+		for _, op := range prepared.storeOps {
+			switch {
+			case settled[op.Account]:
+			case credOutcome == credentialOutcomeUncertain && op.Account == failedOp.Account:
+				s.creds.forget(op.Account)
+			default:
+				unchanged = append(unchanged, op.Account)
+			}
+		}
+	}
+	s.creds.settleWindow(storeOpAccounts(prepared.storeOps), unchanged)
+
+	if s.isClosing() {
+		// The app is shutting down: no UI is left to act on the store outcome.
+		return SettingsApplyResult{}, s.publicErr(op, fmt.Errorf("%w: settings write rejected", errServiceClosing))
+	}
+
+	if failedOp != nil {
+		res := withConsentOutcome(
+			blockingDiagnostics(Diagnostic{
+				Code:        failedOp.code,
+				SubjectKind: "provider",
+				SubjectName: failedOp.Provider,
+			}),
+			outcome,
+		)
+		res.CredentialOutcome = credOutcome
+		return *res, nil
+	}
+
+	res := s.publishSettingsWrite(prepared, mode, outcome, &after)
+	res.CredentialOutcome = credOutcome
+	if res.Status == "applied" {
+		sn := s.snapshotOrBuild()
+		s.applyDoneStoreOpsToCache(doneOps)
+		doneAccounts := make(map[string]bool, len(doneOps))
+		for _, op := range doneOps {
+			doneAccounts[op.Account] = true
+		}
+		var unsettled []credentialRow
+		for _, r := range sn.credRows {
+			if r.StoreEligible && !doneAccounts[r.Account] {
+				unsettled = append(unsettled, r)
+			}
+		}
+		skipStore := sn.projection.SourceOrigin == "working_directory"
+		ticket := s.creds.begin()
+		s.bindingGate.Unlock()
+		gateHeld = false
+
+		if !skipStore && len(unsettled) > 0 {
+			s.refreshCredentials(storeCtx, unsettled, false, ticket)
+		}
+
+		s.bindingGate.RLock()
+		if !s.isClosing() {
+			sn2 := s.snapshotOrBuild()
+			merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+			res.Projection = &merged
+		}
+		s.bindingGate.RUnlock()
+	} else {
+		s.applyDoneStoreOpsToCache(doneOps)
+	}
+	return res, nil
 }
 
 // grantSettingsDestinations commits the challenge's whole batch with one
@@ -1833,13 +2538,21 @@ func (s *Service) grantSettingsDestinations(grants []ReachableDestination, after
 // Replacement runners are created lazily on the next run.
 func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode applyMode, outcome string, after *[]string) SettingsApplyResult {
 	var err error
-	if mode == applyModeCreate {
+	if !targetStillActive(mode, prepared.target) {
+		// A store write can hold the save off for as long as an unlock prompt
+		// stays open: never write a file discovery no longer reads.
+		err = config.ErrRevisionConflict
+	} else if mode == applyModeCreate {
 		if refusal := s.prepareCreateTarget(prepared.target.path); refusal != nil {
 			return *withConsentOutcome(refusal, outcome)
 		}
 		err = prepared.doc.SaveNew(prepared.target.path)
+	} else if prepared.unchanged {
+		// Only the store changed: keep the user's bytes, but refuse as a save
+		// would if the file moved while the store call ran.
+		err = verifyTargetRevision(prepared.target)
 	} else {
-		err = prepared.doc.SaveReplace(prepared.target.path, prepared.target.revision)
+		err = replaceTarget(prepared.doc, prepared.target)
 	}
 	warning, refusal := saveOutcome(err)
 	if refusal != nil {
@@ -2048,6 +2761,7 @@ func (s *Service) Close(ctx context.Context) error {
 			cancels = append(cancels, ar.cancel)
 		}
 		s.lifecycleMu.Unlock()
+		s.storeCancel()
 		go s.shutdown(cancels)
 	})
 	select {

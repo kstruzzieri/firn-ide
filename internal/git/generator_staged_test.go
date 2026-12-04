@@ -1039,6 +1039,7 @@ func stageWorkdirGeneration(t *testing.T, body string, viaSymlink bool) (string,
 	}
 	t.Chdir(dir)
 	svc := ai.NewService(ctx(), filesystem.NewOS(), filepath.Join(t.TempDir(), "grants.json"), nil, "")
+	svc.SetCredentialStore(noCredentialStore{})
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1246,5 +1247,202 @@ func TestGenerateStaged_AllWithheldNamesNoModel(t *testing.T) {
 	}
 	if result.Message != "" || result.Model != "" || result.Provider != "" {
 		t.Errorf("result = %+v, want no message and no model", result)
+	}
+}
+
+// lookupStore is a credential store whose Get first runs onGet, the unlock
+// prompt during which a test changes the repository, then answers err.
+type lookupStore struct {
+	err   error
+	onGet func()
+	calls atomic.Int32
+}
+
+func (*lookupStore) Backend() string { return "keychain" }
+func (s *lookupStore) Probe(context.Context) string {
+	s.calls.Add(1)
+	if errors.Is(s.err, ai.ErrCredentialStoreLocked) {
+		return "locked"
+	}
+	return "available"
+}
+func (s *lookupStore) Get(context.Context, string) (string, error) {
+	s.calls.Add(1)
+	if s.onGet != nil {
+		s.onGet()
+	}
+	return "", s.err
+}
+func (s *lookupStore) Set(context.Context, string, string) error {
+	s.calls.Add(1)
+	return ai.ErrCredentialStoreLocked
+}
+func (s *lookupStore) Delete(context.Context, string) error {
+	s.calls.Add(1)
+	return ai.ErrCredentialStoreLocked
+}
+
+// storeGeneration binds a Golem service on store to dir, as the app wires it.
+func storeGeneration(t *testing.T, dir string, store ai.CredentialStore) *MessageGenerator {
+	t.Helper()
+	svc := ai.NewService(ctx(), filesystem.NewOS(), filepath.Join(t.TempDir(), "grants.json"), nil, "")
+	svc.SetCredentialStore(store)
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = svc.Close(closeCtx)
+	})
+	if _, _, err := svc.BindRepository(dir); err != nil {
+		t.Fatal(err)
+	}
+	gen := NewMessageGenerator()
+	gen.SetScopeSource(func(root string) (StagedScope, error) {
+		scope, err := svc.StagedScope(root)
+		return StagedScope(scope), err
+	})
+	return gen
+}
+
+// With only protected files staged nothing would be sent, so no credential is
+// looked up: a locked store would open an unlock prompt, and a dismissal would
+// fail generation before it reports what it withheld.
+func TestGenerateStaged_AllWithheldMakesNoStoreCall(t *testing.T) {
+	requireGit(t)
+	writeModelsConfig(t, `{
+  "providers": {"remote": {"base_url": "https://api.example.com/v1", "api_format": "openai-compat"}},
+  "models": {"m": {"name": "chat-model", "provider": "remote", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "m"}
+}`)
+	dir := initRepo(t)
+	writeFile(t, dir, ".env", "API_TOKEN=secret\n")
+	gitCmd(t, dir, "add", ".env")
+	store := &lookupStore{err: ai.ErrCredentialStoreLocked}
+	gen := storeGeneration(t, dir, store)
+
+	result, err := gen.GenerateStaged(ctx(), NewService(), dir)
+
+	if err != nil {
+		t.Fatalf("GenerateStaged() error = %v, want the withheld-file result", err)
+	}
+	if result.Message != "" || !slices.Equal(result.Withheld, denied(".env")) {
+		t.Fatalf("result = %+v, want .env withheld and no message", result)
+	}
+	if n := store.calls.Load(); n != 0 {
+		t.Fatalf("credential store calls = %d, want 0: nothing was to be sent", n)
+	}
+}
+
+// A models.json staged earlier and absent from the working directory is not
+// the config source. A checkout restores it while generation waits on the
+// credential lookup (an unlock prompt can stay open a long time), and it
+// becomes the source: the staged-file guard must protect it from then on, so
+// its literal key never reaches the model.
+func TestGenerateStaged_ConfigSourceChangedDuringCredentialLookupIsProtected(t *testing.T) {
+	requireGit(t)
+	provider := gittest.Start(t, "feat: restore", nil)
+	loaded, err := os.ReadFile(os.Getenv("GO_LLM_CONFIG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AppData", filepath.Join(home, "AppData", "Roaming"))
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(configDir, "go-llm"), "models.json", string(loaded))
+	t.Setenv("GO_LLM_CONFIG", "")
+	if err := os.Unsetenv("GO_LLM_CONFIG"); err != nil {
+		t.Fatal(err)
+	}
+
+	const secret = "sk-restored-literal-key"
+	restored := `{"providers":{"x":{"base_url":"https://x.example.com/v1","api_key":"` + secret + `"}}}` + "\n"
+	dir := initRepo(t)
+	writeFile(t, dir, "models.json", restored)
+	writeFile(t, dir, "main.go", mainGo)
+	gitCmd(t, dir, "add", "models.json", "main.go")
+	if err := os.Remove(filepath.Join(dir, "models.json")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	store := &lookupStore{err: ai.ErrCredentialNotFound}
+	store.onGet = func() { writeFile(t, dir, "models.json", restored) }
+	gen := storeGeneration(t, dir, store)
+
+	_, err = gen.GenerateStaged(ctx(), NewService(), dir)
+
+	if store.calls.Load() == 0 {
+		t.Fatal("generation looked no credential up; the test proves nothing")
+	}
+	for {
+		select {
+		case body := <-provider.Requests:
+			if strings.Contains(string(body), secret) {
+				t.Fatal("the restored config source's key reached the model")
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if !errors.Is(err, errStagedChangesMoved) {
+		t.Fatalf("GenerateStaged() error = %v, want the staged-changes-moved refusal", err)
+	}
+}
+
+// Unstaging one hunk of a staged file while the credential lookup's unlock
+// prompt is open leaves the staged paths as they were, so only a diff read
+// after the lookup can leave the withdrawn hunk out of the request.
+func TestGenerateStaged_HunkUnstagedDuringCredentialLookupIsNotSent(t *testing.T) {
+	requireGit(t)
+	provider := gittest.Start(t, "feat: one hunk", nil)
+	dir := initRepo(t)
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %d", i)
+	}
+	file := func(edits map[int]string) string {
+		edited := slices.Clone(lines)
+		for i, text := range edits {
+			edited[i] = text
+		}
+		return strings.Join(edited, "\n") + "\n"
+	}
+	writeFile(t, dir, "notes.txt", file(nil))
+	gitCmd(t, dir, "add", "notes.txt")
+	gitCmd(t, dir, "commit", "-q", "-m", "notes")
+	const kept, withdrawn = "kept hunk text", "withdrawn hunk text"
+	writeFile(t, dir, "notes.txt", file(map[int]string{2: kept, 26: withdrawn}))
+	gitCmd(t, dir, "add", "notes.txt")
+	svc := newGolemService(t, dir)
+	gen := NewMessageGenerator()
+	gen.SetScopeSource(func(root string) (StagedScope, error) {
+		scope, err := svc.StagedScope(root)
+		model := scope.Model
+		scope.Model = func(ctx context.Context) (*ai.GolemModel, error) {
+			// The user unstages the second hunk while the prompt is open.
+			writeFile(t, dir, "notes.txt", file(map[int]string{2: kept}))
+			gitCmd(t, dir, "add", "notes.txt")
+			writeFile(t, dir, "notes.txt", file(map[int]string{2: kept, 26: withdrawn}))
+			return model(ctx)
+		}
+		return StagedScope(scope), err
+	})
+
+	result, err := gen.GenerateStaged(ctx(), NewService(), dir)
+
+	if err != nil || result.Message != "feat: one hunk" {
+		t.Fatalf("GenerateStaged() = %+v, %v, want a message", result, err)
+	}
+	request := readRequest(t, provider)
+	if !strings.Contains(request.body, kept) {
+		t.Fatal("the request lacks the hunk still staged; the test proves nothing")
+	}
+	if strings.Contains(request.body, withdrawn) {
+		t.Fatal("the request carries the hunk unstaged during the credential lookup")
 	}
 }

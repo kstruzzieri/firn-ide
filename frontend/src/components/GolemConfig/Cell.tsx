@@ -5,20 +5,29 @@
  * visual echo (`TYPE`, `API KEY`, `THINK`) shown only in the record form.
  */
 
-import type { ReactNode } from 'react';
+import type { FocusEventHandler, ReactNode } from 'react';
 import styles from './GolemConfig.module.css';
 
 export function Cell({
   label,
   className,
   children,
+  onFocus,
+  onBlur,
 }: {
   label?: string;
   className?: string;
   children: ReactNode;
+  onFocus?: FocusEventHandler;
+  onBlur?: FocusEventHandler;
 }) {
   return (
-    <span role="cell" className={`${styles.cell} ${className ?? ''}`}>
+    <span
+      role="cell"
+      className={`${styles.cell} ${className ?? ''}`}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
       {label !== undefined && (
         <b className={styles.recordLabel} aria-hidden="true">
           {label}
