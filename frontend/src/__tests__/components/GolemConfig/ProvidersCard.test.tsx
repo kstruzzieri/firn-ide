@@ -235,6 +235,27 @@ it('returns focus to the header button when the add form is cancelled', async ()
   expect(screen.getByRole('button', { name: 'Add provider' })).toHaveFocus();
 });
 
+it('closes the add form on Done and returns focus to the header button', async () => {
+  const onStage = jest.fn();
+  render(<ProvidersCard {...cardProps({ providers: [], onStage })} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+  await userEvent.type(screen.getByLabelText('Provider name'), 'extra');
+  await userEvent.type(screen.getByLabelText('Endpoint'), 'https://extra.example.com/v1');
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  expect(onStage).toHaveBeenCalledTimes(1);
+  expect(onStage.mock.calls[0][0]).toEqual([
+    {
+      kind: 'provider-add',
+      name: 'extra',
+      endpoint: 'https://extra.example.com/v1',
+      apiFormat: 'openai-compat',
+    },
+  ]);
+  expect(screen.queryByRole('group', { name: 'Add a provider' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add provider' })).toHaveFocus();
+});
+
 it('closes the editor on Done and returns focus to its Edit button', async () => {
   // Done stages and is finished: an editor left open beside its own staged
   // change, with Done greyed, read as if nothing had happened.

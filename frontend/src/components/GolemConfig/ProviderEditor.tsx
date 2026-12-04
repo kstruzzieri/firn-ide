@@ -508,8 +508,8 @@ export function ProviderEditor({
     if (fields.keyValue !== '') vault.set(name, fields.keyValue, storeShown);
     onStage(changes, drop);
     // Staged is finished: an editor left open beside its own change, with Done
-    // greyed, read as if nothing had happened. The row's Undo takes it back,
-    // and closing unmounts the editor, so the typed key goes with it.
+    // greyed, read as if nothing had happened. Reopening shows the staged state
+    // to revise; closing unmounts the editor, so the typed key goes with it.
     onClose();
   };
 
