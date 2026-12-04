@@ -402,6 +402,9 @@ func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
 		"associative":     `declare -A PROMPT_COMMAND=([x]='true'); set -e`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "associative" && exec.Command(bash, "-c", "declare -A x").Run() != nil {
+				t.Skip("bash has no associative arrays (bash 3.2)")
+			}
 			home := t.TempDir()
 			if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(rc), 0o600); err != nil {
 				t.Fatal(err)
