@@ -609,10 +609,10 @@ describe('ProviderEditor', () => {
     await openEditor();
 
     await userEvent.type(screen.getByLabelText('Endpoint'), '-typo');
-    expect(onUnstagedChange).toHaveBeenLastCalledWith('applied:llama-swap', true);
+    expect(onUnstagedChange).toHaveBeenLastCalledWith('llama-swap', true);
 
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(onUnstagedChange).toHaveBeenLastCalledWith('applied:llama-swap', false);
+    expect(onUnstagedChange).toHaveBeenLastCalledWith('llama-swap', false);
     expect(onStage).not.toHaveBeenCalled();
 
     await openEditor();

@@ -244,7 +244,7 @@ export function ProvidersCard({
         : staged >= 0
           ? stagedEditorID(staged)
           : ADD_EDITOR_ID;
-    const rowKey = applied >= 0 ? `applied:${name}` : staged >= 0 ? `staged:${name}` : ADD_ROW_KEY;
+    const rowKey = applied < 0 && staged < 0 ? ADD_ROW_KEY : name;
     setOpen((current) => (current.has(rowKey) ? current : new Set(current).add(rowKey)));
     // [C24] Land on an ENABLED control named by the change itself. A staged key
     // clear disables the key input, so a key change lands on the editor fieldset
@@ -391,9 +391,7 @@ export function ProvidersCard({
               // (`takenNames` refuses a collision), and the list half keeps an applied
               // strip apart from a staged add of the same name [K6].
               const markers = rows.get(provider.name);
-              // Open state is per strip: an applied provider and a staged add can
-              // share a name (a profile_source reload that keeps the draft).
-              const expanded = open.has(identity);
+              const expanded = open.has(provider.name);
               const notices = rowDiagnostics(provider.name);
               const usedBy = usage.get(provider.name) ?? [];
               const stagedUpdate = stagedFor(`provider:${provider.name}`);
@@ -605,7 +603,7 @@ export function ProvidersCard({
                         className={`${styles.button} ${styles.small}`}
                         aria-expanded={expanded}
                         aria-controls={editorId}
-                        onClick={() => openEditor(identity, editorId)}
+                        onClick={() => openEditor(provider.name, editorId)}
                       >
                         Edit
                         <span className={styles.srOnly}>{` provider ${provider.name}`}</span>
@@ -619,7 +617,7 @@ export function ProvidersCard({
                         type="button"
                         className={`${styles.button} ${styles.small} ${styles.quiet}`}
                         onClick={() => {
-                          close(identity);
+                          close(provider.name);
                           onStage(
                             [],
                             [`provider:${provider.name}`, `provider-key:${provider.name}`]
@@ -671,9 +669,9 @@ export function ProvidersCard({
                           vault={vault}
                           sourceOrigin={sourceOrigin}
                           credentialStore={credentialStore}
-                          rowKey={identity}
+                          rowKey={provider.name}
                           onStage={onStage}
-                          onClose={() => close(identity, '-edit', identity)}
+                          onClose={() => close(provider.name, '-edit', identity)}
                           onUnstagedChange={onUnstagedChange}
                         />
                       </div>
