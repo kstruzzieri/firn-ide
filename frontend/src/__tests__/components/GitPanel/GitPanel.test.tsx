@@ -1048,6 +1048,17 @@ describe('GitPanel conflicts and errors', () => {
     expect(region.className).toBe(className);
   });
 
+  // #652: the bar keeps its height and key without the Refresh action.
+  it('keeps the Source Control bar, without Refresh, while the status loads', () => {
+    act(() => {
+      useGitStore.getState().resetForWorkspace('/repo');
+    });
+    render(<GitPanel />);
+    const bar = screen.getByText('Source Control').closest('header')!;
+    expect(bar).toHaveAttribute('data-key', 'git');
+    expect(within(bar).queryByRole('button', { name: 'Refresh git status' })).toBeNull();
+  });
+
   // The packaged app recorded a repository that opens already in conflict:
   // Source Control showed "Loading git status…", then mounted the alert region
   // together with the banner, which WebKit reported as created and VoiceOver did

@@ -6,47 +6,34 @@
 
 /* ── Unified tab bar ─────────────────────────────────────────── */
 .tabBar {
-  /* #652 option A: the panel bar recipe from PanelCommandBar.module.css
-     (--panel-bar-height, key tint, key rule, 26px tile), keyed on the pinned
-     glacier accent like GOLEM. Copied, not composed: .bar's centring, gap and
-     padding would fight this strip's stretch and scroll. The tabs are the title. */
+  /* #652 option A: the panel bar from PanelCommandBar.module.css
+     (--panel-bar-height, key tint, key rule), keyed on the pinned glacier
+     accent like GOLEM; the tile is that file's .tile, reading the keys below.
+     The bar's own class is not composed in: .bar's centring, gap and padding
+     would fight this strip's stretch and scroll. The tabs are the title. */
+  --bar-key: var(--accent-project);
+  --bar-key-dim: color-mix(in srgb, var(--accent-project) 12%, transparent);
+  --bar-key-glow: color-mix(in srgb, var(--accent-project) 25%, transparent);
   display: flex;
   align-items: stretch;
   gap: 2px;
   padding: 0 8px 0 10px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--accent-project) 12%, transparent) 0%,
-    var(--surface-elevated) 100%
-  );
+  background: linear-gradient(180deg, var(--bar-key-dim) 0%, var(--surface-elevated) 100%);
   background-color: var(--surface-elevated);
   flex-shrink: 0;
   height: var(--panel-bar-height);
-  border-bottom: 1px solid color-mix(in srgb, var(--accent-project) 25%, transparent);
+  border-bottom: 1px solid var(--bar-key-glow);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--accent) 30%, transparent) transparent;
 }
 
-.tile {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* Placement only; the tile's look is PanelCommandBar's .tile. A fixed-height
+   item in a stretch row would otherwise sit at the top. */
+.tileSlot {
   align-self: center;
-  width: 26px;
-  height: 26px;
-  flex: none;
   margin-right: 8px;
-  border: 1px solid color-mix(in srgb, var(--accent-project) 25%, transparent);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--accent-project) 12%, transparent);
-  color: var(--accent-project);
-}
-
-.tile svg {
-  width: 16px;
-  height: 16px;
 }
 
 .tabBar::-webkit-scrollbar {

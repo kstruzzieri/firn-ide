@@ -193,7 +193,7 @@
   font-size: 12px;
 }
 
-/* Header: Project | Workspace, then Show hidden folders (#450). */
+/* Toolbar under the panel bar (#652): Project | Workspace, then Show hidden folders (#450). */
 .headerControls {
   display: flex;
   flex: 1;

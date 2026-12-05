@@ -877,12 +877,24 @@ Contents adapt to workspace type (Python workspace shows Python files first, etc
 - Active line: Subtle highlight
 - Selection: Accent color at 20% opacity
 
+### Panel Headers (#652)
+
+Every panel opens with the same bar: the #271 command bar (`PanelCommandBar.module.css`), drawn for side panels by `PanelHeader` in `layout/Panel.tsx`.
+
+- Height: `--panel-bar-height` (38px), fixed, so no panel state (a missing action, an open form) moves the content below.
+- Background: the panel's key at 12% fading into `--surface-elevated`; a 1px bottom rule in the key at 25–30%.
+- Identity: a 26px tile holding the panel's icon, then the name in 11.5px / 700 / 0.14em capitals in the key.
+- Keys: FILES, Explorer, Structure and Search use `--files-key` (teal); GOLEM and the terminal use `--accent-project` (glacier); Source Control uses `--palette-orange`; Run Profiles follows the workspace `--accent`, with its name in `--text-secondary`, because as 11.5px text the frontend, terraform, docker and general accents fall under 4.5:1.
+- Actions: 24px bordered icon buttons on the right (`PanelAction`, disabled through `aria-disabled` so WebKit keeps focus).
+- View toggles (Project / Workspace, show hidden folders) and counts sit on a toolbar row under the bar, which wraps rather than clips; they do not fit beside a name in a 260–280px panel.
+- Only FILES and GOLEM carry the grip and are drag and keyboard reorder handles; side panel bars add no focus stop.
+
 ### Tool Panels (Bottom)
 
 - Default height: 200px
 - Min height: 100px
 - Background: `var(--surface-panel)` (`#060A0E`)
-- **Unified tab bar**: Single row with panel tabs (Output, Problems, Terminal) on the left and session tabs on the right, separated by a vertical divider. Session tabs only appear when the Terminal panel is active.
+- **Unified tab bar**: Single row with panel tabs (Output, Problems, Terminal) on the left and session tabs on the right, separated by a vertical divider. Session tabs only appear when the Terminal panel is active. Since #652 the strip is the panel's header: it takes the panel bar's height, glacier tint, rule and tile, with inactive tabs in `--text-muted`, the active panel tab in the glacier accent and the active session tab in `--text-primary`.
 - **Fixed glacier accent** (`--accent-project`, `#38BDF8`): The bottom panel uses `data-accent="project"` to scope its own accent independently of the workspace accent. This gives the terminal a consistent identity across all workspaces. The CSS uses `color-mix(in srgb, var(--accent) N%, transparent)` for all opacity variants, so if this decision changes later, removing the scoped `data-accent` will make it follow the workspace accent automatically.
 - **Terminal session features**: Multi-session tabs with drag-and-drop reorder, double-click rename, right-click context menu (Rename, Close Terminal), inline rename input, and a "+" button for new sessions.
 - **xterm.js theme**: Near-black background (`#0A0A0C`), warm parchment foreground (`#D4C4B0`), orange cursor and selection highlight. ANSI colors are neutral and do not change with accent.

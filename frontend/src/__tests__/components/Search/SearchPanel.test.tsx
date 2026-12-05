@@ -79,6 +79,15 @@ describe('SearchPanel — empty-style states', () => {
     expect(screen.getByText(/Open a folder to search/)).toBeInTheDocument();
   });
 
+  it('opens with the Search panel bar (#652)', () => {
+    setUIState({ uiState: { kind: 'empty-query' } });
+    render(<SearchPanel />);
+    const region = screen.getByRole('region', { name: 'Workspace search' });
+    const bar = region.querySelector('header')!;
+    expect(bar).toHaveTextContent('Search');
+    expect(bar).toHaveAttribute('data-key', 'files');
+  });
+
   it('renders the empty-query state', () => {
     setUIState({ uiState: { kind: 'empty-query' } });
     render(<SearchPanel />);
