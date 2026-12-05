@@ -133,6 +133,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   append to `PROMPT_COMMAND` later still sees the status of the command that
   finished. (#649)
 
+- In bash 4.4 or newer, a command that starts with a subshell, such as
+  `( make test )` or `(cd repo && git commit)`, now gets its success or failure
+  bar in the terminal, and the Git panel refreshes after it. A `PS0` of your
+  own still prints, including one you change later. macOS's built-in bash 3.2
+  still leaves these commands unmarked. (#659)
+
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
   Definition or a Structure outline, and their error underlines update again
