@@ -125,6 +125,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The bash shell integration keeps working when your own shell options are on.
+  With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
+  the integration still installs, the OSC 133 markers stay correct, and a prompt
+  command you append to `PROMPT_COMMAND` still sees the status of the command
+  that finished. Checked on bash 3.2, 4.2, 5.1 and 5.3. (#649)
+
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
   Definition or a Structure outline, and their error underlines update again

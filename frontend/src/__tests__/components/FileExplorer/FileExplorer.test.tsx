@@ -379,7 +379,7 @@ describe('FileExplorer', () => {
       await user.tab({ shift: true });
       expect(child).toHaveFocus();
       await user.tab({ shift: true });
-      expect(screen.getByRole('button', { name: 'Hide Panel' })).toHaveFocus();
+      expect(screen.getByRole('button', { name: 'Show hidden folders' })).toHaveFocus();
       await user.tab();
       expect(child).toHaveFocus();
       expect(folder).toHaveAttribute('tabindex', '-1');
@@ -442,7 +442,7 @@ describe('FileExplorer', () => {
       render(<FileExplorer />);
       const removed = screen.getByRole('treeitem', { name: 'App.tsx' });
       await waitFor(() => expect(removed).toHaveAttribute('tabindex', '0'));
-      act(() => screen.getByRole('button', { name: 'Hide Panel' }).focus());
+      act(() => screen.getByRole('button', { name: 'Show hidden folders' }).focus());
       await user.tab();
       expect(removed).toHaveFocus();
 

@@ -9,6 +9,7 @@ import {
 } from '../../stores/ideStore';
 import { EventsOn } from '../../wails/runtime';
 import { accentVar } from '../../utils/accent';
+import { getPlatform } from '../../utils/platform';
 
 const MENU_ID = 'workspace-selector-menu';
 
@@ -43,10 +44,23 @@ export function WorkspaceSelector() {
     [isOpen]
   );
 
-  // Open via the native-menu shortcut (Cmd/Ctrl+Shift+.).
+  // Open via the native-menu shortcut (Cmd/Ctrl+Shift+.) on macOS and Windows.
+  // Linux has no application menu (#645), so the chord is caught here instead.
+  // It is matched on the physical key: Shift+. reports '>' on US layouts.
   useEffect(() => {
     const off = EventsOn('menu:switch-workspace', () => setIsOpen(true));
-    return () => off();
+    if (getPlatform() !== 'linux') return () => off();
+    const onChord = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === 'Period') {
+        e.preventDefault();
+        setIsOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onChord);
+    return () => {
+      off();
+      window.removeEventListener('keydown', onChord);
+    };
   }, []);
 
   // Arrow / Home / End navigation within the menu.

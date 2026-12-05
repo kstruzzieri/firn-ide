@@ -6,61 +6,6 @@
   background: var(--surface-panel);
 }
 
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 12px 10px 14px;
-  border-bottom: 1px solid var(--surface-border-subtle);
-  flex: none;
-}
-
-.title {
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-  font-weight: 650;
-}
-
-.actions {
-  display: flex;
-  gap: 2px;
-}
-
-.iconBtn {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.iconBtn:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text-secondary);
-}
-
-.iconBtn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.iconBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.actionIcon {
-  width: 15px;
-  height: 15px;
-}
-
 .filterRow {
   display: flex;
   align-items: center;

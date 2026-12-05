@@ -6,9 +6,9 @@
  *
  * The key value lives in this component's state while it is typed and nowhere
  * else. **Done** validates it, hands it to the workspace-root KeyVault,
- * and clears the input; collapsing and reopening never brings it back, because
- * there is nothing to bring back. Clearing the vault is NOT this component's
- * job — that is the reducer's single terminal path (§3.2).
+ * stages the change and closes the editor; reopening never brings the key
+ * back, because there is nothing to bring back. Clearing the vault is NOT this
+ * component's job — that is the reducer's single terminal path (§3.2).
  *
  * Every check here is a pre-check: the backend independently re-validates the
  * name, the endpoint, and the key, and owns every verdict this cannot reach
@@ -38,7 +38,14 @@ import {
 import { formatSettingsDiagnostic, storeName } from '../../utils/settingsDiagnostics';
 import styles from './GolemConfig.module.css';
 import { CUSTOM_PRESET_ID, PROVIDER_PRESETS, keyLine, listingLine } from './providerPresets';
+import {
+  providerChanges,
+  type ProviderFields,
+  type StagedProviderChanges,
+} from './providerChanges';
 import { IDENTIFIER_INPUT_PROPS } from '../../utils/identifierInput';
+
+export type { ProviderFields, StagedProviderChanges };
 
 /** The one copy vocabulary, shared with the diagnostics the backend returns. */
 const copy = (code: Parameters<typeof formatSettingsDiagnostic>[0]): string =>
@@ -57,83 +64,6 @@ const FORMAT_LABEL: Record<APIFormat, string> = {
   ollama: 'Ollama',
   'openai-compat': 'OpenAI-compatible',
 };
-
-export interface ProviderFields {
-  name: string;
-  endpoint: string;
-  apiFormat: APIFormat;
-  keyValue: string;
-  clearKey: boolean;
-}
-
-export interface StagedProviderChanges {
-  changes: Change[];
-  /** Stable identities this editor owns and is NOT staging, so a change the
-   * user has just reverted leaves the draft instead of lingering. */
-  drop: string[];
-}
-
-/**
- * The changes these fields mean, against the APPLIED provider.
- *
- * An update carries only the members the user actually changed: the projection
- * shows the normalized endpoint, and re-sending it would overwrite a different
- * authored spelling — and every provider member the transport does not model
- * (§4.3b). Provider and key are separate identities, so an add and its key are
- * one ordered sequence rather than one change (§5.2 mutation order).
- */
-export function providerChanges(
-  applied: ProviderProjection | null,
-  fields: ProviderFields,
-  stagedKey?: Change,
-  /** The endpoint a staged key was typed for: the endpoint already in the draft. */
-  keyEndpoint?: string
-): StagedProviderChanges {
-  const name = applied?.name ?? fields.name;
-  const changes: Change[] = [];
-  const drop: string[] = [];
-
-  if (applied === null) {
-    changes.push({
-      kind: 'provider-add',
-      name,
-      endpoint: fields.endpoint,
-      apiFormat: fields.apiFormat,
-    });
-  } else {
-    const patch: { endpoint?: string; apiFormat?: APIFormat } = {};
-    if (fields.endpoint !== applied.endpoint) patch.endpoint = fields.endpoint;
-    if (fields.apiFormat !== applied.apiFormat) patch.apiFormat = fields.apiFormat;
-    if (Object.keys(patch).length > 0) changes.push({ kind: 'provider-update', name, ...patch });
-    else drop.push(`provider:${name}`);
-  }
-
-  const endpointChanged = applied !== null && fields.endpoint !== applied.endpoint;
-  if (fields.keyValue !== '') changes.push({ kind: 'provider-key-set', name });
-  else if (fields.clearKey) changes.push({ kind: 'provider-key-clear', name });
-  // A staged key belongs to the endpoint it was typed for: an endpoint edit
-  // drops it (and its vault value), or Apply would store it for another host.
-  else if (
-    stagedKey?.kind === 'provider-key-set' &&
-    keyEndpoint !== undefined &&
-    fields.endpoint !== keyEndpoint
-  )
-    drop.push(`provider-key:${name}`);
-  // An empty password field cannot mean "revert my key": it is empty after
-  // every successful stage, so dropping the identity here would silently
-  // delete both the staged key-set and its vault value on the next stage from
-  // this editor. An unchecked Clear box, by contrast, IS the revert.
-  // A staged provider-key-migrate survives format-only edits, but is dropped
-  // when the endpoint changes so a migration never targets a different host.
-  else if (
-    applied !== null &&
-    stagedKey?.kind !== 'provider-key-set' &&
-    !(stagedKey?.kind === 'provider-key-migrate' && !endpointChanged)
-  )
-    drop.push(`provider-key:${name}`);
-
-  return { changes, drop };
-}
 
 interface Problems {
   name?: string;
@@ -507,12 +437,10 @@ export function ProviderEditor({
     // Recorded per key, so Apply sends it only where the editor said (#435).
     if (fields.keyValue !== '') vault.set(name, fields.keyValue, storeShown);
     onStage(changes, drop);
-
-    setPinnedDestination(null);
-    setKeyClearedForEndpoint(false);
-    const next = { ...fields, keyValue: '' };
-    setFields(next);
-    setCommitted(next);
+    // Staged is finished: an editor left open beside its own change, with Done
+    // greyed, read as if nothing had happened. Reopening shows the staged state
+    // to revise; closing unmounts the editor, so the typed key goes with it.
+    onClose();
   };
 
   const stageRemoval = (deleteKey: boolean) =>

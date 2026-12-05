@@ -1,6 +1,6 @@
 import { Fragment, useId, useMemo, useState } from 'react';
 import { Panel, PanelAction } from '../layout';
-import { RestartIcon, ChevronRightIcon, ChevronDownIcon } from '../icons';
+import { RestartIcon, ChevronRightIcon, ChevronDownIcon, GitBranchIcon } from '../icons';
 import { useGitStore, useGitStatusSnapshot, type MessageWriter } from '../../stores/gitStore';
 import {
   useIDEStore,
@@ -133,7 +133,7 @@ export function GitPanel() {
         ? status.detail
         : 'Not a git repository.';
     return (
-      <Panel title="Source Control">
+      <Panel title="Source Control" icon={<GitBranchIcon />} panelKey="git">
         <div className={styles.panelBody}>
           <div className={styles.empty}>{message}</div>
           {alertRegion}
@@ -147,6 +147,8 @@ export function GitPanel() {
   return (
     <Panel
       title="Source Control"
+      icon={<GitBranchIcon />}
+      panelKey="git"
       actions={
         <PanelAction
           icon={<RestartIcon />}

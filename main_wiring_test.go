@@ -26,10 +26,14 @@ import (
 //     ToggleMaximize and OpenFolderDialog need; unset, they all no-op.
 //   - the events.Common.WindowClosing hook calling app.handleMainWindowClosing:
 //     without it the close button bypasses the handshake entirely.
-//   - wapp.Menu.Set(buildAppMenu(app, wapp)): the only registration of the
-//     global menu. Absent, Navigate/Workspace vanish on every platform, and
-//     macOS also loses the AppMenu/EditMenu roles that wire Cmd+C/V/X/A into
-//     the webview's responder chain.
+//   - wapp.Menu.Set(buildAppMenu(app, wapp)), inside
+//     `if goruntime.GOOS != "linux"`: the only registration of the global
+//     menu. Absent, Navigate/Workspace vanish on macOS and Windows, and macOS
+//     also loses the AppMenu/EditMenu roles that wire Cmd+C/V/X/A into the
+//     webview's responder chain. Unguarded, GTK3 draws it as a classic menu
+//     bar under Linux's title bar (#645).
+//   - preferDarkGTKTheme(wapp): without it GTK3 draws a light title bar over
+//     Firn's dark-only window on Linux (#645).
 //   - WebviewWindowOptions.Name: golemWindowNameMain: #271 verifies every bound
 //     window call against a live handle's id AND name. Without the name, main
 //     matches nothing and every Golem window binding refuses its own caller.
@@ -42,8 +46,8 @@ import (
 //   - WebviewWindowOptions.UseApplicationMenu: true: Windows attaches the
 //     global menu (Navigate/Workspace) to a window only when this is true;
 //     absent, that build silently loses the menu and its accelerators. Linux
-//     already falls back to the global menu on its own, and macOS ignores the
-//     flag and always uses the NSApp menu.
+//     sets no global menu (#645), and macOS ignores the flag and always uses
+//     the NSApp menu.
 //
 // The matching is deliberately shallow - identifiers and selector paths, not
 // types - so it states the shape of the wiring without duplicating main.go.
@@ -207,6 +211,33 @@ func callsMenuSet(node ast.Node) bool {
 	return found
 }
 
+// menuSetSkipsLinux reports whether node sets the application menu inside
+// `if goruntime.GOOS != "linux"` (#645). On GTK3 Wails draws any application
+// menu as a classic menu bar under the title bar, and its accelerators are
+// never wired there, so Linux gets no menu at all.
+func menuSetSkipsLinux(node ast.Node) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		ifStmt, ok := n.(*ast.IfStmt)
+		if !ok {
+			return true
+		}
+		cond, ok := ifStmt.Cond.(*ast.BinaryExpr)
+		if !ok || cond.Op != token.NEQ || selectorPath(cond.X) != "goruntime.GOOS" {
+			return true
+		}
+		if lit, ok := cond.Y.(*ast.BasicLit); !ok || lit.Value != `"linux"` {
+			return true
+		}
+		if callsMenuSet(ifStmt.Body) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // scanMainWiring returns one description per missing wiring clause, or an
 // empty slice when main() wires everything.
 func scanMainWiring(fn *ast.FuncDecl) []string {
@@ -228,6 +259,12 @@ func scanMainWiring(fn *ast.FuncDecl) []string {
 	}
 	if !callsMenuSet(fn.Body) {
 		missing = append(missing, "main must call wapp.Menu.Set(buildAppMenu(app, wapp))")
+	}
+	if !menuSetSkipsLinux(fn.Body) {
+		missing = append(missing, `main must set the application menu only inside if goruntime.GOOS != "linux"`)
+	}
+	if !containsCallTo(fn.Body, "preferDarkGTKTheme", "wapp") {
+		missing = append(missing, "main must call preferDarkGTKTheme(wapp)")
 	}
 	if useAppMenu := fieldValue(fn.Body, "UseApplicationMenu"); selectorPath(useAppMenu) != "true" {
 		missing = append(missing, "WebviewWindowOptions must set UseApplicationMenu: true")
@@ -353,7 +390,10 @@ func main() {
 	app.golemWindowFactory = newGolemWindow
 	app.screenBounds = golemScreens
 	app.golemWindowPresent = golemPresent
-	wapp.Menu.Set(buildAppMenu(app, wapp))
+	preferDarkGTKTheme(wapp)
+	if goruntime.GOOS != "linux" {
+		wapp.Menu.Set(buildAppMenu(app, wapp))
+	}
 	win := wapp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:               golemWindowNameMain,
 		UseApplicationMenu: true,
@@ -381,6 +421,8 @@ func main() {
 		"v3app unassigned":             "app.v3app = wapp",
 		"main window unassigned":       "app.mainWindow = win",
 		"menu set removed":             "wapp.Menu.Set(buildAppMenu(app, wapp))",
+		"menu set on linux":            ` != "linux"`,
+		"dark theme call removed":      "preferDarkGTKTheme(wapp)",
 		"use application menu removed": "UseApplicationMenu: true,",
 		"main window name removed":     "Name:               golemWindowNameMain,",
 		"window factory unassigned":    "app.golemWindowFactory = newGolemWindow",
@@ -405,8 +447,8 @@ func main() {
 	}
 }
 
-// #271 B6: a menu accelerator is global — on Windows and Linux the satellite
-// carries the same application menu, and on macOS the NSApp menu is live
+// #271 B6: a menu accelerator is global — on Windows the satellite carries the
+// same application menu, and on macOS the NSApp menu is live
 // whichever window has focus. So every menu event has to restore, show and
 // focus main BEFORE the frontend is asked to act on it, or Go Back scrolls an
 // editor nobody can see.

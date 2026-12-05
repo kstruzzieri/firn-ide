@@ -448,7 +448,6 @@ describe('masthead profile select', () => {
     await user.click(screen.getByRole('button', { name: 'Edit provider llama-swap' }));
     await user.type(screen.getByLabelText('New API key'), 'sk-test-key');
     await user.click(screen.getByRole('button', { name: 'Done' }));
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.getByText('2 staged changes')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
@@ -855,7 +854,6 @@ describe('Save as profile', () => {
     await user.click(screen.getByRole('button', { name: 'Edit provider llama-swap' }));
     await user.type(screen.getByLabelText('New API key'), 'sk-test-key');
     await user.click(screen.getByRole('button', { name: 'Done' }));
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await openMenu(user);
     await user.type(screen.getByLabelText('Profile name'), 'mine');
