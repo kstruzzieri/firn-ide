@@ -121,14 +121,14 @@
 
 .duration {
   font-size: 10px;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
 
 .cmd {
   font-size: 11px;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   /* slate-300 — one step brighter than --text-secondary so the command (the
      line users scan most) stays legible on the flattened surface. */
   color: #cbd5e1;
@@ -250,7 +250,7 @@
 
 .variantLabel {
   flex-shrink: 0;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
 }
 
 .variantSelect {
@@ -471,7 +471,7 @@
 .historyDuration {
   font-size: 10px;
   color: var(--text-disabled);
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
 }
 
 .historyOverflow {

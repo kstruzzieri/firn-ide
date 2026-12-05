@@ -1,4 +1,5 @@
 import { tags as t } from '@lezer/highlight';
+import { EditorView } from '@codemirror/view';
 import { HighlightStyle } from '@codemirror/language';
 import {
   buildHighlightSpec,
@@ -180,6 +181,23 @@ describe('#623 diagnostic tooltip code colors', () => {
       expect(colorFor(rules, `.cm-tooltip-lint .firn-diagnostic-code .firn-hover-${role}`)).toBe(
         colorFor(rules, `.firn-hover-code .firn-hover-${role}`)
       );
+    }
+  });
+});
+
+describe('#656 editor text font', () => {
+  it('gives the scroller, which holds the text, the bundled mono stack', () => {
+    // CodeMirror's base theme sets `font-family: monospace` on .cm-scroller,
+    // and a rule on the element beats the family the root inherits down, so a
+    // font set only on `&` never reaches the text: macOS drew it in Menlo.
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({ parent, extensions: buildTheme('abyssal') });
+    try {
+      expect(getComputedStyle(view.scrollDOM).fontFamily).toBe('var(--font-mono)');
+    } finally {
+      view.destroy();
+      parent.remove();
     }
   });
 });

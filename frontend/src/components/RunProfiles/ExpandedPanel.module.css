@@ -5,7 +5,7 @@
 /* ── Output Preview (mini terminal) ─────────────────────────── */
 
 .outputPreview {
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   font-size: 10px;
   line-height: 1.6;
   padding: 8px 10px;
@@ -74,13 +74,13 @@
 
 .statValue {
   font-size: 11px;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   color: var(--text-secondary);
 }
 
 .statValueHl {
   font-size: 11px;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   color: #22c55e;
 }
 
@@ -164,7 +164,7 @@
 .errorCode {
   font-size: 12px;
   font-weight: 600;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   color: #ef4444;
 }
 
@@ -206,7 +206,7 @@
 
 .dormantValue {
   font-size: 11px;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   color: var(--text-secondary);
   /* Wrap the full command/source instead of truncating in the detail view.
      flex:1 + min-width:0 makes it wrap at the row width, not the longest token. */

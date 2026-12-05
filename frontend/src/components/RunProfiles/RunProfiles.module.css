@@ -155,7 +155,7 @@
   font-size: 9px;
   font-weight: 600;
   color: var(--text-muted);
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   letter-spacing: 0.03em;
   margin-left: 4px;
 }

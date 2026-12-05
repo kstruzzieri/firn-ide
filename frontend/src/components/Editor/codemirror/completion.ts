@@ -931,7 +931,8 @@ function createKindSvg(config: { letter: string; color: string }): SVGElement {
   text.setAttribute('text-anchor', 'middle');
   text.setAttribute('font-size', '8.5');
   text.setAttribute('font-weight', '600');
-  text.setAttribute('font-family', 'monospace');
+  // A presentation attribute cannot take var(); the style property can.
+  text.style.fontFamily = 'var(--font-mono)';
   text.setAttribute('fill', config.color);
   text.textContent = config.letter;
   svg.appendChild(text);

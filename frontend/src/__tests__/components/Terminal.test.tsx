@@ -18,6 +18,7 @@ import { git, ResizeTerminal, runhistory } from '../../wails/bindings';
 import { EventsOn } from '../../wails/runtime';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { MONO_FALLBACK_STACK, MONO_FONT_STACK } from '../../utils/fonts';
 
 const mockCreateTerminal = jest.fn();
 const mockCloseTerminal = jest.fn();
@@ -1616,5 +1617,73 @@ describe('Terminal — a session the user opens takes keyboard focus (#276)', ()
     render(<Terminal />);
     expect(editor).toHaveFocus();
     editor.remove();
+  });
+});
+
+describe('Terminal — xterm measures the bundled mono face (#656)', () => {
+  const realFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+
+  beforeEach(() => {
+    mockCreateTerminal.mockReset();
+    mockCloseTerminal.mockReset();
+    mockCloseTerminal.mockResolvedValue(undefined);
+    mockCreateTerminal.mockResolvedValueOnce('term-1');
+    useIDEStore.setState({
+      activeTerminalTab: 'terminal',
+      terminalSessions: [],
+      activeTerminalSessionId: null,
+      toast: null,
+    });
+  });
+
+  afterEach(() => {
+    if (realFonts) Object.defineProperty(document, 'fonts', realFonts);
+    else delete (document as { fonts?: unknown }).fonts;
+    jest.restoreAllMocks();
+  });
+
+  function stubFonts(loaded: boolean, load: () => Promise<unknown>) {
+    const fonts = { check: jest.fn(() => loaded), load: jest.fn(load) };
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts });
+    return fonts;
+  }
+
+  async function openSession() {
+    const open = jest.spyOn(XTerm.prototype, 'open');
+    render(<Terminal />);
+    fireEvent.click(screen.getByLabelText('New terminal session'));
+    expect(await screen.findByText('Terminal 1')).toBeInTheDocument();
+    return open.mock.contexts[0] as XTerm;
+  }
+
+  it('opens on the bundled face when it has already loaded', async () => {
+    const fonts = stubFonts(true, () => Promise.resolve([]));
+    const term = await openSession();
+    expect(term.options.fontFamily).toBe(MONO_FONT_STACK);
+    expect(fonts.load).not.toHaveBeenCalled();
+  });
+
+  it('opens on the fallback, then re-measures on the bundled face once it loads', async () => {
+    let finish!: () => void;
+    const fonts = stubFonts(false, () => new Promise<void>((resolve) => (finish = resolve)));
+    const term = await openSession();
+    expect(term.options.fontFamily).toBe(MONO_FALLBACK_STACK);
+    expect(fonts.load).toHaveBeenCalledWith('500 13.5px "JetBrains Mono Variable"');
+
+    await act(async () => finish());
+    expect(term.options.fontFamily).toBe(MONO_FONT_STACK);
+  });
+
+  it('stays on the fallback and warns when the face fails to load', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    stubFonts(false, () => Promise.reject(new Error('offline')));
+    const term = await openSession();
+    await act(async () => {});
+    expect(term.options.fontFamily).toBe(MONO_FALLBACK_STACK);
+    expect(warn).toHaveBeenCalledWith(
+      'Terminal font failed to load:',
+      'JetBrains Mono Variable',
+      expect.any(Error)
+    );
   });
 });

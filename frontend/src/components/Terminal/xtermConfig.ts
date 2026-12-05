@@ -1,4 +1,5 @@
 import type { ITerminalOptions } from '@xterm/xterm';
+import { MONO_FONT_STACK } from '../../utils/fonts';
 
 const TERMINAL_ACCENT = '#38BDF8'; // Glacier blue — brand anchor
 
@@ -36,7 +37,7 @@ export const XTERM_OPTIONS: ITerminalOptions = Object.freeze({
   // stops rendering all output after the first command completes.
   allowProposedApi: true,
   theme: XTERM_THEME,
-  fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+  fontFamily: MONO_FONT_STACK,
   fontSize: 13.5,
   fontWeight: 500,
   lineHeight: 1.3,
