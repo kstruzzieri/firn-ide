@@ -637,7 +637,9 @@ func integratedBashFiles(t *testing.T) (bash, rcfile string) {
 // cannot tell them apart from 5.1.
 func promptCommandArrays(t *testing.T, bash string) bool {
 	t.Helper()
-	out, err := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`).Output()
+	cmd := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`)
+	cmd.Env = cleanShellEnv()
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("bash version probe failed for %s: %v", bash, err)
 	}
