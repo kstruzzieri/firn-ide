@@ -47,6 +47,38 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       __firn_preexec_done=1
       __firn_osc C
     }
+    __firn_update_ps0() {
+      # PS0 can be redeclared between prompts. Bash 4.4+ exposes a set
+      # variable's attributes directly. Only a declared-but-unset variable
+      # needs declare -p: expanding it under nounset would abort the prompt.
+      local __firn_ps0_attrs
+      if [[ -n ${PS0+set} ]]; then
+        __firn_ps0_attrs=${PS0@a}
+      else
+        __firn_ps0_attrs=$(declare -p PS0 2>/dev/null) || __firn_ps0_attrs=
+        __firn_ps0_attrs=${__firn_ps0_attrs#declare -}
+        __firn_ps0_attrs=${__firn_ps0_attrs%% *}
+      fi
+
+      # A nameref reports its target's attributes. Leave it and variables
+      # that reject or transform the marker alone. A readonly PS0 can still
+      # contain our marker if the user froze it after the previous prompt.
+      if test -R PS0 || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
+        case ${PS0-} in
+          *"$__firn_ps0_mark"*) ;;
+          *)
+            __firn_use_ps0=0
+            trap '__firn_preexec' DEBUG
+            ;;
+        esac
+        return 0
+      fi
+
+      # Strip a previous marker if the user appended more prompt text.
+      # Spelling the new marker as escapes keeps its bytes out of xtrace.
+      [[ -n ${PS0+set} ]] || PS0=
+      printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
+    }
     __firn_precmd() {
       local s=$?
       __firn_in_prompt_command=1
@@ -64,6 +96,16 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
           __firn_restore_status "$s" || eval "$__firn_cmd"
         fi
       done
+      if [[ $__firn_use_ps0 -eq 1 ]]; then
+        # Match both the marker and declare flags case-sensitively (a vs A).
+        if shopt -q nocasematch; then
+          shopt -u nocasematch
+          __firn_update_ps0
+          shopt -s nocasematch
+        else
+          __firn_update_ps0
+        fi
+      fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
       # Bash ignores a prompt command's status, but returning a non-zero one
@@ -76,7 +118,15 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       [[ -o errexit ]] && return 0
       return $s
     }
-    trap '__firn_preexec' DEBUG
+    __firn_use_ps0=0
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+      __firn_use_ps0=1
+      # The DEBUG trap runs before simple commands in this shell, so it never
+      # sees a command line that starts with a ( ... ) subshell; PS0 does.
+      printf -v __firn_ps0_mark '\033]133;%s\007' C
+    else
+      trap '__firn_preexec' DEBUG
+    fi
     # Plain assignment to an array only replaces element 0; unset first.
     unset PROMPT_COMMAND
     PROMPT_COMMAND="__firn_precmd"

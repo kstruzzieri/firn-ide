@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -490,13 +492,16 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 				_ = cmd.Wait()
 			}()
 
-			// `false` exits 1; precmd emits "\e]133;D;1\a" on the next prompt.
-			if _, err := ptmx.Write([]byte("false\nexit\n")); err != nil {
+			// `( false )` exits 1; precmd emits "\e]133;D;1\a" on the next prompt.
+			// It must be marked as started first, though bash only can from PS0,
+			// which arrived in bash 4.4.
+			wantStart := shell == "zsh" || bashHasPS0(t, path)
+			if _, err := ptmx.Write([]byte("( false )\nexit\n")); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 
-			want := []byte("\033]133;D;1\007")
-			result := make(chan bool, 1)
+			want := []byte(oscDone1)
+			result := make(chan []byte, 1)
 			go func() {
 				var seen []byte
 				buf := make([]byte, 4096)
@@ -505,21 +510,24 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 					if n > 0 {
 						seen = append(seen, buf[:n]...)
 						if bytes.Contains(seen, want) {
-							result <- true
+							result <- seen
 							return
 						}
 					}
 					if err != nil {
-						result <- false
+						result <- nil
 						return
 					}
 				}
 			}()
 
 			select {
-			case ok := <-result:
-				if !ok {
+			case seen := <-result:
+				if seen == nil {
 					t.Fatalf("%s: shell exited before emitting OSC 133 D;1 marker", shell)
+				}
+				if c := bytes.Index(seen, []byte(oscC)); wantStart && (c < 0 || c > bytes.Index(seen, want)) {
+					t.Fatalf("%s: no OSC 133 C marker before D;1:\n%q", shell, seen)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatalf("%s: timed out waiting for OSC 133 D;1 marker", shell)
@@ -555,6 +563,20 @@ type bashRun struct {
 // gives each test a plain-bash baseline to compare against.
 func runIntegratedBash(t *testing.T, bash, rcfile, userBashrc, commands string) bashRun {
 	t.Helper()
+	return runBash(t, bash, rcfile, userBashrc, commands, false)
+}
+
+// runIntegratedBashMerged is runIntegratedBash with stdout and stderr on one
+// pipe, as they are on a terminal. Bash prints PS0 and the prompt on stderr and
+// the prompt command's markers on stdout, so only one stream keeps the markers
+// in the order the terminal sees them. Everything is in stdout.
+func runIntegratedBashMerged(t *testing.T, bash, rcfile, userBashrc, commands string) bashRun {
+	t.Helper()
+	return runBash(t, bash, rcfile, userBashrc, commands, true)
+}
+
+func runBash(t *testing.T, bash, rcfile, userBashrc, commands string, merged bool) bashRun {
+	t.Helper()
 	home := t.TempDir()
 	userRC := filepath.Join(home, ".bashrc")
 	if userBashrc != "" {
@@ -576,6 +598,9 @@ func runIntegratedBash(t *testing.T, bash, rcfile, userBashrc, commands string) 
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
+	if merged {
+		cmd.Stderr = &outBuf
+	}
 	code := 0
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
@@ -596,6 +621,7 @@ func withoutShellVars(env []string) []string {
 		"BASH_ENV":               true,
 		"ENV":                    true,
 		"PROMPT_COMMAND":         true,
+		"PS0":                    true,
 		"PS1":                    true,
 		"SHELLOPTS":              true,
 		"BASHOPTS":               true,
@@ -630,12 +656,11 @@ func integratedBashFiles(t *testing.T) (bash, rcfile string) {
 	return bash, filepath.Join(dir, "firn.bashrc")
 }
 
-// promptCommandArrays reports whether this bash runs every element of an array
-// PROMPT_COMMAND, which arrived in bash 5.1. It reads BASH_VERSINFO rather than
-// probing with +=(): bash 3.2 and 4.2 accept the +=() assignment and keep the
-// array, but run only its first element as the prompt command, so a probe
+// bashVersion reads BASH_VERSINFO from the bash itself rather than probing for
+// features: bash 3.2 and 4.2 accept a PROMPT_COMMAND+=() assignment and keep
+// the array, but run only its first element as the prompt command, so a probe
 // cannot tell them apart from 5.1.
-func promptCommandArrays(t *testing.T, bash string) bool {
+func bashVersion(t *testing.T, bash string) (major, minor int) {
 	t.Helper()
 	cmd := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`)
 	cmd.Env = cleanShellEnv()
@@ -643,11 +668,45 @@ func promptCommandArrays(t *testing.T, bash string) bool {
 	if err != nil {
 		t.Fatalf("bash version probe failed for %s: %v", bash, err)
 	}
-	var major, minor int
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d %d", &major, &minor); err != nil {
 		t.Fatalf("bash version probe for %s printed %q, want two numbers", bash, strings.TrimSpace(string(out)))
 	}
+	return major, minor
+}
+
+// promptCommandArrays reports whether this bash runs every element of an array
+// PROMPT_COMMAND, which arrived in bash 5.1.
+func promptCommandArrays(t *testing.T, bash string) bool {
+	t.Helper()
+	major, minor := bashVersion(t, bash)
 	return major > 5 || (major == 5 && minor >= 1)
+}
+
+// bashHasPS0 reports whether this bash prints PS0 after it reads a command and
+// before it runs it, which arrived in bash 4.4.
+func bashHasPS0(t *testing.T, bash string) bool {
+	t.Helper()
+	major, minor := bashVersion(t, bash)
+	return major > 4 || (major == 4 && minor >= 4)
+}
+
+var oscMarker = regexp.MustCompile("\033\\]133;([^\007]*)\007")
+
+// markers lists the OSC 133 markers in s in order, as "A", "C" or "D;1".
+func markers(s string) []string {
+	var out []string
+	for _, m := range oscMarker.FindAllStringSubmatch(s, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// markerPaths are the two ways the wrapper marks a command as started, as user
+// rc prefixes: PS0 on bash 4.4+, and the DEBUG trap on older bash. A readonly
+// PS0 forces the DEBUG trap on any bash, so CI, whose bash is new, runs both.
+var markerPaths = map[string]string{
+	"default":    "",
+	"DEBUG trap": "declare -r PS0=''\n",
 }
 
 // TestBashIntegrationOptionsTypedAtPrompt: set -u, set -e and set -T typed at
@@ -702,18 +761,23 @@ func TestBashIntegrationOptionsInBashrc(t *testing.T) {
 // must not print a C marker into the prompt. One marker per command, no more.
 func TestBashIntegrationPromptSubstitutionUnderFunctrace(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	r := runIntegratedBash(t, bash, rcfile, "set -T\nPS1='($(printf sub))$ '\n", "true\nexit 0\n")
-	if r.code != 0 {
-		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
-	}
-	// The prompt is written on stderr. A marker inside it means the DEBUG trap
-	// ran inside the PS1 command substitution and its output was captured into
-	// the prompt text.
-	if strings.Contains(r.stderr, oscC) {
-		t.Fatalf("C marker inside the prompt text:\n%q", r.stderr)
-	}
-	if got, want := strings.Count(r.stdout, oscC), 2; got != want {
-		t.Fatalf("C markers = %d, want %d (one per command):\n%q", got, want, r.stdout)
+	for name, userRC := range markerPaths {
+		t.Run(name, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, userRC+"set -T\nPS1='($(printf sub))$ '\n", "true\nexit 0\n")
+			if r.code != 0 {
+				t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+			}
+			// The prompt is written on stderr. A marker before "sub" means the
+			// DEBUG trap ran inside the PS1 command substitution and its output
+			// was captured into the prompt text.
+			if strings.Contains(r.stderr, oscC+"sub") {
+				t.Fatalf("C marker inside the prompt text:\n%q", r.stderr)
+			}
+			// C comes from the DEBUG trap on stdout, or from PS0 on stderr.
+			if got, want := strings.Count(r.stdout+r.stderr, oscC), 2; got != want {
+				t.Fatalf("C markers = %d, want %d (one per command):\nstdout:\n%q\nstderr:\n%q", got, want, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
@@ -726,8 +790,179 @@ func TestBashIntegrationFunctraceBlankPromptHasNoMarker(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
-	if got := strings.Count(r.stdout, oscC); got != 1 {
-		t.Fatalf("C markers = %d, want 1 (blank prompts are not commands):\n%q", got, r.stdout)
+	if got := strings.Count(r.stdout+r.stderr, oscC); got != 1 {
+		t.Fatalf("C markers = %d, want 1 (blank prompts are not commands):\nstdout:\n%q\nstderr:\n%q", got, r.stdout, r.stderr)
+	}
+}
+
+// TestBashIntegrationMarksEachCommandOnce: every command gets exactly one C
+// before its D, and a blank or comment-only line gets none, on both marker
+// paths. Under set -x bash prints each line of the prompt command, which must
+// not put a marker's raw bytes on the terminal.
+func TestBashIntegrationMarksEachCommandOnce(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	for path, pathRC := range markerPaths {
+		for opts, optsRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+			t.Run(path+"/"+opts, func(t *testing.T) {
+				userRC := pathRC + optsRC
+				r := runIntegratedBashMerged(t, bash, rcfile, userRC, "false\n\n# note\necho ran\nexit 0\n")
+				if r.code != 0 {
+					t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+				}
+				want := []string{
+					"D;0", "A", // first prompt
+					"C", "D;1", "A", // false
+					"D;1", "A", // blank line
+					"D;1", "A", // comment
+					"C", "D;0", "A", // echo ran
+					"C", // exit 0
+				}
+				if got := markers(r.stdout); !slices.Equal(got, want) {
+					t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+				}
+			})
+		}
+	}
+}
+
+// TestBashIntegrationMarksSubshellCommands: a command line that starts with a
+// subshell runs no simple command in the shell itself, so the DEBUG trap never
+// marks it; on bash 4.4+ PS0 must. Without the C the terminal shows no exit bar
+// and does not refresh Git after (cd repo && git commit).
+func TestBashIntegrationMarksSubshellCommands(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0; subshell-first commands stay unmarked there")
+	}
+	for name, userRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := runIntegratedBashMerged(t, bash, rcfile, userRC, "( false )\n(cd / && false)\nexit 0\n")
+			if r.code != 0 {
+				t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+			}
+			want := []string{
+				"D;0", "A",
+				"C", "D;1", "A", // ( false )
+				"C", "D;1", "A", // (cd / && false)
+				"C", // exit 0
+			}
+			if got := markers(r.stdout); !slices.Equal(got, want) {
+				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+			}
+		})
+	}
+}
+
+// TestBashIntegrationKeepsUserPS0: the user's own PS0 still prints, and the C
+// marker follows it exactly once, including after PS0 is replaced, appended to
+// or unset at the prompt. set -u checks that an unset PS0 is not an error.
+func TestBashIntegrationKeepsUserPS0(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	r := runIntegratedBashMerged(t, bash, rcfile, "set -u\nPS0='[ps0-a]'\n", strings.Join([]string{
+		"true",
+		"PS0='[ps0-b]'",
+		"true",
+		"PS0+='[more]'",
+		"true",
+		"unset PS0",
+		"true",
+		"exit 0",
+	}, "\n")+"\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	if strings.Contains(r.stdout, "unbound variable") {
+		t.Fatalf("nounset reported an unbound variable:\n%q", r.stdout)
+	}
+	want := []string{"D;0", "A"}
+	for range 7 {
+		want = append(want, "C", "D;0", "A")
+	}
+	want = append(want, "C")
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+	for _, text := range []string{"[ps0-a]" + oscC, "[ps0-b]" + oscC, "[ps0-b][more]" + oscC} {
+		if !strings.Contains(r.stdout, text) {
+			t.Fatalf("output lacks %q:\n%q", text, r.stdout)
+		}
+	}
+}
+
+// TestBashIntegrationPromptCommandSetsPS0: a prompt command from ~/.bashrc
+// that rewrites PS0 at every prompt runs inside __firn_precmd, before the
+// marker is added, so its PS0 still carries the marker.
+func TestBashIntegrationPromptCommandSetsPS0(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	r := runIntegratedBashMerged(t, bash, rcfile, `PROMPT_COMMAND='PS0="[pc]"'`+"\n", "( false )\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;1", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "[pc]"+oscC) {
+		t.Fatalf("output lacks %q:\n%q", "[pc]"+oscC, r.stdout)
+	}
+}
+
+// TestBashIntegrationReadonlyPS0: a readonly PS0 cannot carry the marker, and
+// assigning it at every prompt would end a set -e shell at its first prompt.
+// Commands must still be marked, by the DEBUG trap instead.
+func TestBashIntegrationReadonlyPS0(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBashMerged(t, bash, rcfile, "declare -r PS0=''\nset -e\n", "true\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;0", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+}
+
+func TestBashIntegrationPS0Attributes(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	// An arithmetic assignment error can send interactive bash straight back
+	// to PROMPT_COMMAND without reading input. Bound that loop in the fixture.
+	const userRC = "set -eu\nvisits=0\nPROMPT_COMMAND='(( ++visits <= 6 )) || exit 90'\n"
+	for _, tc := range []struct {
+		name, declaration, firstCommand, printedPS0 string
+	}{
+		{"readonly keeps marker", "PS0='[before]'", "readonly PS0", "[before]"},
+		{"readonly replaces marker", "", "readonly PS0='[frozen]'", "[frozen]"},
+		{"integer", "declare -i PS0=17", "true", "17"},
+		{"lowercase", "declare -l PS0=BEFORE", "true", "before"},
+		{"unset integer", "declare -i PS0", "true", ""},
+		{"late integer", "", "declare -i PS0=17", "17"},
+		{"late lowercase", "", "declare -l PS0=BEFORE", "before"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := tc.firstCommand + "\n\nprintf 'ran-%s\\n' command\nexit 0\n"
+			r := runIntegratedBashMerged(t, bash, rcfile, userRC+tc.declaration+"\n", commands)
+			if r.code != 0 || !strings.Contains(r.stdout, tc.printedPS0+oscC+"ran-command\n") {
+				t.Fatalf("shell exited %d, want prompt text %q, marker, and command output:\n%q", r.code, tc.printedPS0, r.stdout)
+			}
+			for _, diagnostic := range []string{"readonly variable", "invalid arithmetic operator", "unbound variable"} {
+				if strings.Contains(r.stdout, diagnostic) {
+					t.Fatalf("shell reported %q:\n%q", diagnostic, r.stdout)
+				}
+			}
+			want := []string{"D;0", "A", "C", "D;0", "A", "D;0", "A", "C", "D;0", "A", "C"}
+			if got := markers(r.stdout); !slices.Equal(got, want) {
+				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+			}
+		})
 	}
 }
 
