@@ -235,6 +235,91 @@ it('returns focus to the header button when the add form is cancelled', async ()
   expect(screen.getByRole('button', { name: 'Add provider' })).toHaveFocus();
 });
 
+it('closes the add form on Done and returns focus to the header button', async () => {
+  const onStage = jest.fn();
+  render(<ProvidersCard {...cardProps({ providers: [], onStage })} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Add provider' }));
+  await userEvent.type(screen.getByLabelText('Provider name'), 'extra');
+  await userEvent.type(screen.getByLabelText('Endpoint'), 'https://extra.example.com/v1');
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  expect(onStage).toHaveBeenCalledTimes(1);
+  expect(onStage.mock.calls[0][0]).toEqual([
+    {
+      kind: 'provider-add',
+      name: 'extra',
+      endpoint: 'https://extra.example.com/v1',
+      apiFormat: 'openai-compat',
+    },
+  ]);
+  expect(screen.queryByRole('group', { name: 'Add a provider' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add provider' })).toHaveFocus();
+});
+
+it('closes the editor on Done and returns focus to its Edit button', async () => {
+  // Done stages and is finished: an editor left open beside its own staged
+  // change, with Done greyed, read as if nothing had happened.
+  const onStage = jest.fn();
+  render(<ProvidersCard {...cardProps({ onStage })} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Edit provider llama-swap' }));
+  await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  expect(onStage).toHaveBeenCalledWith(
+    [{ kind: 'provider-update', name: 'llama-swap', apiFormat: 'ollama' }],
+    expect.any(Array)
+  );
+  expect(screen.queryByRole('group', { name: 'Edit provider llama-swap' })).toBeNull();
+  const edit = screen.getByRole('button', { name: 'Edit provider llama-swap' });
+  expect(edit).toHaveAttribute('aria-expanded', 'false');
+  expect(edit).toHaveFocus();
+});
+
+it('returns Done focus to the same staged add after restaging moves it in the list', async () => {
+  // Staged strips take positional ids, and restaging an add moves it to the end
+  // of the draft: an id resolved before the restage would name the next strip.
+  const staged = (name: string): ProviderProjection => ({
+    ...provider,
+    name,
+    endpoint: `http://${name}.local/v1`,
+  });
+  function Harness() {
+    const [changes, setChanges] = useState<Change[]>([
+      { kind: 'provider-add', name: 'alpha', endpoint: 'http://alpha.local/v1' },
+      { kind: 'provider-add', name: 'beta', endpoint: 'http://beta.local/v1' },
+    ]);
+    const onStage = (next: Change[], drop: string[]) => {
+      const replaced = new Set([...next.map(changeStableID), ...drop]);
+      setChanges((current) => [
+        ...current.filter((change) => !replaced.has(changeStableID(change))),
+        ...next,
+      ]);
+    };
+    const adds = changes.filter((change) => change.kind === 'provider-add');
+    return (
+      <ProvidersCard
+        {...cardProps({
+          providers: [],
+          stagedProviders: adds.map((change) => staged(change.name)),
+          changes,
+          onStage,
+        })}
+      />
+    );
+  }
+  render(<Harness />);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Edit provider alpha' }));
+  await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+
+  expect(screen.getAllByTestId(/^provider-row-/).map((row) => row.dataset.testid)).toEqual([
+    'provider-row-beta',
+    'provider-row-alpha',
+  ]);
+  expect(screen.getByRole('button', { name: 'Edit provider alpha' })).toHaveFocus();
+});
+
 it('keeps an unstaged provider addition mounted when Add provider is clicked again', async () => {
   render(
     <ProvidersCard

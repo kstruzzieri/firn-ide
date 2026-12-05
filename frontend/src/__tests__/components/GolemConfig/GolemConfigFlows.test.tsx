@@ -238,7 +238,6 @@ async function stageKey(): Promise<void> {
   await openProvider();
   await userEvent.type(screen.getByLabelText('New API key'), KEY);
   await stage();
-  await cancelEditor();
 }
 
 /** Stages one non-key change, so a terminal path has something to retain. */
@@ -248,7 +247,6 @@ async function stageEndpoint(url = 'https://api.example.com/v2'): Promise<void> 
   await userEvent.clear(endpoint);
   await userEvent.type(endpoint, url);
   await stage();
-  await cancelEditor();
 }
 
 async function mountWorkspace(): Promise<void> {
@@ -319,7 +317,6 @@ describe('Apply bar', () => {
     await openProvider();
     await userEvent.click(screen.getByLabelText('Clear the stored API key'));
     await stage();
-    await cancelEditor();
 
     const bar = screen.getByTestId('golem-config-draft');
     expect(within(bar).getByRole('button', { name: 'hosted · API key cleared' })).toBeEnabled();
@@ -899,7 +896,6 @@ describe('nonterminal apply results', () => {
     await user.click(screen.getByRole('button', { name: 'Edit provider hosted' }));
     await user.type(screen.getByLabelText('New API key'), KEY);
     await user.click(screen.getByRole('button', { name: 'Done' }));
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
     await user.click(screen.getByRole('button', { name: 'Apply' }));
     await user.click(await screen.findByRole('button', { name: 'Confirm destination' }));
 
@@ -2562,7 +2558,6 @@ describe('bootstrap through the Source picker', () => {
     await userEvent.clear(endpoint);
     await userEvent.type(endpoint, 'http://127.0.0.1:9292/v1');
     await stage();
-    await cancelEditor();
 
     // Still ONE change on the provider identity, carrying the correction, and
     // exactly one strip — no fork into a second provider.
@@ -3169,7 +3164,6 @@ describe('busy buttons keep keyboard focus (#550)', () => {
     await openProvider();
     await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
     await stage();
-    await cancelEditor();
     expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled();
 
     await userEvent.click(
@@ -3963,7 +3957,6 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     await openProvider();
     await userEvent.selectOptions(screen.getByLabelText('API format'), 'ollama');
     await stage();
-    await cancelEditor();
     await clickApply();
     await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
     await screen.findByText(/Undo that change/);
@@ -3988,6 +3981,9 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     await openProvider();
     await userEvent.click(screen.getByLabelText('Clear the stored API key'));
     await stage();
+    // Reopened, the editor shows the staged Clear.
+    await openProvider();
+    expect(screen.getByLabelText('Clear the stored API key')).toBeChecked();
 
     const row = screen.getByTestId('provider-row-hosted');
     await userEvent.click(
@@ -4137,7 +4133,6 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     ).toBeVisible();
 
     await stage();
-    await cancelEditor();
     await clickApply();
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
     expect(lastApply()).toMatchObject({ keys: { hosted: KEY }, keyDestination: 'store' });
@@ -4157,7 +4152,6 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
     expect(screen.getByText(caution)).toBeVisible();
     expect(endpoint).toHaveAccessibleDescription(escape(caution));
     await stage();
-    await cancelEditor();
     await clickApply();
 
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
@@ -4188,7 +4182,6 @@ describe('#435 review: removal, store results, focus and staged keys', () => {
       escape('Changing the endpoint drops the key you typed. Type it again for the new endpoint.')
     );
     await stage();
-    await cancelEditor();
     await clickApply();
 
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
@@ -4247,7 +4240,6 @@ describe('#435 review: where a staged key goes, and Check', () => {
     expect(await screen.findByText(shown)).toBeVisible();
     await userEvent.type(screen.getByLabelText('New API key'), value);
     await stage();
-    await cancelEditor();
   }
 
   /**
@@ -4276,7 +4268,6 @@ describe('#435 review: where a staged key goes, and Check', () => {
     await openProvider('spare');
     await userEvent.click(screen.getByLabelText('Clear the stored API key'));
     await stage();
-    await cancelEditor();
     await clickApply();
     await waitFor(() => expect(GetGolemSettings).toHaveBeenCalledTimes(1));
 
@@ -4372,7 +4363,6 @@ describe('#435 review: where a staged key goes, and Check', () => {
     await userEvent.click(field);
     await userEvent.paste('k'.repeat(2561));
     await stage();
-    await cancelEditor();
     await clickApply();
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
     expect(lastApply()).toMatchObject({
