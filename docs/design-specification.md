@@ -70,6 +70,17 @@ Surfaces progress from darkest (recedes) to lightest (focus):
 | Muted text | `#6E7681` | Shortcuts, timestamps |
 | Disabled text | `#484F58` | Inactive items |
 
+### Typography (#656)
+
+| Token | Typeface | Usage |
+|-------|----------|-------|
+| `--font-ui` | Geist (variable, 100–900, with italic) | Interface text |
+| `--font-mono` | JetBrains Mono (variable, 100–800, with italic) | Editor, terminal, paths, counts |
+
+- Both typefaces ship with the app, from Fontsource (`@fontsource-variable/geist`, `@fontsource-variable/jetbrains-mono`, OFL-1.1), imported in `frontend/src/entry.ts` so the IDE and the undocked Golem window both load them. Nothing relies on fonts the system happens to have: left to the system, Linux fell back to Helvetica and Courier clones whose metrics put labels 1.5–2.5px above centre.
+- Name a font only through the tokens: `var(--font-ui)` / `var(--font-mono)` in CSS and CodeMirror themes. xterm, which draws to a canvas and cannot read a custom property, takes `MONO_FONT_STACK` from `frontend/src/utils/fonts.ts`. `__tests__/styles/fonts.test.ts` fails on any other family list under `components`.
+- xterm measures its cells when it opens, so a terminal opened before JetBrains Mono has loaded starts on the fallback and switches when the face arrives.
+
 ### Accent Colors (Workspace Personalities)
 
 Each workspace type has a distinct accent color that appears in:
