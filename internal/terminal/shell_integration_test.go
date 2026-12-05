@@ -474,10 +474,11 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 			// (p10k, nvm, input-blocking prompts) or the host's global zshrc,
 			// either of which would make this flaky.
 			hermetic := hermeticHome(t)
-			// Start from a clean environment: an exported SHELLOPTS or BASHOPTS
-			// turns those options on before the shell reads any rc file.
-			cmd.Env = append(cleanShellEnv(), "TERM=xterm-256color", "COLORTERM=truecolor",
-				"HOME="+hermetic, "USER_ZDOTDIR="+hermetic)
+			// Keep what integratedCommand set (ZDOTDIR for zsh, TERM, COLORTERM)
+			// and only drop the variables that would change the wrapper's
+			// behaviour; an exported SHELLOPTS or BASHOPTS turns those options
+			// on before the shell reads any rc file.
+			cmd.Env = append(withoutShellVars(cmd.Env), "HOME="+hermetic, "USER_ZDOTDIR="+hermetic)
 
 			ptmx, err := pty.Start(cmd)
 			if err != nil {
@@ -586,10 +587,10 @@ func runIntegratedBash(t *testing.T, bash, rcfile, userBashrc, commands string) 
 	return bashRun{stdout: outBuf.String(), stderr: errBuf.String(), code: code, home: home}
 }
 
-// cleanShellEnv drops the variables a Firn terminal, or the developer's own
+// withoutShellVars drops the variables a Firn terminal, or the developer's own
 // shell, may already have set; any of them would change what the wrapper file
 // does in the test shell.
-func cleanShellEnv() []string {
+func withoutShellVars(env []string) []string {
 	drop := map[string]bool{
 		"FIRN_SHELL_INTEGRATION": true,
 		"BASH_ENV":               true,
@@ -599,14 +600,19 @@ func cleanShellEnv() []string {
 		"SHELLOPTS":              true,
 		"BASHOPTS":               true,
 	}
-	env := make([]string, 0, len(os.Environ()))
-	for _, kv := range os.Environ() {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
 		if k, _, ok := strings.Cut(kv, "="); ok && drop[k] {
 			continue
 		}
-		env = append(env, kv)
+		out = append(out, kv)
 	}
-	return env
+	return out
+}
+
+// cleanShellEnv is the process environment with those variables dropped.
+func cleanShellEnv() []string {
+	return withoutShellVars(os.Environ())
 }
 
 // integratedBashFiles returns the bash binary and the wrapper rcfile the app
@@ -634,12 +640,10 @@ func promptCommandArrays(t *testing.T, bash string) bool {
 	out, err := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`).Output()
 	if err != nil {
 		t.Fatalf("bash version probe failed for %s: %v", bash, err)
-		return false
 	}
 	var major, minor int
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d %d", &major, &minor); err != nil {
 		t.Fatalf("bash version probe for %s printed %q, want two numbers", bash, strings.TrimSpace(string(out)))
-		return false
 	}
 	return major > 5 || (major == 5 && minor >= 1)
 }
