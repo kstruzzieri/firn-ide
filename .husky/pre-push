@@ -16,9 +16,10 @@ set -e
 
 # Half the cores for each heavy step (#658). Left to themselves Jest starts a
 # worker per core, go test runs a package per core and golangci-lint takes every
-# core; together on a busy machine that exhausted memory and froze it. getconf
-# works on macOS, Linux and Git Bash; fall back to 2 cores where it is missing.
-cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+# core; together on a busy machine that exhausted memory and froze it. nproc
+# counts only the CPUs this process may use (taskset, affinity), as Jest's own
+# default does; macOS has no nproc, so fall back to getconf, then to 2 cores.
+cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 jobs=$((cores / 2))
 [ "$jobs" -ge 1 ] || jobs=1
 
