@@ -52,6 +52,27 @@ it('renders the no-file state', () => {
   expect(screen.getByText('No file open')).toBeInTheDocument();
 });
 
+// #652: header actions disable with aria-disabled, so they keep focus in WebKit.
+it('keeps both header actions focusable but inert with no file open', () => {
+  render(<StructureView />);
+  const refresh = screen.getByRole('button', { name: 'Refresh' });
+  const collapse = screen.getByRole('button', { name: 'Collapse all' });
+  expect(refresh).toHaveAttribute('aria-disabled', 'true');
+  expect(collapse).toHaveAttribute('aria-disabled', 'true');
+  expect(refresh).not.toBeDisabled();
+  fireEvent.click(refresh);
+  expect(mockRefresh).not.toHaveBeenCalled();
+});
+
+it('refreshes from the header Refresh action once a file is open', () => {
+  hookResult = { status: 'ready', filePath: '/ws/main.ts', refresh: mockRefresh, symbols: [] };
+  render(<StructureView />);
+  const refresh = screen.getByRole('button', { name: 'Refresh' });
+  expect(refresh).not.toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(refresh);
+  expect(mockRefresh).toHaveBeenCalledTimes(1);
+});
+
 it('renders unsupported state', () => {
   hookResult = { status: 'unsupported', symbols: [], filePath: '/ws/x.env', refresh: mockRefresh };
   render(<StructureView />);

@@ -222,9 +222,11 @@ it('keeps --files-key perceptually clear of every git and status colour', () => 
 
 it('holds AA contrast for bar names on the tinted command-bar gradient', () => {
   // The bar paints its key at 12% over --surface-elevated and sets the name in
-  // the key colour on top of that (PanelCommandBar.module.css). Both keys.
+  // the key colour on top of that (PanelCommandBar.module.css). Every key that
+  // colours a name: FILES, GOLEM and Source Control (#652). The workspace key
+  // draws its name in --text-secondary instead.
   const elevated = parseHex(token('surface-elevated'));
-  for (const name of ['files-key', 'accent-project'] as const) {
+  for (const name of ['files-key', 'accent-project', 'palette-orange'] as const) {
     const key = parseHex(token(name));
     expect(contrast(key, composite(key, elevated, 0.12))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(key, elevated)).toBeGreaterThanOrEqual(4.5);

@@ -1,4 +1,5 @@
 import styles from './Terminal.module.css';
+import barStyles from '../layout/PanelCommandBar.module.css';
 import { TerminalIcon, OutputIcon, AlertCircleIcon, PlusIcon } from '../icons';
 import {
   archivedRunLabel,
@@ -305,6 +306,9 @@ export function Terminal() {
   return (
     <div className={styles.terminal} data-accent="project">
       <div className={styles.tabBar}>
+        <span className={`${barStyles.tile} ${styles.tileSlot}`} aria-hidden="true">
+          <TerminalIcon />
+        </span>
         <div
           className={styles.tabList}
           role="tablist"

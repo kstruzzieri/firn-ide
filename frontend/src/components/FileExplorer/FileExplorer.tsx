@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
 import { Panel, PanelAction } from '../layout';
-import { FolderDotIcon, MinusIcon } from '../icons';
+import { FolderDotIcon, FolderOutlineIcon, MinusIcon } from '../icons';
 import {
   useIDEStore,
   useExpandedPaths,
@@ -474,7 +474,10 @@ export function FileExplorer() {
 
   return (
     <Panel
-      title={
+      title="Explorer"
+      icon={<FolderOutlineIcon />}
+      panelKey="files"
+      toolbar={
         <span className={styles.headerControls}>
           <TreeViewToggle />
           <HiddenFoldersToggle />

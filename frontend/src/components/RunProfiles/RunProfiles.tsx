@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEffectiveRunTarget } from '../../hooks/useEffectiveRunTarget';
-import { Panel } from '../layout';
+import { Panel, PanelAction } from '../layout';
+import { PlayIcon, PlusIcon } from '../icons';
 import { RunProfileCard } from './RunProfileCard';
 import { RunProfileForm } from './RunProfileForm';
 import { TreeViewToggle } from '../FileExplorer/TreeViewToggle';
@@ -309,13 +310,12 @@ export function RunProfiles() {
     return hiddenProfileIds.filter((id) => profileIds.has(id)).length;
   }, [hideableProfiles, hiddenProfileIds]);
 
-  const title = (
-    <>
-      Run Profiles
+  const counts = (
+    <span className={styles.counts}>
       {runningCount > 0 && <span className={styles.runningCount}>● {runningCount} running</span>}
       <span className={styles.totalCount}>{totalCountScoped} total</span>
       {hiddenCount > 0 && <span className={styles.hiddenCount}>({hiddenCount} hidden)</span>}
-    </>
+    </span>
   );
 
   // Re-reads the saved profiles in place. Unlike Retry, this is not a workspace
@@ -363,23 +363,25 @@ export function RunProfiles() {
 
   return (
     <Panel
-      title={title}
+      title="Run Profiles"
+      icon={<PlayIcon />}
+      panelKey="workspace"
       actions={
         runProfileForm ? null : (
-          <>
-            <TreeViewToggle ariaLabel="Run profiles view" />
-            <button
-              ref={newProfileButton}
-              type="button"
-              className={styles.createButton}
-              onClick={() => openRunProfileForm({ mode: 'create' })}
-              aria-label="New profile"
-              title="New profile"
-            >
-              +
-            </button>
-          </>
+          <PanelAction
+            ref={newProfileButton}
+            icon={<PlusIcon />}
+            title="New profile"
+            onClick={() => openRunProfileForm({ mode: 'create' })}
+          />
         )
+      }
+      toolbar={
+        // The form hides the view toggle; the counts stay in view beside it.
+        <>
+          {!runProfileForm && <TreeViewToggle ariaLabel="Run profiles view" />}
+          {counts}
+        </>
       }
     >
       <div className={styles.panelBody}>

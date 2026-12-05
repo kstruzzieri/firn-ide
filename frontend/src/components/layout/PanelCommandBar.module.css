@@ -32,6 +32,30 @@
   --bar-key-glow: color-mix(in srgb, var(--accent-project) 25%, transparent);
 }
 
+/* #652 option A: the side and bottom panels wear this bar through PanelHeader,
+   keyed by data-key. Same idiom as GOLEM above: dim and glow are mixed from
+   the key so a retuned token carries through. The terminal's tab bar copies
+   this recipe in Terminal.module.css, keyed on glacier. */
+.bar[data-key='git'] {
+  --bar-key: var(--palette-orange);
+  --bar-key-dim: color-mix(in srgb, var(--palette-orange) 12%, transparent);
+  --bar-key-glow: color-mix(in srgb, var(--palette-orange) 30%, transparent);
+}
+
+/* Follows the active workspace. The tile, tint and rule take the accent, but
+   the name does not: as 11.5px text on --surface-elevated, frontend (4.46:1),
+   terraform (4.11:1), docker (3.44:1) and general (3.37:1) fall under 4.5:1,
+   and the tinted top of the bar is lower still. */
+.bar[data-key='workspace'] {
+  --bar-key: var(--accent);
+  --bar-key-dim: var(--accent-dim);
+  --bar-key-glow: var(--accent-glow);
+}
+
+.bar[data-key='workspace'] .name {
+  color: var(--text-secondary);
+}
+
 .identity {
   display: flex;
   align-items: center;
@@ -95,6 +119,7 @@
   font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--bar-key);
   white-space: nowrap;
 }
@@ -145,12 +170,14 @@
   height: 13px;
 }
 
-.control:hover:not(:disabled) {
+.control:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.control:disabled {
+/* PanelAction disables with aria-disabled (it keeps focus in WebKit). */
+.control:disabled,
+.control[aria-disabled='true'] {
   color: var(--text-disabled);
   cursor: default;
 }
