@@ -330,6 +330,151 @@ func TestBashPromptCommandSeesOriginalStatus(t *testing.T) {
 	}
 }
 
+// Bash 5.1+ lets PROMPT_COMMAND be an array, and Arch's /etc/bash.bashrc
+// appends a window-title command to it whenever TERM is xterm*, which Firn
+// always sets. Bash reads that file even with --rcfile, so integration must
+// still turn on and every element must still run, each seeing the status of
+// the command that just finished (as bash itself does).
+func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(home, ".bashrc"),
+		[]byte(`PROMPT_COMMAND+=('printf "%s\n" "$?" > "$HOME/first"; true' 'printf "%s\n" "$?" > "$HOME/second"')`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(
+		bash,
+		"--noprofile",
+		"--norc",
+		"-c",
+		`source "$1"; [[ $FIRN_SHELL_INTEGRATION == 1 ]] || exit 3; false; __firn_precmd || true`,
+		"bash",
+		filepath.Join(dir, "firn.bashrc"),
+	)
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bash array PROMPT_COMMAND probe failed (exit 3 = integration skipped): %v\n%q", err, out)
+	}
+	if want := "\033]133;D;1\007"; !strings.Contains(string(out), want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+	for _, name := range []string{"first", "second"} {
+		got, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil {
+			t.Fatalf("PROMPT_COMMAND element %s did not run: %v", name, err)
+		}
+		if s := strings.TrimSpace(string(got)); s != "1" {
+			t.Fatalf("PROMPT_COMMAND element %s saw status %q, want 1", name, s)
+		}
+	}
+}
+
+// shopt -s nocasematch makes regex [Ar] match lowercase -a (indexed array)
+// unless nocasematch is temporarily disabled for the declare -p check.
+func TestBashIntegrationKeepsArrayPromptCommandWithNocasematch(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(home, ".bashrc"),
+		[]byte("shopt -s nocasematch\nPROMPT_COMMAND+=('printf \"%s\\n\" \"$?\" > \"$HOME/ran\"')\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(
+		bash,
+		"--noprofile",
+		"--norc",
+		"-c",
+		`source "$1"; [[ $FIRN_SHELL_INTEGRATION == 1 ]] || exit 3; shopt -q nocasematch || exit 4; false; __firn_precmd || true`,
+		"bash",
+		filepath.Join(dir, "firn.bashrc"),
+	)
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("nocasematch probe failed (exit 3 = integration skipped, exit 4 = nocasematch not restored): %v\n%q", err, out)
+	}
+	if want := "\033]133;D;1\007"; !strings.Contains(string(out), want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "ran"))
+	if err != nil {
+		t.Fatalf("PROMPT_COMMAND hook did not run: %v", err)
+	}
+	if s := strings.TrimSpace(string(got)); s != "1" {
+		t.Fatalf("PROMPT_COMMAND hook saw status %q, want 1", s)
+	}
+}
+
+// A PROMPT_COMMAND that cannot be replaced (readonly, or an associative array)
+// must leave integration off without errors, so a `set -e` rc file survives.
+func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rc := range map[string]string{
+		"readonly string": `declare -r PROMPT_COMMAND='true'; set -e`,
+		"readonly array":  `declare -ar PROMPT_COMMAND=('true'); set -e`,
+		"associative":     `declare -A PROMPT_COMMAND=([x]='true'); set -e`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "associative" && exec.Command(bash, "-c", "declare -A x").Run() != nil {
+				t.Skip("bash has no associative arrays (bash 3.2)")
+			}
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte(rc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(
+				bash,
+				"--noprofile",
+				"--norc",
+				"-c",
+				`source "$1"; [[ -z $FIRN_SHELL_INTEGRATION ]] || exit 3; echo survived`,
+				"bash",
+				filepath.Join(dir, "firn.bashrc"),
+			)
+			cmd.Env = append(os.Environ(), "HOME="+home)
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != "survived\n" {
+				t.Fatalf("want clean skip, got err=%v output=%q", err, out)
+			}
+		})
+	}
+}
+
 // TestIntegratedShellEmitsOSC133 spawns the integrated shell in a real PTY and
 // asserts the embedded scripts emit the OSC 133 "command finished" marker with a
 // non-zero exit code. PTY-gated (skipped on headless CI) and shell-gated via
