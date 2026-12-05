@@ -74,12 +74,16 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
           __firn_restore_status "$s" || eval "$__firn_cmd"
         fi
       done
-      if [[ -n "${__firn_ps0_mark-}" ]]; then
+      if [[ $__firn_use_ps0 -eq 1 ]]; then
         # Keep the user's PS0, even one changed since the last prompt, and put
-        # the marker at its end exactly once. nocasematch can make this also
-        # drop a lowercase-c copy, which is no OSC 133 marker.
-        local __firn_ps0=${PS0-}
-        PS0="${__firn_ps0//"$__firn_ps0_mark"/}$__firn_ps0_mark"
+        # the marker at its end exactly once. Under set -x bash prints every
+        # word it runs, raw bytes included, which the terminal would read as a
+        # command starting: so no word here holds the marker, and the format
+        # spells it as escapes. nocasematch can make the pattern also drop a
+        # lowercase-c copy, which is no OSC 133 marker.
+        # Not [[ -v ]]: bash 3.2 cannot parse it, and parses this file whole.
+        [[ -n ${PS0+set} ]] || PS0=
+        printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
       fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
@@ -93,10 +97,11 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       [[ -o errexit ]] && return 0
       return $s
     }
-    if [[ $__firn_ps0_ok -eq 1 ]]; then
+    __firn_use_ps0=$__firn_ps0_ok
+    if [[ $__firn_use_ps0 -eq 1 ]]; then
       # The DEBUG trap runs before simple commands in this shell, so it never
       # sees a command line that starts with a ( ... ) subshell; PS0 does.
-      __firn_ps0_mark=$'\033]133;C\007'
+      printf -v __firn_ps0_mark '\033]133;%s\007' C
     else
       trap '__firn_preexec' DEBUG
     fi

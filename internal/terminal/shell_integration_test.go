@@ -701,6 +701,14 @@ func markers(s string) []string {
 	return out
 }
 
+// markerPaths are the two ways the wrapper marks a command as started, as user
+// rc prefixes: PS0 on bash 4.4+, and the DEBUG trap on older bash. A readonly
+// PS0 forces the DEBUG trap on any bash, so CI, whose bash is new, runs both.
+var markerPaths = map[string]string{
+	"default":    "",
+	"DEBUG trap": "declare -r PS0=''\n",
+}
+
 // TestBashIntegrationOptionsTypedAtPrompt: set -u, set -e and set -T typed at
 // the prompt must leave the shell working and the markers correct. Before the
 // fix, an empty prompt-command array made every prompt print "unbound
@@ -753,19 +761,23 @@ func TestBashIntegrationOptionsInBashrc(t *testing.T) {
 // must not print a C marker into the prompt. One marker per command, no more.
 func TestBashIntegrationPromptSubstitutionUnderFunctrace(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	r := runIntegratedBash(t, bash, rcfile, "set -T\nPS1='($(printf sub))$ '\n", "true\nexit 0\n")
-	if r.code != 0 {
-		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
-	}
-	// The prompt is written on stderr. A marker before "sub" means the DEBUG
-	// trap ran inside the PS1 command substitution and its output was captured
-	// into the prompt text.
-	if strings.Contains(r.stderr, oscC+"sub") {
-		t.Fatalf("C marker inside the prompt text:\n%q", r.stderr)
-	}
-	// C comes from the DEBUG trap on stdout, or from PS0 on stderr (bash 4.4+).
-	if got, want := strings.Count(r.stdout+r.stderr, oscC), 2; got != want {
-		t.Fatalf("C markers = %d, want %d (one per command):\nstdout:\n%q\nstderr:\n%q", got, want, r.stdout, r.stderr)
+	for name, userRC := range markerPaths {
+		t.Run(name, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, userRC+"set -T\nPS1='($(printf sub))$ '\n", "true\nexit 0\n")
+			if r.code != 0 {
+				t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+			}
+			// The prompt is written on stderr. A marker before "sub" means the
+			// DEBUG trap ran inside the PS1 command substitution and its output
+			// was captured into the prompt text.
+			if strings.Contains(r.stderr, oscC+"sub") {
+				t.Fatalf("C marker inside the prompt text:\n%q", r.stderr)
+			}
+			// C comes from the DEBUG trap on stdout, or from PS0 on stderr.
+			if got, want := strings.Count(r.stdout+r.stderr, oscC), 2; got != want {
+				t.Fatalf("C markers = %d, want %d (one per command):\nstdout:\n%q\nstderr:\n%q", got, want, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
@@ -784,28 +796,32 @@ func TestBashIntegrationFunctraceBlankPromptHasNoMarker(t *testing.T) {
 }
 
 // TestBashIntegrationMarksEachCommandOnce: every command gets exactly one C
-// before its D, and a blank or comment-only line gets none, whichever hook
-// emits the C (PS0 on bash 4.4+, the DEBUG trap before that).
+// before its D, and a blank or comment-only line gets none, on both marker
+// paths. Under set -x bash prints each line of the prompt command, which must
+// not put a marker's raw bytes on the terminal.
 func TestBashIntegrationMarksEachCommandOnce(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	for name, userRC := range map[string]string{"no options": "", "functrace": "set -T\n"} {
-		t.Run(name, func(t *testing.T) {
-			r := runIntegratedBashMerged(t, bash, rcfile, userRC, "false\n\n# note\necho ran\nexit 0\n")
-			if r.code != 0 {
-				t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
-			}
-			want := []string{
-				"D;0", "A", // first prompt
-				"C", "D;1", "A", // false
-				"D;1", "A", // blank line
-				"D;1", "A", // comment
-				"C", "D;0", "A", // echo ran
-				"C", // exit 0
-			}
-			if got := markers(r.stdout); !slices.Equal(got, want) {
-				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
-			}
-		})
+	for path, pathRC := range markerPaths {
+		for opts, optsRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+			t.Run(path+"/"+opts, func(t *testing.T) {
+				userRC := pathRC + optsRC
+				r := runIntegratedBashMerged(t, bash, rcfile, userRC, "false\n\n# note\necho ran\nexit 0\n")
+				if r.code != 0 {
+					t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+				}
+				want := []string{
+					"D;0", "A", // first prompt
+					"C", "D;1", "A", // false
+					"D;1", "A", // blank line
+					"D;1", "A", // comment
+					"C", "D;0", "A", // echo ran
+					"C", // exit 0
+				}
+				if got := markers(r.stdout); !slices.Equal(got, want) {
+					t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+				}
+			})
+		}
 	}
 }
 
@@ -818,7 +834,7 @@ func TestBashIntegrationMarksSubshellCommands(t *testing.T) {
 	if !bashHasPS0(t, bash) {
 		t.Skip("bash before 4.4 has no PS0; subshell-first commands stay unmarked there")
 	}
-	for name, userRC := range map[string]string{"no options": "", "functrace": "set -T\n"} {
+	for name, userRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
 		t.Run(name, func(t *testing.T) {
 			r := runIntegratedBashMerged(t, bash, rcfile, userRC, "( false )\n(cd / && false)\nexit 0\n")
 			if r.code != 0 {
@@ -873,6 +889,27 @@ func TestBashIntegrationKeepsUserPS0(t *testing.T) {
 		if !strings.Contains(r.stdout, text) {
 			t.Fatalf("output lacks %q:\n%q", text, r.stdout)
 		}
+	}
+}
+
+// TestBashIntegrationPromptCommandSetsPS0: a prompt command from ~/.bashrc
+// that rewrites PS0 at every prompt runs inside __firn_precmd, before the
+// marker is added, so its PS0 still carries the marker.
+func TestBashIntegrationPromptCommandSetsPS0(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	r := runIntegratedBashMerged(t, bash, rcfile, `PROMPT_COMMAND='PS0="[pc]"'`+"\n", "( false )\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;1", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "[pc]"+oscC) {
+		t.Fatalf("output lacks %q:\n%q", "[pc]"+oscC, r.stdout)
 	}
 }
 
