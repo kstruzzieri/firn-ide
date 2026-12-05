@@ -10,7 +10,6 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
   # /etc/bash.bashrc appends to it whenever TERM is xterm*); both are kept.
   # An associative or readonly PROMPT_COMMAND cannot be replaced: bail too.
   __firn_prompt_decl="$(declare -p PROMPT_COMMAND 2>/dev/null || true)"
-  __firn_ps0_decl="$(declare -p PS0 2>/dev/null || true)"
   __firn_prompt_refuse='^declare -[[:alpha:]-]*[Ar]'
   __firn_nocasematch=0
   if shopt -q nocasematch 2>/dev/null; then
@@ -20,15 +19,6 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
   __firn_prompt_ok=1
   if [[ "$__firn_prompt_decl" =~ $__firn_prompt_refuse ]]; then
     __firn_prompt_ok=0
-  fi
-  # Bash 4.4+ prints PS0 once per command line, after reading it and before
-  # running it, which is where the C marker goes. A PS0 that cannot be
-  # replaced keeps the DEBUG trap instead: assigning a readonly one at every
-  # prompt would end a set -e shell.
-  __firn_ps0_ok=0
-  if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) &&
-    ! [[ "$__firn_ps0_decl" =~ $__firn_prompt_refuse ]]; then
-    __firn_ps0_ok=1
   fi
   if [[ $__firn_nocasematch -eq 1 ]]; then
     shopt -s nocasematch
@@ -57,6 +47,38 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       __firn_preexec_done=1
       __firn_osc C
     }
+    __firn_update_ps0() {
+      # PS0 can be redeclared between prompts. Bash 4.4+ exposes a set
+      # variable's attributes directly. Only a declared-but-unset variable
+      # needs declare -p: expanding it under nounset would abort the prompt.
+      local __firn_ps0_attrs
+      if [[ -n ${PS0+set} ]]; then
+        __firn_ps0_attrs=${PS0@a}
+      else
+        __firn_ps0_attrs=$(declare -p PS0 2>/dev/null) || __firn_ps0_attrs=
+        __firn_ps0_attrs=${__firn_ps0_attrs#declare -}
+        __firn_ps0_attrs=${__firn_ps0_attrs%% *}
+      fi
+
+      # A nameref reports its target's attributes. Leave it and variables
+      # that reject or transform the marker alone. A readonly PS0 can still
+      # contain our marker if the user froze it after the previous prompt.
+      if test -R PS0 || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
+        case ${PS0-} in
+          *"$__firn_ps0_mark"*) ;;
+          *)
+            __firn_use_ps0=0
+            trap '__firn_preexec' DEBUG
+            ;;
+        esac
+        return 0
+      fi
+
+      # Strip a previous marker if the user appended more prompt text.
+      # Spelling the new marker as escapes keeps its bytes out of xtrace.
+      [[ -n ${PS0+set} ]] || PS0=
+      printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
+    }
     __firn_precmd() {
       local s=$?
       __firn_in_prompt_command=1
@@ -75,15 +97,14 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
         fi
       done
       if [[ $__firn_use_ps0 -eq 1 ]]; then
-        # Keep the user's PS0, even one changed since the last prompt, and put
-        # the marker at its end exactly once. Under set -x bash prints every
-        # word it runs, raw bytes included, which the terminal would read as a
-        # command starting: so no word here holds the marker, and the format
-        # spells it as escapes. nocasematch can make the pattern also drop a
-        # lowercase-c copy, which is no OSC 133 marker.
-        # Not [[ -v ]]: bash 3.2 cannot parse it, and parses this file whole.
-        [[ -n ${PS0+set} ]] || PS0=
-        printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
+        # Match both the marker and declare flags case-sensitively (a vs A).
+        if shopt -q nocasematch; then
+          shopt -u nocasematch
+          __firn_update_ps0
+          shopt -s nocasematch
+        else
+          __firn_update_ps0
+        fi
       fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
@@ -97,8 +118,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       [[ -o errexit ]] && return 0
       return $s
     }
-    __firn_use_ps0=$__firn_ps0_ok
-    if [[ $__firn_use_ps0 -eq 1 ]]; then
+    __firn_use_ps0=0
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+      __firn_use_ps0=1
       # The DEBUG trap runs before simple commands in this shell, so it never
       # sees a command line that starts with a ( ... ) subshell; PS0 does.
       printf -v __firn_ps0_mark '\033]133;%s\007' C
@@ -109,5 +131,5 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     unset PROMPT_COMMAND
     PROMPT_COMMAND="__firn_precmd"
   fi
-  unset __firn_prompt_decl __firn_ps0_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok __firn_ps0_ok
+  unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok
 fi

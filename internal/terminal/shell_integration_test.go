@@ -928,6 +928,44 @@ func TestBashIntegrationReadonlyPS0(t *testing.T) {
 	}
 }
 
+func TestBashIntegrationPS0Attributes(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	// An arithmetic assignment error can send interactive bash straight back
+	// to PROMPT_COMMAND without reading input. Bound that loop in the fixture.
+	const userRC = "set -eu\nvisits=0\nPROMPT_COMMAND='(( ++visits <= 6 )) || exit 90'\n"
+	for _, tc := range []struct {
+		name, declaration, firstCommand, printedPS0 string
+	}{
+		{"readonly keeps marker", "PS0='[before]'", "readonly PS0", "[before]"},
+		{"readonly replaces marker", "", "readonly PS0='[frozen]'", "[frozen]"},
+		{"integer", "declare -i PS0=17", "true", "17"},
+		{"lowercase", "declare -l PS0=BEFORE", "true", "before"},
+		{"unset integer", "declare -i PS0", "true", ""},
+		{"late integer", "", "declare -i PS0=17", "17"},
+		{"late lowercase", "", "declare -l PS0=BEFORE", "before"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := tc.firstCommand + "\n\nprintf 'ran-%s\\n' command\nexit 0\n"
+			r := runIntegratedBashMerged(t, bash, rcfile, userRC+tc.declaration+"\n", commands)
+			if r.code != 0 || !strings.Contains(r.stdout, tc.printedPS0+oscC+"ran-command\n") {
+				t.Fatalf("shell exited %d, want prompt text %q, marker, and command output:\n%q", r.code, tc.printedPS0, r.stdout)
+			}
+			for _, diagnostic := range []string{"readonly variable", "invalid arithmetic operator", "unbound variable"} {
+				if strings.Contains(r.stdout, diagnostic) {
+					t.Fatalf("shell reported %q:\n%q", diagnostic, r.stdout)
+				}
+			}
+			want := []string{"D;0", "A", "C", "D;0", "A", "D;0", "A", "C", "D;0", "A", "C"}
+			if got := markers(r.stdout); !slices.Equal(got, want) {
+				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+			}
+		})
+	}
+}
+
 // TestBashIntegrationArrayPromptCommandUnderNounsetAndErrexit: an array
 // PROMPT_COMMAND (Arch's /etc/bash.bashrc appends one) must survive set -u and
 // set -e, and every element must still run and see the finished status.
