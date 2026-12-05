@@ -5,7 +5,7 @@ import {
   type ProvidersCardProps,
 } from '../../../components/GolemConfig/ProvidersCard';
 import * as ProviderEditorModule from '../../../components/GolemConfig/ProviderEditor';
-import { providerChanges } from '../../../components/GolemConfig/ProviderEditor';
+import { providerChanges } from '../../../components/GolemConfig/providerChanges';
 import {
   CUSTOM_PRESET_ID,
   PROVIDER_PRESETS,
