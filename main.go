@@ -47,7 +47,7 @@ var firnWindowBackground = application.NewRGB(2, 6, 23)
 // menuEvent hands a menu accelerator to the frontend with main in front of the
 // user (#271 §5.3). The application menu is global — macOS serves it from the
 // NSApp menu whatever has focus, and the Golem satellite sets
-// UseApplicationMenu so Windows and Linux attach it there too — so Go Back
+// UseApplicationMenu so Windows attaches it there too — so Go Back
 // pressed in the satellite would otherwise navigate an editor in a window that
 // is behind it, or minimised. focusMainWindow is a no-op during a permitted
 // quit, which is the one time nothing may be revealed.
@@ -148,7 +148,17 @@ func main() {
 		return present
 	}
 
-	wapp.Menu.Set(buildAppMenu(app, wapp))
+	preferDarkGTKTheme(wapp)
+
+	// Linux gets no application menu (#645). On GTK3 Wails draws it as a
+	// classic menu bar under the title bar and never wires its accelerators,
+	// so it offered only clicks: Go Back and Go Forward have Alt+Left and
+	// Alt+Right and the command palette, and Switch Workspace has the header
+	// selector and its own Ctrl+Shift+. listener. Setting no menu at all is
+	// the only way to get none: Wails swaps a nil menu for a default one.
+	if goruntime.GOOS != "linux" {
+		wapp.Menu.Set(buildAppMenu(app, wapp))
+	}
 
 	win := wapp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             golemWindowNameMain,
@@ -159,8 +169,8 @@ func main() {
 		MinHeight:        600,
 		BackgroundColour: firnWindowBackground,
 		// Windows attaches the global menu to a window only when this is true.
-		// Linux already falls back to the global menu on its own, and macOS
-		// ignores the flag and always uses the NSApp menu.
+		// Linux sets no global menu (#645), and macOS ignores the flag and
+		// always uses the NSApp menu.
 		UseApplicationMenu: true,
 		Mac: application.MacWindow{
 			TitleBar: application.MacTitleBar{
