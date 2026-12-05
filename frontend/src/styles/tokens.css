@@ -144,9 +144,12 @@
   --panel-radius: 10px;
   --content-padding: 6px;
 
-  /* Typography */
-  --font-ui: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  /* Typography. Both faces ship with the app (entry.ts, #656); the system
+     names after them cover only the moment before the bundled file loads.
+     --font-mono is mirrored in utils/fonts.ts for xterm, which cannot read a
+     custom property; tokens.test.ts keeps the two equal. */
+  --font-ui: 'Geist Variable', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
 
   /* Misc */
   --transition: 100ms ease-out;

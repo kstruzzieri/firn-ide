@@ -11,6 +11,7 @@ import { WriteTerminal, ResizeTerminal } from '../../wails/bindings';
 import { EventsOn } from '../../wails/runtime';
 import { createShellIntegration, type ShellIntegration } from './shellIntegration';
 import { XTERM_OPTIONS } from './xtermConfig';
+import { MONO_FALLBACK_STACK, MONO_FONT_FACE, MONO_FONT_STACK } from '../../utils/fonts';
 
 // Gutter marker / separator colors for shell-integration decorations.
 const SHELL_INTEGRATION_COLORS = {
@@ -115,10 +116,32 @@ export function acquireTerminal(sessionId: string, container: HTMLElement) {
     return;
   }
 
-  const term = new XTerm(XTERM_OPTIONS);
+  // xterm measures its cell size once, from whatever font is drawable at open.
+  // Opened before the bundled mono face has loaded (#656), it would lay every
+  // cell out with the fallback's metrics, so open on the fallback outright and
+  // switch when the face arrives: a fontFamily change makes xterm re-measure.
+  const monoFont = `${XTERM_OPTIONS.fontWeight} ${XTERM_OPTIONS.fontSize}px "${MONO_FONT_FACE}"`;
+  const monoReady = document.fonts?.check(monoFont) ?? true;
+  const term = new XTerm(
+    monoReady ? XTERM_OPTIONS : { ...XTERM_OPTIONS, fontFamily: MONO_FALLBACK_STACK }
+  );
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(container);
+  if (!monoReady) {
+    document.fonts.load(monoFont).then(
+      () => {
+        // The session may have closed, or been replaced, while the face loaded.
+        if (retainedTerminals.get(sessionId)?.term !== term) return;
+        term.options.fontFamily = MONO_FONT_STACK;
+        fitToContainer(sessionId);
+      },
+      (error: unknown) => {
+        // The terminal stays usable on the system monospace face.
+        console.warn('Terminal font failed to load:', MONO_FONT_FACE, error);
+      }
+    );
+  }
   // Register the OSC 133 handler before replaying buffered output, so early
   // shell-integration sequences (prompt/exit markers) are parsed, not printed.
   // A finished command may have changed only the index or HEAD (git rm

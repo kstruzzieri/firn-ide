@@ -1,5 +1,7 @@
 class Terminal {
-  constructor() {
+  constructor(options = {}) {
+    // Kept so tests can read and change options as on the real xterm.
+    this.options = { ...options };
     this.rows = 24;
     this.cols = 80;
     this.element = undefined;

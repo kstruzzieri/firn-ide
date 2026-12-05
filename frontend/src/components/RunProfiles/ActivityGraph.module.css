@@ -20,7 +20,7 @@
 .rate {
   font-size: 9px;
   color: #666;
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
 }
 
 .chartArea {
@@ -41,7 +41,7 @@
 .yTick {
   font-size: 8px;
   color: var(--text-disabled);
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
   line-height: 1;
 }
 
@@ -73,5 +73,5 @@
 .xLabel {
   font-size: 8px;
   color: var(--text-disabled);
-  font-family: 'SF Mono', 'Fira Code', var(--font-mono), monospace;
+  font-family: var(--font-mono);
 }

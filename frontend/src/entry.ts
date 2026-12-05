@@ -2,6 +2,15 @@
 // here rather than inside either root: this file is the one thing both roots
 // pass through, and a satellite that only imported them via `App` would render
 // with every custom property undefined.
+//
+// The typefaces --font-ui and --font-mono name are bundled, not assumed (#656):
+// left to the system, Linux falls back to Helvetica and Courier clones whose
+// metrics sit text 1.5-2.5px above centre. Explicit .css paths, so Jest's CSS
+// mapper stubs them.
+import '@fontsource-variable/geist/index.css';
+import '@fontsource-variable/geist/wght-italic.css';
+import '@fontsource-variable/jetbrains-mono/index.css';
+import '@fontsource-variable/jetbrains-mono/wght-italic.css';
 import './styles/tokens.css';
 import './styles/reset.css';
 import { createElement, StrictMode, type ComponentType } from 'react';

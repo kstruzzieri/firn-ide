@@ -86,7 +86,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
     '&': {
       color: colors.foreground,
       backgroundColor: palette.background,
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       fontSize: '13px',
       lineHeight: '1.6',
     },
@@ -227,7 +227,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       overflow: 'visible',
       boxShadow: '0 18px 36px rgba(2, 6, 23, 0.48)',
       '& > ul': {
-        fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+        fontFamily: 'var(--font-mono)',
         maxHeight: '320px',
         padding: 0,
         overflow: 'hidden auto',
@@ -313,7 +313,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       color: '#9DB3CC',
       fontSize: '10.5px',
       fontWeight: '600',
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       marginLeft: '16px',
       whiteSpace: 'nowrap',
       overflow: 'hidden',
@@ -327,7 +327,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       backgroundColor: colors.surface,
       borderBottom: `1px solid ${colors.border}`,
       color: colors.foreground,
-      fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+      fontFamily: 'var(--font-ui)',
     },
 
     '.cm-panels.cm-panels-top': {
@@ -562,7 +562,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       textOverflow: 'ellipsis',
     },
     '.firn-completion-meta-source': {
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       color: '#7F93AD',
     },
     '.firn-completion-option-internal .cm-completionLabel': {
@@ -595,7 +595,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       marginBottom: '8px',
     },
     '.firn-completion-info-title': {
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       fontSize: '12px',
       color: '#DDE7F4',
       fontWeight: '700',
@@ -616,7 +616,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       textTransform: 'uppercase',
     },
     '.firn-completion-info-signature': {
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       fontSize: '12px',
       lineHeight: '1.5',
       padding: '8px 10px',
@@ -903,7 +903,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
     },
     '.firn-hover-code': {
       margin: '0',
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       fontSize: '12px',
       lineHeight: '1.5',
       whiteSpace: 'pre-wrap',
@@ -926,7 +926,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       padding: '8px 10px',
       backgroundColor: colors.activeLine,
       borderRadius: '5px',
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       fontSize: '11px',
       color: colors.foreground,
       whiteSpace: 'pre-wrap',
@@ -1026,7 +1026,7 @@ export function buildChromeRules(palette: SyntaxPalette) {
       margin: '0',
       padding: '8px 12px',
       backgroundColor: colors.activeLine,
-      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      fontFamily: 'var(--font-mono)',
       fontSize: '12px',
       lineHeight: '1.5',
       color: '#BCCBDC',
