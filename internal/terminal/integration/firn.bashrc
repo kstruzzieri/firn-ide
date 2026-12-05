@@ -55,8 +55,14 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # Like bash, give each element the status of the command that finished.
       local __firn_cmd
       for __firn_cmd in ${__firn_user_prompt_commands[@]+"${__firn_user_prompt_commands[@]}"}; do
-        __firn_restore_status "$s"
-        eval "$__firn_cmd"
+        if [[ $s -eq 0 ]]; then
+          eval "$__firn_cmd"
+        else
+          # A non-zero restore would trip errexit (set -e) and take the shell
+          # down; on the left of || errexit does not apply and the user prompt
+          # command still sees the status in $?.
+          __firn_restore_status "$s" || eval "$__firn_cmd"
+        fi
       done
       __firn_preexec_done=0
       __firn_in_prompt_command=0

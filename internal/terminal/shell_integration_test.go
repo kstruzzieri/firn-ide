@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -624,12 +625,20 @@ func integratedBashFiles(t *testing.T) (bash, rcfile string) {
 }
 
 // promptCommandArrays reports whether this bash keeps PROMPT_COMMAND as an
-// array (5.1+). Older bashes store it as a string, so the array cases do not
-// apply to them.
+// array, which arrived in bash 5.1. Older bashes store it as a string, so the
+// array cases do not apply to them. It reads BASH_VERSINFO rather than probing
+// with +=(), because 3.2 and 4.2 accept the assignment and only fail later.
 func promptCommandArrays(t *testing.T, bash string) bool {
 	t.Helper()
-	out, err := exec.Command(bash, "-c", `PROMPT_COMMAND+=('true'); declare -p PROMPT_COMMAND`).Output()
-	return err == nil && strings.HasPrefix(string(out), "declare -a")
+	out, err := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`).Output()
+	if err != nil {
+		return false
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d %d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 5 || (major == 5 && minor >= 1)
 }
 
 // TestBashIntegrationOptionsTypedAtPrompt: set -u, set -e and set -T typed at
@@ -739,24 +748,51 @@ func TestBashIntegrationAppendedPromptCommandSeesStatus(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationUserPromptCommandFailureExits: a failing user prompt
-// command must still end the shell under errexit, with bash's own exit code 1,
-// so the integration may not mask a real failure while keeping its own status
-// handoff from tripping errexit.
+// TestBashIntegrationUserPromptCommandFailureExits: a user prompt command that
+// fails on a non-zero status must still end the shell under errexit, with
+// bash's own exit code 1, so the integration may not mask a real failure while
+// keeping its own status handoff from tripping errexit.
 func TestBashIntegrationUserPromptCommandFailureExits(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
+	// Fails only when the command that finished failed, so the shell survives a
+	// successful command and exits after a failing one.
+	userRC := `PROMPT_COMMAND='s=$?; echo "pc-saw=$s"; [ "$s" -eq 0 ]'` + "\n"
 	commands := "set -e\n! true\necho not-reached\nexit 0\n"
 
-	plain := runIntegratedBash(t, bash, "", "PROMPT_COMMAND=false\n", commands)
+	plain := runIntegratedBash(t, bash, "", userRC, commands)
 	if plain.code != 1 {
 		t.Fatalf("plain bash exit code = %d, want 1; the test premise is wrong\nstderr:\n%q", plain.code, plain.stderr)
 	}
 
-	r := runIntegratedBash(t, bash, rcfile, "PROMPT_COMMAND=false\n", commands)
+	r := runIntegratedBash(t, bash, rcfile, userRC, commands)
 	if r.code != 1 {
 		t.Fatalf("exit code = %d, want 1\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
+	if !strings.Contains(r.stdout, "pc-saw=1") {
+		t.Fatalf("prompt command did not see status 1:\n%q", r.stdout)
+	}
 	if strings.Contains(r.stdout, "not-reached") {
 		t.Fatalf("shell continued past the failing prompt command:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationErrexitWithUserPromptCommand: with the user's own prompt
+// command installed, set -e must not close the shell for a command that leaves
+// a non-zero status without failing, and the prompt command must still see that
+// status. Before the fix the status handoff ran on its own line, so restoring a
+// non-zero status tripped errexit before the prompt command ran at all.
+func TestBashIntegrationErrexitWithUserPromptCommand(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		`PROMPT_COMMAND='printf "pc-saw=%s\n" "$?"'`,
+		"set -e\n! true\necho alive\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d under errexit\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "alive") {
+		t.Fatalf("shell did not survive errexit:\n%q", r.stdout)
+	}
+	if !strings.Contains(r.stdout, "pc-saw=1") {
+		t.Fatalf("prompt command did not see status 1:\n%q", r.stdout)
 	}
 }
