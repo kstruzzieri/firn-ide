@@ -624,10 +624,11 @@ func integratedBashFiles(t *testing.T) (bash, rcfile string) {
 	return bash, filepath.Join(dir, "firn.bashrc")
 }
 
-// promptCommandArrays reports whether this bash keeps PROMPT_COMMAND as an
-// array, which arrived in bash 5.1. Older bashes store it as a string, so the
-// array cases do not apply to them. It reads BASH_VERSINFO rather than probing
-// with +=(), because 3.2 and 4.2 accept the assignment and only fail later.
+// promptCommandArrays reports whether this bash runs every element of an array
+// PROMPT_COMMAND, which arrived in bash 5.1. It reads BASH_VERSINFO rather than
+// probing with +=(): bash 3.2 and 4.2 accept the +=() assignment and keep the
+// array, but run only its first element as the prompt command, so a probe
+// cannot tell them apart from 5.1.
 func promptCommandArrays(t *testing.T, bash string) bool {
 	t.Helper()
 	out, err := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`).Output()
@@ -705,6 +706,20 @@ func TestBashIntegrationPromptSubstitutionUnderFunctrace(t *testing.T) {
 	}
 	if got, want := strings.Count(r.stdout, oscC), 2; got != want {
 		t.Fatalf("C markers = %d, want %d (one per command):\n%q", got, want, r.stdout)
+	}
+}
+
+// TestBashIntegrationFunctraceBlankPromptHasNoMarker: with set -T the DEBUG
+// trap also runs inside __firn_precmd, so a blank Enter must not produce a C
+// marker. Only the final `exit 0` is a command here.
+func TestBashIntegrationFunctraceBlankPromptHasNoMarker(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "set -T\n", "\n\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if got := strings.Count(r.stdout, oscC); got != 1 {
+		t.Fatalf("C markers = %d, want 1 (blank prompts are not commands):\n%q", got, r.stdout)
 	}
 }
 
