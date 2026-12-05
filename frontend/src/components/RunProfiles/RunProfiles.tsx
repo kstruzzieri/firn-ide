@@ -377,12 +377,11 @@ export function RunProfiles() {
         )
       }
       toolbar={
-        runProfileForm ? null : (
-          <>
-            <TreeViewToggle ariaLabel="Run profiles view" />
-            {counts}
-          </>
-        )
+        // The form hides the view toggle; the counts stay in view beside it.
+        <>
+          {!runProfileForm && <TreeViewToggle ariaLabel="Run profiles view" />}
+          {counts}
+        </>
       }
     >
       <div className={styles.panelBody}>

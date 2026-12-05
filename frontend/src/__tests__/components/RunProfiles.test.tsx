@@ -174,6 +174,24 @@ describe('RunProfiles panel header counter', () => {
     expect(screen.getByText(/\d+ total/i)).toBeInTheDocument();
   });
 
+  // #652 moved the counts out of the title onto the toolbar row; the form hides
+  // the view toggle there but must not take the counts with it.
+  it('keeps the counts, without the view toggle, while the profile form is open', () => {
+    useIDEStore.setState({
+      runOutputs: { r1: makeRunOutput(pinnedProfile.id, 'running') },
+      runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+      latestRunInstanceIdByProfile: { [pinnedProfile.id]: 'r1' },
+      runProfileForm: null,
+    });
+    render(<RunProfiles />);
+    act(() => useIDEStore.getState().openRunProfileForm({ mode: 'create' }));
+
+    expect(screen.getByText(/1 running/i)).toBeInTheDocument();
+    expect(screen.getByText(/\d+ total/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Project' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New profile' })).not.toBeInTheDocument();
+  });
+
   it('counts running state from the explicit latest run instance', () => {
     useIDEStore.setState({
       runOutputs: {
