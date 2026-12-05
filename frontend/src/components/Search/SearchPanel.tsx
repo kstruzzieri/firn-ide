@@ -10,7 +10,8 @@ import {
   useState,
 } from 'react';
 import type { LanguageSupport } from '@codemirror/language';
-import { ChevronDownIcon, ChevronRightIcon } from '../icons';
+import { ChevronDownIcon, ChevronRightIcon, SearchIcon } from '../icons';
+import { PanelHeader } from '../layout/Panel';
 import { useIDEStore } from '../../stores/ideStore';
 import { useSearchStore } from '../../stores/searchStore';
 import type { FileResult, LineMatch, SearchUIState } from '../../types/search';
@@ -485,6 +486,7 @@ export function SearchPanel() {
       aria-label="Workspace search"
       style={paletteVars}
     >
+      <PanelHeader title="Search" icon={<SearchIcon />} panelKey="files" />
       <div className={styles.controls}>
         <div className={styles.inputWrapper}>
           <input

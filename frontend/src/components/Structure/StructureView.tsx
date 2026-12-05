@@ -1,6 +1,14 @@
 import { useCallback, useId, useMemo, useState } from 'react';
 import styles from './StructureView.module.css';
-import { ChevronDownIcon, ChevronRightIcon, SearchIcon, CollapseIcon } from '../icons';
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  SearchIcon,
+  CollapseIcon,
+  RestartIcon,
+  StructureIcon,
+} from '../icons';
+import { PanelAction, PanelHeader } from '../layout/Panel';
 import { useDocumentSymbols } from '../../hooks/useDocumentSymbols';
 import {
   filterSymbolTree,
@@ -27,23 +35,6 @@ function collectContainerKeys(
       collectContainerKeys(node.children, key, acc);
     }
   });
-}
-
-interface RefreshIconProps {
-  className?: string;
-}
-function RefreshIcon({ className }: RefreshIconProps) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      className={className}
-    >
-      <path d="M21 12a9 9 0 1 1-2.64-6.36M21 4v5h-5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 interface SymbolRowProps {
@@ -287,29 +278,27 @@ export function StructureView() {
 
   return (
     <div className={styles.container}>
-      <div className={styles.header}>
-        <span className={styles.title}>Structure</span>
-        <div className={styles.actions}>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            title="Collapse all"
-            onClick={handleCollapseAll}
-            disabled={!showTree}
-          >
-            <CollapseIcon className={styles.actionIcon} />
-          </button>
-          <button
-            type="button"
-            className={styles.iconBtn}
-            title="Refresh"
-            onClick={refresh}
-            disabled={status === 'no-file'}
-          >
-            <RefreshIcon className={styles.actionIcon} />
-          </button>
-        </div>
-      </div>
+      <PanelHeader
+        title="Structure"
+        icon={<StructureIcon />}
+        panelKey="files"
+        actions={
+          <>
+            <PanelAction
+              icon={<CollapseIcon />}
+              title="Collapse all"
+              onClick={handleCollapseAll}
+              disabled={!showTree}
+            />
+            <PanelAction
+              icon={<RestartIcon />}
+              title="Refresh"
+              onClick={refresh}
+              disabled={status === 'no-file'}
+            />
+          </>
+        }
+      />
 
       {showTree && (
         <div className={styles.filterRow}>

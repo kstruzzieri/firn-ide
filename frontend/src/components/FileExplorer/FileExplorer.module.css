@@ -195,8 +195,10 @@
 
 /* Header: Project | Workspace, then Show hidden folders (#450). */
 .headerControls {
-  display: inline-flex;
+  display: flex;
+  flex: 1;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
 }
 

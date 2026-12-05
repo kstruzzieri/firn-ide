@@ -305,6 +305,9 @@ export function Terminal() {
   return (
     <div className={styles.terminal} data-accent="project">
       <div className={styles.tabBar}>
+        <span className={styles.tile} aria-hidden="true">
+          <TerminalIcon />
+        </span>
         <div
           className={styles.tabList}
           role="tablist"
