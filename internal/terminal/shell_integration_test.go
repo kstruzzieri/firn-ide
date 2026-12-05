@@ -2,6 +2,8 @@ package terminal
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -286,44 +288,20 @@ func TestIntegratedCommandFailsOpen(t *testing.T) {
 	}
 }
 
+// The status of the command that just finished must reach the user's own
+// PROMPT_COMMAND through the interactive prompt path the app really uses, not
+// by calling __firn_precmd from `bash -c`.
 func TestBashPromptCommandSeesOriginalStatus(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash not installed")
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		`PROMPT_COMMAND='printf "%s\n" "$?" > "$HOME/status"'`,
+		"false\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
-
-	root := t.TempDir()
-	dir, err := ensureWrapperFiles(root)
+	gotBytes, err := os.ReadFile(filepath.Join(r.home, "status"))
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	home := t.TempDir()
-	if err := os.WriteFile(
-		filepath.Join(home, ".bashrc"),
-		[]byte(`PROMPT_COMMAND='printf "%s\n" "$?" > "$HOME/status"'`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(
-		bash,
-		"--noprofile",
-		"--norc",
-		"-c",
-		`source "$1"; false; __firn_precmd >/dev/null || true`,
-		"bash",
-		filepath.Join(dir, "firn.bashrc"),
-	)
-	cmd.Env = append(os.Environ(), "HOME="+home)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("bash prompt command probe failed: %v\n%s", err, out)
-	}
-	gotBytes, err := os.ReadFile(filepath.Join(home, "status"))
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("user PROMPT_COMMAND did not run: %v\nstderr:\n%q", err, r.stderr)
 	}
 	if got := strings.TrimSpace(string(gotBytes)); got != "1" {
 		t.Fatalf("PROMPT_COMMAND saw status %q, want 1", got)
@@ -364,7 +342,7 @@ func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
 		"bash",
 		filepath.Join(dir, "firn.bashrc"),
 	)
-	cmd.Env = append(os.Environ(), "HOME="+home)
+	cmd.Env = append(cleanShellEnv(), "HOME="+home)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash array PROMPT_COMMAND probe failed (exit 3 = integration skipped): %v\n%q", err, out)
@@ -414,7 +392,7 @@ func TestBashIntegrationKeepsArrayPromptCommandWithNocasematch(t *testing.T) {
 		"bash",
 		filepath.Join(dir, "firn.bashrc"),
 	)
-	cmd.Env = append(os.Environ(), "HOME="+home)
+	cmd.Env = append(cleanShellEnv(), "HOME="+home)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("nocasematch probe failed (exit 3 = integration skipped, exit 4 = nocasematch not restored): %v\n%q", err, out)
@@ -466,7 +444,7 @@ func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
 				"bash",
 				filepath.Join(dir, "firn.bashrc"),
 			)
-			cmd.Env = append(os.Environ(), "HOME="+home)
+			cmd.Env = append(cleanShellEnv(), "HOME="+home)
 			out, err := cmd.CombinedOutput()
 			if err != nil || string(out) != "survived\n" {
 				t.Fatalf("want clean skip, got err=%v output=%q", err, out)
@@ -496,11 +474,11 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 			// (p10k, nvm, input-blocking prompts) or the host's global zshrc,
 			// either of which would make this flaky.
 			hermetic := hermeticHome(t)
-			base := cmd.Env
-			if base == nil {
-				base = os.Environ()
-			}
-			cmd.Env = append(base, "HOME="+hermetic, "USER_ZDOTDIR="+hermetic)
+			// Keep what integratedCommand set (ZDOTDIR for zsh, TERM, COLORTERM)
+			// and only drop the variables that would change the wrapper's
+			// behaviour; an exported SHELLOPTS or BASHOPTS turns those options
+			// on before the shell reads any rc file.
+			cmd.Env = append(withoutShellVars(cmd.Env), "HOME="+hermetic, "USER_ZDOTDIR="+hermetic)
 
 			ptmx, err := pty.Start(cmd)
 			if err != nil {
@@ -547,5 +525,313 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 				t.Fatalf("%s: timed out waiting for OSC 133 D;1 marker", shell)
 			}
 		})
+	}
+}
+
+// --- interactive bash harness ---
+//
+// The cases below run the integration the way the app does: an interactive
+// bash started with the wrapper rcfile and the commands fed on stdin. No PTY is
+// needed, so this runs on headless CI. Bash echoes the commands and the prompt
+// on stderr; the OSC 133 markers are printed on stdout.
+
+const (
+	oscC     = "\033]133;C\007"
+	oscDone1 = "\033]133;D;1\007"
+)
+
+type bashRun struct {
+	stdout string
+	stderr string
+	code   int
+	home   string
+}
+
+// runIntegratedBash starts an interactive bash and feeds it commands on stdin.
+// userBashrc, when set, is written to the shell's $HOME/.bashrc, which is how a
+// user's own options and prompt commands reach the integration: the wrapper
+// rcfile sources it first. A non-empty rcfile is the wrapper file the app
+// installs; an empty one runs plain bash from the same .bashrc instead, which
+// gives each test a plain-bash baseline to compare against.
+func runIntegratedBash(t *testing.T, bash, rcfile, userBashrc, commands string) bashRun {
+	t.Helper()
+	home := t.TempDir()
+	userRC := filepath.Join(home, ".bashrc")
+	if userBashrc != "" {
+		if err := os.WriteFile(userRC, []byte(userBashrc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rcfile == "" {
+		if _, err := os.Stat(userRC); err != nil {
+			if err := os.WriteFile(userRC, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rcfile = userRC
+	}
+	cmd := exec.Command(bash, "--noprofile", "--rcfile", rcfile, "-i")
+	cmd.Env = append(cleanShellEnv(), "HOME="+home, "TERM=dumb")
+	cmd.Stdin = strings.NewReader(commands)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("interactive bash failed to run: %v", err)
+		}
+		code = exitErr.ExitCode()
+	}
+	return bashRun{stdout: outBuf.String(), stderr: errBuf.String(), code: code, home: home}
+}
+
+// withoutShellVars drops the variables a Firn terminal, or the developer's own
+// shell, may already have set; any of them would change what the wrapper file
+// does in the test shell.
+func withoutShellVars(env []string) []string {
+	drop := map[string]bool{
+		"FIRN_SHELL_INTEGRATION": true,
+		"BASH_ENV":               true,
+		"ENV":                    true,
+		"PROMPT_COMMAND":         true,
+		"PS1":                    true,
+		"SHELLOPTS":              true,
+		"BASHOPTS":               true,
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && drop[k] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// cleanShellEnv is the process environment with those variables dropped.
+func cleanShellEnv() []string {
+	return withoutShellVars(os.Environ())
+}
+
+// integratedBashFiles returns the bash binary and the wrapper rcfile the app
+// installs, skipping the test when bash is not available.
+func integratedBashFiles(t *testing.T) (bash, rcfile string) {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bash, filepath.Join(dir, "firn.bashrc")
+}
+
+// promptCommandArrays reports whether this bash runs every element of an array
+// PROMPT_COMMAND, which arrived in bash 5.1. It reads BASH_VERSINFO rather than
+// probing with +=(): bash 3.2 and 4.2 accept the +=() assignment and keep the
+// array, but run only its first element as the prompt command, so a probe
+// cannot tell them apart from 5.1.
+func promptCommandArrays(t *testing.T, bash string) bool {
+	t.Helper()
+	out, err := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`).Output()
+	if err != nil {
+		t.Fatalf("bash version probe failed for %s: %v", bash, err)
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d %d", &major, &minor); err != nil {
+		t.Fatalf("bash version probe for %s printed %q, want two numbers", bash, strings.TrimSpace(string(out)))
+	}
+	return major > 5 || (major == 5 && minor >= 1)
+}
+
+// TestBashIntegrationOptionsTypedAtPrompt: set -u, set -e and set -T typed at
+// the prompt must leave the shell working and the markers correct. Before the
+// fix, an empty prompt-command array made every prompt print "unbound
+// variable" under set -u on bash 4.3 and older.
+func TestBashIntegrationOptionsTypedAtPrompt(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "", strings.Join([]string{
+		"set -u",
+		"false",
+		"echo typed-nounset-ok",
+		"set -e",
+		"! true",
+		"echo typed-errexit-ok",
+		"set -T",
+		"echo typed-functrace-ok",
+		"exit 0",
+	}, "\n")+"\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stderr, "unbound variable") {
+		t.Fatalf("nounset reported an unbound variable:\n%q", r.stderr)
+	}
+	for _, want := range []string{"typed-nounset-ok", "typed-errexit-ok", "typed-functrace-ok", oscDone1} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("stdout lacks %q:\n%q", want, r.stdout)
+		}
+	}
+}
+
+// TestBashIntegrationOptionsInBashrc: the wrapper rcfile sources ~/.bashrc
+// first, so options set there must not stop the integration from installing.
+func TestBashIntegrationOptionsInBashrc(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "set -u\nset -e\nset -T\n",
+		`echo "installed=${FIRN_SHELL_INTEGRATION-}"`+"\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stderr, "unbound variable") {
+		t.Fatalf("nounset reported an unbound variable:\n%q", r.stderr)
+	}
+	if !strings.Contains(r.stdout, "installed=1") {
+		t.Fatalf("integration did not install with options set in .bashrc:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationPromptSubstitutionUnderFunctrace: with set -T a command
+// substitution in PS1 runs in a subshell that inherits the DEBUG trap, so it
+// must not print a C marker into the prompt. One marker per command, no more.
+func TestBashIntegrationPromptSubstitutionUnderFunctrace(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "set -T\nPS1='($(printf sub))$ '\n", "true\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	// The prompt is written on stderr. A marker inside it means the DEBUG trap
+	// ran inside the PS1 command substitution and its output was captured into
+	// the prompt text.
+	if strings.Contains(r.stderr, oscC) {
+		t.Fatalf("C marker inside the prompt text:\n%q", r.stderr)
+	}
+	if got, want := strings.Count(r.stdout, oscC), 2; got != want {
+		t.Fatalf("C markers = %d, want %d (one per command):\n%q", got, want, r.stdout)
+	}
+}
+
+// TestBashIntegrationFunctraceBlankPromptHasNoMarker: with set -T the DEBUG
+// trap also runs inside __firn_precmd, so a blank Enter must not produce a C
+// marker. Only the final `exit 0` is a command here.
+func TestBashIntegrationFunctraceBlankPromptHasNoMarker(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "set -T\n", "\n\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if got := strings.Count(r.stdout, oscC); got != 1 {
+		t.Fatalf("C markers = %d, want 1 (blank prompts are not commands):\n%q", got, r.stdout)
+	}
+}
+
+// TestBashIntegrationArrayPromptCommandUnderNounsetAndErrexit: an array
+// PROMPT_COMMAND (Arch's /etc/bash.bashrc appends one) must survive set -u and
+// set -e, and every element must still run and see the finished status.
+func TestBashIntegrationArrayPromptCommandUnderNounsetAndErrexit(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !promptCommandArrays(t, bash) {
+		t.Skip("bash without PROMPT_COMMAND arrays")
+	}
+	rc := "set -u\nset -e\n" +
+		"PROMPT_COMMAND+=('printf \"arr1=%s\\n\" \"$?\"' 'printf \"arr2=%s\\n\" \"$?\"')\n"
+	r := runIntegratedBash(t, bash, rcfile, rc, "echo array-ok\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stderr, "unbound variable") {
+		t.Fatalf("nounset reported an unbound variable:\n%q", r.stderr)
+	}
+	for _, want := range []string{"arr1=0", "arr2=0"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Fatalf("stdout lacks %q:\n%q", want, r.stdout)
+		}
+	}
+}
+
+// TestBashIntegrationAppendedPromptCommandSeesStatus: a prompt command appended
+// to PROMPT_COMMAND after startup runs after __firn_precmd, so it must see the
+// status of the command that finished, not 0.
+func TestBashIntegrationAppendedPromptCommandSeesStatus(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		"report() { printf 'appended-status=%s\\n' \"$?\"; }\n",
+		"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nfalse\necho appended-ok\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "appended-status=1") {
+		t.Fatalf("appended prompt command did not see status 1:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch: the errexit
+// check in __firn_precmd must not use pattern matching. With nocasematch on,
+// *e* also matches the E that set -E (errtrace) puts in $-, so an appended
+// prompt command would see 0 instead of the status of the command that
+// finished.
+func TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		"shopt -s nocasematch\nset -E\nreport() { printf 'appended-status=%s\\n' \"$?\"; }\n",
+		"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nfalse\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "appended-status=1") {
+		t.Fatalf("appended prompt command did not see status 1 with nocasematch and set -E:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationUserPromptCommandFailureExits: a user prompt command that
+// fails on a non-zero status must still end the shell under errexit, with
+// bash's own exit code 1, so the integration may not mask a real failure while
+// keeping its own status handoff from tripping errexit.
+func TestBashIntegrationUserPromptCommandFailureExits(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	// Fails only when the command that finished failed, so the shell survives a
+	// successful command and exits after a failing one.
+	userRC := `PROMPT_COMMAND='s=$?; echo "pc-saw=$s"; [ "$s" -eq 0 ]'` + "\n"
+	commands := "set -e\n! true\necho not-reached\nexit 0\n"
+
+	plain := runIntegratedBash(t, bash, "", userRC, commands)
+	if plain.code != 1 {
+		t.Fatalf("plain bash exit code = %d, want 1; the test premise is wrong\nstderr:\n%q", plain.code, plain.stderr)
+	}
+
+	r := runIntegratedBash(t, bash, rcfile, userRC, commands)
+	if r.code != 1 {
+		t.Fatalf("exit code = %d, want 1\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "pc-saw=1") {
+		t.Fatalf("prompt command did not see status 1:\n%q", r.stdout)
+	}
+	if strings.Contains(r.stdout, "not-reached") {
+		t.Fatalf("shell continued past the failing prompt command:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationErrexitWithUserPromptCommand: with the user's own prompt
+// command installed, set -e must not close the shell for a command that leaves
+// a non-zero status without failing, and the prompt command must still see that
+// status. Before the fix the status handoff ran on its own line, so restoring a
+// non-zero status tripped errexit before the prompt command ran at all.
+func TestBashIntegrationErrexitWithUserPromptCommand(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		`PROMPT_COMMAND='printf "pc-saw=%s\n" "$?"'`,
+		"set -e\n! true\necho alive\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d under errexit\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "alive") {
+		t.Fatalf("shell did not survive errexit:\n%q", r.stdout)
+	}
+	if !strings.Contains(r.stdout, "pc-saw=1") {
+		t.Fatalf("prompt command did not see status 1:\n%q", r.stdout)
 	}
 }
