@@ -155,7 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one turned the bash integration off. With a DEBUG trap of your own, older
   bash, including macOS's built-in bash 3.2, still leaves the integration
   off, as does a `PS0` that cannot carry Firn's marker, because Firn would
-  have to replace your trap there. (#663)
+  have to replace your trap there. If your `PS0` stops carrying the marker
+  later in the session, commands from then on get no bars, and your trap
+  stays. (#663)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to

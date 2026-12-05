@@ -10,8 +10,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
   # An associative or readonly PROMPT_COMMAND cannot be replaced: bail.
   __firn_prompt_decl="$(declare -p PROMPT_COMMAND 2>/dev/null || true)"
   __firn_prompt_refuse='^declare -[[:alpha:]-]*[Ar]'
-  # Bash 4.4+ only. PS0 cannot carry the marker when it is a nameref or has an
-  # attribute that rejects or changes it. Call with nocasematch off (a vs A).
+  # Call only on bash 4.4+, with nocasematch off (a vs A). PS0 cannot carry
+  # the marker when it is a nameref or has an attribute that rejects or
+  # changes it.
   __firn_ps0_fixed() {
     # PS0 can be redeclared between prompts. Bash 4.4+ exposes a set
     # variable's attributes directly. Only a declared-but-unset variable
@@ -30,7 +31,7 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     eval '[[ -R PS0 ]]' || [[ $__firn_ps0_attrs == *[Ailr]* ]]
   }
   # Read the DEBUG trap here, not in a function: bash hides it inside a
-  # function unless functrace (set -T) is on.
+  # function that does not inherit it.
   __firn_debug_trap=$(trap -p DEBUG)
   __firn_nocasematch=0
   if shopt -q nocasematch 2>/dev/null; then

@@ -985,8 +985,8 @@ func TestBashIntegrationPS0Attributes(t *testing.T) {
 	}
 }
 
-// userDebugTrap stands in for the DEBUG trap that tools such as bash-preexec
-// and starship install: it logs every command it sees to $HOME/debug-trap.
+// userDebugTrap stands in for a DEBUG trap set while ~/.bashrc runs: it logs
+// every command it sees to $HOME/debug-trap.
 const userDebugTrap = `trap 'printf "%s\n" "$BASH_COMMAND" >> "$HOME/debug-trap"' DEBUG` + "\n"
 
 // requireDebugTrapRan fails unless the user's DEBUG trap ran for each command.
@@ -1033,6 +1033,29 @@ func TestBashIntegrationKeepsUserDebugTrap(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestBashIntegrationKeepsUserDebugTrapWithNocasematch: the startup check reads
+// PS0's attributes case-sensitively. With nocasematch on, the "a" of an indexed
+// array PS0 would match the "A" of an associative one, which cannot carry the
+// marker, and turn the integration off beside the user's trap.
+func TestBashIntegrationKeepsUserDebugTrapWithNocasematch(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	r := runIntegratedBashMerged(t, bash, rcfile, "shopt -s nocasematch\nPS0=('[arr]')\n"+userDebugTrap, "false\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;1", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "[arr]"+oscC) {
+		t.Fatalf("output lacks %q:\n%q", "[arr]"+oscC, r.stdout)
+	}
+	requireDebugTrapRan(t, r.home, "false")
 }
 
 // TestBashIntegrationPosixMode: in posix mode bash 5.1+ prints "trap -- - DEBUG"
