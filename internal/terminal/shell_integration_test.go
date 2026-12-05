@@ -342,7 +342,7 @@ func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
 		"bash",
 		filepath.Join(dir, "firn.bashrc"),
 	)
-	cmd.Env = append(os.Environ(), "HOME="+home)
+	cmd.Env = append(cleanShellEnv(), "HOME="+home)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("bash array PROMPT_COMMAND probe failed (exit 3 = integration skipped): %v\n%q", err, out)
@@ -392,7 +392,7 @@ func TestBashIntegrationKeepsArrayPromptCommandWithNocasematch(t *testing.T) {
 		"bash",
 		filepath.Join(dir, "firn.bashrc"),
 	)
-	cmd.Env = append(os.Environ(), "HOME="+home)
+	cmd.Env = append(cleanShellEnv(), "HOME="+home)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("nocasematch probe failed (exit 3 = integration skipped, exit 4 = nocasematch not restored): %v\n%q", err, out)
@@ -444,7 +444,7 @@ func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
 				"bash",
 				filepath.Join(dir, "firn.bashrc"),
 			)
-			cmd.Env = append(os.Environ(), "HOME="+home)
+			cmd.Env = append(cleanShellEnv(), "HOME="+home)
 			out, err := cmd.CombinedOutput()
 			if err != nil || string(out) != "survived\n" {
 				t.Fatalf("want clean skip, got err=%v output=%q", err, out)
@@ -474,11 +474,10 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 			// (p10k, nvm, input-blocking prompts) or the host's global zshrc,
 			// either of which would make this flaky.
 			hermetic := hermeticHome(t)
-			base := cmd.Env
-			if base == nil {
-				base = os.Environ()
-			}
-			cmd.Env = append(base, "HOME="+hermetic, "USER_ZDOTDIR="+hermetic)
+			// Start from a clean environment: an exported SHELLOPTS or BASHOPTS
+			// turns those options on before the shell reads any rc file.
+			cmd.Env = append(cleanShellEnv(), "TERM=xterm-256color", "COLORTERM=truecolor",
+				"HOME="+hermetic, "USER_ZDOTDIR="+hermetic)
 
 			ptmx, err := pty.Start(cmd)
 			if err != nil {
@@ -537,7 +536,6 @@ func TestIntegratedShellEmitsOSC133(t *testing.T) {
 
 const (
 	oscC     = "\033]133;C\007"
-	oscDone0 = "\033]133;D;0\007"
 	oscDone1 = "\033]133;D;1\007"
 )
 
@@ -598,6 +596,8 @@ func cleanShellEnv() []string {
 		"ENV":                    true,
 		"PROMPT_COMMAND":         true,
 		"PS1":                    true,
+		"SHELLOPTS":              true,
+		"BASHOPTS":               true,
 	}
 	env := make([]string, 0, len(os.Environ()))
 	for _, kv := range os.Environ() {
@@ -633,10 +633,12 @@ func promptCommandArrays(t *testing.T, bash string) bool {
 	t.Helper()
 	out, err := exec.Command(bash, "-c", `echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"`).Output()
 	if err != nil {
+		t.Fatalf("bash version probe failed for %s: %v", bash, err)
 		return false
 	}
 	var major, minor int
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d %d", &major, &minor); err != nil {
+		t.Fatalf("bash version probe for %s printed %q, want two numbers", bash, strings.TrimSpace(string(out)))
 		return false
 	}
 	return major > 5 || (major == 5 && minor >= 1)
@@ -760,6 +762,24 @@ func TestBashIntegrationAppendedPromptCommandSeesStatus(t *testing.T) {
 	}
 	if !strings.Contains(r.stdout, "appended-status=1") {
 		t.Fatalf("appended prompt command did not see status 1:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch: the errexit
+// check in __firn_precmd must not use pattern matching. With nocasematch on,
+// *e* also matches the E that set -E (errtrace) puts in $-, so an appended
+// prompt command would see 0 instead of the status of the command that
+// finished.
+func TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		"shopt -s nocasematch\nset -E\nreport() { printf 'appended-status=%s\\n' \"$?\"; }\n",
+		"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nfalse\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "appended-status=1") {
+		t.Fatalf("appended prompt command did not see status 1 with nocasematch and set -E:\n%q", r.stdout)
 	}
 }
 

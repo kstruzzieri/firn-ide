@@ -70,7 +70,10 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # still trips errexit in the caller, so under set -e return 0. Otherwise
       # return the real status: a prompt command appended to PROMPT_COMMAND
       # after startup runs after this function and must see it, not 0.
-      [[ $- == *e* ]] && return 0
+      # Test the option itself: [[ $- == *e* ]] is pattern matching, and with
+      # nocasematch on it also matches the E that set -E adds to $-, which would
+      # make this return 0 and lose the status the caller needs.
+      [[ -o errexit ]] && return 0
       return $s
     }
     trap '__firn_preexec' DEBUG

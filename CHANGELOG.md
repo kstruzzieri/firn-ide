@@ -127,9 +127,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
-  the integration still installs, the OSC 133 markers stay correct, and, unless
-  `set -e` is on, a prompt command you append to `PROMPT_COMMAND` later still
-  sees the status of the command that finished. (#649)
+  the integration still installs, and a blank Enter is not marked as a command.
+  Before, these options could turn the integration off, print an error at every
+  prompt, or close the terminal. Unless `set -e` is on, a prompt command you
+  append to `PROMPT_COMMAND` later still sees the status of the command that
+  finished. (#649)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
