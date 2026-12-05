@@ -8,7 +8,19 @@ if [[ -z "$FIRN_SHELL_INTEGRATION" ]]; then
   # An associative or readonly PROMPT_COMMAND cannot be replaced: bail too.
   __firn_prompt_decl="$(declare -p PROMPT_COMMAND 2>/dev/null || true)"
   __firn_prompt_refuse='^declare -[[:alpha:]-]*[Ar]'
-  if [[ -z "$(trap -p DEBUG)" && ! "$__firn_prompt_decl" =~ $__firn_prompt_refuse ]]; then
+  __firn_nocasematch=0
+  if shopt -q nocasematch 2>/dev/null; then
+    __firn_nocasematch=1
+    shopt -u nocasematch
+  fi
+  __firn_prompt_ok=1
+  if [[ "$__firn_prompt_decl" =~ $__firn_prompt_refuse ]]; then
+    __firn_prompt_ok=0
+  fi
+  if [[ $__firn_nocasematch -eq 1 ]]; then
+    shopt -s nocasematch
+  fi
+  if [[ -z "$(trap -p DEBUG)" && $__firn_prompt_ok -eq 1 ]]; then
     FIRN_SHELL_INTEGRATION=1
     __firn_osc() { printf '\033]133;%s\007' "$1"; }
     __firn_restore_status() { return "$1"; }
@@ -43,5 +55,5 @@ if [[ -z "$FIRN_SHELL_INTEGRATION" ]]; then
     unset PROMPT_COMMAND
     PROMPT_COMMAND="__firn_precmd"
   fi
-  unset __firn_prompt_decl __firn_prompt_refuse
+  unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok
 fi

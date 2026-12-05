@@ -383,6 +383,54 @@ func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
 	}
 }
 
+// shopt -s nocasematch makes regex [Ar] match lowercase -a (indexed array)
+// unless nocasematch is temporarily disabled for the declare -p check.
+func TestBashIntegrationKeepsArrayPromptCommandWithNocasematch(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+
+	dir, err := ensureWrapperFiles(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(home, ".bashrc"),
+		[]byte("shopt -s nocasematch\nPROMPT_COMMAND+=('printf \"%s\\n\" \"$?\" > \"$HOME/ran\"')\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(
+		bash,
+		"--noprofile",
+		"--norc",
+		"-c",
+		`source "$1"; [[ $FIRN_SHELL_INTEGRATION == 1 ]] || exit 3; shopt -q nocasematch || exit 4; false; __firn_precmd || true`,
+		"bash",
+		filepath.Join(dir, "firn.bashrc"),
+	)
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("nocasematch probe failed (exit 3 = integration skipped, exit 4 = nocasematch not restored): %v\n%q", err, out)
+	}
+	if want := "\033]133;D;1\007"; !strings.Contains(string(out), want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "ran"))
+	if err != nil {
+		t.Fatalf("PROMPT_COMMAND hook did not run: %v", err)
+	}
+	if s := strings.TrimSpace(string(got)); s != "1" {
+		t.Fatalf("PROMPT_COMMAND hook saw status %q, want 1", s)
+	}
+}
+
 // A PROMPT_COMMAND that cannot be replaced (readonly, or an associative array)
 // must leave integration off without errors, so a `set -e` rc file survives.
 func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
