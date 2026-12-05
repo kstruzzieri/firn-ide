@@ -91,6 +91,12 @@ export function buildChromeRules(palette: SyntaxPalette) {
       lineHeight: '1.6',
     },
 
+    // The text lives in the scroller, which CodeMirror's base theme sets to
+    // `monospace`: without this rule the family above never reaches it.
+    '.cm-scroller': {
+      fontFamily: 'var(--font-mono)',
+    },
+
     // Python overlay token colours (see pythonHighlight.ts) — palette-driven so they
     // swap with the active theme. `!important` wins the merged-span case where the
     // overlay mark coincides exactly with a syntax-highlight span.
