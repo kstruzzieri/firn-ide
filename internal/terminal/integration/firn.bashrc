@@ -38,9 +38,11 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # command substitution in PS1 would print a C marker into the prompt.
       (( BASH_SUBSHELL )) && return
       [[ -n "${COMP_LINE-}" ]] && return
-      # Firn's own steps in PROMPT_COMMAND are not commands to mark.
-      [[ "$BASH_COMMAND" == __firn_precmd ]] && return
-      [[ "$BASH_COMMAND" == __firn_return_status ]] && return
+      # Firn's own steps in PROMPT_COMMAND are not commands to mark. test, not
+      # [[ ]]: with nocasematch on, == would also skip a user's command whose
+      # name differs only in case.
+      test "$BASH_COMMAND" = __firn_precmd && return
+      test "$BASH_COMMAND" = __firn_return_status && return
       # With functrace the DEBUG trap also runs inside every function, our own
       # included; ignore the hits that come from inside __firn_*.
       [[ "${FUNCNAME[1]-}" == __firn_* ]] && return
@@ -82,20 +84,22 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
     }
     __firn_precmd() {
-      local s=$?
+      # A Firn name, not a local s: the user's prompt commands run below, in
+      # this function's scope, and may assign or unset any name of their own.
+      __firn_last_status=$?
       __firn_in_prompt_command=1
-      __firn_osc "D;$s"
+      __firn_osc "D;$__firn_last_status"
       __firn_osc A
       # Like bash, give each element the status of the command that finished.
       local __firn_cmd
       for __firn_cmd in ${__firn_user_prompt_commands[@]+"${__firn_user_prompt_commands[@]}"}; do
-        if [[ $s -eq 0 ]]; then
+        if [[ $__firn_last_status -eq 0 ]]; then
           eval "$__firn_cmd"
         else
           # A non-zero restore would trip errexit (set -e) and take the shell
           # down; on the left of || errexit does not apply and the user prompt
           # command still sees the status in $?.
-          __firn_restore_status "$s" || eval "$__firn_cmd"
+          __firn_restore_status "$__firn_last_status" || eval "$__firn_cmd"
         fi
       done
       if [[ $__firn_use_ps0 -eq 1 ]]; then
@@ -110,19 +114,29 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
-      # Keep the status for __firn_return_status rather than returning it:
-      # bash runs PROMPT_COMMAND as ordinary commands, so a non-zero return
-      # here would fire the user's ERR trap a second time and trip errexit.
-      __firn_last_status=$s
+      # Leave the status to __firn_return_status: bash runs PROMPT_COMMAND as
+      # ordinary commands, so a non-zero return here would fire the user's
+      # ERR trap a second time.
+      return 0
     }
     # A prompt command appended to PROMPT_COMMAND after startup runs after
     # __firn_precmd and must see the finished command's status, not 0.
     # PROMPT_COMMAND calls this as "__firn_return_status && __firn_return_status":
-    # a failure before the last && fires no ERR trap and trips no errexit, and
-    # on success the second call returns 0 again. A ":" there would instead be
-    # a command the DEBUG trap marks as started.
-    __firn_last_status=0
-    __firn_return_status() { return "$__firn_last_status"; }
+    # a failure before the last && fires no ERR trap, and on success the second
+    # call returns 0 again. A ":" there would instead be a command the DEBUG
+    # trap marks as started.
+    __firn_return_status() {
+      # Hand each status on once. If an edited PROMPT_COMMAND skipped
+      # __firn_precmd, pass on $? rather than an earlier prompt's status.
+      local __firn_status=${__firn_last_status-$?}
+      unset __firn_last_status
+      # Under set -e return 0: a prompt command that runs the saved
+      # PROMPT_COMMAND with eval would end on this failure and close the
+      # shell. Test the option itself: with nocasematch on, [[ $- == *e* ]]
+      # also matches the E that set -E adds to $-.
+      [[ -o errexit ]] && return 0
+      return "$__firn_status"
+    }
     __firn_use_ps0=0
     if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
       __firn_use_ps0=1

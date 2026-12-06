@@ -1006,22 +1006,75 @@ func TestBashIntegrationAppendedPromptCommandSeesStatus(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationAppendedPromptCommandSeesStatusUnderErrexit: with set -e
-// on, the appended prompt command still sees the finished status, and handing
-// it on does not close the shell.
-func TestBashIntegrationAppendedPromptCommandSeesStatusUnderErrexit(t *testing.T) {
+// TestBashIntegrationWrappedPromptCommandUnderErrexit: a prompt command that
+// runs the saved PROMPT_COMMAND with eval ends with Firn's status hand-off, so
+// under set -e that hand-off must not leave a non-zero status that closes the
+// shell.
+func TestBashIntegrationWrappedPromptCommandUnderErrexit(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "",
+		"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='eval \"$saved\"'\nset -e\n! true\necho alive\nexit 0\n")
+	if r.code != 0 || !strings.Contains(r.stdout, "alive") {
+		t.Fatalf("interactive shell exited %d under errexit\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestBashIntegrationUserPromptCommandCannotChangeStatus: the user's prompt
+// commands run inside __firn_precmd and can assign any variable, a common name
+// like s included. That must not change the status handed on to an appended
+// prompt command, or abort the prompt under set -eu.
+func TestBashIntegrationUserPromptCommandCannotChangeStatus(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	t.Run("assigns s", func(t *testing.T) {
+		r := runIntegratedBash(t, bash, rcfile,
+			"report() { printf 'appended-status=%s\\n' \"$?\"; }\nPROMPT_COMMAND='s=7'\n",
+			"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nfalse\nexit 0\n")
+		if r.code != 0 {
+			t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+		}
+		if !strings.Contains(r.stdout, "appended-status=1") || strings.Contains(r.stdout, "appended-status=7") {
+			t.Fatalf("appended prompt command did not see status 1 after false:\n%q", r.stdout)
+		}
+	})
+	t.Run("unsets s under set -eu", func(t *testing.T) {
+		r := runIntegratedBash(t, bash, rcfile, "set -eu\nPROMPT_COMMAND='s=$?; unset s'\n", "echo alive\nexit 0\n")
+		if r.code != 0 || !strings.Contains(r.stdout, "alive") || strings.Contains(r.stderr, "unbound variable") {
+			t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+		}
+	})
+}
+
+// TestBashIntegrationSkippedPrecmdPassesStatusThrough: when an edited
+// PROMPT_COMMAND skips __firn_precmd, the status hand-off after it must pass on
+// the status it was given, not one kept from an earlier prompt.
+func TestBashIntegrationSkippedPrecmdPassesStatusThrough(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	r := runIntegratedBash(t, bash, rcfile,
 		"report() { printf 'appended-status=%s\\n' \"$?\"; }\n",
-		"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nset -e\n! true\necho alive\nexit 0\n")
+		"PROMPT_COMMAND=\"false && $PROMPT_COMMAND; report\"\ntrue\nexit 0\n")
 	if r.code != 0 {
-		t.Fatalf("interactive shell exited %d under errexit\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "alive") {
-		t.Fatalf("shell did not survive errexit:\n%q", r.stdout)
+	if !strings.Contains(r.stdout, "appended-status=1") || strings.Contains(r.stdout, "appended-status=0") {
+		t.Fatalf("appended prompt command did not see the status of false:\n%q", r.stdout)
 	}
-	if !strings.Contains(r.stdout, "appended-status=1") {
-		t.Fatalf("appended prompt command did not see status 1 under errexit:\n%q", r.stdout)
+}
+
+// TestBashIntegrationNocasematchMarksSimilarNames: on the DEBUG-trap path, the
+// check that skips Firn's own steps in PROMPT_COMMAND must compare names
+// exactly. With nocasematch on, [[ == ]] would also skip a user's command that
+// differs only in case, leaving it without a C marker.
+func TestBashIntegrationNocasematchMarksSimilarNames(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	userRC := markerPaths["DEBUG trap"] + "shopt -s nocasematch\n" +
+		"__FIRN_PRECMD() { echo ran; }\n__FIRN_RETURN_STATUS() { echo ran; }\n"
+	r := runIntegratedBashMerged(t, bash, rcfile, userRC, "__FIRN_PRECMD\n__FIRN_RETURN_STATUS\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;0", "A", "C", "D;0", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
 	}
 }
 
@@ -1046,11 +1099,11 @@ func TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch(t *testin
 // TestBashIntegrationErrTrapFiresOnce: the user's ERR trap fires once for a
 // failed command, as in plain bash. Before the fix, __firn_precmd returned the
 // failed status from the call in PROMPT_COMMAND, so bash counted a second
-// failed command. set -E also runs the trap inside Firn's own functions, so any
-// of their commands that fails outside a test shows up here too.
+// failed command. With set -E (errtrace) the trap also runs inside Firn's own
+// functions, so any of their commands that fails outside a test shows up too.
 func TestBashIntegrationErrTrapFiresOnce(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	const errRC = "set -E\ntrap 'echo \"ERR at $BASH_COMMAND\" >> \"$HOME/log\"' ERR\n"
+	const errRC = "trap 'echo \"ERR at $BASH_COMMAND\" >> \"$HOME/log\"' ERR\n"
 	// The blank line after a command that succeeded catches a C marker printed
 	// by the prompt command itself: anywhere else it only moves the next
 	// command's C earlier, and the sequence looks the same.
@@ -1060,7 +1113,9 @@ func TestBashIntegrationErrTrapFiresOnce(t *testing.T) {
 		return string(b)
 	}
 	for path, pathRC := range markerPaths {
-		for opts, optsRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+		for opts, optsRC := range map[string]string{
+			"no options": "", "errtrace": "set -E\n", "functrace": "set -T\n", "xtrace": "set -x\n",
+		} {
 			t.Run(path+"/"+opts, func(t *testing.T) {
 				userRC := pathRC + optsRC + errRC
 				plain := runIntegratedBash(t, bash, "", userRC, commands)

@@ -129,9 +129,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
   the integration still installs, and a blank Enter is not marked as a command.
   Before, these options could turn the integration off, print an error at every
-  prompt, or close the terminal. A prompt command you append to
-  `PROMPT_COMMAND` later still sees the status of the command that finished,
-  with `set -e` on too. (#649, #665)
+  prompt, or close the terminal. Unless `set -e` is on, a prompt command you
+  append to `PROMPT_COMMAND` later still sees the status of the command that
+  finished. (#649)
 
 - In bash 4.4 or newer, a command that starts with a subshell, such as
   `( make test )` or `(cd repo && git commit)`, now gets its success or failure
@@ -142,9 +142,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remain unmarked. (#659)
 
 - In bash, an ERR trap of your own, such as `trap '...' ERR` in `~/.bashrc`,
-  now runs once when a command fails, as it does outside Firn. Before, it ran
-  a second time as the next prompt appeared, reporting `return $s` as the
-  failed command. (#665)
+  no longer runs an extra time after a command fails. Before, Firn's prompt
+  hook passed the failed status on in a way bash counted as a second failure,
+  so the trap ran again as the next prompt appeared, reporting `return $s`.
+  (#665)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
