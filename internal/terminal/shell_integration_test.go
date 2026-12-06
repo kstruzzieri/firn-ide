@@ -1101,6 +1101,14 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
 		},
 		{
+			// The same, with an IFS that also splits on ";": the words handed to
+			// __firn_precmd then start with the name of Firn's next step.
+			"unquoted run splitting on ; leaves no status for a later prompt",
+			"IFS=' ;'\nPROMPT_COMMAND=:\n",
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n(exit 7); ${saved%% *}\n" +
+				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
+		},
+		{
 			"condition prepended with && under set -e",
 			"PROMPT_COMMAND=:\n",
 			"set -e\nPROMPT_COMMAND=\"false && $PROMPT_COMMAND || echo fallback\"\ntrue\nexit 0\n",
@@ -1183,12 +1191,48 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unquoted run hides Firn's words", func(t *testing.T) {
-		r := runIntegratedBash(t, bash, rcfile, "PROMPT_COMMAND='echo \"args=$#\"'\n",
-			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n")
-		got := regexp.MustCompile(`(?m)^args=\d+$`).FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
-		if want := []string{"args=0", "args=0", "args=0", "args=0"}; r.code != 0 || !slices.Equal(got, want) {
-			t.Fatalf("exit %d, prompt command saw %q, want %q\nstdout:\n%q", r.code, got, want, r.stdout)
+	argLines := regexp.MustCompile(`(?m)^args=.*$`)
+	const showArgs = "PROMPT_COMMAND='echo \"args=$# ${1-none}\"'\n"
+	hidden := []string{"args=0 none", "args=0 none", "args=0 none", "args=0 none"}
+	for _, tc := range []struct {
+		name, userRC, commands string
+		want                   []string
+	}{
+		{
+			// As on develop, where __firn_precmd runs the user's prompt
+			// commands with the arguments it was given.
+			"argument added by hand reaches prompt commands",
+			showArgs,
+			"PROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/__firn_precmd arg}\"\ntrue\nexit 0\n",
+			[]string{"args=0 none", "args=1 arg", "args=1 arg"},
+		},
+		{
+			"unquoted run hides Firn's words",
+			showArgs,
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
+			hidden,
+		},
+		{
+			"unquoted run splitting on ; hides Firn's words",
+			"IFS=' ;'\n" + showArgs,
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
+			hidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, tc.userRC, tc.commands)
+			got := argLines.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+			if r.code != 0 || !slices.Equal(got, tc.want) {
+				t.Fatalf("exit %d, prompt command saw %q, want %q\nstdout:\n%q", r.code, got, tc.want, r.stdout)
+			}
+		})
+	}
+	// The set builtin turned off in ~/.bashrc must not close a set -e shell:
+	// an ordinary prompt has no positional parameters to clear.
+	t.Run("set builtin turned off", func(t *testing.T) {
+		r := runIntegratedBash(t, bash, rcfile, "set -e\nenable -n set\n", "echo alive\nexit 0\n")
+		if r.code != 0 || !strings.Contains(r.stdout, "alive\n") || strings.Contains(r.stderr, "not found") {
+			t.Fatalf("exit %d, want 0 with alive printed\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 		}
 	})
 }
