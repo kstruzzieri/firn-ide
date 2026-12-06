@@ -1069,12 +1069,14 @@ func TestBashIntegrationUserPromptCommandCannotChangeStatus(t *testing.T) {
 // an assignment prefixed to it applies to the first step, and the saved value
 // run unquoted still runs as a command. Each case compares the shell's exit
 // code and the lines the commands print with plain bash from the same
-// ~/.bashrc. The unquoted case only runs commands that succeed: run that way,
-// the steps after __firn_precmd become its arguments, so no status is handed
-// on, and an appended prompt command sees 0.
+// ~/.bashrc. The unquoted cases only hand on statuses that need no hand-off:
+// run that way, the steps after __firn_precmd become its arguments, so no
+// status is handed on, and an appended prompt command sees 0. That run must
+// still run the user's prompt commands, and must leave no status behind for
+// a later prompt that skips __firn_precmd.
 func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	results := regexp.MustCompile(`(?m)^(alive|fallback|got=\d+)$`)
+	results := regexp.MustCompile(`(?m)^(alive|fallback|ran-hook|got=\d+)$`)
 	// keep returns the status it was called with, so in plain bash an appended
 	// prompt command sees the status of the command that finished, as it does
 	// in Firn.
@@ -1087,8 +1089,14 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 		},
 		{
 			"saved value run unquoted",
-			keepRC,
+			"PROMPT_COMMAND='echo ran-hook'\nreport() { echo \"got=$?\"; }\n",
 			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved; report'\ntrue\necho alive\nexit 0\n",
+		},
+		{
+			"unquoted run leaves no status for a later prompt",
+			"PROMPT_COMMAND=:\n",
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\nfalse\n" +
+				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
 		},
 		{
 			"condition prepended with && under set -e",

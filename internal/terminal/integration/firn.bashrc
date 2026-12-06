@@ -41,8 +41,8 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # Firn's own steps in PROMPT_COMMAND are not commands to mark. Compare
       # by removing the name as a prefix: unlike ==, that ignores nocasematch,
       # which would also skip a user's command whose name differs only in
-      # case. And [[ is a keyword: an alias, function or enable -n from
-      # ~/.bashrc, read before these functions, can replace test but not it.
+      # case. And [[ is a keyword: a function or enable -n from ~/.bashrc can
+      # replace test but not it (an alias for [[ would break this whole file).
       [[ -z ${BASH_COMMAND#__firn_precmd} ]] && return
       [[ -z ${BASH_COMMAND#__firn_return_status} ]] && return
       # With functrace the DEBUG trap also runs inside every function, our own
@@ -121,8 +121,15 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # Leave the status to __firn_return_status: bash runs PROMPT_COMMAND as
       # ordinary commands, so a non-zero return here would fire the user's
       # ERR trap a second time. Set it last, so that a run of PROMPT_COMMAND
-      # inside one of the user's prompt commands cannot replace it.
-      __firn_pending_status=$__firn_s
+      # inside one of the user's prompt commands cannot replace it. With
+      # arguments, PROMPT_COMMAND ran unquoted ($saved) and the steps after
+      # this one arrived here as words that will not run: leave no status for
+      # a later prompt to hand on.
+      if (( $# )); then
+        __firn_pending_status=
+      else
+        __firn_pending_status=$__firn_s
+      fi
       return 0
     }
     # A prompt command appended to PROMPT_COMMAND after startup runs after
@@ -160,8 +167,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     # __firn_precmd stays the first word, as when it was the whole value, so
     # an assignment the user puts in front applies to it, and the value run
     # unquoted ($saved) still runs it; the space before ; keeps the name whole
-    # when the value is split into words. No braces around the steps: either
-    # of those edits would then be a syntax error at every prompt.
+    # when the value is split into words. No braces around the steps: with
+    # them, the first edit is a syntax error at every prompt and the second
+    # runs "{" as a command.
     unset PROMPT_COMMAND
     PROMPT_COMMAND="__firn_precmd ; __firn_return_status && __firn_return_status"
   fi
