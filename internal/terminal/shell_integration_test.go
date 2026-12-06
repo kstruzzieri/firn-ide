@@ -1093,9 +1093,11 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved; report'\ntrue\necho alive\nexit 0\n",
 		},
 		{
+			// Calling the first word of the saved value by hand leaves a status
+			// pending (7); the unquoted run at the next prompt must clear it.
 			"unquoted run leaves no status for a later prompt",
 			"PROMPT_COMMAND=:\n",
-			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\nfalse\n" +
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n(exit 7); ${saved%% *}\n" +
 				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
 		},
 		{
@@ -1150,6 +1152,45 @@ func TestBashIntegrationIgnoresUserTestCommand(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestBashIntegrationPrecmdArguments: __firn_precmd tells an unquoted run of
+// PROMPT_COMMAND, whose later steps arrive as its arguments, from other calls
+// by its first argument on entry. The user's prompt commands run inside it,
+// so they must not see those words as $1 and on, and one that sets its own
+// positional parameters must not change that decision.
+func TestBashIntegrationPrecmdArguments(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	gotLines := regexp.MustCompile(`(?m)^got=\d+$`)
+	for _, tc := range []struct{ name, userRC, commands string }{
+		{
+			"prompt command sets positional parameters",
+			"PROMPT_COMMAND='set -- \"$?\"; (exit \"$1\")'\n",
+			"PROMPT_COMMAND=\"$PROMPT_COMMAND; echo got=\\$?\"\n(exit 42)\nexit 0\n",
+		},
+		{
+			"argument added by hand",
+			"",
+			"PROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/__firn_precmd arg}; echo got=\\$?\"\n(exit 42)\nexit 0\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, tc.userRC, tc.commands)
+			got := gotLines.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+			if want := []string{"got=0", "got=42"}; r.code != 0 || !slices.Equal(got, want) {
+				t.Fatalf("exit %d, appended prompt command saw %q, want %q\nstdout:\n%q\nstderr:\n%q",
+					r.code, got, want, r.stdout, r.stderr)
+			}
+		})
+	}
+	t.Run("unquoted run hides Firn's words", func(t *testing.T) {
+		r := runIntegratedBash(t, bash, rcfile, "PROMPT_COMMAND='echo \"args=$#\"'\n",
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n")
+		got := regexp.MustCompile(`(?m)^args=\d+$`).FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+		if want := []string{"args=0", "args=0", "args=0", "args=0"}; r.code != 0 || !slices.Equal(got, want) {
+			t.Fatalf("exit %d, prompt command saw %q, want %q\nstdout:\n%q", r.code, got, want, r.stdout)
+		}
+	})
 }
 
 // TestBashIntegrationNestedPromptRunKeepsStatus: a user prompt command may run

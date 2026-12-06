@@ -91,7 +91,16 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # A Firn name, not s: the user's prompt commands run below, in this
       # function's scope, and may assign or unset any name of their own.
       # Local, because one of them may run PROMPT_COMMAND again.
-      local __firn_s=$? __firn_cmd
+      local __firn_s=$? __firn_cmd __firn_unquoted=0
+      # Run unquoted ($saved), PROMPT_COMMAND passes the steps after this one
+      # here as words, starting with its ";", and they will not run. Note it
+      # now, before the user's prompt commands can set positional parameters
+      # of their own, then drop the words so that those commands do not see
+      # them as $1 and on.
+      if [[ ${1-} == ';' ]]; then
+        __firn_unquoted=1
+      fi
+      set --
       __firn_in_prompt_command=1
       __firn_osc "D;$__firn_s"
       __firn_osc A
@@ -121,11 +130,10 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # Leave the status to __firn_return_status: bash runs PROMPT_COMMAND as
       # ordinary commands, so a non-zero return here would fire the user's
       # ERR trap a second time. Set it last, so that a run of PROMPT_COMMAND
-      # inside one of the user's prompt commands cannot replace it. With
-      # arguments, PROMPT_COMMAND ran unquoted ($saved) and the steps after
-      # this one arrived here as words that will not run: leave no status for
-      # a later prompt to hand on.
-      if (( $# )); then
+      # inside one of the user's prompt commands cannot replace it. After an
+      # unquoted run nothing will hand it on: leave no status for a later
+      # prompt instead.
+      if [[ $__firn_unquoted -eq 1 ]]; then
         __firn_pending_status=
       else
         __firn_pending_status=$__firn_s
