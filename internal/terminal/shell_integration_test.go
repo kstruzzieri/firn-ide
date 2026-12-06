@@ -985,6 +985,205 @@ func TestBashIntegrationPS0Attributes(t *testing.T) {
 	}
 }
 
+// userDebugTrap stands in for a DEBUG trap set while ~/.bashrc runs: it logs
+// every command it sees to $HOME/debug-trap.
+const userDebugTrap = `trap 'printf "%s\n" "$BASH_COMMAND" >> "$HOME/debug-trap"' DEBUG` + "\n"
+
+// requireDebugTrapRan fails unless the user's DEBUG trap ran for each command.
+func requireDebugTrapRan(t *testing.T, home string, commands ...string) {
+	t.Helper()
+	log, err := os.ReadFile(filepath.Join(home, "debug-trap"))
+	if err != nil {
+		t.Fatalf("the user's DEBUG trap never ran: %v", err)
+	}
+	lines := strings.Split(string(log), "\n")
+	for _, c := range commands {
+		if !slices.Contains(lines, c) {
+			t.Fatalf("the user's DEBUG trap did not run for %q:\n%s", c, log)
+		}
+	}
+}
+
+// TestBashIntegrationKeepsUserDebugTrap: a DEBUG trap of the user's own must
+// keep running for every command. Bash 4.4+ marks commands from PS0 and needs
+// no trap, so the integration turns on beside it. Where the wrapper needs its
+// own DEBUG trap (bash before 4.4, or a PS0 that cannot carry the marker),
+// that trap would replace the user's, so the integration stays off and leaves
+// none of its functions or variables behind.
+func TestBashIntegrationKeepsUserDebugTrap(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	for path, pathRC := range markerPaths {
+		for opts, optsRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+			t.Run(path+"/"+opts, func(t *testing.T) {
+				r := runIntegratedBashMerged(t, bash, rcfile, pathRC+optsRC+userDebugTrap,
+					"false\necho ran\necho \"leftover=[$(compgen -A function -A variable __firn)]\"\nexit 0\n")
+				if r.code != 0 {
+					t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+				}
+				var want []string
+				if path == "default" && bashHasPS0(t, bash) {
+					want = []string{"D;0", "A", "C", "D;1", "A", "C", "D;0", "A", "C", "D;0", "A", "C"}
+				} else if !strings.Contains(r.stdout, "leftover=[]\n") {
+					t.Fatalf("integration stayed off but left functions or variables behind:\n%q", r.stdout)
+				}
+				if got := markers(r.stdout); !slices.Equal(got, want) {
+					t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+				}
+				requireDebugTrapRan(t, r.home, "false", "echo ran")
+			})
+		}
+	}
+}
+
+// TestBashIntegrationKeepsUserDebugTrapWithNocasematch: the startup check reads
+// PS0's attributes case-sensitively. With nocasematch on, the "a" of an indexed
+// array PS0 would match the "A" of an associative one, which cannot carry the
+// marker, and turn the integration off beside the user's trap.
+func TestBashIntegrationKeepsUserDebugTrapWithNocasematch(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	r := runIntegratedBashMerged(t, bash, rcfile, "shopt -s nocasematch\nPS0=('[arr]')\n"+userDebugTrap, "false\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;1", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "[arr]"+oscC) {
+		t.Fatalf("output lacks %q:\n%q", "[arr]"+oscC, r.stdout)
+	}
+	requireDebugTrapRan(t, r.home, "false")
+}
+
+// TestBashIntegrationPosixMode: in posix mode bash 5.1+ prints "trap -- - DEBUG"
+// for a DEBUG trap that is not set. That is no trap of the user's, so the
+// integration must turn on, on both marker paths.
+func TestBashIntegrationPosixMode(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	for path, pathRC := range markerPaths {
+		for opts, optsRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+			t.Run(path+"/"+opts, func(t *testing.T) {
+				r := runIntegratedBashMerged(t, bash, rcfile, pathRC+"set -o posix\n"+optsRC, "false\necho ran\nexit 0\n")
+				if r.code != 0 {
+					t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+				}
+				want := []string{"D;0", "A", "C", "D;1", "A", "C", "D;0", "A", "C"}
+				if got := markers(r.stdout); !slices.Equal(got, want) {
+					t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+				}
+			})
+		}
+	}
+}
+
+// TestBashIntegrationPS0FallbackKeepsUserDebugTrap: when PS0 stops taking the
+// marker after startup, the wrapper falls back to its own DEBUG trap. With a
+// trap of the user's in place it must keep theirs and leave commands
+// unmarked instead.
+func TestBashIntegrationPS0FallbackKeepsUserDebugTrap(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	// Posix mode too: there bash 5.1+ prints "trap -- - DEBUG" for no trap,
+	// and a real trap must still count as one.
+	for mode, modeRC := range map[string]string{"default": "", "posix": "set -o posix\n"} {
+		t.Run(mode, func(t *testing.T) {
+			r := runIntegratedBashMerged(t, bash, rcfile, modeRC+userDebugTrap, "readonly PS0=''\nfalse\necho ran\nexit 0\n")
+			if r.code != 0 {
+				t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+			}
+			want := []string{
+				"D;0", "A",
+				"C", "D;0", "A", // readonly PS0='': PS0 still had the marker
+				"D;1", "A", // false
+				"D;0", "A", // echo ran
+			}
+			if got := markers(r.stdout); !slices.Equal(got, want) {
+				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+			}
+			requireDebugTrapRan(t, r.home, "false", "echo ran")
+		})
+	}
+}
+
+// userPreexec is the hand-rolled preexec that many ~/.bashrc files carry: a
+// prompt command arms a flag, and the DEBUG trap acts on the next command and
+// clears it, so the hook runs once for each command typed.
+const userPreexec = `__u_armed=
+__u_arm() { __u_armed=1; }
+__u_preexec() {
+  [[ -n $__u_armed ]] || return 0
+  __u_armed=
+  printf '%s\n' "$BASH_COMMAND" >> "$HOME/preexec"
+}
+PROMPT_COMMAND=__u_arm
+trap '__u_preexec' DEBUG
+`
+
+// TestBashIntegrationUserPreexecSeesEachCommand: a DEBUG trap that acts once
+// per command, armed by a prompt command, must see the same commands as in
+// plain bash. The wrapper runs that prompt command inside __firn_precmd, so
+// any command PROMPT_COMMAND runs after __firn_precmd reaches the trap first
+// and uses up the flag.
+func TestBashIntegrationUserPreexecSeesEachCommand(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	const commands = "echo one\nfalse\necho two\nexit 0\n"
+	readLog := func(home string) string {
+		b, _ := os.ReadFile(filepath.Join(home, "preexec"))
+		return string(b)
+	}
+	plain := runIntegratedBash(t, bash, "", userPreexec, commands)
+	wantLog := readLog(plain.home)
+	if wantLog != "echo one\nfalse\necho two\nexit 0\n" {
+		t.Fatalf("plain bash preexec log = %q, want each command once; the test premise is wrong", wantLog)
+	}
+	for path, pathRC := range markerPaths {
+		t.Run(path, func(t *testing.T) {
+			r := runIntegratedBashMerged(t, bash, rcfile, pathRC+userPreexec, commands)
+			if r.code != 0 {
+				t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+			}
+			var want []string
+			if path == "default" && bashHasPS0(t, bash) {
+				want = []string{"D;0", "A", "C", "D;0", "A", "C", "D;1", "A", "C", "D;0", "A", "C"}
+			}
+			if got := markers(r.stdout); !slices.Equal(got, want) {
+				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+			}
+			if got := readLog(r.home); got != wantLog {
+				t.Fatalf("preexec log = %q, want %q (plain bash)\noutput:\n%q", got, wantLog, r.stdout)
+			}
+		})
+	}
+}
+
+// TestBashIntegrationErrTrapFiresOnceBesideUserDebugTrap: beside a DEBUG trap
+// of the user's, PROMPT_COMMAND is __firn_precmd alone. It must still not
+// hand on the failed status in a way that runs the user's ERR trap again.
+func TestBashIntegrationErrTrapFiresOnceBesideUserDebugTrap(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0; the integration stays off beside a DEBUG trap")
+	}
+	const userRC = "trap 'echo \"ERR at $BASH_COMMAND\" >> \"$HOME/log\"' ERR\n" + userDebugTrap
+	const commands = "false\necho ran\nexit 0\n"
+	r := runIntegratedBashMerged(t, bash, rcfile, userRC, commands)
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+	}
+	if got, want := markers(r.stdout), []string{"D;0", "A", "C", "D;1", "A", "C", "D;0", "A", "C"}; !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r.home, "log")); string(b) != "ERR at false\n" {
+		t.Fatalf("ERR log = %q, want one line for false\noutput:\n%q", b, r.stdout)
+	}
+	requireDebugTrapRan(t, r.home, "false", "echo ran")
+}
+
 // TestBashIntegrationArrayPromptCommandUnderNounsetAndErrexit: an array
 // PROMPT_COMMAND (Arch's /etc/bash.bashrc appends one) must survive set -u and
 // set -e, and every element must still run and see the finished status.

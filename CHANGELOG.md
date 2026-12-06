@@ -148,6 +148,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A prompt command of your own that runs Firn's with `eval` can still see the
   trap run again for that `eval`. (#665)
 
+- In bash 4.4 or newer, the terminal's success and failure bars and the Git
+  panel's refresh after a command now work when your `~/.bashrc` sets a DEBUG
+  trap of its own, and your trap keeps running. In bash 5.1 or newer they
+  also work with `set -o posix` in `~/.bashrc`. Before, either one turned the
+  bash integration off. With a DEBUG trap of your own, older bash, including
+  macOS's built-in bash 3.2, still leaves the integration off, as does a
+  `PS0` that cannot carry Firn's marker, because Firn would have to replace
+  your trap there. If your `PS0` can no longer take the marker later in the
+  session, for example after `readonly PS0=''`, commands from then on get no
+  bars, and your trap stays. Two limits remain beside a trap of your own: a
+  tool that installs its own DEBUG trap at the first prompt, such as
+  bash-preexec or atuin on bash 4.4 to 5.2, stops your trap from running
+  after that prompt, and a prompt command added to the end of the
+  `PROMPT_COMMAND` string after the shell starts sees `$?` as 0 rather than
+  the last command's status. (#663)
+
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
   Definition or a Structure outline, and their error underlines update again

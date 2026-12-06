@@ -5,12 +5,34 @@
 # file runs, and an unset variable would abort the first check and leave the
 # integration off.
 if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
-  # Do not clobber an existing DEBUG trap — bail to plain user config if present.
   # PROMPT_COMMAND may be a string or, since bash 5.1, an indexed array (Arch's
   # /etc/bash.bashrc appends to it whenever TERM is xterm*); both are kept.
-  # An associative or readonly PROMPT_COMMAND cannot be replaced: bail too.
+  # An associative or readonly PROMPT_COMMAND cannot be replaced: bail.
   __firn_prompt_decl="$(declare -p PROMPT_COMMAND 2>/dev/null || true)"
   __firn_prompt_refuse='^declare -[[:alpha:]-]*[Ar]'
+  # Call only on bash 4.4+, with nocasematch off (a vs A). PS0 cannot carry
+  # the marker when it is a nameref or has an attribute that rejects or
+  # changes it.
+  __firn_ps0_fixed() {
+    # PS0 can be redeclared between prompts. Bash 4.4+ exposes a set
+    # variable's attributes directly. Only a declared-but-unset variable
+    # needs declare -p: expanding it under nounset would abort the prompt.
+    # A nameref reports its target's attributes, so -R checks it apart.
+    local __firn_ps0_attrs
+    if [[ -n ${PS0+set} ]]; then
+      __firn_ps0_attrs=${PS0@a}
+    else
+      __firn_ps0_attrs=$(declare -p PS0 2>/dev/null) || __firn_ps0_attrs=
+      __firn_ps0_attrs=${__firn_ps0_attrs#declare -}
+      __firn_ps0_attrs=${__firn_ps0_attrs%% *}
+    fi
+    # eval, because bash 3.2 reads this whole file and has no [[ -R ]];
+    # [[, not test, for the same reason as in __firn_preexec.
+    eval '[[ -R PS0 ]]' || [[ $__firn_ps0_attrs == *[Ailr]* ]]
+  }
+  # Read the DEBUG trap here, not in a function: bash hides it inside a
+  # function that does not inherit it.
+  __firn_debug_trap=$(trap -p DEBUG)
   __firn_nocasematch=0
   if shopt -q nocasematch 2>/dev/null; then
     __firn_nocasematch=1
@@ -20,10 +42,24 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
   if [[ "$__firn_prompt_decl" =~ $__firn_prompt_refuse ]]; then
     __firn_prompt_ok=0
   fi
+  # In posix mode bash 5.1+ prints "trap -- - DEBUG" when no trap is set.
+  __firn_user_debug_trap=1
+  if [[ -z $__firn_debug_trap || $__firn_debug_trap == 'trap -- - DEBUG' ]]; then
+    __firn_user_debug_trap=0
+  fi
+  # Bash 4.4+ marks the start of a command from PS0 and sets no DEBUG trap, so
+  # a DEBUG trap of the user's own can stay. Older bash, and a PS0 that cannot
+  # carry the marker, need Firn's DEBUG trap, which would replace the user's:
+  # bail to plain user config then.
+  __firn_trap_ok=0
+  if { (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) && ! __firn_ps0_fixed; } ||
+    [[ $__firn_user_debug_trap -eq 0 ]]; then
+    __firn_trap_ok=1
+  fi
   if [[ $__firn_nocasematch -eq 1 ]]; then
     shopt -s nocasematch
   fi
-  if [[ -z "$(trap -p DEBUG)" && $__firn_prompt_ok -eq 1 ]]; then
+  if [[ $__firn_trap_ok -eq 1 && $__firn_prompt_ok -eq 1 ]]; then
     FIRN_SHELL_INTEGRATION=1
     __firn_osc() { printf '\033]133;%s\007' "$1"; }
     __firn_restore_status() { return "$1"; }
@@ -54,29 +90,19 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       __firn_osc C
     }
     __firn_update_ps0() {
-      # PS0 can be redeclared between prompts. Bash 4.4+ exposes a set
-      # variable's attributes directly. Only a declared-but-unset variable
-      # needs declare -p: expanding it under nounset would abort the prompt.
-      local __firn_ps0_attrs
-      if [[ -n ${PS0+set} ]]; then
-        __firn_ps0_attrs=${PS0@a}
-      else
-        __firn_ps0_attrs=$(declare -p PS0 2>/dev/null) || __firn_ps0_attrs=
-        __firn_ps0_attrs=${__firn_ps0_attrs#declare -}
-        __firn_ps0_attrs=${__firn_ps0_attrs%% *}
-      fi
-
-      # A nameref reports its target's attributes. Leave it and variables
-      # that reject or transform the marker alone. A readonly PS0 can still
-      # contain our marker if the user froze it after the previous prompt.
-      # eval, because bash 3.2 reads this whole file and has no [[ -R ]];
-      # [[, not test, for the same reason as in __firn_preexec.
-      if eval '[[ -R PS0 ]]' || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
+      # Leave a PS0 that cannot carry the marker alone. A readonly PS0 can
+      # still contain our marker if the user froze it after the previous
+      # prompt.
+      if __firn_ps0_fixed; then
         case ${PS0-} in
           *"$__firn_ps0_mark"*) ;;
           *)
             __firn_use_ps0=0
-            trap '__firn_preexec' DEBUG
+            # Never replace the user's own DEBUG trap from startup: commands
+            # then go unmarked instead.
+            if [[ $__firn_user_debug_trap -eq 0 ]]; then
+              trap '__firn_preexec' DEBUG
+            fi
             ;;
         esac
         return 0
@@ -185,7 +211,19 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     # them, the first edit is a syntax error at every prompt and the second
     # runs "{" as a command.
     unset PROMPT_COMMAND
-    PROMPT_COMMAND="__firn_precmd ; __firn_return_status && __firn_return_status"
+    # Beside a DEBUG trap of the user's from startup, run __firn_precmd alone.
+    # The user's prompt commands run inside it, and a trap that acts once per
+    # command, armed by one of them, would spend itself on the next command of
+    # Firn's instead of the user's. A prompt command appended later then sees
+    # 0 rather than the finished command's status.
+    if [[ $__firn_user_debug_trap -eq 1 ]]; then
+      PROMPT_COMMAND="__firn_precmd"
+    else
+      PROMPT_COMMAND="__firn_precmd ; __firn_return_status && __firn_return_status"
+    fi
+  else
+    unset -f __firn_ps0_fixed
+    unset __firn_user_debug_trap
   fi
-  unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok
+  unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok __firn_trap_ok __firn_debug_trap
 fi
