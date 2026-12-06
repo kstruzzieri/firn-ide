@@ -129,9 +129,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
   the integration still installs, and a blank Enter is not marked as a command.
   Before, these options could turn the integration off, print an error at every
-  prompt, or close the terminal. Unless `set -e` is on, a prompt command you
-  append to `PROMPT_COMMAND` later still sees the status of the command that
-  finished. (#649)
+  prompt, or close the terminal. A prompt command you append to
+  `PROMPT_COMMAND` later still sees the status of the command that finished.
+  (#649)
 
 - In bash 4.4 or newer, a command that starts with a subshell, such as
   `( make test )` or `(cd repo && git commit)`, now gets its success or failure
@@ -157,12 +157,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PS0` that cannot carry Firn's marker, because Firn would have to replace
   your trap there. If your `PS0` can no longer take the marker later in the
   session, for example after `readonly PS0=''`, commands from then on get no
-  bars, and your trap stays. Two limits remain beside a trap of your own: a
-  tool that installs its own DEBUG trap at the first prompt, such as
-  bash-preexec or atuin on bash 4.4 to 5.2, stops your trap from running
-  after that prompt, and a prompt command added to the end of the
-  `PROMPT_COMMAND` string after the shell starts sees `$?` as 0 rather than
-  the last command's status. (#663)
+  bars, and your trap stays. (#663)
+
+- In bash, your own prompt commands in `PROMPT_COMMAND` now run as plain bash
+  runs them: from the current value, outside Firn's hook, starting from the
+  status of the command that finished. Before, Firn ran a copy taken when the
+  shell started, from inside its own hook. That could close a `set -e` shell
+  at its first prompt when a prompt command ended on a false `&&` check, run
+  an ERR trap under `set -E` at every prompt, keep running a prompt command
+  that had taken itself out (such as bash-preexec's installer), make
+  `declare` in a prompt command local, stop `trap - DEBUG` from removing a
+  DEBUG trap, hide your DEBUG trap from a tool that chains it at the first
+  prompt (such as bash-preexec or atuin), and leave `PIPESTATUS` out of array
+  elements in bash 5.1 or newer. In bash 4.4 or newer, where Firn marks
+  commands through `PS0`, nothing of Firn's runs after your prompt commands,
+  so a DEBUG trap they arm, as bash-preexec's does, sees the first command
+  too. Some limits remain. The first prompt command in the string, or in an
+  array's first element, sees `$?` but not the whole `PIPESTATUS`, and `$_`
+  is the name of Firn's step. A condition or variable assignment put in front
+  of the whole value applies to Firn's step rather than to your first prompt
+  command. A prompt command that rewrites `PS0` drops the marker that gives
+  commands their bars. Under `set -e`, a prompt command that runs a saved
+  copy of the value with `eval` sees `$?` as 0. If `PS0` stops taking the
+  marker partway through a session, the next command gets no bar before
+  Firn's fallback takes over. Where Firn marks commands with a DEBUG trap
+  instead (bash before 4.4, including macOS's bash 3.2, or a `PS0` that
+  cannot take the marker), bash-preexec misses the first command after it
+  installs. A saved copy of the value run unquoted (`$saved`) still runs your
+  prompt commands inside Firn's hook, and needs an `IFS` with a space and a
+  newline. (#667)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
