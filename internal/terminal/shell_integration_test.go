@@ -1220,6 +1220,12 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 			[]string{"args=0 none", "args=1 arg", "args=1 arg"},
 		},
 		{
+			"argument added by hand that names Firn's step reaches prompt commands",
+			showArgs,
+			"PROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/__firn_precmd __firn_return_status}\"\ntrue\nexit 0\n",
+			[]string{"args=0 none", "args=1 __firn_return_status", "args=1 __firn_return_status"},
+		},
+		{
 			"unquoted run hides Firn's words",
 			showArgs,
 			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
