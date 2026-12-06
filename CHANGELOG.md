@@ -157,7 +157,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   off, as does a `PS0` that cannot carry Firn's marker, because Firn would
   have to replace your trap there. If your `PS0` stops carrying the marker
   later in the session, commands from then on get no bars, and your trap
-  stays. (#663)
+  stays. Beside such a trap, a prompt command you add to `PROMPT_COMMAND`
+  after the shell starts sees `$?` as 0, not the last command's status.
+  (#663)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to

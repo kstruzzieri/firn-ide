@@ -211,7 +211,16 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     # them, the first edit is a syntax error at every prompt and the second
     # runs "{" as a command.
     unset PROMPT_COMMAND
-    PROMPT_COMMAND="__firn_precmd ; __firn_return_status && __firn_return_status"
+    # Beside a DEBUG trap of the user's from startup, run __firn_precmd alone.
+    # The user's prompt commands run inside it, and a trap that acts once per
+    # command, armed by one of them, would spend itself on the next command of
+    # Firn's instead of the user's. A prompt command appended later then sees
+    # 0 rather than the finished command's status.
+    if [[ $__firn_user_debug_trap -eq 1 ]]; then
+      PROMPT_COMMAND="__firn_precmd"
+    else
+      PROMPT_COMMAND="__firn_precmd ; __firn_return_status && __firn_return_status"
+    fi
   else
     unset -f __firn_ps0_fixed
     unset __firn_user_debug_trap
