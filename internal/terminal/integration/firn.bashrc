@@ -38,7 +38,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # command substitution in PS1 would print a C marker into the prompt.
       (( BASH_SUBSHELL )) && return
       [[ -n "${COMP_LINE-}" ]] && return
+      # Firn's own steps in PROMPT_COMMAND are not commands to mark.
       [[ "$BASH_COMMAND" == __firn_precmd ]] && return
+      [[ "$BASH_COMMAND" == __firn_return_status ]] && return
       # With functrace the DEBUG trap also runs inside every function, our own
       # included; ignore the hits that come from inside __firn_*.
       [[ "${FUNCNAME[1]-}" == __firn_* ]] && return
@@ -108,16 +110,19 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
-      # Bash ignores a prompt command's status, but returning a non-zero one
-      # still trips errexit in the caller, so under set -e return 0. Otherwise
-      # return the real status: a prompt command appended to PROMPT_COMMAND
-      # after startup runs after this function and must see it, not 0.
-      # Test the option itself: [[ $- == *e* ]] is pattern matching, and with
-      # nocasematch on it also matches the E that set -E adds to $-, which would
-      # make this return 0 and lose the status the caller needs.
-      [[ -o errexit ]] && return 0
-      return $s
+      # Keep the status for __firn_return_status rather than returning it:
+      # bash runs PROMPT_COMMAND as ordinary commands, so a non-zero return
+      # here would fire the user's ERR trap a second time and trip errexit.
+      __firn_last_status=$s
     }
+    # A prompt command appended to PROMPT_COMMAND after startup runs after
+    # __firn_precmd and must see the finished command's status, not 0.
+    # PROMPT_COMMAND calls this as "__firn_return_status && __firn_return_status":
+    # a failure before the last && fires no ERR trap and trips no errexit, and
+    # on success the second call returns 0 again. A ":" there would instead be
+    # a command the DEBUG trap marks as started.
+    __firn_last_status=0
+    __firn_return_status() { return "$__firn_last_status"; }
     __firn_use_ps0=0
     if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
       __firn_use_ps0=1
@@ -129,7 +134,7 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     fi
     # Plain assignment to an array only replaces element 0; unset first.
     unset PROMPT_COMMAND
-    PROMPT_COMMAND="__firn_precmd"
+    PROMPT_COMMAND="__firn_precmd; __firn_return_status && __firn_return_status"
   fi
   unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok
 fi

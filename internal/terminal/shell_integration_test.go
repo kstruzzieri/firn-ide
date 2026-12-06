@@ -1006,11 +1006,30 @@ func TestBashIntegrationAppendedPromptCommandSeesStatus(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch: the errexit
-// check in __firn_precmd must not use pattern matching. With nocasematch on,
-// *e* also matches the E that set -E (errtrace) puts in $-, so an appended
-// prompt command would see 0 instead of the status of the command that
-// finished.
+// TestBashIntegrationAppendedPromptCommandSeesStatusUnderErrexit: with set -e
+// on, the appended prompt command still sees the finished status, and handing
+// it on does not close the shell.
+func TestBashIntegrationAppendedPromptCommandSeesStatusUnderErrexit(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		"report() { printf 'appended-status=%s\\n' \"$?\"; }\n",
+		"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nset -e\n! true\necho alive\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d under errexit\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "alive") {
+		t.Fatalf("shell did not survive errexit:\n%q", r.stdout)
+	}
+	if !strings.Contains(r.stdout, "appended-status=1") {
+		t.Fatalf("appended prompt command did not see status 1 under errexit:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch: the status
+// hand-off to an appended prompt command must not depend on pattern matching.
+// With nocasematch on, *e* also matches the E that set -E (errtrace) puts in
+// $-, so an errexit check written that way would hand on 0 instead of the
+// status of the command that finished.
 func TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	r := runIntegratedBash(t, bash, rcfile,
@@ -1021,6 +1040,54 @@ func TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch(t *testin
 	}
 	if !strings.Contains(r.stdout, "appended-status=1") {
 		t.Fatalf("appended prompt command did not see status 1 with nocasematch and set -E:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationErrTrapFiresOnce: the user's ERR trap fires once for a
+// failed command, as in plain bash. Before the fix, __firn_precmd returned the
+// failed status from the call in PROMPT_COMMAND, so bash counted a second
+// failed command. set -E also runs the trap inside Firn's own functions, so any
+// of their commands that fails outside a test shows up here too.
+func TestBashIntegrationErrTrapFiresOnce(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	const errRC = "set -E\ntrap 'echo \"ERR at $BASH_COMMAND\" >> \"$HOME/log\"' ERR\n"
+	// The blank line after a command that succeeded catches a C marker printed
+	// by the prompt command itself: anywhere else it only moves the next
+	// command's C earlier, and the sequence looks the same.
+	const commands = "false\necho ran\n\nexit 0\n"
+	readLog := func(home string) string {
+		b, _ := os.ReadFile(filepath.Join(home, "log"))
+		return string(b)
+	}
+	for path, pathRC := range markerPaths {
+		for opts, optsRC := range map[string]string{"no options": "", "functrace": "set -T\n", "xtrace": "set -x\n"} {
+			t.Run(path+"/"+opts, func(t *testing.T) {
+				userRC := pathRC + optsRC + errRC
+				plain := runIntegratedBash(t, bash, "", userRC, commands)
+				wantLog := readLog(plain.home)
+				if wantLog != "ERR at false\n" {
+					t.Fatalf("plain bash ERR log = %q, want one line for false; the test premise is wrong", wantLog)
+				}
+
+				r := runIntegratedBashMerged(t, bash, rcfile, userRC, commands)
+				if r.code != 0 {
+					t.Fatalf("interactive shell exited %d:\n%q", r.code, r.stdout)
+				}
+				if got := readLog(r.home); got != wantLog {
+					t.Fatalf("ERR log = %q, want %q (plain bash)\noutput:\n%q", got, wantLog, r.stdout)
+				}
+				want := []string{
+					"D;0", "A",
+					"C", "D;1", "A", // false
+					"C", "D;0", "A", // echo ran
+					"D;0", "A", // blank line
+					"C", // exit 0
+				}
+				if got := markers(r.stdout); !slices.Equal(got, want) {
+					t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+				}
+			})
+		}
 	}
 }
 
