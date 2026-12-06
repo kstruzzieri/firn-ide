@@ -145,8 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer runs an extra time after a command fails. Before, Firn's prompt
   hook passed the failed status on in a way bash counted as a second failure,
   so the trap ran again as the next prompt appeared, reporting `return $s`.
-  A prompt command of your own that runs Firn's with `eval` still sees the
-  trap run once more, for that `eval`. (#665)
+  A prompt command of your own that runs Firn's with `eval` can still see the
+  trap run again for that `eval`. (#665)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to

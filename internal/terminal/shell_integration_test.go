@@ -928,6 +928,25 @@ func TestBashIntegrationReadonlyPS0(t *testing.T) {
 	}
 }
 
+// TestBashIntegrationLeavesNamerefPS0Alone: a PS0 declared as a nameref points
+// at a variable of the user's own. The wrapper must not write its marker
+// through it into that variable; the DEBUG trap marks commands instead.
+func TestBashIntegrationLeavesNamerefPS0Alone(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !bashHasPS0(t, bash) {
+		t.Skip("bash before 4.4 has no PS0")
+	}
+	r := runIntegratedBashMerged(t, bash, rcfile, "ps0_target='[t]'\ndeclare -n PS0=ps0_target\n",
+		"printf 'target=%s\\n' \"$ps0_target\"\nexit 0\n")
+	if r.code != 0 || !strings.Contains(r.stdout, "target=[t]\n") {
+		t.Fatalf("shell exited %d, want 0 and the nameref's target unchanged:\n%q", r.code, r.stdout)
+	}
+	want := []string{"D;0", "A", "C", "D;0", "A", "C"}
+	if got := markers(r.stdout); !slices.Equal(got, want) {
+		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	}
+}
+
 func TestBashIntegrationPS0Attributes(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	if !bashHasPS0(t, bash) {
@@ -1045,19 +1064,31 @@ func TestBashIntegrationUserPromptCommandCannotChangeStatus(t *testing.T) {
 }
 
 // TestBashIntegrationEditedPromptCommandMatchesPlainBash: Firn's PROMPT_COMMAND
-// must act as one command, like the single prompt command it replaces, when
-// the user puts a condition around it: a guard appended with || covers all of
-// it, and a condition prepended with && skips all of it, status hand-off
-// included. Each case compares the shell's exit code and the lines the
-// commands print with plain bash from the same ~/.bashrc.
+// must survive the edits users make to the single prompt command it replaces.
+// A condition prepended with && skips Firn's steps and leaves its own status,
+// an assignment prefixed to it applies to the first step, and the saved value
+// run unquoted still runs as a command. Each case compares the shell's exit
+// code and the lines the commands print with plain bash from the same
+// ~/.bashrc. The unquoted case only runs commands that succeed: run that way,
+// the steps after __firn_precmd become its arguments, so no status is handed
+// on, and an appended prompt command sees 0.
 func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	results := regexp.MustCompile(`(?m)^(alive|fallback|got=\d+)$`)
+	// keep returns the status it was called with, so in plain bash an appended
+	// prompt command sees the status of the command that finished, as it does
+	// in Firn.
+	const keepRC = "keep() { return; }\nPROMPT_COMMAND=keep\nreport() { echo \"got=$?\"; }\n"
 	for _, tc := range []struct{ name, userRC, commands string }{
 		{
-			"guard appended with ||",
-			`PROMPT_COMMAND='[ "$?" -eq 0 ]'` + "\n",
-			"PROMPT_COMMAND+=' || :'\nset -e\n! true\necho alive\nexit 0\n",
+			"assignment prefixed",
+			keepRC,
+			"PROMPT_COMMAND=\"LC_ALL=C $PROMPT_COMMAND; report\"\nfalse\necho alive\nexit 0\n",
+		},
+		{
+			"saved value run unquoted",
+			keepRC,
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved; report'\ntrue\necho alive\nexit 0\n",
 		},
 		{
 			"condition prepended with && under set -e",
@@ -1086,23 +1117,67 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationIgnoresUserAliases: Firn's functions are defined after
-// ~/.bashrc runs, so an alias from it is expanded inside them. A user's alias
-// for test must not run in place of Firn's checks, which would print its
-// output at every prompt and drop the C markers.
-func TestBashIntegrationIgnoresUserAliases(t *testing.T) {
+// TestBashIntegrationIgnoresUserTestCommand: Firn's functions are defined
+// after ~/.bashrc runs, so an alias from it is expanded inside them, and the
+// user may also replace test with a function or turn the builtin off with
+// enable -n. None of these may stand in for Firn's checks: that would print at
+// every prompt and drop the C markers.
+func TestBashIntegrationIgnoresUserTestCommand(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	for path, pathRC := range markerPaths {
-		t.Run(path, func(t *testing.T) {
-			r := runIntegratedBashMerged(t, bash, rcfile, pathRC+"alias test='echo project-tests'\n", "echo hello\nexit 0\n")
-			if r.code != 0 || strings.Contains(r.stdout, "project-tests") {
-				t.Fatalf("shell exited %d, want 0 and no alias output:\n%q", r.code, r.stdout)
-			}
-			want := []string{"D;0", "A", "C", "D;0", "A", "C"}
-			if got := markers(r.stdout); !slices.Equal(got, want) {
-				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
-			}
-		})
+	for name, testRC := range map[string]string{
+		"alias":     "alias test='echo project-tests'\n",
+		"function":  "test() { echo project-tests; }\n",
+		"enable -n": "enable -n test\n",
+	} {
+		for path, pathRC := range markerPaths {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				r := runIntegratedBashMerged(t, bash, rcfile, pathRC+testRC, "echo hello\nexit 0\n")
+				if r.code != 0 || strings.Contains(r.stdout, "project-tests") || strings.Contains(r.stdout, "builtin") {
+					t.Fatalf("shell exited %d, want 0 and no output from test or errors about it:\n%q", r.code, r.stdout)
+				}
+				want := []string{"D;0", "A", "C", "D;0", "A", "C"}
+				if got := markers(r.stdout); !slices.Equal(got, want) {
+					t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+				}
+			})
+		}
+	}
+}
+
+// TestBashIntegrationNestedPromptRunKeepsStatus: a user prompt command may run
+// PROMPT_COMMAND again itself, as a redraw hook with a recursion guard does.
+// That inner run must not change the status the outer run hands on to an
+// appended prompt command.
+func TestBashIntegrationNestedPromptRunKeepsStatus(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile,
+		"redraw() { [[ -n ${redrawing-} ]] && return; redrawing=1; eval \"$PROMPT_COMMAND\"; redrawing=; }\n"+
+			"PROMPT_COMMAND=redraw\nreport() { echo \"status=$?\"; }\n",
+		"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nfalse\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	// The inner run starts after the hook's own commands, so its report sees 0;
+	// the outer report, last, must see the 1 from false.
+	if !strings.Contains(oscMarker.ReplaceAllString(r.stdout, ""), "status=0\nstatus=1\n") {
+		t.Fatalf("outer prompt command did not see status 1 after the inner run:\n%q", r.stdout)
+	}
+}
+
+// TestBashIntegrationRemovedPrecmdHandsOnNoStaleStatus: a user who takes
+// __firn_precmd out of PROMPT_COMMAND and keeps the rest must not be handed a
+// status saved at an earlier prompt. The hand-off belongs to the prompt whose
+// __firn_precmd just ran; otherwise the status passes through unchanged.
+func TestBashIntegrationRemovedPrecmdHandsOnNoStaleStatus(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	r := runIntegratedBash(t, bash, rcfile, "report() { echo \"got=$?\"; }\n",
+		"false\nPROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/:}; report\"\ntrue\nexit 0\n")
+	if r.code != 0 {
+		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	}
+	got := regexp.MustCompile(`(?m)^got=\d+$`).FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+	if want := []string{"got=0", "got=0"}; !slices.Equal(got, want) {
+		t.Fatalf("appended prompt command saw %q, want %q\nstdout:\n%q", got, want, r.stdout)
 	}
 }
 
@@ -1212,7 +1287,7 @@ func TestBashIntegrationUserPromptCommandFailureExits(t *testing.T) {
 	if r.code != 1 {
 		t.Fatalf("exit code = %d, want 1\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "pc-saw=1") {
+	if !strings.Contains(r.stdout, "pc-saw=1\n") {
 		t.Fatalf("prompt command did not see status 1:\n%q", r.stdout)
 	}
 	if strings.Contains(r.stdout, "not-reached") {
@@ -1236,7 +1311,7 @@ func TestBashIntegrationErrexitWithUserPromptCommand(t *testing.T) {
 	if !strings.Contains(r.stdout, "alive") {
 		t.Fatalf("shell did not survive errexit:\n%q", r.stdout)
 	}
-	if !strings.Contains(r.stdout, "pc-saw=1") {
+	if !strings.Contains(r.stdout, "pc-saw=1\n") {
 		t.Fatalf("prompt command did not see status 1:\n%q", r.stdout)
 	}
 }
