@@ -1101,10 +1101,18 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
 		},
 		{
-			// The same, with an IFS that also splits on ";": the words handed to
-			// __firn_precmd then start with the name of Firn's next step.
-			"unquoted run splitting on ; leaves no status for a later prompt",
-			"IFS=' ;'\nPROMPT_COMMAND=:\n",
+			// The same, with an IFS that also splits on ";" and on a letter of
+			// Firn's step names: "&&" is then the only word left to tell the
+			// run by.
+			"unquoted run splitting on ; and s leaves no status for a later prompt",
+			"IFS=' ;s'\nPROMPT_COMMAND=:\n",
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n(exit 7); ${saved%% *}\n" +
+				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
+		},
+		{
+			// And with one that splits on "&": then ";" is.
+			"unquoted run splitting on & leaves no status for a later prompt",
+			"IFS=' &'\nPROMPT_COMMAND=:\n",
 			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n(exit 7); ${saved%% *}\n" +
 				"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n",
 		},
@@ -1164,7 +1172,7 @@ func TestBashIntegrationIgnoresUserTestCommand(t *testing.T) {
 
 // TestBashIntegrationPrecmdArguments: __firn_precmd tells an unquoted run of
 // PROMPT_COMMAND, whose later steps arrive as its arguments, from other calls
-// by its first argument on entry. The user's prompt commands run inside it,
+// by the ";" or "&&" among those arguments, on entry. The user's prompt commands run inside it,
 // so they must not see those words as $1 and on, and one that sets its own
 // positional parameters must not change that decision.
 func TestBashIntegrationPrecmdArguments(t *testing.T) {
@@ -1180,6 +1188,11 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 			"argument added by hand",
 			"",
 			"PROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/__firn_precmd arg}; echo got=\\$?\"\n(exit 42)\nexit 0\n",
+		},
+		{
+			"argument added by hand that names Firn's step",
+			"",
+			"PROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/__firn_precmd __firn_return_status}; echo got=\\$?\"\n(exit 42)\nexit 0\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1213,8 +1226,14 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 			hidden,
 		},
 		{
-			"unquoted run splitting on ; hides Firn's words",
-			"IFS=' ;'\n" + showArgs,
+			"unquoted run splitting on ; and s hides Firn's words",
+			"IFS=' ;s'\n" + showArgs,
+			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
+			hidden,
+		},
+		{
+			"unquoted run splitting on & hides Firn's words",
+			"IFS=' &'\n" + showArgs,
 			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
 			hidden,
 		},

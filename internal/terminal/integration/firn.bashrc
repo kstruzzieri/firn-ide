@@ -91,16 +91,16 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # A Firn name, not s: the user's prompt commands run below, in this
       # function's scope, and may assign or unset any name of their own.
       # Local, because one of them may run PROMPT_COMMAND again.
-      local __firn_s=$? __firn_cmd __firn_arg __firn_unquoted=0
+      local __firn_s=$? __firn_cmd __firn_unquoted=0
       # Run unquoted ($saved), PROMPT_COMMAND passes the steps after this one
-      # here as words, and they will not run. Look for the name of the next
-      # step, not the ";" before it: an IFS that splits on ";" drops that
-      # word. Remove the name as a prefix, which ignores nocasematch. Decide
-      # now, before the user's prompt commands can set positional parameters
-      # of their own, and drop Firn's words so that those commands do not see
-      # them as $1 and on. Any other arguments are theirs, as before.
-      for __firn_arg; do
-        if [[ -n $__firn_arg && -z ${__firn_arg#__firn_return_status} ]]; then
+      # here as words, and they will not run. Look for its operators among
+      # them: they have no letters for nocasematch or an IFS to change, and
+      # only an IFS with both ";" and "&" removes both. Decide now, before the
+      # user's prompt commands can set positional parameters of their own, and
+      # drop Firn's words so that those commands do not see them as $1 and
+      # on. Any other arguments are theirs, as before.
+      for __firn_cmd; do
+        if [[ $__firn_cmd == ';' || $__firn_cmd == '&&' ]]; then
           __firn_unquoted=1
         fi
       done
