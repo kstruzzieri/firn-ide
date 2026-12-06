@@ -1001,7 +1001,7 @@ func TestBashIntegrationAppendedPromptCommandSeesStatus(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "appended-status=1") {
+	if !strings.Contains(r.stdout, "appended-status=1\n") {
 		t.Fatalf("appended prompt command did not see status 1:\n%q", r.stdout)
 	}
 }
@@ -1028,12 +1028,12 @@ func TestBashIntegrationUserPromptCommandCannotChangeStatus(t *testing.T) {
 	t.Run("assigns s", func(t *testing.T) {
 		r := runIntegratedBash(t, bash, rcfile,
 			"report() { printf 'appended-status=%s\\n' \"$?\"; }\nPROMPT_COMMAND='s=7'\n",
-			"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\nfalse\nexit 0\n")
+			"PROMPT_COMMAND=\"$PROMPT_COMMAND; report\"\n(exit 42)\nexit 0\n")
 		if r.code != 0 {
 			t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 		}
-		if !strings.Contains(r.stdout, "appended-status=1") || strings.Contains(r.stdout, "appended-status=7") {
-			t.Fatalf("appended prompt command did not see status 1 after false:\n%q", r.stdout)
+		if !strings.Contains(r.stdout, "appended-status=42\n") || strings.Contains(r.stdout, "appended-status=7") {
+			t.Fatalf("appended prompt command did not see status 42:\n%q", r.stdout)
 		}
 	})
 	t.Run("unsets s under set -eu", func(t *testing.T) {
@@ -1044,19 +1044,65 @@ func TestBashIntegrationUserPromptCommandCannotChangeStatus(t *testing.T) {
 	})
 }
 
-// TestBashIntegrationSkippedPrecmdPassesStatusThrough: when an edited
-// PROMPT_COMMAND skips __firn_precmd, the status hand-off after it must pass on
-// the status it was given, not one kept from an earlier prompt.
-func TestBashIntegrationSkippedPrecmdPassesStatusThrough(t *testing.T) {
+// TestBashIntegrationEditedPromptCommandMatchesPlainBash: Firn's PROMPT_COMMAND
+// must act as one command, like the single prompt command it replaces, when
+// the user puts a condition around it: a guard appended with || covers all of
+// it, and a condition prepended with && skips all of it, status hand-off
+// included. Each case compares the shell's exit code and the lines the
+// commands print with plain bash from the same ~/.bashrc.
+func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	r := runIntegratedBash(t, bash, rcfile,
-		"report() { printf 'appended-status=%s\\n' \"$?\"; }\n",
-		"PROMPT_COMMAND=\"false && $PROMPT_COMMAND; report\"\ntrue\nexit 0\n")
-	if r.code != 0 {
-		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+	results := regexp.MustCompile(`(?m)^(alive|fallback|got=\d+)$`)
+	for _, tc := range []struct{ name, userRC, commands string }{
+		{
+			"guard appended with ||",
+			`PROMPT_COMMAND='[ "$?" -eq 0 ]'` + "\n",
+			"PROMPT_COMMAND+=' || :'\nset -e\n! true\necho alive\nexit 0\n",
+		},
+		{
+			"condition prepended with && under set -e",
+			"PROMPT_COMMAND=:\n",
+			"set -e\nPROMPT_COMMAND=\"false && $PROMPT_COMMAND || echo fallback\"\ntrue\nexit 0\n",
+		},
+		{
+			"condition prepended with && passes its status on",
+			"PROMPT_COMMAND=:\nreport() { echo \"got=$?\"; }\n",
+			"PROMPT_COMMAND=\"(exit 42) && $PROMPT_COMMAND; report\"\ntrue\nexit 0\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := runIntegratedBash(t, bash, "", tc.userRC, tc.commands)
+			want := results.FindAllString(oscMarker.ReplaceAllString(plain.stdout, ""), -1)
+			if len(want) == 0 {
+				t.Fatalf("plain bash printed none of the expected lines; the test premise is wrong\nstdout:\n%q\nstderr:\n%q", plain.stdout, plain.stderr)
+			}
+			r := runIntegratedBash(t, bash, rcfile, tc.userRC, tc.commands)
+			got := results.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+			if r.code != plain.code || !slices.Equal(got, want) {
+				t.Fatalf("exit %d, lines %q; plain bash: exit %d, lines %q\nstdout:\n%q\nstderr:\n%q",
+					r.code, got, plain.code, want, r.stdout, r.stderr)
+			}
+		})
 	}
-	if !strings.Contains(r.stdout, "appended-status=1") || strings.Contains(r.stdout, "appended-status=0") {
-		t.Fatalf("appended prompt command did not see the status of false:\n%q", r.stdout)
+}
+
+// TestBashIntegrationIgnoresUserAliases: Firn's functions are defined after
+// ~/.bashrc runs, so an alias from it is expanded inside them. A user's alias
+// for test must not run in place of Firn's checks, which would print its
+// output at every prompt and drop the C markers.
+func TestBashIntegrationIgnoresUserAliases(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	for path, pathRC := range markerPaths {
+		t.Run(path, func(t *testing.T) {
+			r := runIntegratedBashMerged(t, bash, rcfile, pathRC+"alias test='echo project-tests'\n", "echo hello\nexit 0\n")
+			if r.code != 0 || strings.Contains(r.stdout, "project-tests") {
+				t.Fatalf("shell exited %d, want 0 and no alias output:\n%q", r.code, r.stdout)
+			}
+			want := []string{"D;0", "A", "C", "D;0", "A", "C"}
+			if got := markers(r.stdout); !slices.Equal(got, want) {
+				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+			}
+		})
 	}
 }
 
@@ -1091,7 +1137,7 @@ func TestBashIntegrationAppendedPromptCommandSeesStatusWithNocasematch(t *testin
 	if r.code != 0 {
 		t.Fatalf("interactive shell exited %d\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "appended-status=1") {
+	if !strings.Contains(r.stdout, "appended-status=1\n") {
 		t.Fatalf("appended prompt command did not see status 1 with nocasematch and set -E:\n%q", r.stdout)
 	}
 }

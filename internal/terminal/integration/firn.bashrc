@@ -40,9 +40,10 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       [[ -n "${COMP_LINE-}" ]] && return
       # Firn's own steps in PROMPT_COMMAND are not commands to mark. test, not
       # [[ ]]: with nocasematch on, == would also skip a user's command whose
-      # name differs only in case.
-      test "$BASH_COMMAND" = __firn_precmd && return
-      test "$BASH_COMMAND" = __firn_return_status && return
+      # name differs only in case. builtin, because these functions are read
+      # after ~/.bashrc and its aliases (alias test=...) would expand here.
+      builtin test "$BASH_COMMAND" = __firn_precmd && return
+      builtin test "$BASH_COMMAND" = __firn_return_status && return
       # With functrace the DEBUG trap also runs inside every function, our own
       # included; ignore the hits that come from inside __firn_*.
       [[ "${FUNCNAME[1]-}" == __firn_* ]] && return
@@ -67,7 +68,7 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # A nameref reports its target's attributes. Leave it and variables
       # that reject or transform the marker alone. A readonly PS0 can still
       # contain our marker if the user froze it after the previous prompt.
-      if test -R PS0 || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
+      if builtin test -R PS0 || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
         case ${PS0-} in
           *"$__firn_ps0_mark"*) ;;
           *)
@@ -126,16 +127,12 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     # call returns 0 again. A ":" there would instead be a command the DEBUG
     # trap marks as started.
     __firn_return_status() {
-      # Hand each status on once. If an edited PROMPT_COMMAND skipped
-      # __firn_precmd, pass on $? rather than an earlier prompt's status.
-      local __firn_status=${__firn_last_status-$?}
-      unset __firn_last_status
       # Under set -e return 0: a prompt command that runs the saved
       # PROMPT_COMMAND with eval would end on this failure and close the
       # shell. Test the option itself: with nocasematch on, [[ $- == *e* ]]
       # also matches the E that set -E adds to $-.
       [[ -o errexit ]] && return 0
-      return "$__firn_status"
+      return "$__firn_last_status"
     }
     __firn_use_ps0=0
     if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
@@ -147,8 +144,12 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       trap '__firn_preexec' DEBUG
     fi
     # Plain assignment to an array only replaces element 0; unset first.
+    # The braces keep Firn's steps one command, as __firn_precmd alone was, so
+    # a condition the user adds around PROMPT_COMMAND later ($PROMPT_COMMAND
+    # || :, or cmd && $PROMPT_COMMAND) covers or skips all of them. A group
+    # whose last list fails before its final && fires no ERR trap either.
     unset PROMPT_COMMAND
-    PROMPT_COMMAND="__firn_precmd; __firn_return_status && __firn_return_status"
+    PROMPT_COMMAND="{ __firn_precmd; __firn_return_status && __firn_return_status; }"
   fi
   unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok
 fi
