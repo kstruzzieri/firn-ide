@@ -1,4 +1,7 @@
 # Firn IDE shell integration (OSC 133)
+# docs/shell-integration-bash.md says which setups this file must handle as
+# plain bash does, which it handles with known differences, and which it does
+# not support. Judge a change or a bug report against that page.
 [[ -f "$HOME/.bashrc" ]] && source "$HOME/.bashrc"
 
 # ${VAR-}, not $VAR: an rc file may have turned on nounset (set -u) before this
@@ -68,11 +71,12 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
   if [[ $__firn_trap_ok -eq 1 && $__firn_prompt_ok -eq 1 ]]; then
     FIRN_SHELL_INTEGRATION=1
     __firn_osc() { printf '\033]133;%s\007' "$1"; }
-    __firn_restore_status() { return "$1"; }
     # Firn's steps, which go first in PROMPT_COMMAND. The user's prompt
     # commands follow them in the live value and run as in plain bash: at the
     # top level, each seeing the status the hand-off below leaves. The space
-    # before ; keeps the first name whole when the value is split into words.
+    # before ; keeps the first name whole when the value is split into words,
+    # so an unquoted run ($saved), which is not supported, still marks the
+    # prompt instead of failing on a "__firn_precmd;" command.
     __firn_handoff='__firn_return_status && __firn_return_status'
     __firn_head="__firn_precmd ; $__firn_handoff"
     __firn_preexec_done=1
@@ -104,43 +108,12 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       __firn_preexec_done=0
       return "$__firn_s"
     }
-    # Bash 5.1+ runs each element of an array PROMPT_COMMAND in turn, so there
-    # the step is an element of its own, last. Otherwise it ends the string.
-    # Check the version first: older bash, macOS's 3.2 included, then starts
-    # no subshell.
-    __firn_add_prompt_end() {
-      local __firn_decl=
-      if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
-        __firn_decl=$(declare -p PROMPT_COMMAND 2>/dev/null) || __firn_decl=
-      fi
-      if [[ ${__firn_decl#declare -a} != "$__firn_decl" ]]; then
-        PROMPT_COMMAND+=('__firn_prompt_end && __firn_prompt_end')
-      else
-        PROMPT_COMMAND+=$'\n__firn_prompt_end && __firn_prompt_end'
-      fi
-    }
     __firn_update_ps0() {
       # Leave a PS0 that cannot carry the marker alone. A readonly PS0 can
       # still contain our marker if the user froze it after the previous
-      # prompt.
-      if __firn_ps0_fixed; then
-        case ${PS0-} in
-          *"$__firn_ps0_mark"*) ;;
-          *)
-            __firn_use_ps0=0
-            # Never replace the user's own DEBUG trap from startup, and leave
-            # a readonly PROMPT_COMMAND, which cannot take the trap's last
-            # step: commands then go unmarked instead. This prompt's own
-            # prompt commands still run after this step, so the trap is armed
-            # from the next prompt.
-            if [[ $__firn_user_debug_trap -eq 0 && ${PROMPT_COMMAND@a} != *r* ]]; then
-              trap '__firn_preexec' DEBUG
-              __firn_add_prompt_end
-            fi
-            ;;
-        esac
-        return 0
-      fi
+      # prompt; otherwise commands go unmarked. Firn does not switch to its
+      # DEBUG trap partway through a session.
+      __firn_ps0_fixed && return 0
 
       # Strip a previous marker if the user appended more prompt text.
       # Spelling the new marker as escapes keeps its bytes out of xtrace.
@@ -148,16 +121,7 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
     }
     __firn_precmd() {
-      local __firn_s=$? __firn_arg __firn_unquoted=0
-      # Run unquoted ($saved), PROMPT_COMMAND passes the words after this one
-      # here as arguments instead of running them. Look for Firn's operators
-      # among them: they have no letters for nocasematch or an IFS to change,
-      # and only an IFS with both ";" and "&" removes both.
-      for __firn_arg; do
-        if [[ $__firn_arg == ';' || $__firn_arg == '&&' ]]; then
-          __firn_unquoted=1
-        fi
-      done
+      local __firn_s=$?
       __firn_osc "D;$__firn_s"
       __firn_osc A
       # The user's prompt commands run next: none of them is a command to mark.
@@ -172,42 +136,11 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
           __firn_update_ps0
         fi
       fi
-      if [[ $__firn_unquoted -eq 0 ]]; then
-        # Leave the status to __firn_return_status: bash runs PROMPT_COMMAND
-        # as ordinary commands, so a non-zero return here would fire the
-        # user's ERR trap a second time.
-        __firn_pending_status=$__firn_s
-        return 0
-      fi
-      # Unquoted, nothing hands the status on: leave none for a later prompt.
-      # The user's prompt commands are the words after Firn's steps, split as
-      # the run split them, up to Firn's last step on the DEBUG-trap path. Run
-      # them as that run would have, seeing the status, then arm the trap. (An
-      # IFS without both a space and a newline keeps Firn's steps, or the
-      # newlines around the user's, inside words: a known limit.)
-      __firn_pending_status=
-      local __firn_n
-      # Set, not just declared: bash 4.3 and newer count a declared array as
-      # unset under nounset (set -u).
-      local -a __firn_words __firn_user=()
-      __firn_words=($__firn_head)
-      __firn_n=${#__firn_words[@]}
-      for __firn_arg in "${@:__firn_n}"; do
-        [[ -z ${__firn_arg#__firn_prompt_end} ]] && break
-        __firn_user+=("$__firn_arg")
-      done
-      if (( ${#__firn_user[@]} )); then
-        if [[ $__firn_s -eq 0 ]]; then
-          "${__firn_user[@]}"
-        else
-          # A non-zero restore would trip errexit (set -e) and take the shell
-          # down; on the left of || errexit does not apply.
-          __firn_restore_status "$__firn_s" || "${__firn_user[@]}"
-        fi
-      fi
-      # Their status passes on; the && keeps a failure from firing the ERR
-      # trap (set -E) a second time here.
-      __firn_prompt_end && __firn_prompt_end
+      # Leave the status to __firn_return_status: bash runs PROMPT_COMMAND as
+      # ordinary commands, so a non-zero return here would fire the user's
+      # ERR trap a second time.
+      __firn_pending_status=$__firn_s
+      return 0
     }
     # PROMPT_COMMAND calls this as "__firn_return_status && __firn_return_status",
     # right after __firn_precmd, so that the user's prompt commands see the
@@ -244,11 +177,10 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     fi
     # Put Firn's steps first, at the start of the string or of an array's
     # first element, so that __firn_precmd stays the first word: an assignment
-    # the user puts in front applies to it, and the value run unquoted
-    # ($saved) still runs it. No braces around the steps: with them, the first
-    # edit is a syntax error at every prompt and the second runs "{" as a
-    # command. A string is unset first: exported, it would hand Firn's steps
-    # on to a child shell, which has no such commands.
+    # the user puts in front applies to it. No braces around the steps: with
+    # them, such an assignment is a syntax error at every prompt. A string is
+    # unset first: exported, it would hand Firn's steps on to a child shell,
+    # which has no such commands.
     __firn_pc=${PROMPT_COMMAND-}
     if [[ ${__firn_prompt_decl#declare -a} == "$__firn_prompt_decl" ]]; then
       unset PROMPT_COMMAND
@@ -257,12 +189,21 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     if [[ -n $__firn_pc ]]; then
       PROMPT_COMMAND+=$'\n'$__firn_pc
     fi
+    unset __firn_head
+    # On the DEBUG-trap path the closing step goes last: in bash 5.1+, which
+    # runs each element of an array in turn, as an element of its own;
+    # otherwise at the end of the string or of the first element.
     if [[ $__firn_use_ps0 -eq 0 ]]; then
-      __firn_add_prompt_end
+      if [[ ${__firn_prompt_decl#declare -a} != "$__firn_prompt_decl" ]] &&
+        (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        PROMPT_COMMAND+=('__firn_prompt_end && __firn_prompt_end')
+      else
+        PROMPT_COMMAND+=$'\n__firn_prompt_end && __firn_prompt_end'
+      fi
     fi
   else
     unset -f __firn_ps0_fixed
-    unset __firn_user_debug_trap __firn_use_ps0
+    unset __firn_use_ps0
   fi
-  unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok __firn_trap_ok __firn_debug_trap __firn_pc
+  unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok __firn_trap_ok __firn_debug_trap __firn_user_debug_trap __firn_pc
 fi

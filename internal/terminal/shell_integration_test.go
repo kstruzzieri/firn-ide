@@ -912,29 +912,39 @@ func TestBashIntegrationPS0Attributes(t *testing.T) {
 	// An arithmetic assignment error can send interactive bash straight back
 	// to PROMPT_COMMAND without reading input. Bound that loop in the fixture.
 	const userRC = "set -eu\nvisits=0\nPROMPT_COMMAND='(( ++visits <= 6 )) || exit 90'\n"
+	// A PS0 that cannot carry the marker from startup puts Firn on its DEBUG
+	// trap, which marks commands. One that stops taking the marker later, after
+	// a first command that PS0 still marked, leaves commands unmarked: Firn
+	// does not switch to its trap partway through a session.
 	for _, tc := range []struct {
 		name, declaration, firstCommand, printedPS0 string
+		marked                                      bool
 	}{
-		{"readonly keeps marker", "PS0='[before]'", "readonly PS0", "[before]"},
-		{"readonly replaces marker", "", "readonly PS0='[frozen]'", "[frozen]"},
-		{"integer", "declare -i PS0=17", "true", "17"},
-		{"lowercase", "declare -l PS0=BEFORE", "true", "before"},
-		{"unset integer", "declare -i PS0", "true", ""},
-		{"late integer", "", "declare -i PS0=17", "17"},
-		{"late lowercase", "", "declare -l PS0=BEFORE", "before"},
+		{"readonly keeps marker", "PS0='[before]'", "readonly PS0", "[before]", true},
+		{"readonly replaces marker", "", "readonly PS0='[frozen]'", "[frozen]", false},
+		{"integer", "declare -i PS0=17", "true", "17", true},
+		{"lowercase", "declare -l PS0=BEFORE", "true", "before", true},
+		{"unset integer", "declare -i PS0", "true", "", true},
+		{"late integer", "", "declare -i PS0=17", "17", false},
+		{"late lowercase", "", "declare -l PS0=BEFORE", "before", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			commands := tc.firstCommand + "\n\nprintf 'ran-%s\\n' command\nexit 0\n"
 			r := runIntegratedBashMerged(t, bash, rcfile, userRC+tc.declaration+"\n", commands)
-			if r.code != 0 || !strings.Contains(r.stdout, tc.printedPS0+oscC+"ran-command\n") {
-				t.Fatalf("shell exited %d, want prompt text %q, marker, and command output:\n%q", r.code, tc.printedPS0, r.stdout)
+			wantText := tc.printedPS0 + "ran-command\n"
+			want := []string{"D;0", "A", "C", "D;0", "A", "D;0", "A", "D;0", "A"}
+			if tc.marked {
+				wantText = tc.printedPS0 + oscC + "ran-command\n"
+				want = []string{"D;0", "A", "C", "D;0", "A", "D;0", "A", "C", "D;0", "A", "C"}
+			}
+			if r.code != 0 || !strings.Contains(r.stdout, wantText) {
+				t.Fatalf("shell exited %d, want 0 and %q:\n%q", r.code, wantText, r.stdout)
 			}
 			for _, diagnostic := range []string{"readonly variable", "invalid arithmetic operator", "unbound variable"} {
 				if strings.Contains(r.stdout, diagnostic) {
 					t.Fatalf("shell reported %q:\n%q", diagnostic, r.stdout)
 				}
 			}
-			want := []string{"D;0", "A", "C", "D;0", "A", "D;0", "A", "C", "D;0", "A", "C"}
 			if got := markers(r.stdout); !slices.Equal(got, want) {
 				t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
 			}
@@ -942,22 +952,25 @@ func TestBashIntegrationPS0Attributes(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationLatePS0FallbackLeavesReadonlyPromptCommand: when PS0
-// stops taking the marker, Firn falls back to its DEBUG trap, which needs a
-// last step added to PROMPT_COMMAND. A readonly PROMPT_COMMAND cannot take it:
-// commands then go unmarked, and a set -e shell must not close on the error.
-func TestBashIntegrationLatePS0FallbackLeavesReadonlyPromptCommand(t *testing.T) {
+// TestBashIntegrationLatePS0LeavesTrapAndPromptCommand: when PS0 stops taking
+// the marker partway through a session, Firn sets no DEBUG trap and adds no
+// step to PROMPT_COMMAND, so a PROMPT_COMMAND made readonly by then is no
+// problem either, also under set -e.
+func TestBashIntegrationLatePS0LeavesTrapAndPromptCommand(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	if !bashHasPS0(t, bash) {
 		t.Skip("bash before 4.4 has no PS0")
 	}
-	r := runIntegratedBashMerged(t, bash, rcfile, "set -e\n", "readonly PROMPT_COMMAND\nreadonly PS0=''\necho alive\nexit 0\n")
-	if r.code != 0 || !strings.Contains(r.stdout, "alive\n") || strings.Contains(r.stdout, "readonly variable") {
-		t.Fatalf("shell exited %d, want 0 with alive printed and no error:\n%q", r.code, r.stdout)
-	}
-	want := []string{"D;0", "A", "C", "D;0", "A", "C", "D;0", "A", "D;0", "A"}
-	if got := markers(r.stdout); !slices.Equal(got, want) {
-		t.Fatalf("markers = %q, want %q\noutput:\n%q", got, want, r.stdout)
+	for name, freeze := range map[string]string{"writable": "", "readonly": "readonly PROMPT_COMMAND\n"} {
+		t.Run(name, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, "set -e\n",
+				"before=$PROMPT_COMMAND\n"+freeze+"readonly PS0=''\n"+
+					"echo \"trap=[$(trap -p DEBUG)]\"\n[[ $PROMPT_COMMAND == \"$before\" ]] && echo same-prompt-command\nexit 0\n")
+			if r.code != 0 || !strings.Contains(r.stdout, "trap=[]\n") || !strings.Contains(r.stdout, "same-prompt-command\n") ||
+				strings.Contains(r.stderr, "readonly variable") {
+				t.Fatalf("exit %d, want 0, no DEBUG trap, PROMPT_COMMAND unchanged and no error\nstdout:\n%q\nstderr:\n%q", r.code, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
@@ -1055,11 +1068,10 @@ func TestBashIntegrationPosixMode(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationPS0FallbackKeepsUserDebugTrap: when PS0 stops taking the
-// marker after startup, the wrapper falls back to its own DEBUG trap. With a
-// trap of the user's in place it must keep theirs and leave commands
-// unmarked instead.
-func TestBashIntegrationPS0FallbackKeepsUserDebugTrap(t *testing.T) {
+// TestBashIntegrationLatePS0KeepsUserDebugTrap: when PS0 stops taking the
+// marker after startup, commands go unmarked and a DEBUG trap of the user's
+// keeps running for each of them.
+func TestBashIntegrationLatePS0KeepsUserDebugTrap(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	if !bashHasPS0(t, bash) {
 		t.Skip("bash before 4.4 has no PS0")
@@ -1242,15 +1254,14 @@ func TestBashIntegrationUserPromptCommandAssignsS(t *testing.T) {
 
 // TestBashIntegrationEditedPromptCommandMatchesPlainBash: Firn's steps go
 // first in PROMPT_COMMAND, so they must survive the edits users make to the
-// whole value. An assignment prefixed to it applies to the first step, and
-// the saved value run unquoted still runs the user's prompt commands as a
-// command. Each case compares the shell's exit code and the lines the
-// commands print with plain bash from the same ~/.bashrc. (A condition put in
-// front of the whole value now applies to Firn's step alone, and the user's
-// prompt commands after it still run: a known limit.)
+// whole value. An assignment prefixed to it applies to the first step. Each
+// case compares the shell's exit code and the lines the commands print with
+// plain bash from the same ~/.bashrc. (A condition put in front of the whole
+// value applies to Firn's step alone, and the user's prompt commands after it
+// still run: a known limit.)
 func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
-	results := regexp.MustCompile(`(?m)^(alive|ran-hook|got=\d+)$`)
+	results := regexp.MustCompile(`(?m)^(alive|got=\d+)$`)
 	// keep returns the status it was called with, so in plain bash an appended
 	// prompt command sees the status of the command that finished, as it does
 	// in Firn.
@@ -1260,18 +1271,6 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 			"assignment prefixed",
 			keepRC,
 			"PROMPT_COMMAND=\"LC_ALL=C $PROMPT_COMMAND; report\"\nfalse\necho alive\nexit 0\n",
-		},
-		{
-			"saved value run unquoted",
-			"PROMPT_COMMAND='echo ran-hook'\nreport() { echo \"got=$?\"; }\n",
-			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved; report'\ntrue\necho alive\nexit 0\n",
-		},
-		{
-			// The unquoted run hands the finished status to the user's prompt
-			// command, as plain bash does.
-			"saved value run unquoted after a failure",
-			"PROMPT_COMMAND=report\nreport() { echo \"got=$?\"; }\n",
-			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n(exit 7)\nexit 0\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1294,19 +1293,10 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 // of the user's, Firn's steps are the whole value. A condition put in front of
 // it skips __firn_precmd: the hand-off must then pass the condition's status
 // through, not one saved at an earlier prompt, and under set -e it must not
-// close the shell. Run unquoted ($saved), the steps after __firn_precmd become
-// its arguments and hand nothing on, so that run must clear a status left
-// pending, here by calling __firn_precmd by hand, also with an IFS that splits
-// on ";" and a letter of Firn's step names ("&&" is then the only word left
-// to tell the run by) or on "&" (then ";" is). Each IFS keeps the space and
-// the newline: without them, Firn's steps or the newlines around the user's
-// prompt commands stay inside words, and the unquoted run breaks (a known
-// limit).
+// close the shell.
 func TestBashIntegrationSkippedPrecmdPassesStatusThrough(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	results := regexp.MustCompile(`(?m)^(fallback|got=\d+)$`)
-	const unquotedRun = "saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n(exit 7); ${saved%% *}\n" +
-		"PROMPT_COMMAND=\"(exit 42) && $saved; echo got=\\$?\"\ntrue\nexit 0\n"
 	for _, tc := range []struct {
 		name, userRC, commands string
 		want                   []string
@@ -1323,12 +1313,6 @@ func TestBashIntegrationSkippedPrecmdPassesStatusThrough(t *testing.T) {
 			"PROMPT_COMMAND=\"(exit 42) && $PROMPT_COMMAND; report\"\ntrue\nexit 0\n",
 			[]string{"got=42", "got=42"},
 		},
-		{"unquoted run leaves no status", "", unquotedRun, []string{"got=42", "got=42"}},
-		{"unquoted run splitting on ; and s leaves no status", "IFS=$' ;s\\n'\n", unquotedRun, []string{"got=42", "got=42"}},
-		{"unquoted run splitting on & leaves no status", "IFS=$' &\\n'\n", unquotedRun, []string{"got=42", "got=42"}},
-		// No prompt command of the user's follows Firn's steps here, which
-		// nounset must not take for an unset name.
-		{"unquoted run under set -u", "set -u\n", unquotedRun, []string{"got=42", "got=42"}},
 	} {
 		for path, pathRC := range markerPaths {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -1340,6 +1324,31 @@ func TestBashIntegrationSkippedPrecmdPassesStatusThrough(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestBashIntegrationUnquotedRunKeepsShellWorking: running the saved value
+// unquoted ($saved) is not supported, as the user's prompt commands become
+// arguments to Firn's first step. With the default IFS it must still not close
+// a set -eu shell or print an error from Firn's step, and every prompt still
+// reports the status of the command before it.
+func TestBashIntegrationUnquotedRunKeepsShellWorking(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	const commands = "saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\n! true\necho alive\nexit 0\n"
+	for path, pathRC := range markerPaths {
+		t.Run(path, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, pathRC+"set -eu\nPROMPT_COMMAND=:\n", commands)
+			var exits []string
+			for _, m := range markers(r.stdout) {
+				if strings.HasPrefix(m, "D;") {
+					exits = append(exits, m)
+				}
+			}
+			want := []string{"D;0", "D;0", "D;0", "D;1", "D;0"}
+			if r.code != 0 || !strings.Contains(r.stdout, "alive\n") || strings.Contains(r.stderr, "__firn") || !slices.Equal(exits, want) {
+				t.Fatalf("exit %d, statuses %q; want exit 0, alive, %q and no error from Firn's step\nstdout:\n%q\nstderr:\n%q", r.code, exits, want, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
@@ -1370,12 +1379,9 @@ func TestBashIntegrationIgnoresUserTestCommand(t *testing.T) {
 	}
 }
 
-// TestBashIntegrationPrecmdArguments: __firn_precmd tells an unquoted run of
-// PROMPT_COMMAND, whose later steps arrive as its arguments, from other calls
-// by the ";" or "&&" among those arguments. An argument added to it by hand
-// must not count as such a run, and the user's prompt commands must see the
-// positional parameters plain bash gives them: none of Firn's words, also
-// when the saved value runs unquoted and Firn runs them from its arguments.
+// TestBashIntegrationPrecmdArguments: __firn_precmd ignores arguments, such as
+// one added to it by hand, and the user's prompt commands must see the
+// positional parameters plain bash gives them: none of Firn's words.
 func TestBashIntegrationPrecmdArguments(t *testing.T) {
 	bash, rcfile := integratedBashFiles(t)
 	gotLines := regexp.MustCompile(`(?m)^got=\d+$`)
@@ -1405,11 +1411,9 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 			}
 		})
 	}
-	// Run unquoted, the saved value's words run as they are, quotes and $#
-	// included, so that echo prints them literally.
-	argLines := regexp.MustCompile(`(?m)^"?args=.*$`)
+	argLines := regexp.MustCompile(`(?m)^args=.*$`)
 	const oscA = "\033]133;A\007"
-	promptThenArgs := regexp.MustCompile(regexp.QuoteMeta(oscA) + `"?args=`)
+	promptThenArgs := regexp.MustCompile(regexp.QuoteMeta(oscA) + `args=`)
 	const showArgs = "PROMPT_COMMAND='echo \"args=$# ${1-none}\"'\n"
 	for _, tc := range []struct{ name, userRC, commands string }{
 		{
@@ -1421,18 +1425,6 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 			"argument added by hand that names Firn's step",
 			showArgs,
 			"PROMPT_COMMAND=\"${PROMPT_COMMAND/__firn_precmd/__firn_precmd __firn_return_status}\"\ntrue\nexit 0\n",
-		},
-		{
-			"saved value run unquoted",
-			showArgs,
-			"saved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
-		},
-		{
-			// With functrace the DEBUG trap runs inside the user's function,
-			// which Firn calls from __firn_precmd here.
-			"saved value run unquoted under functrace",
-			"show() { echo \"args=$# ${1-none}\"; }\nPROMPT_COMMAND=show\n",
-			"set -T\nsaved=$PROMPT_COMMAND\nPROMPT_COMMAND='$saved'\ntrue\nexit 0\n",
 		},
 	} {
 		plain := runIntegratedBash(t, bash, "", tc.userRC, tc.commands)
@@ -1447,10 +1439,9 @@ func TestBashIntegrationPrecmdArguments(t *testing.T) {
 				if r.code != 0 || !slices.Equal(got, want) {
 					t.Fatalf("exit %d, prompt command saw %q, want %q (plain bash)\nstdout:\n%q\nstderr:\n%q", r.code, got, want, r.stdout, r.stderr)
 				}
-				// The DEBUG trap prints C on stdout. Run unquoted, Firn's last
-				// step is only a word, so __firn_precmd arms the trap itself,
-				// after the user's prompt commands: every prompt's A is followed
-				// by their output, not by a C marked while they ran.
+				// The DEBUG trap prints C on stdout. Firn's closing step arms
+				// the trap after the user's prompt commands: every prompt's A is
+				// followed by their output, not by a C marked while they ran.
 				if path == "DEBUG trap" {
 					if got, want := strings.Count(r.stdout, oscC), strings.Count(tc.commands, "\n"); got != want {
 						t.Fatalf("C markers = %d, want %d (one per command):\n%q", got, want, r.stdout)

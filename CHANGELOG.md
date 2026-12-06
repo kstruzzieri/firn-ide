@@ -137,9 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `( make test )` or `(cd repo && git commit)`, now gets its success or failure
   bar in the terminal, and the Git panel refreshes after it. A `PS0` of your
   own still prints, including one you change at the prompt later. When your
-  `PS0` cannot carry the marker, Firn uses the same fallback as macOS's
-  built-in bash 3.2: plain commands get bars and subshell-first commands
-  remain unmarked. (#659)
+  `PS0` cannot carry the marker as the shell starts, Firn uses the same
+  fallback as macOS's built-in bash 3.2: plain commands get bars and
+  subshell-first commands remain unmarked. (#659)
 
 - In bash, an ERR trap of your own, such as `trap '...' ERR` in `~/.bashrc`,
   no longer runs an extra time after a command fails. Before, Firn's prompt
@@ -179,13 +179,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command. A prompt command that rewrites `PS0` drops the marker that gives
   commands their bars. Under `set -e`, a prompt command that runs a saved
   copy of the value with `eval` sees `$?` as 0. If `PS0` stops taking the
-  marker partway through a session, the next command gets no bar before
-  Firn's fallback takes over. Where Firn marks commands with a DEBUG trap
-  instead (bash before 4.4, including macOS's bash 3.2, or a `PS0` that
-  cannot take the marker), bash-preexec misses the first command after it
-  installs. A saved copy of the value run unquoted (`$saved`) still runs your
-  prompt commands inside Firn's hook, and needs an `IFS` with a space and a
-  newline. (#667)
+  marker partway through a session, commands get no bars until it can take
+  it again. Where Firn marks commands with a DEBUG trap instead (bash before
+  4.4, including macOS's bash 3.2, or a `PS0` that cannot take the marker
+  when the shell starts), bash-preexec misses the first command after it
+  installs. Running a saved copy of the value unquoted (`$saved`) is not
+  supported: your prompt commands do not run then, and with the DEBUG trap
+  commands can lose their bars. `docs/shell-integration-bash.md` lists which
+  bash setups Firn supports and the known differences. (#667)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
