@@ -38,7 +38,13 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # command substitution in PS1 would print a C marker into the prompt.
       (( BASH_SUBSHELL )) && return
       [[ -n "${COMP_LINE-}" ]] && return
-      [[ "$BASH_COMMAND" == __firn_precmd ]] && return
+      # Firn's own steps in PROMPT_COMMAND are not commands to mark. Compare
+      # by removing the name as a prefix: unlike ==, that ignores nocasematch,
+      # which would also skip a user's command whose name differs only in
+      # case. And [[ is a keyword: a function or enable -n from ~/.bashrc can
+      # replace test but not it (an alias for [[ would break this whole file).
+      [[ -z ${BASH_COMMAND#__firn_precmd} ]] && return
+      [[ -z ${BASH_COMMAND#__firn_return_status} ]] && return
       # With functrace the DEBUG trap also runs inside every function, our own
       # included; ignore the hits that come from inside __firn_*.
       [[ "${FUNCNAME[1]-}" == __firn_* ]] && return
@@ -63,7 +69,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # A nameref reports its target's attributes. Leave it and variables
       # that reject or transform the marker alone. A readonly PS0 can still
       # contain our marker if the user froze it after the previous prompt.
-      if test -R PS0 || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
+      # eval, because bash 3.2 reads this whole file and has no [[ -R ]];
+      # [[, not test, for the same reason as in __firn_preexec.
+      if eval '[[ -R PS0 ]]' || [[ $__firn_ps0_attrs == *[Ailr]* ]]; then
         case ${PS0-} in
           *"$__firn_ps0_mark"*) ;;
           *)
@@ -80,20 +88,37 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       printf -v PS0 '%s\033]133;C\007' "${PS0//"$__firn_ps0_mark"/}"
     }
     __firn_precmd() {
-      local s=$?
+      # A Firn name, not s: the user's prompt commands run below, in this
+      # function's scope, and may assign or unset any name of their own.
+      # Local, because one of them may run PROMPT_COMMAND again.
+      local __firn_s=$? __firn_cmd __firn_unquoted=0
+      # Run unquoted ($saved), PROMPT_COMMAND passes the steps after this one
+      # here as words, and they will not run. Look for its operators among
+      # them: they have no letters for nocasematch or an IFS to change, and
+      # only an IFS with both ";" and "&" removes both. Decide now, before the
+      # user's prompt commands can set positional parameters of their own, and
+      # drop Firn's words so that those commands do not see them as $1 and
+      # on. Any other arguments are theirs, as before.
+      for __firn_cmd; do
+        if [[ $__firn_cmd == ';' || $__firn_cmd == '&&' ]]; then
+          __firn_unquoted=1
+        fi
+      done
+      if [[ $__firn_unquoted -eq 1 ]]; then
+        set --
+      fi
       __firn_in_prompt_command=1
-      __firn_osc "D;$s"
+      __firn_osc "D;$__firn_s"
       __firn_osc A
       # Like bash, give each element the status of the command that finished.
-      local __firn_cmd
       for __firn_cmd in ${__firn_user_prompt_commands[@]+"${__firn_user_prompt_commands[@]}"}; do
-        if [[ $s -eq 0 ]]; then
+        if [[ $__firn_s -eq 0 ]]; then
           eval "$__firn_cmd"
         else
           # A non-zero restore would trip errexit (set -e) and take the shell
           # down; on the left of || errexit does not apply and the user prompt
           # command still sees the status in $?.
-          __firn_restore_status "$s" || eval "$__firn_cmd"
+          __firn_restore_status "$__firn_s" || eval "$__firn_cmd"
         fi
       done
       if [[ $__firn_use_ps0 -eq 1 ]]; then
@@ -108,16 +133,41 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       fi
       __firn_preexec_done=0
       __firn_in_prompt_command=0
-      # Bash ignores a prompt command's status, but returning a non-zero one
-      # still trips errexit in the caller, so under set -e return 0. Otherwise
-      # return the real status: a prompt command appended to PROMPT_COMMAND
-      # after startup runs after this function and must see it, not 0.
-      # Test the option itself: [[ $- == *e* ]] is pattern matching, and with
-      # nocasematch on it also matches the E that set -E adds to $-, which would
-      # make this return 0 and lose the status the caller needs.
-      [[ -o errexit ]] && return 0
-      return $s
+      # Leave the status to __firn_return_status: bash runs PROMPT_COMMAND as
+      # ordinary commands, so a non-zero return here would fire the user's
+      # ERR trap a second time. Set it last, so that a run of PROMPT_COMMAND
+      # inside one of the user's prompt commands cannot replace it. After an
+      # unquoted run nothing will hand it on: leave no status for a later
+      # prompt instead.
+      if [[ $__firn_unquoted -eq 1 ]]; then
+        __firn_pending_status=
+      else
+        __firn_pending_status=$__firn_s
+      fi
+      return 0
     }
+    # A prompt command appended to PROMPT_COMMAND after startup runs after
+    # __firn_precmd and must see the finished command's status, not 0.
+    # PROMPT_COMMAND calls this as "__firn_return_status && __firn_return_status":
+    # a failure before the last && fires no ERR trap, and on success the second
+    # call returns 0 again. A ":" there would instead be a command the DEBUG
+    # trap marks as started. Only a __firn_precmd that just ran leaves a status
+    # to hand on; when it did not run, because the user put a condition before
+    # it or took it out, the status passes through.
+    __firn_return_status() {
+      local __firn_s=$?
+      if [[ -n ${__firn_pending_status-} ]]; then
+        __firn_s=$__firn_pending_status
+        __firn_pending_status=
+        # Under set -e return 0: a prompt command that runs the saved
+        # PROMPT_COMMAND with eval would end on this failure and close the
+        # shell. Test the option itself: with nocasematch on, [[ $- == *e* ]]
+        # also matches the E that set -E adds to $-.
+        [[ -o errexit ]] && return 0
+      fi
+      return "$__firn_s"
+    }
+    __firn_pending_status=
     __firn_use_ps0=0
     if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
       __firn_use_ps0=1
@@ -128,8 +178,14 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       trap '__firn_preexec' DEBUG
     fi
     # Plain assignment to an array only replaces element 0; unset first.
+    # __firn_precmd stays the first word, as when it was the whole value, so
+    # an assignment the user puts in front applies to it, and the value run
+    # unquoted ($saved) still runs it; the space before ; keeps the name whole
+    # when the value is split into words. No braces around the steps: with
+    # them, the first edit is a syntax error at every prompt and the second
+    # runs "{" as a command.
     unset PROMPT_COMMAND
-    PROMPT_COMMAND="__firn_precmd"
+    PROMPT_COMMAND="__firn_precmd ; __firn_return_status && __firn_return_status"
   fi
   unset __firn_prompt_decl __firn_prompt_refuse __firn_nocasematch __firn_prompt_ok
 fi
