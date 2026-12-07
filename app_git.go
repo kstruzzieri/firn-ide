@@ -68,7 +68,9 @@ func (a *App) refreshTrackedIgnored(ctx context.Context, root string) {
 // and for its first read after another workspace was open.
 // Without it that read would miss the tracked files, and the restore would
 // prune a saved expanded folder that holds them. Outside git lists empty;
-// errors keep a prior set, or fail the read when there is no baseline.
+// errors keep a prior set, or with no prior set the read goes ahead without
+// tracked files and the next read lists again (#669), so a restore during a
+// failed listing can still prune such a folder.
 func (a *App) firstTrackedIgnored(root string) ([]string, error) {
 	ctx, cancel := a.gitCtx(gitLocalTimeout)
 	defer cancel()

@@ -134,8 +134,9 @@ to skip and keeps focus on buttons while they work.
   pattern matches them, as git does: a committed file stays visible, and an
   ignored folder that holds committed files shows just those files. The tree
   catches up when a file is committed or removed from git, including by a
-  command run in Firn's terminal. A folder outside a git repository is
-  unchanged. (#536, #602)
+  command run in Firn's terminal. A folder outside a git repository, or one
+  git cannot list, such as a repository owned by another user, is unchanged.
+  (#536, #602, #669)
 - The file tree and the Git panel now catch up when a command run in Firn's
   terminal changes only what git tracks, such as `git rm --cached`, a commit or
   a branch switch, in zsh and bash. Before, they waited until a file changed
