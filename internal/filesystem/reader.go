@@ -48,6 +48,9 @@ type DirectoryReader struct {
 	listTracked func(root string) ([]string, error)
 	// trackedChanged receives the folders a listing by listTracked moved.
 	trackedChanged func(dirs []string)
+	// readWithout holds the roots read without tracked files after a failed
+	// first listing (#669); their next successful listing reports its folders.
+	readWithout map[string]bool
 }
 
 // SetTrackedLister installs the function that lists, for a root other than
@@ -182,7 +185,8 @@ func (d *DirectoryReader) SetTrackedIgnored(root string, paths []string) []strin
 
 // RefreshTrackedIgnored lists and publishes root's exceptions unless a newer
 // listing already published. replaced reports whether a prior set existed at
-// publication; a first tree read need not invalidate an uninitialized tree.
+// publication, or a read of root went ahead without one (#669); a first tree
+// read need not invalidate an uninitialized tree.
 // Errors preserve the previous set and do not make root fresh.
 func (d *DirectoryReader) RefreshTrackedIgnored(root string, list func() ([]string, error)) (dirs []string, replaced bool, err error) {
 	root = filepath.Clean(root)
@@ -204,8 +208,12 @@ func (d *DirectoryReader) RefreshTrackedIgnored(root string, list func() ([]stri
 		return nil, true, nil
 	}
 	d.store(root, next)
+	// A read that went ahead without tracked files left the tree without
+	// them (#669): the listing that stores the first set reports its folders.
+	replaced = prev.rev != 0 || d.readWithout[root]
+	delete(d.readWithout, root)
 	d.trackedMu.Unlock()
-	return changedDirs(root, prev, next), prev.rev != 0, nil
+	return changedDirs(root, prev, next), replaced, nil
 }
 
 // changedDirs returns, sorted and absolute, every folder from root down to
@@ -300,7 +308,11 @@ func inHiddenFolder(rel string, includeHidden bool) bool {
 	return false
 }
 
-// scopeFor returns the listing scope for a read rooted at root.
+// scopeFor returns the listing scope for a read rooted at root. A failed
+// listing never fails the read: the tracked files are an addition to an
+// ordinary directory read, and git can refuse a folder it does not own, a
+// bare or broken repository, or time out (#669). Without a previous set the
+// read goes ahead without tracked files, and the next read lists again.
 func (d *DirectoryReader) scopeFor(root string) (listScope, error) {
 	root = filepath.Clean(root)
 	d.trackedMu.Lock()
@@ -314,14 +326,21 @@ func (d *DirectoryReader) scopeFor(root string) (listScope, error) {
 	d.trackedMu.Unlock()
 	if !fresh && list != nil {
 		dirs, replaced, err := d.RefreshTrackedIgnored(root, func() ([]string, error) { return list(root) })
-		d.trackedMu.RLock()
+		d.trackedMu.Lock()
 		tracked = d.tracked[root]
-		d.trackedMu.RUnlock()
+		if err != nil && tracked.rev == 0 {
+			if d.readWithout == nil {
+				d.readWithout = make(map[string]bool)
+			}
+			d.readWithout[root] = true
+		}
+		d.trackedMu.Unlock()
 		if err != nil {
 			if tracked.rev == 0 {
-				return listScope{}, err
+				log.Printf("firn: reading %s without tracked files; listing failed: %v", root, err)
+			} else {
+				log.Printf("firn: keeping tracked files after listing %s failed: %v", root, err)
 			}
-			log.Printf("firn: keeping tracked files after listing %s failed: %v", root, err)
 		}
 		if replaced && len(dirs) > 0 && report != nil {
 			report(dirs)
