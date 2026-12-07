@@ -360,10 +360,11 @@ func TestBashIntegrationKeepsArrayPromptCommand(t *testing.T) {
 	}
 }
 
-// A PROMPT_COMMAND that cannot be replaced (readonly, or an associative array)
-// must leave integration off without errors, so a `set -e` rc file survives.
-// So must an indexed array that changes what is assigned to it (integer or
-// uppercase): Firn's steps go into its first element, and would not run.
+// A PROMPT_COMMAND that cannot be replaced safely (readonly, associative array,
+// or nameref) must leave integration off without errors, so a `set -e` rc file
+// survives. So must an indexed array that changes what is assigned to it
+// (integer or uppercase): Firn's steps go into its first element, and would not
+// run.
 func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -379,12 +380,16 @@ func TestBashIntegrationSkipsUnreplaceablePromptCommand(t *testing.T) {
 		"readonly string": `declare -r PROMPT_COMMAND='true'; set -e`,
 		"readonly array":  `declare -ar PROMPT_COMMAND=('true'); set -e`,
 		"associative":     `declare -A PROMPT_COMMAND=([x]='true'); set -e`,
+		"nameref":         `declare -r target='true'; declare -n PROMPT_COMMAND=target; set -e`,
 		"integer array":   `declare -ai PROMPT_COMMAND=(1); set -e`,
 		"uppercase array": `declare -au PROMPT_COMMAND=('true'); set -e`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if name == "associative" && exec.Command(bash, "-c", "declare -A x").Run() != nil {
 				t.Skip("bash has no associative arrays (bash 3.2)")
+			}
+			if name == "nameref" && exec.Command(bash, "-c", "declare -n x").Run() != nil {
+				t.Skip("bash has no namerefs (bash before 4.3)")
 			}
 			if name == "uppercase array" && exec.Command(bash, "-c", "declare -u x").Run() != nil {
 				t.Skip("bash has no uppercase attribute (bash 3.2)")
@@ -1273,19 +1278,21 @@ func TestBashIntegrationEditedPromptCommandMatchesPlainBash(t *testing.T) {
 			"PROMPT_COMMAND=\"LC_ALL=C $PROMPT_COMMAND; report\"\nfalse\necho alive\nexit 0\n",
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			plain := runIntegratedBash(t, bash, "", tc.userRC, tc.commands)
-			want := results.FindAllString(oscMarker.ReplaceAllString(plain.stdout, ""), -1)
-			if len(want) == 0 {
-				t.Fatalf("plain bash printed none of the expected lines; the test premise is wrong\nstdout:\n%q\nstderr:\n%q", plain.stdout, plain.stderr)
-			}
-			r := runIntegratedBash(t, bash, rcfile, tc.userRC, tc.commands)
-			got := results.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
-			if r.code != plain.code || !slices.Equal(got, want) {
-				t.Fatalf("exit %d, lines %q; plain bash: exit %d, lines %q\nstdout:\n%q\nstderr:\n%q",
-					r.code, got, plain.code, want, r.stdout, r.stderr)
-			}
-		})
+		plain := runIntegratedBash(t, bash, "", tc.userRC, tc.commands)
+		want := results.FindAllString(oscMarker.ReplaceAllString(plain.stdout, ""), -1)
+		if len(want) == 0 {
+			t.Fatalf("%s: plain bash printed none of the expected lines; the test premise is wrong\nstdout:\n%q\nstderr:\n%q", tc.name, plain.stdout, plain.stderr)
+		}
+		for path, pathRC := range markerPaths {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				r := runIntegratedBash(t, bash, rcfile, pathRC+tc.userRC, tc.commands)
+				got := results.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+				if r.code != plain.code || !slices.Equal(got, want) {
+					t.Fatalf("exit %d, lines %q; plain bash: exit %d, lines %q\nstdout:\n%q\nstderr:\n%q",
+						r.code, got, plain.code, want, r.stdout, r.stderr)
+				}
+			})
+		}
 	}
 }
 
@@ -1478,9 +1485,13 @@ func TestBashIntegrationNestedPromptRunMatchesPlainBash(t *testing.T) {
 	if len(want) == 0 {
 		t.Fatalf("plain bash printed no status lines; the test premise is wrong\nstderr:\n%q", plain.stderr)
 	}
-	r := runIntegratedBash(t, bash, rcfile, userRC, commands)
-	if got := lines.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1); r.code != 0 || !slices.Equal(got, want) {
-		t.Fatalf("exit %d, lines %q; want %q (plain bash)\nstdout:\n%q\nstderr:\n%q", r.code, got, want, r.stdout, r.stderr)
+	for path, pathRC := range markerPaths {
+		t.Run(path, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, pathRC+userRC, commands)
+			if got := lines.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1); r.code != 0 || !slices.Equal(got, want) {
+				t.Fatalf("exit %d, lines %q; want %q (plain bash)\nstdout:\n%q\nstderr:\n%q", r.code, got, want, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
@@ -1715,6 +1726,33 @@ func TestBashIntegrationArrayPromptCommandSeesPipestatus(t *testing.T) {
 	plain := runIntegratedBash(t, bash, "", userRC, commands)
 	wantLog := readHomeFile(plain.home, "log")
 	if wantLog != "PS:0\nPS:1 0\nPS:0 1\n" {
+		t.Fatalf("plain bash log = %q; the test premise is wrong", wantLog)
+	}
+	for path, pathRC := range markerPaths {
+		t.Run(path, func(t *testing.T) {
+			r := runIntegratedBash(t, bash, rcfile, pathRC+userRC, commands)
+			if got := readHomeFile(r.home, "log"); r.code != 0 || got != wantLog {
+				t.Fatalf("exit %d, log %q; want exit 0 and %q (plain bash)\nstdout:\n%q\nstderr:\n%q", r.code, got, wantLog, r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
+// TestBashIntegrationPrependedArrayElementUnderErrexit: when the user prepends
+// an element to an array PROMPT_COMMAND under set -e, Firn's hand-off moves
+// out of element 0. __firn_return_status must still see it across all array
+// elements and pass the finished command's status on to the user command that
+// follows it in that element.
+func TestBashIntegrationPrependedArrayElementUnderErrexit(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	if !promptCommandArrays(t, bash) {
+		t.Skip("bash without PROMPT_COMMAND arrays")
+	}
+	const userRC = "set -e\n" + `PROMPT_COMMAND=('printf "ST:%s\n" "$?" >> "$HOME/log"')` + "\n"
+	const commands = "PROMPT_COMMAND=(':' \"${PROMPT_COMMAND[@]}\")\n! true\ntrue\nexit 0\n"
+	plain := runIntegratedBash(t, bash, "", userRC, commands)
+	wantLog := readHomeFile(plain.home, "log")
+	if wantLog != "ST:0\nST:0\nST:1\nST:0\n" {
 		t.Fatalf("plain bash log = %q; the test premise is wrong", wantLog)
 	}
 	for path, pathRC := range markerPaths {

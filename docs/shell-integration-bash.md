@@ -81,7 +81,7 @@ On bash 4.4 or newer:
 Firn turns its integration off, and the terminal works without bars, when
 `PROMPT_COMMAND` is:
 
-- associative or readonly;
+- associative, readonly, or a nameref (`declare -n`);
 - an integer (`declare -ai`) or uppercase (`declare -au`) array.
 
 Firn does not support the following setups, and they can break the terminal:

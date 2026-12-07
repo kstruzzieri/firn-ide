@@ -177,8 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is the name of Firn's step. A condition or variable assignment put in front
   of the whole value applies to Firn's step rather than to your first prompt
   command. A prompt command that rewrites `PS0` drops the marker that gives
-  commands their bars. Under `set -e`, a prompt command that runs a saved
-  copy of the value with `eval` sees `$?` as 0. If `PS0` stops taking the
+  commands their bars. Under `set -e`, prompt commands run from a saved
+  copy of the value with `eval` see `$?` as 0. If `PS0` stops taking the
   marker partway through a session, commands get no bars until it can take
   it again. Where Firn marks commands with a DEBUG trap instead (bash before
   4.4, including macOS's bash 3.2, or a `PS0` that cannot take the marker

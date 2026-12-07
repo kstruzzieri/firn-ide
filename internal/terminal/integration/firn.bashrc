@@ -10,12 +10,12 @@
 if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
   # PROMPT_COMMAND may be a string or, since bash 5.1, an indexed array (Arch's
   # /etc/bash.bashrc appends to it whenever TERM is xterm*); both are kept.
-  # An associative or readonly PROMPT_COMMAND cannot be replaced: bail. So
-  # does an indexed array that changes what is assigned to it (integer or
-  # uppercase), which is kept and would change Firn's steps. declare -p lists
-  # the a of an array first.
+  # An associative, nameref, or readonly PROMPT_COMMAND cannot be replaced
+  # safely: bail. So does an indexed array that changes what is assigned to it
+  # (integer or uppercase), which is kept and would change Firn's steps.
+  # declare -p lists the a of an array first.
   __firn_prompt_decl="$(declare -p PROMPT_COMMAND 2>/dev/null || true)"
-  __firn_prompt_refuse='^declare -([[:alpha:]-]*[Ar]|a[[:alpha:]]*[iu])'
+  __firn_prompt_refuse='^declare -([[:alpha:]-]*[Anr]|a[[:alpha:]]*[iu])'
   # Call only on bash 4.4+, with nocasematch off (a vs A). PS0 cannot carry
   # the marker when it is a nameref or has an attribute that rejects or
   # changes it.
@@ -161,7 +161,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
         # PROMPT_COMMAND puts prompt commands of the user's after it. Test the
         # option itself: with nocasematch on, [[ $- == *e* ]] also matches
         # the E that set -E adds to $-.
-        if [[ -o errexit && ${PROMPT_COMMAND-} != *"$__firn_handoff"* ]]; then
+        # The + form keeps an empty array from tripping nounset on bash 4.3
+        # and older while still searching every element of an array value.
+        if [[ -o errexit && ${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[*]}"} != *"$__firn_handoff"* ]]; then
           return 0
         fi
       fi
