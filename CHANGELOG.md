@@ -336,8 +336,8 @@ to skip and keeps focus on buttons while they work.
   program that repository's configuration names (#605).
 - Search looks in a file that git tracks and a `.gitignore` pattern matches
   even when a `.ignore` or `.rgignore` file also excludes it (#670).
-- After you open another folder or switch workspaces, Golem chat stays on the
-  previous workspace's conversation, which shows "This workspace is no longer
+- After you open another folder or switch workspaces, Golem chat can stay on an
+  earlier workspace's conversation, which shows "This workspace is no longer
   open." and cannot send. The buttons above the chat name only the workspace,
   so every whole-folder conversation reads "Project"; select them in turn until
   the notice clears (#684).
