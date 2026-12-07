@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"firn/internal/filesystem"
 	"firn/internal/git"
 	"firn/internal/git/gittest"
 	"firn/internal/search"
@@ -846,32 +847,156 @@ func TestReadDirectoryShallow_FailedRelistKeepsKnownSetAndRetries(t *testing.T) 
 	}
 }
 
-func TestReadDirectoryShallow_FirstListingFailureReturnsErrorAndRetries(t *testing.T) {
+// TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles (#669):
+// the tracked-ignored files are an addition to an ordinary directory read, so
+// a failed first listing leaves the tree and search as v0.15.0 had them, and
+// each later read lists again until one succeeds.
+func TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles(t *testing.T) {
 	root := t.TempDir()
+	for name, content := range map[string]string{".gitignore": "kept.md\n", "a.txt": "needle\n", "kept.md": "x\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	app := NewApp()
 	app.emitFn = func(string, any) {}
-	failure := errors.New("temporary listing failure")
 	calls := 0
 	app.listTrackedIgnored = func(context.Context, string) ([]string, error) {
 		calls++
-		return nil, failure
+		return nil, errors.New("temporary listing failure")
 	}
-	if _, err := app.ReadDirectoryShallow(root, root); !errors.Is(err, failure) {
-		t.Fatalf("first directory read error = %v, want %v", err, failure)
+	names := func(entries []filesystem.FileEntry) []string {
+		var out []string
+		for _, entry := range entries {
+			out = append(out, entry.Name)
+		}
+		return out
 	}
-	if _, err := app.ReadDirectory(root); !errors.Is(err, failure) {
-		t.Fatalf("recursive read error = %v, want %v", err, failure)
+	entries, err := app.ReadDirectoryShallow(root, root)
+	if err != nil || !slices.Equal(names(entries), []string{".gitignore", "a.txt"}) {
+		t.Fatalf("first directory read = %v, %v; want .gitignore and a.txt, with kept.md still ignored", names(entries), err)
 	}
+	if entries, err := app.ReadDirectory(root); err != nil || len(entries) != 2 {
+		t.Fatalf("recursive read = %v, %v; want .gitignore and a.txt", names(entries), err)
+	}
+	// Without ripgrep, search gets past its include list and reports the
+	// missing tool, not the listing failure.
 	response := app.SearchWorkspace(search.SearchRequest{RequestID: "listing-error", Root: root, Query: "needle"})
-	if response.Status != search.StatusFailed || !strings.Contains(response.Message, failure.Error()) {
-		t.Fatalf("search after listing failure = %+v, want explicit failure", response)
+	if _, rgErr := exec.LookPath("rg"); rgErr != nil {
+		if response.Status != search.StatusMissingTool {
+			t.Fatalf("search after listing failure without ripgrep = %+v, want missing_tool", response)
+		}
+	} else if response.Status != search.StatusSuccess || response.TotalFiles != 1 || response.Files[0].RelativePath != "a.txt" {
+		t.Fatalf("search after listing failure = %+v, want one match in a.txt", response)
 	}
 	if calls != 3 {
 		t.Fatalf("failed initial listing calls = %d, want each of the three reads to retry", calls)
 	}
-	app.listTrackedIgnored = func(context.Context, string) ([]string, error) { return nil, nil }
+	app.listTrackedIgnored = func(context.Context, string) ([]string, error) { return []string{"kept.md"}, nil }
+	entries, err = app.ReadDirectoryShallow(root, root)
+	if err != nil || !slices.Equal(names(entries), []string{".gitignore", "a.txt", "kept.md"}) {
+		t.Fatalf("read after the listing recovers = %v, %v; want kept.md back", names(entries), err)
+	}
+}
+
+// TestReadDirectoryShallow_RecoveryAfterFailedFirstReadMarksTreeStale (#669):
+// a read that went ahead without tracked files left the tree without them,
+// so the first listing that succeeds, here search's, names the folders to
+// re-read even though no earlier set was stored.
+func TestReadDirectoryShallow_RecoveryAfterFailedFirstReadMarksTreeStale(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range map[string]string{".gitignore": "kept.md\n", "kept.md": "x\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := NewApp()
+	var stale [][]string
+	app.emitFn = func(event string, data any) {
+		if event == "filetree:stale" {
+			stale = append(stale, data.([]string))
+		}
+	}
+	app.listTrackedIgnored = func(context.Context, string) ([]string, error) {
+		return nil, errors.New("temporary listing failure")
+	}
 	if _, err := app.ReadDirectoryShallow(root, root); err != nil {
-		t.Fatalf("recovered directory read: %v", err)
+		t.Fatal(err)
+	}
+	app.listTrackedIgnored = func(context.Context, string) ([]string, error) { return []string{"kept.md"}, nil }
+	app.SearchWorkspace(search.SearchRequest{RequestID: "recovers", Root: root, Query: "x"})
+	if len(stale) != 1 || !slices.Equal(stale[0], []string{root}) {
+		t.Fatalf("filetree:stale after recovery = %v, want one event naming %s", stale, root)
+	}
+	if _, err := app.GitStatus(root); err != nil {
+		t.Fatalf("GitStatus: %v", err)
+	}
+	if len(stale) != 1 {
+		t.Fatalf("filetree:stale after a matching status = %v, want no second event", stale)
+	}
+}
+
+// TestWorkspace_FolderGitCannotListStillListsAndSearches (#669) runs real git
+// in folders where `git ls-files` fails. For an empty .git folder git says
+// "not a git repository", but TrackedIgnored keeps that an error because a
+// .git exists. v0.15.0 browsed and searched all of them.
+func TestWorkspace_FolderGitCannotListStillListsAndSearches(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	run := func(t *testing.T, dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = isolatedGitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, root string)
+	}{
+		{"empty .git folder", func(t *testing.T, root string) {
+			if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"core.bare=true", func(t *testing.T, root string) {
+			run(t, root, "init", "-q")
+			run(t, root, "config", "core.bare", "true")
+		}},
+		{"gitfile to a missing repository", func(t *testing.T, root string) {
+			missing := filepath.Join(t.TempDir(), "gone", ".git", "worktrees", "w")
+			if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+missing+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("needle\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, root)
+			app := NewApp()
+			app.emitFn = func(string, any) {}
+			entries, err := app.ReadDirectoryShallow(root, root)
+			if err != nil {
+				t.Fatalf("directory read: %v", err)
+			}
+			if !slices.ContainsFunc(entries, func(e filesystem.FileEntry) bool { return e.Name == "a.txt" }) {
+				t.Fatalf("entries = %+v, want a.txt", entries)
+			}
+			if _, err := exec.LookPath("rg"); err != nil {
+				t.Log("ripgrep unavailable; directory behavior verified, search check skipped")
+				return
+			}
+			response := app.SearchWorkspace(search.SearchRequest{RequestID: "git-cannot-list", Root: root, Query: "needle"})
+			if response.Status != search.StatusSuccess || response.TotalFiles != 1 || response.Files[0].RelativePath != "a.txt" {
+				t.Fatalf("search = %+v, want one match in a.txt", response)
+			}
+		})
 	}
 }
 
