@@ -296,7 +296,7 @@ describe('GolemPanel destination', () => {
     expect(screen.queryByText('Local')).not.toBeInTheDocument();
   });
 
-  it('states the fixed Phase 1 context scope', async () => {
+  it('states the fixed prompt-only context scope', async () => {
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
@@ -471,6 +471,111 @@ describe('GolemPanel live indicator', () => {
     expect(screen.getByText(notice)).toBeInTheDocument();
     expect(liveRegion()).toHaveTextContent(`Golem error. ${notice}`);
     expect(store().conversations[CONV].activeRunId).toBeNull();
+  });
+
+  // #395: an error row stays in the transcript, so the announcement must read
+  // only the latest run's errors. A retry that answers is not followed by the
+  // previous run's no-answer error, and a second no-answer run is spoken again.
+  const finishWithoutAnswer = (runId: string, seq: number) => {
+    act(() => {
+      store().ingestEvent(
+        eventPayload({ runId, seq, type: 'run.finished', payload: { stopReason: 'completed' } })
+      );
+    });
+  };
+  const noAnswer = 'Golem error. The Golem run ended without an answer.';
+
+  it('does not repeat an earlier run’s error after a later run answers', async () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+
+    type('first');
+    pressEnter();
+    await flush();
+    finishWithoutAnswer(RUN_A, 1);
+    await flush();
+    expect(liveRegion()).toHaveTextContent(noAnswer);
+
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    type('again');
+    pressEnter();
+    await flush();
+    act(() => {
+      store().ingestEvent(
+        eventPayload({
+          runId: RUN_B,
+          seq: 1,
+          type: 'message.delta',
+          payload: { messageId: 'm2', text: 'the answer' },
+        })
+      );
+    });
+    finishWithoutAnswer(RUN_B, 2);
+    await flush();
+
+    expect(liveRegion()).toHaveTextContent('the answer');
+    expect(liveRegion()).not.toHaveTextContent('Golem error');
+  });
+
+  it('does not repeat an earlier run’s error when the latest terminal run has no rows', async () => {
+    // A canceled consent turn's only row is retagged to the run that replaces
+    // it, so the latest terminal run can own no transcript rows at all. The
+    // earlier run's error must still stay out of the announcement.
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+
+    type('first');
+    pressEnter();
+    await flush();
+    finishWithoutAnswer(RUN_A, 1);
+    await flush();
+    expect(liveRegion()).toHaveTextContent(noAnswer);
+
+    act(() => {
+      const conversation = store().conversations[CONV];
+      useGolemStore.setState({
+        conversations: {
+          ...store().conversations,
+          [CONV]: {
+            ...conversation,
+            runs: {
+              ...conversation.runs,
+              [RUN_B]: { identity: runIdentity(RUN_B), phase: 'canceled', lastSeq: -1 },
+            },
+          },
+        },
+      });
+    });
+
+    expect(liveRegion()).toHaveTextContent('Golem run canceled.');
+    expect(liveRegion()).not.toHaveTextContent('Golem error');
+  });
+
+  it('announces a second run that ends without an answer again', async () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+
+    type('first');
+    pressEnter();
+    await flush();
+    finishWithoutAnswer(RUN_A, 1);
+    await flush();
+    const first = within(liveRegion()).getByText(noAnswer);
+
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    type('again');
+    pressEnter();
+    await flush();
+    finishWithoutAnswer(RUN_B, 1);
+    await flush();
+
+    // Same words, but a new node: a polite region speaks an insertion, while
+    // an unchanged node would stay silent.
+    const second = within(liveRegion()).getByText(noAnswer);
+    expect(second).not.toBe(first);
   });
 
   it('announces a terminal run before the queued run working state', async () => {
@@ -936,7 +1041,8 @@ describe('GolemPanel admission', () => {
 
     // The draft is cleared when the reset lands; anything typed in between
     // would be erased with it, so there is nothing to type into until then.
-    expect(composer()).toBeDisabled();
+    // Read-only rather than disabled, so it keeps keyboard focus (#550).
+    expect(composer()).toHaveAttribute('readonly');
     expect(sendButton()).toBeDisabled();
     expect(newChatButton()).toBeDisabled();
     type('typed while waiting');
@@ -1014,7 +1120,7 @@ describe('GolemPanel admission', () => {
       );
     });
     expect(store().conversations[CONV].resetting).toBe('held');
-    expect(composer()).toBeDisabled();
+    expect(composer()).toHaveAttribute('readonly');
     expect(screen.getByRole('textbox', { name: 'Queued message 1' })).toBeDisabled();
 
     await act(async () => {
@@ -1120,6 +1226,10 @@ describe('GolemPanel consent', () => {
     expect(within(shelf).getByText('anthropic')).toBeInTheDocument();
     expect(within(shelf).getByText('claude-opus')).toBeInTheDocument();
     expect(within(shelf).getByText('https://api.example.test/v1')).toBeInTheDocument();
+    // [#355] Allowing grants the provider endpoint, not the one model named above.
+    expect(
+      within(shelf).getByText('Covers every model at this endpoint, not just claude-opus.')
+    ).toBeInTheDocument();
     expect(within(shelf).getByRole('button', { name: 'Allow & send' })).toBeInTheDocument();
     expect(within(shelf).getByRole('button', { name: 'Not now' })).toBeInTheDocument();
   });

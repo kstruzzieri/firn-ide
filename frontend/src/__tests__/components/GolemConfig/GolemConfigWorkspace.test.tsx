@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
+import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
@@ -511,21 +512,26 @@ describe('GolemConfigWorkspace', () => {
     ).toEqual(['Provider', 'Endpoint', 'Type', 'API key', 'Actions']);
     expect(within(providerRow).getAllByRole('cell')).toHaveLength(5);
 
+    await openSharedConfiguration();
     const routeRow = screen.getByTestId('route-row-agent');
-    const routes = screen.getByRole('table', { name: 'Model routing' });
-    // §4.1: the rows are Firn's known use cases plus the authored ones, so a
-    // known use case with no route is an offer rather than an omission.
+    // #490: Shared configuration groups the routes: the one Firn uses, then
+    // the rest. §4.1: the rows are Firn's known use cases plus the authored
+    // ones, so a known use case with no route is an offer, not an omission.
+    const used = screen.getByRole('table', { name: 'Used by Firn' });
+    const routes = screen.getByRole('table', { name: 'Other configured routes' });
+    expect(within(used).getAllByRole('row').slice(1)).toEqual([routeRow]);
     expect(within(routes).getAllByRole('row').slice(1)).toEqual([
-      routeRow,
+      screen.getByTestId('route-row-analysis'),
       screen.getByTestId('route-row-chat'),
       screen.getByTestId('route-row-embedding'),
       screen.getByTestId('route-row-planning'),
     ]);
-    expect(
-      within(routes)
-        .getAllByRole('columnheader')
-        .map((h) => h.textContent)
-    ).toEqual(['Use case', 'Provider', 'Model', 'Think', 'Status', 'Actions']);
+    for (const table of [used, routes])
+      expect(
+        within(table)
+          .getAllByRole('columnheader')
+          .map((h) => h.textContent)
+      ).toEqual(['Use case', 'Provider', 'Model', 'Think', 'Status', 'Actions']);
     // The record-form inline labels are visual echoes only — never a second announcement.
     for (const label of within(routeRow).queryAllByText(/^(Think|Type|API key)$/)) {
       expect(label).toHaveAttribute('aria-hidden', 'true');
@@ -534,6 +540,7 @@ describe('GolemConfigWorkspace', () => {
 
   it('wraps an open route row and its editor in one rowgroup', async () => {
     render(<GolemConfigWorkspace onClose={() => {}} />);
+    await openSharedConfiguration();
     await userEvent.click(
       within(await screen.findByTestId('route-row-agent')).getByRole('button', { name: /^Edit/ })
     );
@@ -553,6 +560,7 @@ describe('GolemConfigWorkspace', () => {
 
   it('Cancel returns focus to the row Edit button in both cards', async () => {
     render(<GolemConfigWorkspace onClose={() => {}} />);
+    await openSharedConfiguration();
     const providerEdit = within(await screen.findByTestId('provider-row-llama-swap')).getByRole(
       'button',
       { name: /^Edit/ }
@@ -870,21 +878,27 @@ describe('GolemConfigWorkspace', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows the busy notice for an explicit Refresh only', async () => {
+  it('shows the busy notice on open while Golem is busy (#491)', async () => {
+    // Commit messages send to the configuration in effect too, so the page says
+    // when what it shows is not the file on disk, not only on Refresh.
     resolve(readyProjection, true);
     render(<GolemConfigWorkspace onClose={() => {}} />);
     await screen.findByTestId('provider-row-llama-swap');
     const announcement = screen.getByTestId('golem-config-notice-announcement');
-    expect(screen.queryByText(/Golem is busy/)).not.toBeInTheDocument();
-    expect(announcement).toBeEmptyDOMElement();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     // #314: the visible line mounts together with its text, which a live region
     // would not speak, so the region that already existed carries it instead.
     const notice = await screen.findByText(/Golem is busy/, { selector: 'p' });
     expect(notice).not.toHaveAttribute('role');
     expect(announcement).toHaveAttribute('role', 'status');
     await waitFor(() => expect(announcement).toHaveTextContent(notice.textContent ?? ''));
+  });
+
+  it('shows no busy notice on open while Golem is idle', async () => {
+    resolve(readyProjection, false);
+    render(<GolemConfigWorkspace onClose={() => {}} />);
+    await screen.findByTestId('provider-row-llama-swap');
+    expect(screen.queryByText(/Golem is busy/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('golem-config-notice-announcement')).toBeEmptyDOMElement();
   });
 
   it('announces a repeated busy Refresh again and nothing once Golem is idle (#314)', async () => {
@@ -923,7 +937,9 @@ describe('GolemConfigWorkspace', () => {
     ).toHaveAttribute('role', 'status');
   });
 
-  it('disables Refresh while a load is in flight', async () => {
+  // aria-disabled, not disabled: WebKit drops keyboard focus from a focused
+  // button that disables itself (#550).
+  it('marks Refresh unavailable while a load is in flight', async () => {
     let settle!: (value: unknown) => void;
     (ReloadGolemSettings as jest.Mock).mockImplementationOnce(
       () =>
@@ -933,11 +949,11 @@ describe('GolemConfigWorkspace', () => {
     );
     render(<GolemConfigWorkspace onClose={() => {}} />);
     const refresh = await screen.findByRole('button', { name: 'Refresh' });
-    expect(refresh).toBeDisabled();
+    expect(refresh).toHaveAttribute('aria-disabled', 'true');
 
     settle({ busy: false, projection: readyProjection });
     await screen.findByTestId('provider-row-llama-swap');
-    expect(refresh).toBeEnabled();
+    expect(refresh).toHaveAttribute('aria-disabled', 'false');
   });
 
   it('closes an open editor while Refresh owns the surface', async () => {
@@ -982,6 +998,31 @@ describe('GolemConfigWorkspace', () => {
     unmount();
     settle({ busy: false, projection: readyProjection });
     await waitFor(() => expect(ReloadGolemSettings).toHaveBeenCalledTimes(1));
+  });
+
+  // WebKit posts AXLiveRegionCreated, not AXLiveRegionChanged, for a live
+  // region inserted together with its text, and VoiceOver says nothing. A load
+  // that fails is reachable only while the Golem service shuts down, so the app
+  // could not record it; jsdom has no accessibility tree, so this pins the
+  // cause: the alert region is in the page, empty, while the configuration
+  // loads, and the failure arrives in that same element.
+  it('announces a failed load in the alert region that was waiting for it', async () => {
+    let fail!: (reason: unknown) => void;
+    (ReloadGolemSettings as jest.Mock).mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    render(<GolemConfigWorkspace onClose={() => {}} />);
+    const region = screen.getByTestId('golem-config-load-alert');
+    expect(region).toHaveAttribute('role', 'alert');
+    expect(region).toBeEmptyDOMElement();
+
+    await act(async () => fail('Golem is unavailable.'));
+
+    expect(screen.getByTestId('golem-config-load-alert')).toBe(region);
+    expect(region).toHaveTextContent('Golem is unavailable.');
+    expect(within(region).getByRole('button', { name: 'Retry' })).toBeEnabled();
   });
 
   it('offers a bounded message and Retry when the call is rejected', async () => {

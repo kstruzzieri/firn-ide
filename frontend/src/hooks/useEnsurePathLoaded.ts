@@ -3,12 +3,16 @@ import { ReadDirectoryShallow } from '../wails/bindings';
 import { useIDEStore } from '../stores/ideStore';
 import type { WorkspaceInfo, FileEntry } from '../stores/ideStore';
 import { getFileNameFromPath } from '../utils/lspUri';
+import { isDirListingShown } from '../utils/treeVisibility';
 import { findEntryByPath } from '../utils/findEntryByPath';
 import { isWindowsPathSyntax, treeLoadLevels, treePathKey } from '../utils/workspaceRegions';
 
 interface InFlightLoad {
   workspace: WorkspaceInfo;
   promise: Promise<void>;
+  existedBefore: boolean;
+  /** The re-read forced calls during this load share; see ensurePathLoaded. */
+  followUp?: Promise<void>;
 }
 
 const inFlight = new Map<string, InFlightLoad>();
@@ -57,6 +61,16 @@ export function __resetEnsurePathLoaded(): void {
   rootMerges = 0;
 }
 
+/**
+ * True while a read of path started for the current workspace is in flight.
+ * Unlike the store's loadingPaths, which is UI state, this is the loader's own
+ * record, tied to the workspace that started the read.
+ */
+export function isPathLoadInFlight(path: string): boolean {
+  const workspace = useIDEStore.getState().workspace;
+  return Boolean(workspace) && inFlight.get(path)?.workspace === workspace;
+}
+
 interface EnsureOpts {
   force?: boolean;
 }
@@ -90,8 +104,27 @@ export function ensurePathLoaded(path: string, opts: EnsureOpts = {}): Promise<v
   }
 
   const existing = inFlight.get(path);
-  // ponytail: a {force:true} call arriving while a non-force load is in flight piggybacks on it — harmless, since the in-flight load fetches the same fresh data.
-  if (existing?.workspace === workspace) return existing.promise;
+  if (existing?.workspace === workspace) {
+    if (!opts.force) return existing.promise;
+    // A forced call says the listing changed (a watcher event, a git status
+    // that moved the tracked files .gitignore matches, #536), and the load in
+    // flight may have read before that. Read again once it settles; every
+    // forced call meanwhile shares that one follow-up. A workspace switched
+    // meanwhile has its own tree; the path means nothing there.
+    existing.followUp ??= existing.promise.then(() => {
+      const after = useIDEStore.getState();
+      if (after.workspace !== workspace) return;
+      // A fresh ancestor listing may have removed or replaced this directory.
+      if (
+        !isRoot &&
+        existing.existedBefore &&
+        findEntryByPath(after.directoryTree, path)?.isDir !== true
+      )
+        return;
+      return ensurePathLoaded(path, { force: true });
+    });
+    return existing.followUp;
+  }
 
   // Distinguishes "removed from the tree mid-flight" (skip all annotations)
   // from "probed before its parent loaded" (reveal/hydration still need the
@@ -108,12 +141,13 @@ export function ensurePathLoaded(path: string, opts: EnsureOpts = {}): Promise<v
       if (rootRead && !commitRootRead(rootRead)) return; // a newer root listing already merged
       after.mergeChildren(path, children);
       after.clearDirty(path);
+      loadReturningExpandedChildren(path, isRoot);
     })
     .catch(() => {
       const after = useIDEStore.getState();
       if (after.workspace !== workspace) return;
       const node = isRoot ? null : findEntryByPath(after.directoryTree, path);
-      if (!isRoot && existedBefore && !node) return; // removed mid-flight — nothing to annotate
+      if (!isRoot && existedBefore && node?.isDir !== true) return; // removed/replaced mid-flight
       if (node) after.markUnreadable(path);
       const alreadyDirty = after.dirtyPaths.has(path);
       after.markDirty(path);
@@ -127,7 +161,7 @@ export function ensurePathLoaded(path: string, opts: EnsureOpts = {}): Promise<v
       inFlight.delete(path);
     });
 
-  inFlight.set(path, { workspace, promise });
+  inFlight.set(path, { workspace, promise, existedBefore });
   return promise;
 }
 
@@ -179,6 +213,27 @@ export async function reconcileTreeWithDisk(
     // collapsed root arrived mid-walk): nothing beneath it can be checked
     // against a fresh parent, so stop rather than read against stale ones.
     if (useIDEStore.getState().dirtyPaths.has(root)) return;
+  }
+}
+
+// A folder that left the tree keeps its expanded mark, so a listing that
+// brings it back shows its row open over no listing (#602). Read each such
+// child the explorer shows now; mark the rest dirty, and App reads them when
+// they come into view (a collapsed root or ancestor reopening). Each read does
+// the same for its own children.
+// ponytail: on a cold restore with no snapshot, reconcileTreeWithDisk's forced
+// read of the same folder then reads it once more; dedupe there if it shows.
+function loadReturningExpandedChildren(path: string, isRoot: boolean): void {
+  const state = useIDEStore.getState();
+  const listing = isRoot
+    ? state.directoryTree
+    : findEntryByPath(state.directoryTree, path)?.children;
+  for (const child of listing ?? []) {
+    if (!child.isDir || child.children !== undefined || !state.expandedPaths.has(child.path)) {
+      continue;
+    }
+    if (isDirListingShown(child.path, state)) void ensurePathLoaded(child.path);
+    else state.markDirty(child.path);
   }
 }
 

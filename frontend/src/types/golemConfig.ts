@@ -148,10 +148,10 @@ export interface ConfirmSettingsApplyRequest {
 /**
  * One remote egress identity a challenge asks about — never a key, never a
  * path. `classification` is always `remote`: a local destination never
- * challenges. `model` is EMPTY on a destination reached by upstream's
- * recommendation route, which names a provider and no model at all.
- * `provenance` names the routing hops that reach it ("agent",
- * "agent (recommendation)").
+ * challenges. Since #491 the backend names only the Golem model's destination,
+ * reached by "agent"; `model` and `provenance` stay open shapes so an older
+ * backend's empty model or "agent (recommendation)" hop still parses. The
+ * prompt shows the grant's endpoint scope in place of provenance (#355).
  */
 export interface ApplyDestination {
   provider: string;
@@ -1094,6 +1094,7 @@ export const USE_CASE_FLOORS: ReadonlyMap<string, readonly CapabilityName[]> = n
   readonly CapabilityName[]
 >([
   ['agent', ['chat', 'stream', 'tool_call']],
+  ['analysis', ['chat', 'stream']],
   ['chat', ['chat', 'stream']],
   ['embedding', ['embed']],
   ['planning', ['chat', 'stream', 'tool_call']],
@@ -1445,22 +1446,31 @@ export interface ProjectedDraft {
   /** Keyed by provider name. */
   providerRows: Map<string, RowMarkers>;
   /**
-   * Staged use case → the use cases the backend asks the user to CONFIRM
-   * (`gateRolesFor`): the ones its current role serves, plus the ones the
-   * target selector's roles serve when the change overrides or asserts
-   * exposure. Sorted. Wider than what changes — a fork leaves the source
-   * role's other use cases as they are — so this feeds the
-   * unknown-requirements acknowledgement and the values a routing row paints,
-   * never a floor (`governedUseCases`) or a row marker (the reach groups).
+   * Staged use case → the use cases its selector group can reach: the ones
+   * its current role serves, plus the ones the target selector's roles serve
+   * when the change overrides or asserts exposure. Sorted. Wider than what
+   * changes — a fork leaves the source role's other use cases as they are —
+   * so a routing row reads it only to find the staged change whose values it
+   * paints; never a floor (`governedUseCases`), a row marker (the reach
+   * groups) or the acknowledgement (`confirmUseCases`).
    */
   selectorUseCases: Map<string, string[]>;
+  /**
+   * [#493] Staged use case → the floorless use cases its selector group must
+   * acknowledge: the ones the draft TOUCHES (`touchedUseCasesOf`) that the
+   * group's changes reach. Sorted. The backend's `confirmationSets`
+   * attributes them the same way, and Apply requires exactly this set.
+   */
+  confirmUseCases: Map<string, string[]>;
   /**
    * Staged use case → the use cases the change actually GOVERNS (go-llm's
    * `gateRoleEligibility`): the changed one, plus the ones the roles already
    * on the target selector serve under the same override-or-asserted-exposure
    * condition. Sorted. The current role counts only when it sits on that
    * selector. This is the eligibility set: what the picker's floors must
-   * read. What a route edit alters is its reach (`editReachFor`).
+   * read. What a route edit alters is its reach (`editReachFor`). [#493] For
+   * an applied source, only agent and the use cases the draft touches: a
+   * route the change leaves alone is not this change's to refuse.
    */
   governedUseCases: Map<string, string[]>;
 }
@@ -1601,17 +1611,20 @@ interface SelectorGroup {
 
 /**
  * Groups staged route changes by provider+model and collects, per group, two
- * sets. `affected` mirrors the backend's gateRolesFor — what the user is asked
- * to confirm: the role each use case resolves to today, plus every role
- * already sharing the selector when the change is an override or asserts
- * capabilities explicitly. `governed` mirrors go-llm's gateRoleEligibility —
- * what the change actually gates: the changed use cases plus the selector's
- * roles under that same condition, never the current role's other use cases
- * unless that role sits on the selector (a fork leaves it as it is).
+ * sets. `affected` is every use case the group can reach: the role each use
+ * case resolves to today, plus every role already sharing the selector when
+ * the change is an override or asserts capabilities explicitly — the set a
+ * row reads to find the change whose values it paints. `governed` mirrors
+ * go-llm's gateRoleEligibility — what the change actually gates: the changed
+ * use cases plus the selector's roles under that same condition, never the
+ * current role's other use cases unless that role sits on the selector (a
+ * fork leaves it as it is) — narrowed to `scope` when given (#493: agent plus
+ * what the draft touches).
  */
 function selectorGroups(
   base: DraftBaseProjection,
-  changes: readonly Change[]
+  changes: readonly Change[],
+  scope?: ReadonlySet<string>
 ): Map<string, SelectorGroup> {
   const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
   const modelOf = new Map(base.models.map((model) => [model.role, model]));
@@ -1675,10 +1688,10 @@ function selectorGroups(
       })
       .map(changeStableID);
     const gates = overrides || gatingJoins.length > 0;
-    // The CONFIRMATION set stays the wide one the backend's gateRolesFor asks
-    // for: every change the editor stages carries a non-empty exposure [W5-1],
-    // so the roles already on the selector feed it for every real change; the
-    // guard stays for hand-built changes (probes, tests).
+    // The reach set stays wide: every change the editor stages carries a
+    // non-empty exposure [W5-1], so the roles already on the selector feed it
+    // for every real change; the guard stays for hand-built changes (probes,
+    // tests).
     if (!overrides && authority.exposedCaps.length === 0) continue;
     for (const model of base.models) {
       if (selectorKey(model.provider, model.modelName) !== key) continue;
@@ -1696,6 +1709,10 @@ function selectorGroups(
       }
     }
   }
+  // [#493] Decision 12: the gates read agent plus what the draft touches.
+  if (scope !== undefined)
+    for (const group of groups.values())
+      for (const useCase of group.governed) if (!scope.has(useCase)) group.governed.delete(useCase);
   return groups;
 }
 
@@ -1901,10 +1918,258 @@ const selectorValuesOf = (
   });
 };
 
+/**
+ * [#512] What `role` exposes once `changes` are applied — what its routing row
+ * shows and its route editor opens on: the selector group's exposure only
+ * where the group writes a list onto the selector (an override, or a join the
+ * backend's `assertedCapabilities` sends one for), else the role's own
+ * (`selectorValuesOf`). A join that writes no list leaves the selector's other
+ * roles on the set they derive.
+ */
+export const exposureAfter = (
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  role: ModelProjection
+): readonly CapabilityName[] =>
+  selectorValuesOf(base, changes, { provider: role.provider, model: role.modelName })(role).exposed;
+
 const appliedValues = (role: ModelProjection): RoleValues => ({
   exposed: role.exposedCapabilities,
   think: role.thinkMode,
 });
+
+/**
+ * [#493] The current role of each staged route that is a real model change
+ * (not an override), and the selectors whose roles the draft can change: every
+ * staged destination, and every selector a staged route leaves.
+ */
+const stagedSelectors = (
+  base: DraftBaseProjection,
+  changes: readonly Change[]
+): Map<string, { provider: string; model: string }> => {
+  const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
+  const modelOf = new Map(base.models.map((model) => [model.role, model]));
+  const out = new Map<string, { provider: string; model: string }>();
+  for (const change of changes) {
+    if (change.kind !== 'route') continue;
+    const { provider, model } = change.modelFacts;
+    out.set(selectorKey(provider, model), { provider, model });
+    const role = roleOf.get(change.useCase);
+    const current = role === undefined ? undefined : modelOf.get(role);
+    if (current !== undefined)
+      out.set(selectorKey(current.provider, current.modelName), {
+        provider: current.provider,
+        model: current.modelName,
+      });
+  }
+  return out;
+};
+
+/**
+ * [#493] The applied roles whose exposure or Think the draft changes while
+ * they stay where they are: on a selector a group writes (an override, an
+ * asserted list) or one a retarget leaves without its only list
+ * (`selectorValuesOf`, the same values the reach groups paint).
+ */
+const changedRoles = (
+  base: DraftBaseProjection,
+  changes: readonly Change[]
+): Map<string, RoleValues> => {
+  const out = new Map<string, RoleValues>();
+  for (const [key, selector] of stagedSelectors(base, changes)) {
+    const valuesOf = selectorValuesOf(base, changes, selector);
+    for (const model of base.models) {
+      if (selectorKey(model.provider, model.modelName) !== key) continue;
+      const after = valuesOf(model);
+      if (!sameCaps(after.exposed, model.exposedCapabilities) || after.think !== model.thinkMode)
+        out.set(model.role, after);
+    }
+  }
+  return out;
+};
+
+/**
+ * [#493] Design decision 12: every use case the draft TOUCHES — one still
+ * routed once it applies whose model, chain or exposure changes. A staged
+ * route that is a real model change (a retarget, fork or new route; an
+ * override keeps the model) touches its own use case; a role whose exposure
+ * or Think changes touches every use case reaching it, fallbacks included
+ * (`routedUseCases`). An unassigned route has nothing left to check. Apply
+ * compares the documents before and after (internal/ai `touchedUseCases`);
+ * this predicts the same set from the projection, and the shared fixture in
+ * internal/ai/testdata/apply_gates pins the two to each other.
+ */
+export function touchedUseCasesOf(
+  base: DraftBaseProjection,
+  changes: readonly Change[]
+): Set<string> {
+  const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
+  const modelOf = new Map(base.models.map((model) => [model.role, model]));
+  const touched = new Set<string>();
+  for (const change of changes) {
+    if (change.kind !== 'route') continue;
+    const role = roleOf.get(change.useCase);
+    const current = role === undefined ? undefined : modelOf.get(role);
+    if (current === undefined || !sameModelFacts(current, change.modelFacts))
+      touched.add(change.useCase);
+  }
+  const changed = changedRoles(base, changes);
+  for (const model of base.models)
+    if (changed.has(model.role)) for (const useCase of model.routedUseCases) touched.add(useCase);
+  for (const change of changes)
+    if (change.kind === 'route-unassign') touched.delete(change.useCase);
+  return touched;
+}
+
+/**
+ * [#493] What a draft's gates read: agent plus the touched set. A source that
+ * replaces the document (blank, profile) makes every route the Apply's, so
+ * nothing narrows: undefined.
+ */
+const gateScopeOf = (
+  base: DraftBaseProjection,
+  draft: Pick<Draft, 'source'>,
+  changes: readonly Change[]
+): Set<string> | undefined =>
+  draft.source.kind === 'applied'
+    ? new Set(['agent', ...touchedUseCasesOf(base, changes)])
+    : undefined;
+
+/** [#350] What a change can take from a route it touches. */
+export interface Narrowing {
+  /** The model the route moves to (or is newly bound to). */
+  movesTo?: string;
+  /** Capabilities a role on its chain stops exposing, canonical order. */
+  loses: CapabilityName[];
+  /** A Think mode on its chain is cleared. */
+  thinkCleared: boolean;
+}
+
+/**
+ * [#350] The touched use cases the draft can NARROW, and how: a route moved
+ * to another model (or newly bound), a capability a role on its chain stops
+ * exposing, or a Think mode cleared. Adding a capability or setting Think
+ * narrows nothing. The backend's `narrowedUseCases` compares the documents;
+ * this reads the same changes from the projection.
+ */
+export function narrowingOf(
+  base: DraftBaseProjection,
+  changes: readonly Change[]
+): Map<string, Narrowing> {
+  const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
+  const modelOf = new Map(base.models.map((model) => [model.role, model]));
+  const staged = stagedRoutes(changes);
+  const changed = changedRoles(base, changes);
+  const out = new Map<string, Narrowing>();
+  for (const useCase of touchedUseCasesOf(base, changes)) {
+    const change = staged.get(useCase);
+    const role = roleOf.get(useCase);
+    const current = role === undefined ? undefined : modelOf.get(role);
+    if (
+      change !== undefined &&
+      (current === undefined || !sameModelFacts(current, change.modelFacts))
+    ) {
+      out.set(useCase, { movesTo: change.modelFacts.model, loses: [], thinkCleared: false });
+      continue;
+    }
+    const lost = new Set<CapabilityName>();
+    let thinkCleared = false;
+    for (const model of base.models) {
+      const after = changed.get(model.role);
+      if (after === undefined || !model.routedUseCases.includes(useCase)) continue;
+      for (const cap of model.exposedCapabilities) if (!after.exposed.includes(cap)) lost.add(cap);
+      if (model.thinkMode !== '' && after.think === '') thinkCleared = true;
+    }
+    if (lost.size > 0 || thinkCleared)
+      out.set(useCase, { loses: CAPABILITY_NAMES.filter((cap) => lost.has(cap)), thinkCleared });
+  }
+  return out;
+}
+
+/**
+ * [#493] The backend's `confirmationSets`: each floorless use case in `asked`
+ * — [#350] the touched ones the draft can narrow (`narrowingOf`) — attributed
+ * to the selector group whose change narrows it, so the editor staging that
+ * change is the one that asks. A use case its own staged route moves belongs
+ * to its own group; any other keeps its chain and is narrowed by a role on it
+ * that loses a capability or its Think (`changedRoles`): that role's selector
+ * group when it WRITES the selector (`writesSelectorCaps`: an override or an
+ * asserted list), else every retarget that left the selector taking its only
+ * list, else the selector's group. A group that changes nothing on a selector
+ * never attracts a narrowing a later group causes there.
+ */
+function confirmationSetsOf(
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  asked: ReadonlySet<string>
+): Map<string, Set<string>> {
+  const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
+  const modelOf = new Map(base.models.map((model) => [model.role, model]));
+  const sets = new Map<string, Set<string>>();
+  const moved = new Map<string, string>();
+  const sources = new Map<string, string[]>();
+  for (const change of changes) {
+    if (change.kind !== 'route') continue;
+    const key = selectorKey(change.modelFacts.provider, change.modelFacts.model);
+    if (!sets.has(key)) sets.set(key, new Set());
+    const role = roleOf.get(change.useCase);
+    const current = role === undefined ? undefined : modelOf.get(role);
+    if (current === undefined || !sameModelFacts(current, change.modelFacts))
+      moved.set(change.useCase, key);
+    // A retarget, as planRouteChanges classifies it: a real model change on a
+    // role nothing else reaches.
+    if (
+      current !== undefined &&
+      !sameModelFacts(current, change.modelFacts) &&
+      current.routedUseCases.length <= 1 &&
+      !isFallbackTarget(base, current.role)
+    ) {
+      const source = selectorKey(current.provider, current.modelName);
+      sources.set(source, [...(sources.get(source) ?? []), key]);
+    }
+  }
+  const changed = changedRoles(base, changes);
+  for (const useCase of asked) {
+    if (USE_CASE_FLOORS.has(useCase)) continue;
+    const own = moved.get(useCase);
+    if (own !== undefined) {
+      sets.get(own)?.add(useCase);
+      continue;
+    }
+    for (const model of base.models) {
+      const after = changed.get(model.role);
+      if (after === undefined || !model.routedUseCases.includes(useCase)) continue;
+      const narrows =
+        model.exposedCapabilities.some((cap) => !after.exposed.includes(cap)) ||
+        (model.thinkMode !== '' && after.think === '');
+      if (!narrows) continue;
+      const key = selectorKey(model.provider, model.modelName);
+      const group = sets.get(key);
+      const leftBy = sources.get(key) ?? [];
+      if (
+        group !== undefined &&
+        writesSelectorCaps(base, changes, { provider: model.provider, model: model.modelName })
+      )
+        group.add(useCase);
+      else if (leftBy.length > 0) for (const source of leftBy) sets.get(source)?.add(useCase);
+      else group?.add(useCase);
+    }
+  }
+  return sets;
+}
+
+/**
+ * [#350] Whether the group's acknowledgement still stands. The route editor
+ * records the use cases it asked about (`confirmUnknownUseCases` on the raw
+ * staged change); once a later staging grows the set the group must
+ * acknowledge past that record, the acknowledgement no longer covers it and
+ * the request goes out unacknowledged, so Apply refuses until the route is
+ * reviewed and acknowledged again. A change carrying no record keeps its flag.
+ */
+const acknowledges = (authority: RouteChange, unknownUseCases: readonly string[]): boolean =>
+  authority.confirmUnknown &&
+  (authority.confirmUnknownUseCases === undefined ||
+    unknownUseCases.every((useCase) => authority.confirmUnknownUseCases?.includes(useCase)));
 
 /**
  * One staged change rebuilt from its selector's authority. Written out member
@@ -1923,7 +2188,7 @@ const coalesceRouteChange = (
   capabilityFacts: authority.capabilityFacts,
   exposedCaps: authority.exposedCaps,
   thinkMode: authority.thinkMode,
-  confirmUnknown: authority.confirmUnknown,
+  confirmUnknown: acknowledges(authority, unknownUseCases),
   ...(unknownUseCases.length > 0 ? { confirmUnknownUseCases: [...unknownUseCases] } : {}),
   // Per change: the drop set belongs to the role being retargeted.
   ...(change.confirmDrops === undefined ? {} : { confirmDrops: change.confirmDrops }),
@@ -2129,18 +2394,27 @@ export function projectDraft(base: DraftBaseProjection, draft: Draft): Projected
   const providerRows = new Map<string, RowMarkers>();
   const selectorUseCases = new Map<string, string[]>();
   const governedUseCases = new Map<string, string[]>();
+  const confirmUseCases = new Map<string, string[]>();
   const normalized = new Map<string, RouteChange>();
-  const groups = selectorGroups(base, draft.changes);
+  const touched = touchedUseCasesOf(base, draft.changes);
+  const groups = selectorGroups(
+    base,
+    draft.changes,
+    draft.source.kind === 'applied' ? new Set(['agent', ...touched]) : undefined
+  );
+  const narrowing = narrowingOf(base, draft.changes);
+  const confirmations = confirmationSetsOf(base, draft.changes, new Set(narrowing.keys()));
 
-  for (const group of groups.values()) {
+  for (const [key, group] of groups) {
     const affected = [...group.affected].sort(compareString);
     const governed = [...group.governed].sort(compareString);
-    const unknownUseCases = affected.filter((useCase) => !USE_CASE_FLOORS.has(useCase));
+    const unknownUseCases = [...(confirmations.get(key) ?? [])].sort(compareString);
     const authority = group.changes[group.changes.length - 1];
     for (const change of group.changes) {
       normalized.set(change.useCase, coalesceRouteChange(change, authority, unknownUseCases));
       selectorUseCases.set(change.useCase, affected);
       governedUseCases.set(change.useCase, governed);
+      confirmUseCases.set(change.useCase, unknownUseCases);
     }
   }
 
@@ -2208,6 +2482,7 @@ export function projectDraft(base: DraftBaseProjection, draft: Draft): Projected
     providerRows,
     selectorUseCases,
     governedUseCases,
+    confirmUseCases,
     reachGroups,
     routeReach,
   };
@@ -2324,20 +2599,32 @@ const changedFirst = (useCase: string, set: readonly string[] | undefined): stri
 
 /**
  * Every use case the backend would ask the user to CONFIRM for `change`, the
- * changed one first: `projectDraft`'s `selectorUseCases` for its selector
- * group. Wider than what the change governs — the editor reads it for the
- * unknown-requirements acknowledgement only; floors read `governedUseCasesOf`.
+ * changed one first when it is asked: `projectDraft`'s `confirmUseCases` for
+ * its selector group — [#493] the floorless use cases the draft touches that
+ * the group reaches, never a route the change leaves alone. The editor reads
+ * it for the unknown-requirements acknowledgement only; floors read
+ * `governedUseCasesOf`.
  */
 export function affectedUseCases(
   base: DraftBaseProjection,
   draft: Draft,
   change: RouteChange
 ): string[] {
-  return changedFirst(
-    change.useCase,
-    probeProjection(base, draft, change).selectorUseCases.get(change.useCase)
-  );
+  const asked = probeProjection(base, draft, change).confirmUseCases.get(change.useCase) ?? [];
+  return asked.includes(change.useCase) ? changedFirst(change.useCase, asked) : [...asked];
 }
+
+/**
+ * [#350] How `change`, staged over the draft as it stands, can narrow each
+ * route it touches (`narrowingOf`): what the question names for each use case
+ * it asks about.
+ */
+export const narrowingFor = (
+  base: DraftBaseProjection,
+  draft: Draft,
+  change: RouteChange
+): Map<string, Narrowing> =>
+  narrowingOf(base, stageChange(draft, change, new KeyVault(new Map())).changes);
 
 /**
  * Every use case `change` would GOVERN, the changed one first, then the rest
@@ -2392,7 +2679,7 @@ export function editReachFor(
   const others = draft.changes.filter((staged) => changeStableID(staged) !== id);
   const probe = stageChange(draft, change, new KeyVault(new Map())).changes;
   const key = selectorKey(selector.provider, selector.model);
-  const selectorGroup = selectorGroups(base, probe).get(key);
+  const selectorGroup = selectorGroups(base, probe, gateScopeOf(base, draft, probe)).get(key);
   if (selectorGroup === undefined) return undefined;
   const [group] = reachGroupsOf(
     base,

@@ -472,12 +472,12 @@ describe('useWorkspacePersistence', () => {
   it('acknowledges close when the best-effort history drain rejects', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const drainRunHistoryQueue = jest.fn(() => Promise.reject(new Error('history disk full')));
-    const phase2CHook = useWorkspacePersistence as unknown as (
+    const historyPersistenceHook = useWorkspacePersistence as unknown as (
       flushPendingEdits?: () => Promise<void>,
       drainHistory?: () => Promise<void>
     ) => void;
     try {
-      renderHook(() => phase2CHook(undefined, drainRunHistoryQueue));
+      renderHook(() => historyPersistenceHook(undefined, drainRunHistoryQueue));
       await waitFor(() => expect(beforeCloseHandler).not.toBeNull());
 
       act(() => {
@@ -1132,6 +1132,46 @@ describe('useWorkspacePersistence', () => {
       expect(savedState.explorer.treeSnapshot).toEqual([treeEntry]);
       expect(getCachedWorkspaceTree('/workspace/tree-save')).toEqual([treeEntry]);
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // #450: Show hidden folders filters only what the explorer shows, so a
+  // hidden branch stays in the saved snapshot and the tree cache.
+  it('keeps hidden folders in the saved snapshot while they are hidden', async () => {
+    jest.useFakeTimers();
+    try {
+      useIDEStore.setState({
+        workspace: { name: 'tree-hidden', path: '/workspace/tree-hidden' },
+        directoryTree: [],
+        isLoadingTree: false,
+      });
+      useIDEStore.getState().setShowHiddenFolders(false);
+      renderHook(() => useWorkspacePersistence());
+      await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+
+      const github = filesystem.FileEntry.createFrom({
+        name: '.github',
+        path: '/workspace/tree-hidden/.github',
+        isDir: true,
+        size: 0,
+        modTime: new Date().toISOString(),
+      });
+      act(() => {
+        useIDEStore.getState().setDirectoryTree([github]);
+      });
+      act(() => {
+        jest.advanceTimersByTime(2000);
+      });
+
+      await waitFor(() => expect(mockSaveWorkspaceState).toHaveBeenCalled());
+      const savedState = lastSavedWorkspaceState as {
+        explorer: { treeSnapshot: filesystem.FileEntry[] };
+      };
+      expect(savedState.explorer.treeSnapshot).toEqual([github]);
+      expect(getCachedWorkspaceTree('/workspace/tree-hidden')).toEqual([github]);
+    } finally {
+      useIDEStore.getState().setShowHiddenFolders(true);
       jest.useRealTimers();
     }
   });

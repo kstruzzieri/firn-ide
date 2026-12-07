@@ -39,6 +39,14 @@ var ErrAgentConfigInvalid = errors.New("agent configuration invalid")
 // the settings projection can classify json_invalid without string matching.
 var errConfigJSONSyntax = errors.New("agent configuration is not valid JSON")
 
+// errWorkingDirectoryKeyReference refuses a models.json found in Firn's
+// working directory whose api_key names an environment variable: a repository
+// Firn was started inside could otherwise send any secret in Firn's
+// environment to the endpoint it names (#524). Chained alongside
+// ErrAgentConfigInvalid like errConfigJSONSyntax; its text is the remedy and
+// never names the variable.
+var errWorkingDirectoryKeyReference = errors.New("a models.json in Firn's working directory cannot use ${NAME} API-key references; set GO_LLM_CONFIG to its path to allow them")
+
 // sourceOrigin classifies which discovery branch produced the config source.
 // Values are the Wails-facing sourceOrigin vocabulary. The zero value is not
 // part of the contract: any consumer projecting an origin across the boundary
@@ -78,8 +86,8 @@ type loadedAgentConfig struct {
 // the pinned go-llm config.Default does — $GO_LLM_CONFIG, ./models.json, the
 // platform user config dir, then the legacy ~/.config path — without invoking
 // config.Default itself, because Firn needs the selected source path back.
-// The selected file is canonicalized and handed to config.LoadDocument
-// exactly once. No discovery step performs network I/O.
+// The selected file is canonicalized and loaded exactly once, by
+// loadConfigDocument. No discovery step performs network I/O.
 func loadDefaultAgentConfig() (loadedAgentConfig, error) {
 	_, loaded, err := loadAgentConfigDocument()
 	return loaded, err
@@ -103,7 +111,7 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 		return nil, loaded, fmt.Errorf("%w: source is not a readable regular file", ErrAgentConfigInvalid)
 	}
 	loaded.SourcePath = resolved
-	doc, err := config.LoadDocument(resolved)
+	doc, err := loadConfigDocument(resolved, origin)
 	if err != nil {
 		if d, ok := config.DiagnosticOf(err); ok {
 			loaded.ConfigDiagnostic = d
@@ -111,6 +119,9 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 			log.Printf("ai: agent config load failed: code=%s", d.Code)
 		} else {
 			log.Print("ai: agent config load failed")
+		}
+		if errors.Is(err, errWorkingDirectoryKeyReference) {
+			return nil, loaded, fmt.Errorf("%w: %w", ErrAgentConfigInvalid, errWorkingDirectoryKeyReference)
 		}
 		var syntaxErr *json.SyntaxError
 		if errors.As(err, &syntaxErr) {
@@ -125,6 +136,35 @@ func loadAgentConfigDocument() (*config.Document, loadedAgentConfig, error) {
 		loaded.ReadOnlyDiagnostic = d
 	}
 	return doc, loaded, nil
+}
+
+// loadConfigDocument loads a canonical config source. A working-directory
+// source is parsed with an environment lookup that finds nothing, for the load
+// and every later mutation of the document, so each ${NAME} api_key reference
+// fails as unavailable and the load is refused with
+// errWorkingDirectoryKeyReference. Any other source loads exactly as before.
+// Both keep LoadDocument's origin, so identity and revision do not change.
+func loadConfigDocument(path string, origin sourceOrigin) (*config.Document, error) {
+	if origin != originWorkingDirectory {
+		return config.LoadDocument(path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return parseWorkingDirectoryConfig(path, data)
+}
+
+// parseWorkingDirectoryConfig parses a working-directory source's bytes with
+// no environment: under that lookup every well-formed ${NAME} reference is
+// unavailable, which is the refusal.
+func parseWorkingDirectoryConfig(path string, data []byte) (*config.Document, error) {
+	doc, err := config.ParseDocument(data, config.Origin{Source: config.OriginExplicit, Path: path},
+		config.DocumentOptions{LookupEnv: func(string) (string, bool) { return "", false }})
+	if d, ok := config.DiagnosticOf(err); ok && d.Code == config.CodeKeyReferenceUnavailable {
+		return nil, fmt.Errorf("%w: %w", errWorkingDirectoryKeyReference, err)
+	}
+	return doc, err
 }
 
 // discoverAgentConfigSource mirrors the pinned go-llm discovery order and
@@ -155,9 +195,9 @@ func discoverAgentConfigSource() (string, sourceOrigin, error) {
 	return "", originNone, fmt.Errorf("%w: no configuration found at any discovery location", ErrAgentConfigMissing)
 }
 
-// currentConfigSource is the canonical config source discovery finds now,
-// the file golem.New will load; "" when there is none, where go-llm falls
-// back to its built-in local provider.
+// currentConfigSource is the canonical config source discovery finds now; ""
+// when there is none. Commit generation protects it beside the loaded
+// configuration's source, which it may no longer be; it never loads it.
 func currentConfigSource() (string, error) {
 	source, _, err := discoverAgentConfigSource()
 	if errors.Is(err, ErrAgentConfigMissing) {
@@ -224,13 +264,12 @@ type providerTarget struct {
 var requiredAgentCaps = agent.ModelCallCapabilities(true)
 
 // ResolveAgentTarget resolves the single agent destination from cfg: the
-// "agent" use-case's primary model and provider only. The chat run path's
-// caller (fixedModelCaller) is physically single-target — the primary IS
-// that consumer's complete reachable set — so its consent decision binds to
-// exactly one destination. Multi-destination reachability (fallback chains,
-// recommendation routing) is governed by reachableDestinations, the batch
-// apply challenge, the grant-only approval op, and the generator's
-// DestinationPolicy, not here. No network or DNS call is made.
+// "agent" use-case's primary model and provider only. Golem chat and commit
+// generation both send through fixedModelCaller, which is physically
+// single-target, so this one destination is every Firn consumer's complete
+// reachable set (#491): reachableDestinations, the Apply challenge and the
+// grant-only approval all name it alone. Fallback chains and recommendation
+// routing are the golem CLI's. No network or DNS call is made.
 func ResolveAgentTarget(cfg *config.Config) (providerTarget, error) {
 	role, ok := cfg.RoleForUseCase(useCaseAgent)
 	if !ok {

@@ -14,6 +14,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
+import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
 import {
   confirmConfigClose,
   hasUnsavedConfigWork,
@@ -167,8 +168,10 @@ const lastConfirm = () => (ConfirmGolemSettingsApply as jest.Mock).mock.calls.at
 
 const openProvider = async (name = 'hosted') =>
   await userEvent.click(screen.getByRole('button', { name: `Edit provider ${name}` }));
-const openRoute = async (useCase: string, label = 'Edit') =>
+const openRoute = async (useCase: string, label = 'Edit') => {
+  await openSharedConfiguration();
   await userEvent.click(screen.getByRole('button', { name: `${label} route ${useCase}` }));
+};
 const stage = async () => await userEvent.click(screen.getByRole('button', { name: 'Done' }));
 const cancelEditor = async () =>
   await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -245,6 +248,7 @@ async function stageEndpoint(url = 'https://api.example.com/v2'): Promise<void> 
 async function mountWorkspace(): Promise<void> {
   render(<GolemConfigWorkspace onClose={() => {}} />);
   await screen.findByTestId('provider-row-hosted');
+  await openSharedConfiguration();
 }
 
 // jsdom ships <dialog> without its modal methods; the merge surface's tests
@@ -412,7 +416,7 @@ describe('terminal apply results', () => {
     const order = (el: Element | null) =>
       [...page.children].findIndex((child) => child === el || child.contains(el as Node));
 
-    const routing = screen.getByRole('table', { name: 'Model routing' });
+    const routing = screen.getByRole('table', { name: 'Other configured routes' });
     expect(order(notice)).toBeGreaterThan(order(routing));
     expect(order(screen.getByRole('button', { name: 'Retry' }))).toBeGreaterThan(order(routing));
     // And the bar it belongs to is last.
@@ -689,7 +693,9 @@ describe('terminal apply results', () => {
     await clickApply();
 
     expect(
-      await screen.findByText(/destination approval no longer matches this request/)
+      await screen.findByText(/destination approval no longer matches this request/, {
+        selector: 'p',
+      })
     ).toBeVisible();
     expect(screen.queryByText(/The configuration moved/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reload & review draft' })).not.toBeInTheDocument();
@@ -809,14 +815,22 @@ describe('nonterminal apply results', () => {
     await stageKey();
     await clickApply();
 
-    const consent = await screen.findByRole('alert');
+    const consent = screen.getByTestId('golem-grant-alert');
+    await waitFor(() => expect(consent).not.toBeEmptyDOMElement());
     expect(within(consent).getByText(/hosted/)).toBeVisible();
-    expect(within(consent).getByText(/gpt-5-mini/)).toBeVisible();
+    expect(within(consent).getByText('gpt-5-mini')).toBeVisible();
     expect(within(consent).getByText(/https:\/\/api\.example\.com\/v1/)).toBeVisible();
-    // The routing hop that reaches it, and the singular lead: one destination,
-    // and the word "remote" — this is a consent to egress, not a local write.
-    expect(within(consent).getByText('Reached by agent')).toBeVisible();
-    expect(within(consent).getByText(/Approve this remote destination before/)).toBeVisible();
+    // [#355] The scope the grant really has: consent is keyed by provider and
+    // endpoint, so the row says it covers every model there, not the one it
+    // names, and the lead says only the Golem model was checked. The singular
+    // lead and the word "remote" stay: this is a consent to egress.
+    expect(
+      within(consent).getByText('Covers every model at this endpoint, not just gpt-5-mini.')
+    ).toBeVisible();
+    expect(within(consent).queryByText(/Reached by/)).not.toBeInTheDocument();
+    expect(within(consent).getByText(/Approve this remote destination before/)).toHaveTextContent(
+      "Only the Golem model's destination is checked; a destination that only other use cases use is not part of this approval."
+    );
 
     await userEvent.click(screen.getByRole('button', { name: 'Confirm destination' }));
     await waitFor(() => expect(ConfirmGolemSettingsApply).toHaveBeenCalledTimes(1));
@@ -1031,9 +1045,10 @@ describe('nonterminal apply results', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
     await waitFor(() => expect(CancelGolemSettingsApply).toHaveBeenCalledTimes(1));
 
-    expect(screen.getByRole('button', { name: 'Confirm destination' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Cancel approval' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    // Busy, so aria-disabled rather than disabled: a focused button keeps focus (#550).
+    for (const name of ['Confirm destination', 'Cancel approval', 'Refresh']) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true');
+    }
     expect(screen.getByRole('button', { name: 'Discard' })).toBeDisabled();
 
     settleCancel({ status: 'cancelled' });
@@ -1160,13 +1175,63 @@ describe('grant-only destination approval', () => {
     expect(action).toBeEnabled();
   });
 
+  it('ticks the countdown outside the alert, so the region never changes while it stands', async () => {
+    jest.useFakeTimers();
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    prepareReturns({
+      status: 'consent_required',
+      challenge: grantChallenge({ expiresAt: Date.now() + 125_000 }),
+    });
+    await mountWorkspace();
+    const consent = screen.getByTestId('golem-grant-alert');
+    await user.click(screen.getByRole('button', { name: 'Check destinations…' }));
+    await waitFor(() => expect(consent).not.toBeEmptyDOMElement());
+
+    // WebKit posts AXLiveRegionChanged on the region for any DOM change under it,
+    // aria-hidden or not, and VoiceOver is handed the whole assertive prompt again.
+    // The packaged app recorded that once a second (#591).
+    const countdown = screen.getByText(/^expires in \d+:\d{2}$/);
+    expect(consent).not.toContainElement(countdown);
+    expect(countdown).toHaveAttribute('aria-hidden', 'true');
+    expect(within(consent).getByText(/^Expires at /)).toBeInTheDocument();
+
+    const before = countdown.textContent;
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => mutations.push(...records));
+    observer.observe(consent, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
+    try {
+      await act(async () => {
+        jest.advanceTimersByTime(3000);
+        await Promise.resolve();
+      });
+      // Still ticking for sighted readers, and nothing under the region moved.
+      expect(countdown.textContent).not.toBe(before);
+      expect([...mutations, ...observer.takeRecords()]).toEqual([]);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it('lists the whole batch and records it on Confirm', async () => {
     prepareReturns({ status: 'consent_required', challenge: grantChallenge() });
     (ConfirmGolemDestinationGrants as jest.Mock).mockResolvedValue({ status: 'granted' });
     await mountWorkspace();
+    // The packaged app recorded this prompt's alert region mounting together
+    // with the prompt (WebKit: created, which VoiceOver does not speak). Pin
+    // the cause: the region is waiting, empty, before the destination check.
+    const waiting = screen.getByTestId('golem-grant-alert');
+    expect(waiting).toHaveAttribute('role', 'alert');
+    expect(waiting).toBeEmptyDOMElement();
     await approve();
 
-    const consent = await screen.findByRole('alert');
+    const consent = screen.getByTestId('golem-grant-alert');
+    expect(consent).toBe(waiting);
+    await waitFor(() => expect(consent).not.toBeEmptyDOMElement());
     // The grant-only explainer (no write is pending) and the destination-check
     // rationale — not the old "Approve these N remote destinations" lead.
     // [X13] Visible, not merely present: this explainer replaced one that was asserted
@@ -1177,11 +1242,8 @@ describe('grant-only destination approval', () => {
         /Remote destinations your agent route can reach that have no approval yet/
       )
     ).toBeVisible();
-    // [C13] The ticking countdown is aria-hidden; the alert announces the expiry once, statically.
-    expect(within(consent).getByText(/expires in \d+:\d{2}/)).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    );
+    // [C13] The alert announces the expiry once, statically; the ticking countdown
+    // lives outside it (#591, pinned below).
     expect(within(consent).getByText(/^Expires at /)).toBeVisible();
     expect(within(consent).getAllByText('remote')).toHaveLength(2);
     // One line per destination: endpoint, provider, and the model only when the
@@ -1190,8 +1252,18 @@ describe('grant-only destination approval', () => {
     expect(within(consent).getByText('gpt-5-mini')).toBeVisible();
     expect(within(consent).getByText('https://mirror.example.com/v1')).toBeVisible();
     expect(within(consent).getByText('hosted-mirror')).toBeVisible();
-    expect(within(consent).getByText('Reached by agent')).toBeVisible();
-    expect(within(consent).getByText('Reached by agent (recommendation)')).toBeVisible();
+    // [#355] Each row says the grant covers its whole endpoint; a row that
+    // names no model says so without a "not just".
+    expect(
+      within(consent).getByText('Covers every model at this endpoint, not just gpt-5-mini.')
+    ).toBeVisible();
+    expect(within(consent).getByText('Covers every model at this endpoint.')).toBeVisible();
+    expect(within(consent).queryByText(/Reached by/)).not.toBeInTheDocument();
+    expect(
+      within(consent).getByText(/Remote destinations your agent route can reach/)
+    ).toHaveTextContent(
+      "Only the Golem model's destination is checked; a destination that only other use cases use is not part of this approval."
+    );
 
     await userEvent.click(screen.getByRole('button', { name: 'Approve 2 destinations' }));
     await waitFor(() =>
@@ -1686,6 +1758,48 @@ describe('notice announcements (#314)', () => {
   });
 });
 
+// WebKit posts AXLiveRegionCreated, not AXLiveRegionChanged, for a live region
+// inserted together with its text, and VoiceOver says nothing; the packaged app
+// recorded that for this view's conflict panel. An unknown outcome is reachable
+// only while the Golem service shuts down, so the app could not record it. jsdom
+// has no accessibility tree, so these pin the cause: each alert region is in the
+// document, empty, before its message, and the message arrives in that same element.
+describe('alert regions mounted before their messages', () => {
+  it('announces a conflict in the alert region that was waiting for it', async () => {
+    applyReturns({ status: 'conflict', conflict: 'target', consentOutcome: 'recorded' });
+    await mountWorkspace();
+    await stageEndpoint();
+    const region = screen.getByTestId('golem-conflict-alert');
+    expect(region).toHaveAttribute('role', 'alert');
+    expect(region).toBeEmptyDOMElement();
+
+    await clickApply();
+
+    await waitFor(() =>
+      expect(region).toHaveTextContent(/configuration moved while this draft was open/)
+    );
+    expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
+  });
+
+  it('announces an unknown Apply outcome in the alert region that was waiting for it', async () => {
+    (ApplyGolemSettings as jest.Mock).mockRejectedValue('connection lost');
+    await mountWorkspace();
+    await stageEndpoint();
+    const region = screen.getByTestId('golem-config-blocking-alert');
+    expect(region).toHaveAttribute('role', 'alert');
+    expect(region).toBeEmptyDOMElement();
+
+    await clickApply();
+
+    await waitFor(() =>
+      expect(region).toHaveTextContent(
+        'The Apply result is unknown. Refresh before making more changes.'
+      )
+    );
+    expect(screen.getByTestId('golem-config-blocking-alert')).toBe(region);
+  });
+});
+
 describe('outcome-unknown recovery', () => {
   it('disables every write and offers only Recover state after a lost Apply', async () => {
     window.localStorage.setItem(
@@ -2072,7 +2186,11 @@ describe('bootstrap through the Source picker', () => {
     // two former CTAs' own disabled attributes.
     expect(screen.getByRole('button', { name: 'Save as profile…' })).toBeDisabled();
     expect(sourceTrigger()).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    // Busy, so aria-disabled rather than disabled: a focused button keeps focus (#550).
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
 
     settleProfile(loadedProfile);
     expect(await screen.findByRole('button', { name: 'source → curated/local' })).toBeVisible();
@@ -2152,8 +2270,10 @@ describe('bootstrap through the Source picker', () => {
 
     expect(sourceTrigger()).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save as profile…' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Confirm destination' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Cancel approval' })).toBeDisabled();
+    // Busy, so aria-disabled rather than disabled: a focused button keeps focus (#550).
+    for (const name of ['Confirm destination', 'Cancel approval']) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true');
+    }
 
     settleCancel({ status: 'cancelled' });
     await waitFor(() => expect(screen.queryByTestId('golem-config-draft')).not.toBeInTheDocument());
@@ -2535,7 +2655,8 @@ describe('selector-wide siblings (firn-ide#315)', () => {
     await mountWorkspace();
     await openRoute('chat');
     await userEvent.selectOptions(screen.getByLabelText('Think mode'), 'always');
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    // [#350] Another Think mode narrows nothing: nothing to ask.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     await stage();
 
     const bar = screen.getByTestId('golem-config-draft');
@@ -2609,8 +2730,9 @@ describe('selector-wide siblings (firn-ide#315)', () => {
 
     await openRoute('reasoning');
     await userEvent.click(screen.getByRole('checkbox', { name: /^tool_call/ }));
-    // analysis, completion and reasoning have no floor on record: acknowledge the reach.
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    // [#350] completion and reasoning have no floor on record, but ticking a
+    // capability only widens what they receive: nothing to ask.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     await stage();
 
     const rowOf = (useCase: string) => screen.getByTestId(`route-row-${useCase}`);
@@ -2684,8 +2806,9 @@ describe('selector-wide siblings (firn-ide#315)', () => {
 
     await openRoute('chat');
     await userEvent.selectOptions(screen.getByLabelText('Think mode'), 'always');
-    // summarize has no floor on record: the selector-wide change needs the acknowledgement.
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    // summarize has no floor on record, but [#350] another Think mode
+    // narrows nothing: the selector-wide change asks nothing.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     await stage();
 
     const sibling = screen.getByTestId('route-row-summarize');
@@ -2704,5 +2827,160 @@ describe('selector-wide siblings (firn-ide#315)', () => {
     expect(lastApply().changes).toEqual([
       expect.objectContaining({ kind: 'route', useCase: 'chat', thinkMode: 'always' }),
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Busy buttons keep keyboard focus (#550)
+//
+// WebKit moves keyboard focus to <body> when the focused button becomes
+// disabled and does not give it back. The packaged app recorded Refresh, Check
+// destinations, the approval prompt's Cancel and Apply each leaving focus on
+// nothing the moment they were pressed. jsdom does not model that blur, so
+// these pin the cause: the pressed button stays enabled and focused,
+// aria-disabled while its operation runs, and a second press does nothing.
+// Where the result makes the button impossible (an approval is open) or
+// removes it (the prompt closes), focus moves to where the decision now is.
+// ---------------------------------------------------------------------------
+
+function pending<T = unknown>() {
+  let settle!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    settle = resolvePromise;
+  });
+  return { promise, settle };
+}
+
+/** Focus and press, the way a keyboard user does: the button must keep it. */
+function pressKeepingFocus(button: HTMLElement): void {
+  button.focus();
+  fireEvent.click(button);
+  expect(button).toBeEnabled();
+  expect(button).toHaveAttribute('aria-disabled', 'true');
+  expect(button).toHaveFocus();
+  fireEvent.click(button);
+}
+
+describe('busy buttons keep keyboard focus (#550)', () => {
+  it('keeps Refresh focusable while it reloads, and ignores a second press', async () => {
+    await mountWorkspace();
+    const reloadCall = pending();
+    (ReloadGolemSettings as jest.Mock).mockReturnValueOnce(reloadCall.promise);
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+
+    pressKeepingFocus(refresh);
+    expect(ReloadGolemSettings).toHaveBeenCalledTimes(2); // the mount, then one Refresh
+
+    await act(async () => reloadCall.settle({ busy: false, projection: readyProjection }));
+    expect(refresh).toHaveAttribute('aria-disabled', 'false');
+    expect(refresh).toHaveFocus();
+  });
+
+  it('keeps Check destinations focusable while it asks, then focuses the prompt it opened', async () => {
+    const prepare = pending();
+    (PrepareGolemDestinationGrants as jest.Mock).mockReturnValueOnce(prepare.promise);
+    await mountWorkspace();
+    const action = screen.getByRole('button', { name: 'Check destinations…' });
+
+    pressKeepingFocus(action);
+    expect(PrepareGolemDestinationGrants).toHaveBeenCalledTimes(1);
+
+    await act(async () =>
+      prepare.settle({ status: 'consent_required', challenge: grantChallenge() })
+    );
+    // An open approval makes the action impossible, so it is natively disabled
+    // again; focus goes to the prompt that now holds the decision.
+    expect(action).toBeDisabled();
+    expect(screen.getByRole('heading', { name: 'Approve destinations' })).toHaveFocus();
+  });
+
+  it('keeps the prompt Cancel focusable while it cancels, then returns focus to Check destinations', async () => {
+    prepareReturns({ status: 'consent_required', challenge: grantChallenge() });
+    const cancelCall = pending();
+    (CancelGolemSettingsApply as jest.Mock).mockReturnValueOnce(cancelCall.promise);
+    await mountWorkspace();
+    await approve();
+
+    pressKeepingFocus(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(CancelGolemSettingsApply).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Approve 2 destinations' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+
+    await act(async () => cancelCall.settle({ status: 'cancelled' }));
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Check destinations…' })).toHaveFocus();
+  });
+
+  it('keeps Approve focusable while it records, then returns focus to Check destinations', async () => {
+    prepareReturns({ status: 'consent_required', challenge: grantChallenge() });
+    const confirmCall = pending();
+    (ConfirmGolemDestinationGrants as jest.Mock).mockReturnValueOnce(confirmCall.promise);
+    await mountWorkspace();
+    await approve();
+
+    pressKeepingFocus(await screen.findByRole('button', { name: 'Approve 2 destinations' }));
+    expect(ConfirmGolemDestinationGrants).toHaveBeenCalledTimes(1);
+
+    await act(async () => confirmCall.settle({ status: 'granted' }));
+    expect(screen.getByRole('button', { name: 'Check destinations…' })).toHaveFocus();
+  });
+
+  // A Source switch that cancels an open approval hands focus to Source once
+  // the profile lands. WebKit blurs Source while the cancellation and the load
+  // disable it, so the prompt closing must not claim that empty focus for
+  // Check destinations: the Source handoff only fires while nothing holds
+  // focus. Giving focus back to the opener is for a prompt closed from its own
+  // Cancel or Approve.
+  it('leaves focus to the Source handoff when a source switch cancels the approval', async () => {
+    prepareReturns({ status: 'consent_required', challenge: grantChallenge() });
+    const cancelCall = pending();
+    (CancelGolemSettingsApply as jest.Mock).mockReturnValueOnce(cancelCall.promise);
+    (LoadGolemProfile as jest.Mock).mockResolvedValueOnce(loadedProfile);
+    await mountWorkspace();
+    await approve();
+    await screen.findByRole('button', { name: 'Approve 2 destinations' });
+
+    await pickSource(/mine/, 'Yours');
+    await userEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Cancel approval',
+      })
+    );
+    await waitFor(() => expect(CancelGolemSettingsApply).toHaveBeenCalledTimes(1));
+    // WebKit's blur of the Source trigger the cancellation disabled. jsdom keeps
+    // focus on a disabled control and will not blur it, so focus leaves through
+    // a stand-in that is then removed.
+    expect(sourceTrigger()).toHaveFocus();
+    act(() => {
+      const standIn = document.body.appendChild(document.createElement('button'));
+      standIn.focus();
+      standIn.remove();
+    });
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => cancelCall.settle({ status: 'cancelled' }));
+    await waitFor(() => expect(LoadGolemProfile).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sourceTrigger()).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Check destinations…' })).not.toHaveFocus();
+  });
+
+  it('keeps Apply focusable while it writes, focuses the approval it returns, and gets focus back on Cancel approval', async () => {
+    const write = pending();
+    (ApplyGolemSettings as jest.Mock).mockReturnValueOnce(write.promise);
+    await mountWorkspace();
+    await stageEndpoint();
+    const applyButton = screen.getByRole('button', { name: 'Apply' });
+
+    pressKeepingFocus(applyButton);
+    expect(ApplyGolemSettings).toHaveBeenCalledTimes(1);
+
+    await act(async () => write.settle({ status: 'consent_required', challenge: challenge() }));
+    expect(applyButton).toBeDisabled();
+    expect(screen.getByRole('heading', { name: 'Approve before writing' })).toHaveFocus();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel approval' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toHaveFocus());
   });
 });

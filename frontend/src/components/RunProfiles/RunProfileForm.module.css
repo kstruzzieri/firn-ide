@@ -51,7 +51,8 @@
   cursor: pointer;
   font-size: 11px;
 }
-.save:disabled {
+.save:disabled,
+.save[aria-disabled='true'] {
   background: var(--surface-active);
   color: var(--text-disabled);
   cursor: not-allowed;
@@ -238,7 +239,7 @@
   background: var(--status-error);
   border: none;
 }
-.deleteConfirm:disabled {
+.deleteConfirm[aria-disabled='true'] {
   opacity: 0.6;
   cursor: not-allowed;
 }

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { RoutingCard, type RoutingCardProps } from '../../../components/GolemConfig/RoutingCard';
 import { routeRowKey, routeUseCases } from '../../../components/GolemConfig/routingRows';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
+import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
 import {
   buildApplyRequest,
   cleanDraft,
@@ -180,6 +181,7 @@ describe('RoutingCard rows', () => {
   it('renders one row per known-or-authored use case', () => {
     expect(routeUseCases([{ useCase: 'summarize', role: 'chat-role' }])).toEqual([
       'agent',
+      'analysis',
       'chat',
       'embedding',
       'planning',
@@ -194,7 +196,7 @@ describe('RoutingCard rows', () => {
       models: [model({ routedUseCases: ['chat', 'summarize'] })],
     });
 
-    for (const useCase of ['agent', 'chat', 'embedding', 'planning', 'summarize']) {
+    for (const useCase of ['agent', 'analysis', 'chat', 'embedding', 'planning', 'summarize']) {
       expect(routeCells(useCase)).toBeInTheDocument();
     }
     // A known use case with no route is an offer, not a defect.
@@ -209,6 +211,44 @@ describe('RoutingCard rows', () => {
       models: [model({ routedUseCases: ['agent'] })],
     });
     expect(within(routeCells('agent')).getByText('Incompatible')).toBeInTheDocument();
+  });
+
+  // #493: a route the draft leaves alone may already fall short. Apply no
+  // longer refuses an unrelated edit for it, so the row warns, naming what
+  // is missing as visible text; a route the draft changes onto a model that
+  // falls short is what Apply refuses.
+  it('warns on an untouched route that already falls short, naming what it lacks', () => {
+    renderRouting({
+      routes: [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'embedding', role: 'chat-role' },
+      ],
+      models: [
+        { ...other, role: 'agent-role', routedUseCases: ['agent'] },
+        model({ routedUseCases: ['embedding'] }),
+      ],
+    });
+    const status = within(routeCells('embedding')).getByText('Incompatible').closest('[data-tone]');
+    expect(status).toHaveAttribute('data-tone', 'warn');
+    expect(status).toHaveTextContent('Incompatibleneeds embed');
+  });
+
+  it('reads a staged route that falls short as Incompatible, the refusal tone', () => {
+    renderRouting({
+      routes: [{ useCase: 'chat', role: 'chat-role' }],
+      draft: draftWith({
+        kind: 'route',
+        useCase: 'chat',
+        modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+        capabilityFacts: other.capabilityFacts,
+        exposedCaps: ['chat'],
+        thinkMode: '',
+        confirmUnknown: false,
+      }),
+    });
+    const status = within(routeCells('chat')).getByText('Incompatible').closest('[data-tone]');
+    expect(status).toHaveAttribute('data-tone', 'bad');
+    expect(status).toHaveTextContent('needs stream');
   });
 
   it('shows the staged model and marks the row Modified before Apply', () => {
@@ -631,12 +671,8 @@ describe('RouteEditor', () => {
     expect(within(caps).getByLabelText('tool_call')).not.toBeChecked();
     expect(within(caps).getByLabelText('thinking')).not.toBeChecked();
 
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
-    expect(screen.getByLabelText('Apply anyway').closest('label')).toHaveAttribute(
-      'data-changed',
-      'true'
-    );
-    expect(summary()).toMatch(/· Apply anyway: acknowledged$/);
+    // [#493] The join shows summarize what it already shows: nothing to ask.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     await stage();
     // Staging must not re-widen what `summarize` narrowed: the override is
     // selector-wide, so a wider set here would rewrite the sibling's contract.
@@ -999,7 +1035,8 @@ describe('RouteEditor', () => {
     );
 
     await userEvent.selectOptions(screen.getByLabelText('Think mode'), 'auto');
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    // [#350] summarize only gains generate, and the rest have floors: nothing to ask.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     await stage();
     const staged = onStage.mock.calls[0][0][0];
     const projected = projectDraft(
@@ -1193,6 +1230,64 @@ describe('RouteEditor', () => {
     expect(screen.getByLabelText('Think mode')).toHaveValue('auto');
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('agent'), false);
+  });
+
+  it('opens a route a join leaves alone on its own capabilities, clean (#512)', async () => {
+    // chat joins shared-model declared Dense with what Dense derives; nothing
+    // on the selector holds a list, so Apply sends no override and embedding's
+    // role keeps deriving embed. Its editor says so and stages nothing.
+    const derivedDense: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const embedModel = model({
+      role: 'embed-role',
+      modelName: 'shared-model',
+      type: 'embedding',
+      effectiveCapabilities: ['embed'],
+      capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: ['embed'],
+      routedUseCases: ['embedding'],
+    });
+    const join: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'shared-model', type: 'dense' },
+      capabilityFacts: { caps: derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: derivedDense,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const { onUnstagedChange } = renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'embedding', role: 'embed-role' },
+      ],
+      models: [
+        model({
+          modelName: 'chat-model',
+          effectiveCapabilities: derivedDense,
+          capabilityFacts: { caps: derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+          exposedCapabilities: derivedDense,
+        }),
+        embedModel,
+        model({ ...embedModel, role: 'spare-role', modelName: 'spare-embed', routedUseCases: [] }),
+      ],
+      draft: draftWith(join),
+    });
+    await openRoute('embedding');
+    expect(screen.getByRole('checkbox', { name: /^embed/ })).toBeChecked();
+    expect(screen.queryByText(/does not declare/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('embedding'), false);
+    // The band judges its own model by the same values: eligible, not hidden.
+    const band = within(screen.getByRole('listbox', { name: 'Models for embedding' }));
+    expect(band.getByRole('option', { name: /shared-model/ })).toBeInTheDocument();
+
+    // Choosing another model and then its own back re-seeds the same way.
+    await pickModel('spare-embed');
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('embedding'), true);
+    await pickModel('shared-model');
+    expect(screen.getByRole('checkbox', { name: /^embed/ })).toBeChecked();
+    expect(screen.queryByText(/does not declare/)).not.toBeInTheDocument();
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('embedding'), false);
   });
 
   it.each([
@@ -2341,11 +2436,16 @@ describe('RouteEditor', () => {
         model({ role: 'summarize-role', modelName: 'gpt-5', routedUseCases: ['summarize'] }),
       ],
     });
-    await openRoute('chat');
-    await pickModel('gpt-5');
+    // [#493] summarize, which has no floor, is the route the edit moves.
+    await openRoute('summarize');
+    await pickModel('gpt-5-mini');
 
+    // #337: what changes, then why the acknowledgement is needed.
+    expect(screen.getByText(/^This change/)).toHaveTextContent(
+      'This change moves summarize to gpt-5-mini.'
+    );
     expect(screen.getByText(/Firn has/)).toHaveTextContent(
-      'Firn has no requirements on record for summarize, so it cannot check this model for it. Mark Apply anyway to accept that.'
+      'Firn has no requirements on record for summarize, so it cannot tell whether it still has what it needs. Mark Apply anyway to accept that.'
     );
     await stage();
     expect(onStage).not.toHaveBeenCalled();
@@ -2355,8 +2455,154 @@ describe('RouteEditor', () => {
     await stage();
     const staged = onStage.mock.calls[0][0][0];
     expect(staged.confirmUnknown).toBe(true);
-    // The reducer owns the exact set; the editor supplies the acknowledgement.
-    expect(staged.confirmUnknownUseCases).toBeUndefined();
+    // The reducer owns the exact set; the editor supplies the acknowledgement
+    // and [#350] a record of what it was given for.
+    expect(staged.confirmUnknownUseCases).toEqual(['summarize']);
+  });
+
+  // #350: the question is asked only when the change can narrow what a
+  // route receives, and it names what the change takes from each one.
+  it('asks only when a change narrows a floorless route, naming what it takes', async () => {
+    const ALL: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    renderRouting({
+      routes: [
+        { useCase: 'completion', role: 'fast-role' },
+        { useCase: 'summarize', role: 'fast-role' },
+      ],
+      models: [
+        model({
+          role: 'fast-role',
+          modelName: 'fast',
+          effectiveCapabilities: ALL,
+          capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+          exposedCapabilities: ALL,
+          capabilityOverride: ALL,
+          routedUseCases: ['completion', 'summarize'],
+        }),
+      ],
+    });
+    await openRoute('completion');
+    await userEvent.click(screen.getByLabelText(/^generate/));
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByLabelText(/^generate/));
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
+    expect(screen.getByText(/^This change/)).toHaveTextContent(
+      'This change takes tool_call from completion and summarize.'
+    );
+    expect(screen.getByText(/Firn has/)).toHaveTextContent(
+      'Firn has no requirements on record for completion and summarize, so it cannot tell whether they still have what they need. Mark Apply anyway to accept that.'
+    );
+    expect(screen.getByLabelText('Apply anyway')).toBeInTheDocument();
+  });
+
+  // #350: an acknowledgement covers the question it was given for, not one a
+  // later edit grows.
+  it('unticks Apply anyway once the question names a route it was not given for', async () => {
+    const ALL: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    renderRouting({
+      routes: [
+        { useCase: 'completion', role: 'comp-role' },
+        { useCase: 'summarize', role: 'sum-role' },
+      ],
+      models: [
+        model({ role: 'comp-role', modelName: 'comp', routedUseCases: ['completion'] }),
+        model({
+          role: 'sum-role',
+          modelName: 'shared',
+          effectiveCapabilities: ALL,
+          capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+          exposedCapabilities: ALL,
+          capabilityOverride: ALL,
+          routedUseCases: ['summarize'],
+        }),
+      ],
+    });
+    await openRoute('completion');
+    await pickModel('shared');
+    expect(screen.getByText(/^This change/)).toHaveTextContent(
+      'This change moves completion to shared.'
+    );
+    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    expect(screen.getByLabelText('Apply anyway')).toBeChecked();
+
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
+    expect(screen.getByText(/Firn has/)).toHaveTextContent(
+      'no requirements on record for completion and summarize'
+    );
+    expect(screen.getByLabelText('Apply anyway')).not.toBeChecked();
+  });
+
+  // #350 (Codex round 3): the question grows while the editor is open, here
+  // because completion's unassignment is withdrawn elsewhere. Ticking the box
+  // again is a change Done must still offer to stage.
+  it('offers Done for an acknowledgement renewed after the question grew', async () => {
+    const ALL: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const listed = (role: string, useCase: string) =>
+      model({
+        role,
+        modelName: 'shared',
+        effectiveCapabilities: ALL,
+        capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCapabilities: ALL,
+        capabilityOverride: ALL,
+        routedUseCases: [useCase],
+      });
+    const routes = [
+      { useCase: 'completion', role: 'comp-role' },
+      { useCase: 'summarize', role: 'sum-role' },
+    ];
+    const models = [listed('comp-role', 'completion'), listed('sum-role', 'summarize')];
+    const narrow: RouteChange = {
+      kind: 'route',
+      useCase: 'summarize',
+      modelFacts: { provider: 'hosted', model: 'shared', type: 'dense' },
+      capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: true,
+      confirmUnknownUseCases: ['summarize'],
+    };
+    const propsFor = (draft: ReturnType<typeof draftWith>): Partial<RoutingCardProps> => {
+      const projection = projectDraft({ routes, models }, draft);
+      return {
+        routes,
+        models,
+        draft,
+        changes: projection.changes,
+        selectorUseCases: projection.selectorUseCases,
+        routeReach: projection.routeReach,
+        reachGroups: projection.reachGroups,
+      };
+    };
+    const { rerender, onStage, onUnstagedChange } = renderRouting(
+      propsFor(draftWith({ kind: 'route-unassign', useCase: 'completion' }, narrow))
+    );
+    await openRoute('summarize');
+    expect(screen.getByLabelText('Apply anyway')).toBeChecked();
+
+    rerender(
+      <RoutingCard
+        {...({
+          providers: [providerRow()],
+          rows: new Map(),
+          roleRows: new Map(),
+          diagnostics: [],
+          editable: true,
+          onStage,
+          onUnstagedChange,
+          ...propsFor(draftWith(narrow)),
+        } as RoutingCardProps)}
+      />
+    );
+    expect(screen.getByText(/Firn has/)).toHaveTextContent(
+      'no requirements on record for summarize and completion'
+    );
+    expect(screen.getByLabelText('Apply anyway')).not.toBeChecked();
+    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    expect(onStage.mock.calls[0][0][0].confirmUnknownUseCases).toEqual(['completion', 'summarize']);
   });
 
   // Done is what refuses, so the refusal answers beside it: after the Pending
@@ -2373,12 +2619,12 @@ describe('RouteEditor', () => {
         model({ role: 'summarize-role', modelName: 'gpt-5', routedUseCases: ['summarize'] }),
       ],
     });
-    await openRoute('chat');
+    await openRoute('summarize');
     const announcement = screen.getByRole('alert');
     expect(announcement).toBeEmptyDOMElement();
     expect(announcement).toHaveAttribute('aria-atomic', 'true');
     expect(announcement).not.toHaveFocus();
-    await pickModel('gpt-5');
+    await pickModel('gpt-5-mini');
     const done = screen.getByRole('button', { name: 'Done' });
     act(() => done.focus());
     await userEvent.keyboard('{Enter}');
@@ -2426,8 +2672,8 @@ describe('RouteEditor', () => {
           model({ role: 'summarize-role', modelName: 'gpt-5', routedUseCases: ['summarize'] }),
         ],
       });
-      await openRoute('chat');
-      await pickModel('gpt-5');
+      await openRoute('summarize');
+      await pickModel('gpt-5-mini');
       const announcement = screen.getByRole('alert');
       jest.useFakeTimers();
       try {
@@ -2465,8 +2711,8 @@ describe('RouteEditor', () => {
           model({ role: 'summarize-role', modelName: 'gpt-5', routedUseCases: ['summarize'] }),
         ],
       });
-      await openRoute('chat');
-      await pickModel('gpt-5');
+      await openRoute('summarize');
+      await pickModel('gpt-5-mini');
       const announcement = screen.getByRole('alert');
       const done = screen.getByRole('button', { name: 'Done' });
       act(() => done.focus());
@@ -3482,11 +3728,13 @@ describe('RouteEditor', () => {
       routes: [
         { useCase: 'chat', role: 'chat-role' },
         { useCase: 'summarize', role: 'chat-role' },
-        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'completion', role: 'completion-role' },
       ],
-      // agent is already on gpt-5: a change to that model's values reaches agent,
-      // so the reach sentence joins the notice; the fork of chat-role never reaches summarize.
-      models: [shared, { ...other, role: 'agent-role', routedUseCases: ['agent'] }],
+      // completion is already on gpt-5: a change to that model's values
+      // reaches completion, so the reach sentence joins the notice, and
+      // completion, which has no floor, is asked about [#493]; the fork of
+      // chat-role never reaches summarize.
+      models: [shared, { ...other, role: 'completion-role', routedUseCases: ['completion'] }],
     });
     await openRoute('chat');
 
@@ -3521,9 +3769,12 @@ describe('RouteEditor', () => {
     expect(screen.getByText(/run on/).closest('[data-tone]')).toBe(merged);
     expect(merged).toHaveAttribute('data-tone', 'caution');
     expect(merged.querySelectorAll('p')).toHaveLength(1);
+    // [#350] Unticking tool_call takes it from completion too: that narrowing
+    // is what the acknowledgement below asks about.
     await userEvent.click(screen.getByLabelText(/^generate/));
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
     expect(within(merged).getByText(/belong to/)).toHaveTextContent(
-      'agent also uses gpt-5. The abilities above belong to the model, so the change reaches them too; Think applies to this route only.'
+      'completion also uses gpt-5. The abilities above belong to the model, so the change reaches them too; Think applies to this route only.'
     );
     expect(merged.querySelectorAll('p')).toHaveLength(2);
     expect(screen.getByText(/Firn has/).closest('div')).toHaveAttribute('data-tone', 'caution');
@@ -3661,6 +3912,7 @@ describe('GolemConfigWorkspace route editing', () => {
 
   it('counts a staged route and marks its row, holding Apply while fields are unstaged', async () => {
     render(<GolemConfigWorkspace onClose={() => {}} />);
+    await openSharedConfiguration();
     await screen.findByTestId('route-row-chat');
 
     await openRoute('chat');
@@ -3700,13 +3952,14 @@ describe('GolemConfigWorkspace route editing', () => {
       },
     });
     render(<GolemConfigWorkspace onClose={() => {}} />);
+    await openSharedConfiguration();
     await screen.findByTestId('route-row-chat');
 
     await openRoute('chat');
     await userEvent.click(screen.getByLabelText('generate'));
-    // The override reaches `summarize`, which has no Firn floor, so the
-    // acknowledgement is what unlocks the stage.
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    // The override reaches `summarize`, which has no Firn floor; [#350] it
+    // only gains generate, so nothing is asked.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     // #284: a successful Done closes the editor itself now — no Cancel
     // needed to collapse it back to its row.
     await stage();
@@ -3739,6 +3992,7 @@ describe('GolemConfigWorkspace route editing', () => {
       },
     });
     render(<GolemConfigWorkspace onClose={() => {}} />);
+    await openSharedConfiguration();
     await screen.findByTestId('route-row-chat');
 
     // Stage chat onto the summarize selector, keeping `thinking` and Auto.
@@ -3746,7 +4000,8 @@ describe('GolemConfigWorkspace route editing', () => {
     // needed to collapse it back to its row.
     await openRoute('chat');
     await pickModel('gpt-5');
-    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    // [#493] summarize keeps what it shows: nothing to ask.
+    expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     await stage();
     expect(within(screen.getByTestId('route-row-chat')).getByText('auto')).toBeInTheDocument();
 
@@ -3786,6 +4041,7 @@ describe('GolemConfigWorkspace route editing', () => {
       },
     });
     render(<GolemConfigWorkspace onClose={() => {}} />);
+    await openSharedConfiguration();
     const row = await screen.findByTestId('route-row-chat');
 
     // [C6] The row-owned diagnostic is a sibling `detailRow` in the row's rowgroup.
@@ -3926,7 +4182,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
   });
 
   it('never stages an acknowledgement alone on a route that keeps its model', async () => {
-    // [#311] analysis is floorless, so its editor carries the "Apply anyway"
+    // [#311] completion is floorless, so its editor carries the "Apply anyway"
     // acknowledgement. Ticking it with nothing else changed must not make a
     // change to stage: an override staged that way would go through
     // SetRoleOverrides and be gated on agent, which reaches the model through
@@ -3934,26 +4190,27 @@ describe('RouteEditor union floor (wave 4c)', () => {
     const { onStage } = renderRouting({
       routes: [
         { useCase: 'agent', role: 'agent-role' },
-        { useCase: 'analysis', role: 'pro-role' },
+        { useCase: 'completion', role: 'pro-role' },
       ],
       models: [
         { ...agentModel, fallbacks: ['pro-role'] },
-        model({ role: 'pro-role', modelName: 'deepseek', routedUseCases: ['agent', 'analysis'] }),
+        model({ role: 'pro-role', modelName: 'deepseek', routedUseCases: ['agent', 'completion'] }),
       ],
     });
-    await openRoute('analysis');
+    await openRoute('completion');
     expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
-    // The first real change brings the question (and the gate) back.
-    await userEvent.click(screen.getByLabelText(/^thinking/));
+    // The first real change that can narrow completion — [#350] moving it to
+    // another model — brings the question (and the gate) back.
+    await pickModel('gpt-5');
     expect(screen.getByRole('checkbox', { name: 'Apply anyway' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
     expect(onStage).not.toHaveBeenCalled();
     // Acknowledging, then undoing the only change: nothing to stage again,
     // and the acknowledgement does not survive as a change of its own.
     await userEvent.click(screen.getByRole('checkbox', { name: 'Apply anyway' }));
-    await userEvent.click(screen.getByLabelText(/^thinking/));
+    await pickModel('deepseek');
     expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
@@ -3986,7 +4243,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await openRoute('chat');
     expect(screen.getByLabelText(/^thinking/)).toBeChecked();
     await userEvent.click(screen.getByLabelText(/^thinking/));
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Apply anyway' }));
+    // [#493] The group then gives summarize what it has today: nothing to ask.
+    expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
     await stage();
     expect(onStage).toHaveBeenCalledTimes(1);
     const [staged, dropped] = onStage.mock.calls[0];
@@ -4156,7 +4414,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       // pro-role through coder-role and, behind it, mimo-role. Moving analysis
       // onto mimo-model exposing exactly the derived set asserts no override, so
       // the backend gates the new role alone: the card is offered and Done
-      // stages it (after the floorless-use-case acknowledgement).
+      // stages it. [#493] analysis has a floor, which the derived set meets:
+      // nothing to acknowledge.
       const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
       const deriving = (over: Partial<ModelProjection>): ModelProjection =>
         model({
@@ -4203,7 +4462,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
       await pickModel('mimo');
       expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
-      await userEvent.click(screen.getByRole('checkbox', { name: 'Apply anyway' }));
+      expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
       await stage();
       expect(onStage).toHaveBeenCalledTimes(1);
       expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual(derived);
@@ -4698,5 +4957,282 @@ describe('RouteEditor reach sentence (#307, #349)', () => {
     await stage();
     const projected = projectDraft({ routes, models }, draftWith(onStage.mock.calls[0][0][0]));
     expect([...projected.roleRows.keys()].sort()).toEqual(['agent', 'judge']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// [#506] The Declare form's Context window. A blank field is omitted, never
+// zero; a number carries through staging, reopening and the footer; and a
+// declared name joining a selector that holds another window is refused here,
+// before go-llm's selector_conflict refuses the whole Apply.
+// ---------------------------------------------------------------------------
+
+describe('[#506] the Declare form context window', () => {
+  const windowField = () => screen.getByLabelText('Context window');
+  const CONFLICT =
+    'chat already sets the context window to 32,768 on this model; a route joining it cannot declare a different one. Enter 32,768 in Context window, or leave it blank.';
+
+  /** Declare `name` for analysis on hosted, as a dense model. */
+  async function declareForAnalysis(name: string) {
+    await openRoute('analysis', 'Assign');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+    await declareModel('scratch');
+    const input = screen.getByLabelText('Model name');
+    await userEvent.clear(input);
+    await userEvent.type(input, name);
+    await userEvent.tab();
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'dense');
+  }
+
+  it.each(['65536', '65,536'])(
+    'stages a declared window of %p as a numeric model fact',
+    async (text) => {
+      const { onStage } = renderRouting();
+      await declareForAnalysis('fresh-model');
+      await userEvent.type(windowField(), text);
+      expect(windowField()).toHaveValue(text);
+      await stage();
+      expect(onStage).toHaveBeenCalledTimes(1);
+      expect((onStage.mock.calls[0][0][0] as RouteChange).modelFacts).toStrictEqual({
+        provider: 'hosted',
+        model: 'fresh-model',
+        type: 'dense',
+        contextWindow: 65536,
+      });
+    }
+  );
+
+  it('omits a blank window from the change and the request, never zero', async () => {
+    const { onStage } = renderRouting();
+    await declareForAnalysis('fresh-model');
+    await userEvent.type(windowField(), '   ');
+    await stage();
+    const staged = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(staged.modelFacts).toStrictEqual({
+      provider: 'hosted',
+      model: 'fresh-model',
+      type: 'dense',
+    });
+    const request = buildApplyRequest(
+      { routes: [{ useCase: 'chat', role: 'chat-role' }], models: [model(), other] },
+      draftWith(staged),
+      vault(),
+      'apply'
+    );
+    expect(JSON.stringify(request)).not.toContain('contextWindow');
+  });
+
+  it.each(['32k', '0', '2147483648', '32,76'])(
+    'refuses a window of %p before staging',
+    async (text) => {
+      const { onStage } = renderRouting();
+      await declareForAnalysis('fresh-model');
+      await userEvent.type(windowField(), text);
+      await stage();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Enter the context window as a whole number of tokens, from 1 to 2,147,483,647, or leave it blank.'
+      );
+      expect(onStage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('reopens a staged declaration with its window, nothing pending', async () => {
+    const staged: RouteChange = {
+      kind: 'route',
+      useCase: 'analysis',
+      modelFacts: { provider: 'hosted', model: 'fresh-model', type: 'dense', contextWindow: 65536 },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    renderRouting({ draft: draftWith(staged) });
+    await openRoute('analysis', 'Assign');
+    expect(windowField()).toHaveValue('65,536');
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+
+    // Editing it is a change the footer names for its field.
+    await userEvent.clear(windowField());
+    await userEvent.type(windowField(), '131072');
+    expect(summary()).toBe('Context window: 131,072 (was 65,536)');
+  });
+
+  it('refuses a window that differs from the one its selector holds in the file', async () => {
+    const sized = model({ contextWindow: 32768 });
+    const { onStage } = renderRouting({ models: [sized, other] });
+    await declareForAnalysis('gpt-5-mini');
+    // Joining does not inherit the window: the field stays as typed.
+    expect(windowField()).toHaveValue('');
+    expect(screen.queryByText(/already sets the context window/)).not.toBeInTheDocument();
+
+    await userEvent.type(windowField(), '65536');
+    const notice = screen.getByText(/already sets the context window/).closest('div');
+    expect(notice).toHaveTextContent(CONFLICT);
+    expect(notice).toHaveAttribute('data-tone', 'blocking');
+    await stage();
+    expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT);
+    expect(onStage).not.toHaveBeenCalled();
+
+    // The same window joins it.
+    await userEvent.clear(windowField());
+    await userEvent.type(windowField(), '32768');
+    expect(screen.queryByText(/already sets the context window/)).not.toBeInTheDocument();
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    expect((onStage.mock.calls[0][0][0] as RouteChange).modelFacts).toStrictEqual({
+      provider: 'hosted',
+      model: 'gpt-5-mini',
+      type: 'dense',
+      contextWindow: 32768,
+    });
+  });
+
+  it('lets a blank window join a selector that holds one', async () => {
+    const { onStage } = renderRouting({ models: [model({ contextWindow: 32768 }), other] });
+    await declareForAnalysis('gpt-5-mini');
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    expect((onStage.mock.calls[0][0][0] as RouteChange).modelFacts).toStrictEqual({
+      provider: 'hosted',
+      model: 'gpt-5-mini',
+      type: 'dense',
+    });
+  });
+
+  it('reads a window holder that leaves before this join as gone, even after an earlier blank join', async () => {
+    // Codex review: Apply runs route plans in stable-id order. analysis joins
+    // with no window (no conflict), chat leaves, then planning joins: chat's
+    // window is gone by then. A window is per change, never coalesced, so an
+    // earlier join of the group does not keep chat's window in place the way
+    // it keeps a selector-wide Think or capability set.
+    const toolCaps = ['chat', 'stream', 'tool_call'] as CapabilityName[];
+    const sized = model({
+      contextWindow: 32768,
+      effectiveCapabilities: toolCaps,
+      capabilityFacts: { caps: toolCaps, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: toolCaps,
+    });
+    const leaves: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: other.capabilityFacts,
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const blankJoin: RouteChange = {
+      kind: 'route',
+      useCase: 'analysis',
+      modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+      capabilityFacts: { caps: toolCaps, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: toolCaps,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const { onStage } = renderRouting({
+      models: [sized, other],
+      draft: draftWith(leaves, blankJoin),
+    });
+    await openRoute('planning', 'Assign');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+    await declareModel('scratch');
+    const input = screen.getByLabelText('Model name');
+    await userEvent.clear(input);
+    await userEvent.type(input, 'gpt-5-mini');
+    await userEvent.tab();
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'dense');
+    await userEvent.type(windowField(), '65536');
+    expect(screen.queryByText(/already sets the context window/)).not.toBeInTheDocument();
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    expect((onStage.mock.calls[0][0][0] as RouteChange).modelFacts.contextWindow).toBe(65536);
+  });
+
+  it('refuses restoring a model whose window a route staged onto it differs from', async () => {
+    // Codex review: agent leaves sized-model, so chat may join it with another
+    // window. Picking agent's own model back drops agent's departure, which
+    // would leave both windows on one selector.
+    const toolCaps = ['chat', 'stream', 'tool_call'] as CapabilityName[];
+    const sized = model({
+      role: 'agent-role',
+      modelName: 'sized-model',
+      routedUseCases: ['agent'],
+      contextWindow: 32768,
+      effectiveCapabilities: toolCaps,
+      capabilityFacts: { caps: toolCaps, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: toolCaps,
+    });
+    const departs: RouteChange = {
+      kind: 'route',
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: other.capabilityFacts,
+      exposedCaps: toolCaps,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const joins: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'sized-model', type: 'dense', contextWindow: 65536 },
+      capabilityFacts: { caps: toolCaps, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: toolCaps,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const { onStage } = renderRouting({
+      routes: [{ useCase: 'agent', role: 'agent-role' }],
+      models: [sized, other],
+      draft: draftWith(departs, joins),
+    });
+    await openRoute('agent');
+    await pickModel('sized-model');
+    const restore =
+      'chat already sets the context window to 65,536 on this model; a route joining it cannot declare a different one.';
+    expect(screen.getByText(/already sets the context window/).closest('div')).toHaveTextContent(
+      restore
+    );
+    await stage();
+    expect(screen.getByRole('alert')).toHaveTextContent(restore);
+    expect(onStage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a window that differs from a route staged onto the same model', async () => {
+    const peer: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'fresh-model', type: 'dense', contextWindow: 32768 },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const { onStage } = renderRouting({ draft: draftWith(peer) });
+    await declareForAnalysis('fresh-model');
+    // Adopting the staged selector's capabilities brings no window with it.
+    expect(windowField()).toHaveValue('');
+
+    await userEvent.type(windowField(), '65536');
+    await stage();
+    expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT);
+    expect(onStage).not.toHaveBeenCalled();
+
+    await userEvent.clear(windowField());
+    await userEvent.type(windowField(), '32768');
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    expect((onStage.mock.calls[0][0][0] as RouteChange).modelFacts.contextWindow).toBe(32768);
+  });
+
+  it('says in the strip that the assigned model has no window', async () => {
+    renderRouting();
+    await openRoute('chat');
+    expect(
+      within(screen.getByTestId('model-detail')).getByText(
+        'Context window not set. Golem chat on this model uses an 8,192-token input budget. To set it, add context_window to this model in the configuration file.'
+      )
+    ).toBeVisible();
   });
 });

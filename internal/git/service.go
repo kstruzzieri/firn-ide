@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -105,7 +106,7 @@ func (s *Service) runEnv(ctx context.Context, dir string, env []string, args ...
 // Status returns the repository snapshot for the repo containing dir.
 // A missing git binary or a dir outside any repo yields IsRepo=false, nil.
 func (s *Service) Status(ctx context.Context, dir string) (RepoStatus, error) {
-	root, err := s.run(ctx, dir, "rev-parse", "--show-toplevel")
+	root, err := s.TopLevel(ctx, dir)
 	if err != nil {
 		// --show-toplevel needs a working tree. If the directory is still a
 		// git dir (e.g. a normal repo wrongly marked core.bare=true), say so
@@ -126,7 +127,7 @@ func (s *Service) Status(ctx context.Context, dir string) (RepoStatus, error) {
 
 	status := parsePorcelainV2([]byte(out))
 	status.IsRepo = true
-	status.RepoRoot = strings.TrimSpace(root)
+	status.RepoRoot = root
 	return status, nil
 }
 
@@ -539,13 +540,29 @@ func (s *Service) StagedDiff(ctx context.Context, dir string, exclude []string) 
 	return out, err
 }
 
-// TopLevel returns the root of the working tree containing dir.
+// TopLevel returns the root of the working tree containing dir. Every read of
+// the root goes through here, so a folder name that ends in a space keeps it.
+// Callers that read or write a file under the root fail when this does,
+// rather than fall back to dir as runAtRoot does.
 func (s *Service) TopLevel(ctx context.Context, dir string) (string, error) {
 	out, err := s.run(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(out), nil
+	return outputPath(out), nil
+}
+
+// outputPath is one path git printed followed by its newline: only that line
+// ending goes, because a folder name may end in a space and git keeps it
+// (#511). On
+// Windows, where a name cannot contain \r, a \r before the \n goes too;
+// elsewhere a name may end in \r, so only the \n is stripped.
+func outputPath(out string) string {
+	out = strings.TrimSuffix(out, "\n")
+	if runtime.GOOS == "windows" {
+		out = strings.TrimSuffix(out, "\r")
+	}
+	return out
 }
 
 // runAtRoot runs git from the repo top-level, so repo-root-relative path
@@ -556,4 +573,54 @@ func (s *Service) runAtRoot(ctx context.Context, dir string, args ...string) (st
 		root = top
 	}
 	return s.run(ctx, root, args...)
+}
+
+// TrackedIgnored lists the files git tracks under dir that .gitignore rules
+// match, relative to dir and "/"-separated. Git applies .gitignore only to
+// untracked files, so these stay tracked and the file tree lists them (#536).
+// Only per-directory .gitignore files count, as in the tree's own matching:
+// --exclude-per-directory leaves out .git/info/exclude and core.excludesFile,
+// which --exclude-standard would add. Without Git or outside a repository it
+// returns no paths; a damaged repository still returns an error.
+func (s *Service) TrackedIgnored(ctx context.Context, dir string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := exec.LookPath("git"); errors.Is(err, exec.ErrNotFound) {
+		return nil, nil // Git is optional; plain folder browsing/search still work.
+	}
+	out, stderr, err := s.runEnv(ctx, dir, nil, "ls-files", "-z", "--cached", "--ignored", "--exclude-per-directory=.gitignore")
+	if err != nil {
+		// runEnv pins LC_ALL=C. Only Git's explicit discovery failure means
+		// empty; cancellation, permissions and a broken index remain errors.
+		diagnostic := strings.TrimSpace(stderr)
+		notRepo := diagnostic == "fatal: not a git repository (or any of the parent directories): .git" ||
+			strings.HasPrefix(diagnostic, "fatal: not a git repository (or any parent up to mount point ")
+		if ctx.Err() == nil && notRepo {
+			// A damaged .git (e.g. missing HEAD) has the same diagnostic.
+			physical, resolveErr := filepath.Abs(dir)
+			if resolveErr == nil {
+				physical, resolveErr = filepath.EvalSymlinks(physical)
+			}
+			if resolveErr != nil {
+				return nil, err
+			}
+			for current := physical; ; current = filepath.Dir(current) {
+				if _, markerErr := os.Lstat(filepath.Join(current, ".git")); !errors.Is(markerErr, os.ErrNotExist) {
+					return nil, err
+				}
+				if filepath.Dir(current) == current {
+					return nil, nil
+				}
+			}
+		}
+		return nil, err
+	}
+	var paths []string
+	for _, path := range strings.Split(out, "\x00") {
+		if path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
 }

@@ -389,7 +389,7 @@
   cursor: pointer;
 }
 
-.button:hover:not(:disabled) {
+.button:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--accent);
 }
 
@@ -398,7 +398,8 @@
   outline-offset: 2px;
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled='true'] {
   opacity: 0.4;
   cursor: default;
 }
@@ -442,7 +443,7 @@
   color: var(--status-warning);
 }
 
-.warn:hover:not(:disabled) {
+.warn:hover:not(:disabled, [aria-disabled='true']) {
   border-color: var(--status-warning);
   background-color: rgba(245, 158, 11, 0.08);
 }
@@ -496,6 +497,35 @@
   border: 1px solid var(--surface-border);
   border-radius: 6px;
   box-shadow: var(--shadow-panel);
+}
+
+/* Save as profile's alert region stays mounted while empty; cancel the form's
+   flex gap it would otherwise add. Margin only: WebKit rebuilds a live region
+   whose display type changes, and VoiceOver then does not announce it. */
+.menuAlert:empty {
+  margin-top: -6px;
+}
+
+/* [#550] The workspace's always-mounted alert regions. An empty one cancels the
+   gap it would add in the body's flex column (the Golem picker has none); a
+   filled one is a plain block. Margin only: WebKit rebuilds a live region
+   whose display type changes, and VoiceOver then does not announce it. */
+.body > .alertSlot:empty,
+.body > .grantFrame:not([data-open]) {
+  margin-top: calc(-1 * var(--body-gap));
+}
+
+/* [#591] The approval prompt's alert region and its countdown, which sits
+   outside the region and is laid over the prompt's head (`.grantTtl`). */
+.grantFrame {
+  position: relative;
+}
+
+/* Source error and recovery can both show; keep the body's gap between them. */
+.blockingAlerts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--body-gap);
 }
 
 .menuHint {
@@ -586,9 +616,11 @@
 /* ── body + cards ───────────────────────────────────────────────────────── */
 
 .body {
+  --body-gap: 14px;
+
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--body-gap);
   padding: 12px 12px 14px;
 }
 
@@ -639,6 +671,12 @@
   /* [X4] The last resort when even the bounded columns cannot fit: a pathological
      pair of 256-byte identifiers scrolls THIS card, never the whole page. */
   overflow-x: auto;
+}
+
+/* [#490] Shared configuration folds its body with the hidden attribute; the
+   flex display above would otherwise beat the user agent's display: none. */
+.cardBody[hidden] {
+  display: none;
 }
 
 .table {
@@ -813,7 +851,12 @@
   color: var(--accent);
 }
 
+/* The use-case cell sets `overflow-wrap: anywhere` for long keys, which the tag
+   inherits; nowrap + inline-block keep it whole, so a narrow column drops it to
+   the next line instead of splitting it (EDITIN / G). */
 .editingTag {
+  display: inline-block;
+  white-space: nowrap;
   margin-left: 8px;
   padding: 1px 6px;
   border-radius: 4px;
@@ -920,6 +963,48 @@
   line-height: 1.45;
   color: var(--palette-red);
   overflow-wrap: anywhere;
+}
+
+/* #322: a hint that warns. The copy carries the warning; the rule only draws
+   the eye, so the text keeps the label's contrast rather than the hue's. */
+.fieldCaution {
+  padding-left: 8px;
+  border-left: 2px solid var(--status-warning);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+/* #322 presets: the dropdown spans both columns of the wide grid, its facts
+   stack under it, and a filled field's label carries a "from preset" tag. */
+.presetField {
+  grid-column: 1 / -1;
+}
+
+.presetFacts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.presetFacts > p {
+  margin: 0;
+}
+
+.labelRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.presetMark {
+  padding: 0 5px;
+  border-radius: 4px;
+  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 
 /*
@@ -1263,6 +1348,211 @@ select.input {
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+}
+
+/* ── #490 the Golem model row, its picker and Shared configuration ───────── */
+
+.golemCard {
+  padding: 12px 14px;
+}
+
+.golemRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.golemModel {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.golemModel strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* The chat panel's Local/Remote badge, in this module's tokens. */
+.golemBadge {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--surface-border);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.6;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.golemBadge[data-classification='remote'] {
+  border-color: var(--status-warning);
+  color: var(--status-warning);
+}
+
+.golemLine {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.golemPicker {
+  margin-top: 12px;
+}
+
+.golemPicker[hidden] {
+  display: none;
+}
+
+/* A heading-sized disclosure: the toggle IS the card title. */
+.foldToggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.foldToggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* A caret that turns with its toggle's state; aria-hidden, the state is aria-expanded. */
+.caret {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid currentColor;
+  transition: transform 120ms ease;
+}
+
+.caret[data-open] {
+  transform: rotate(90deg);
+}
+
+.consumer {
+  display: block;
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.bandGroup {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.modelCardProvider {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cannotList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cannotList[hidden] {
+  display: none;
+}
+
+.cannotItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.cannotReason {
+  color: var(--text-secondary);
+}
+
+.answers {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.answers[hidden] {
+  display: none;
+}
+
+/*
+ * The edit-impact message: one fact to a list item, at most 72 characters
+ * wide, each led by a small amber chevron drawn with empty content (a screen
+ * reader reads no glyph). A wrapped item continues under its own text, so a
+ * new chevron always means a new fact. `role="list"` keeps list semantics
+ * that WebKit drops under `list-style: none`.
+ */
+.impact {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.impactList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 72ch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.impactList li {
+  position: relative;
+  padding-left: 14px;
+}
+
+.impactList li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.55em;
+  width: 5px;
+  height: 5px;
+  border-top: 1.5px solid var(--status-warning);
+  border-right: 1.5px solid var(--status-warning);
+  transform: rotate(45deg);
+}
+
+.impactList strong {
+  font-weight: 500;
+  color: var(--text-primary);
 }
 
 /* A control that differs from the baseline carries the same mark. */
@@ -2167,8 +2457,29 @@ select.input {
   color: var(--accent);
 }
 
-.grantTtl {
+/* [#550] Focus lands here when a press opens an approval: the masthead title's ring. */
+.grantTitle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+/* Keeps the countdown's corner clear: 16 monospace characters fit the
+   widest it shows, `expires in 10:00` (the backend's 10-minute challenge). */
+.grantHead::after {
+  content: '';
+  flex: none;
+  width: 16ch;
   margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* [#591] Outside the alert region, so it is placed rather than laid out: the
+   panel's 1px border plus its 10px/14px padding puts it in the head's corner. */
+.grantTtl {
+  position: absolute;
+  top: 11px;
+  right: 15px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
@@ -2511,7 +2822,7 @@ select.input {
 
   .body {
     padding: 16px 22px 18px;
-    gap: 18px;
+    --body-gap: 18px;
   }
 
   /* ── destination approval prompt: grid rows, actions right-aligned ─────── */

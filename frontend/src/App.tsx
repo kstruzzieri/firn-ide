@@ -25,6 +25,7 @@ import { useGolemWindow } from './hooks/useGolemWindow';
 import { useLSPDocumentSync } from './hooks/useLSPDocumentSync';
 import { useLSPEvents } from './hooks/useLSPEvents';
 import { useFileWatcher } from './hooks/useFileWatcher';
+import { useFileTreeStale } from './hooks/useFileTreeStale';
 import { useGitSync } from './hooks/useGitSync';
 import { useWorkspaceSearch } from './hooks/useWorkspaceSearch';
 import { useWorkspaceDetection } from './hooks/useWorkspaceDetection';
@@ -35,9 +36,9 @@ import { useGitStore } from './stores/gitStore';
 import { ReadFile } from './wails/bindings';
 import type { FileEvent } from './types/watcher';
 import { getDirectoryPath, pathsReferToSameFile } from './utils/lspUri';
-import { isDirVisible } from './utils/treeVisibility';
+import { isDirListingShown } from './utils/treeVisibility';
 import { findEntryByPath } from './utils/findEntryByPath';
-import { ensurePathLoaded } from './hooks/useEnsurePathLoaded';
+import { ensurePathLoaded, isPathLoadInFlight } from './hooks/useEnsurePathLoaded';
 import { flushAllFileEdits } from './utils/fileWrites';
 import { focusConfigTab } from './utils/editorSurface';
 import {
@@ -64,6 +65,9 @@ function App() {
   // Per-directory debounce timers so concurrent changes in different dirs don't
   // collapse into one mis-scoped refetch.
   const reconcileTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  // The newest reload of each open file: an older read that finishes after a
+  // newer one would put the file's previous contents back in a clean tab.
+  const reloadTicketRef = useRef({ next: 0, latest: new Map<string, number>() });
 
   // The app-close handshake (§5.5) asks the configuration surface first: it may
   // hold a dirty draft, an open editor, or a pending settings challenge that the
@@ -107,23 +111,26 @@ function App() {
 
   const reconcileDir = useCallback((dir: string) => {
     const s = useIDEStore.getState();
-    const root = s.workspace?.path;
+    const workspace = s.workspace;
+    const root = workspace?.path;
     if (!root) return;
+    // A read in flight may predate this change, and its completion clears any
+    // dirty mark set now: re-read once it settles, loaded or not, shown or not.
+    if (isPathLoadInFlight(dir)) {
+      void ensurePathLoaded(dir, { force: true });
+      return;
+    }
     const isRoot = pathsReferToSameFile(dir, root);
     const node = isRoot ? { children: s.directoryTree } : findEntryByPath(s.directoryTree, dir);
     if (!node || node.children === undefined) return; // not loaded → ignore
 
-    // A dir's children are visible when: it's root (always expanded via isRootExpanded)
-    // or it's in expandedPaths AND its ancestor chain is visible (isDirVisible).
-    // ponytail: isDirVisible alone is insufficient — it checks row visibility not content visibility
-    const visible = isRoot
-      ? s.isRootExpanded
-      : s.expandedPaths.has(dir) &&
-        isDirVisible(dir, {
-          rootPath: root,
-          isRootExpanded: s.isRootExpanded,
-          expandedPaths: s.expandedPaths,
-        });
+    // Re-read a listing the explorer shows (isDirListingShown); mark any other
+    // dirty, and re-read it when it comes into view (below). The root is
+    // always re-read, collapsed or not: the explorer's mount read
+    // (useDirectoryTree) runs outside the loader and clears a dirty mark when
+    // it lands, and root reads are ticket-ordered, so racing that read is
+    // safe (#536).
+    const visible = isRoot || isDirListingShown(dir, s);
     if (!visible) {
       s.markDirty(dir);
       return;
@@ -136,6 +143,9 @@ function App() {
       dir,
       setTimeout(() => {
         timers.delete(dir);
+        const after = useIDEStore.getState();
+        if (after.workspace !== workspace) return;
+        if (!isRoot && findEntryByPath(after.directoryTree, dir)?.isDir !== true) return;
         void ensurePathLoaded(dir, { force: true });
       }, 75)
     );
@@ -160,11 +170,22 @@ function App() {
       const { openFiles } = useIDEStore.getState();
       const openFile = openFiles.find((f) => f.path === event.path);
 
-      if (event.type === 'modified' && !event.isDir) {
-        if (!openFile || openFile.isModified) return;
-
+      // git restore/checkout/stash/switch and rename-over saves replace a file
+      // by unlinking it and creating a new one. The backend delivers the last
+      // event it saw for the path, `created` or `modified` depending on whether
+      // its watch on the new file caught the write (#563), so both reload.
+      if (
+        (event.type === 'modified' || event.type === 'created') &&
+        !event.isDir &&
+        openFile &&
+        !openFile.isModified
+      ) {
+        const tickets = reloadTicketRef.current;
+        const ticket = ++tickets.next;
+        tickets.latest.set(event.path, ticket);
         ReadFile(event.path)
           .then((result) => {
+            if (tickets.latest.get(event.path) !== ticket) return;
             if (result === null) {
               throw new Error(`ReadFile returned no content for ${event.path}`);
             }
@@ -177,8 +198,10 @@ function App() {
           })
           .catch((err) => {
             console.error(`Failed to reload ${event.path}:`, err);
+          })
+          .finally(() => {
+            if (tickets.latest.get(event.path) === ticket) tickets.latest.delete(event.path);
           });
-        return;
       }
 
       if (
@@ -195,6 +218,42 @@ function App() {
   );
 
   useFileWatcher(workspace?.path ?? null, handleFileChange);
+  useFileTreeStale(reconcileDir);
+
+  // A listing marked dirty while out of view is re-read when it comes into
+  // view: a collapsed root or folder above it expanding, hidden folders shown
+  // again (#450), or the Workspace view changing which folder is the root.
+  // Expanding a folder reads only that folder, so its expanded descendants
+  // would otherwise show what they held before. Listings that stay in or out
+  // of view are left alone, and a workspace switch reconciles its own tree.
+  useEffect(
+    () =>
+      useIDEStore.subscribe((state, prev) => {
+        if (state.dirtyPaths.size === 0 || state.workspace !== prev.workspace) return;
+        if (
+          state.expandedPaths === prev.expandedPaths &&
+          state.isRootExpanded === prev.isRootExpanded &&
+          state.showHiddenFolders === prev.showHiddenFolders &&
+          state.activeWorkspaceId === prev.activeWorkspaceId &&
+          state.workspaces === prev.workspaces
+        )
+          return;
+        const root = state.workspace?.path ?? '';
+        for (const dir of state.dirtyPaths) {
+          if (
+            isDirListingShown(dir, state) &&
+            !isDirListingShown(dir, prev) &&
+            // A folder deleted from the tree keeps its dirty and expanded
+            // marks; reading it would fail and keep it dirty.
+            (pathsReferToSameFile(dir, root) ||
+              findEntryByPath(state.directoryTree, dir)?.isDir === true)
+          ) {
+            void ensurePathLoaded(dir);
+          }
+        }
+      }),
+    []
+  );
 
   useEffect(() => {
     const timers = reconcileTimersRef.current;

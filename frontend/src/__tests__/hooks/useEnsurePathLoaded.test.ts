@@ -59,6 +59,93 @@ it('dedupes concurrent calls (one backend call, same promise)', async () => {
   expect(mockRead).toHaveBeenCalledTimes(1);
 });
 
+// A forced read means "something changed since your last listing" (a watcher
+// event, a filetree:stale event, #536). A read already in flight may have
+// started before that change, so the forced call reads again once it settles,
+// and every forced call during it shares that one follow-up.
+it('a forced call during an in-flight read reads again after it', async () => {
+  let resolveOld!: (v: unknown) => void;
+  mockRead
+    .mockReturnValueOnce(
+      new Promise((r) => {
+        resolveOld = r;
+      })
+    )
+    .mockResolvedValueOnce([dir('/r/a/fresh')]);
+  const first = ensurePathLoaded('/r/a');
+  const forced = ensurePathLoaded('/r/a', { force: true });
+  expect(ensurePathLoaded('/r/a', { force: true })).toBe(forced);
+  resolveOld([dir('/r/a/stale')]);
+  await first;
+  await forced;
+  expect(mockRead).toHaveBeenCalledTimes(2);
+  expect(useIDEStore.getState().directoryTree[0].children?.map((c) => c.path)).toEqual([
+    '/r/a/fresh',
+  ]);
+});
+
+it('drops the follow-up when the workspace changed during the in-flight read', async () => {
+  let resolveOld!: (v: unknown) => void;
+  mockRead.mockReturnValueOnce(
+    new Promise((r) => {
+      resolveOld = r;
+    })
+  );
+  void ensurePathLoaded('/r/a');
+  const forced = ensurePathLoaded('/r/a', { force: true });
+  useIDEStore.setState({ workspace: { path: '/s', name: 's' } as never, directoryTree: [] });
+  resolveOld([]);
+  await forced;
+  expect(mockRead).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])(
+  'drops the follow-up when its directory disappeared before the forced call (replaced by file: %s)',
+  async (replacedByFile) => {
+    let rejectOld!: (reason: Error) => void;
+    mockRead
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectOld = reject;
+        })
+      )
+      .mockRejectedValueOnce(new Error('no such file or directory'));
+    void ensurePathLoaded('/r/a');
+    const nextTree = replacedByFile ? [{ ...dir('/r/a'), isDir: false }] : [];
+    useIDEStore.getState().mergeChildren('/r', nextTree);
+    const forced = ensurePathLoaded('/r/a', { force: true });
+    rejectOld(new Error('no such file or directory'));
+    await forced;
+
+    expect(useIDEStore.getState().dirtyPaths.size).toBe(0);
+    expect(useIDEStore.getState().toast).toBeNull();
+    expect(useIDEStore.getState().directoryTree).toEqual(nextTree);
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  }
+);
+
+it.each(['/r', '/r/not-yet-listed/deep'])(
+  'keeps the forced follow-up for a root or pre-parent hydration probe: %s',
+  async (path) => {
+    let resolveOld!: (value: FileEntry[]) => void;
+    mockRead
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        })
+      )
+      .mockRejectedValueOnce(new Error('permission denied'));
+    void ensurePathLoaded(path, { force: true });
+    const forced = ensurePathLoaded(path, { force: true });
+    resolveOld([]);
+    await forced;
+
+    expect(mockRead).toHaveBeenCalledTimes(2);
+    expect(useIDEStore.getState().dirtyPaths.has(path)).toBe(true);
+    expect(useIDEStore.getState().toast?.type).toBe('error');
+  }
+);
+
 it('skips already-loaded dir unless force', async () => {
   useIDEStore.setState({ directoryTree: [dir('/r/a', [])] });
   await ensurePathLoaded('/r/a');
@@ -393,5 +480,53 @@ describe('root read ordering (#256)', () => {
     await old;
 
     expect(useIDEStore.getState().directoryTree.map((e) => e.path)).toEqual(['/r/a', '/r/b']);
+  });
+});
+
+// #602: a folder that leaves the tree keeps its expanded mark. When a fresh
+// listing brings it back, its row shows open, so its listing is read too;
+// before, it stayed empty until collapsed and expanded again.
+describe('expanded folders a listing brings back', () => {
+  const file = (path: string): FileEntry =>
+    ({ name: path.split('/').pop()!, path, isDir: false, size: 0, modTime: '' }) as FileEntry;
+
+  beforeEach(() => {
+    useIDEStore.setState({
+      directoryTree: [],
+      workspaces: [],
+      activeWorkspaceId: 'project',
+      isRootExpanded: true,
+      showHiddenFolders: true,
+    });
+  });
+
+  it('reads an expanded folder that a parent listing returns unloaded', async () => {
+    useIDEStore.setState({ expandedPaths: new Set(['/r/build']) });
+    mockRead.mockImplementation(async (path: string) =>
+      path === '/r' ? [dir('/r/build')] : [file('/r/build/keep.txt')]
+    );
+    await ensurePathLoaded('/r', { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockRead).toHaveBeenCalledWith('/r/build', '/r');
+    const build = useIDEStore.getState().directoryTree.find((e) => e.path === '/r/build');
+    expect(build?.children?.map((c) => c.path)).toEqual(['/r/build/keep.txt']);
+  });
+
+  it('leaves a collapsed folder unread', async () => {
+    useIDEStore.setState({ expandedPaths: new Set() });
+    mockRead.mockResolvedValue([dir('/r/build')]);
+    await ensurePathLoaded('/r', { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an expanded folder under a collapsed one unread', async () => {
+    useIDEStore.setState({ expandedPaths: new Set(['/r/a/b']) });
+    mockRead.mockImplementation(async (path: string) =>
+      path === '/r' ? [dir('/r/a')] : [dir('/r/a/b')]
+    );
+    await ensurePathLoaded('/r', { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockRead).toHaveBeenCalledTimes(1);
   });
 });

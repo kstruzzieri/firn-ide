@@ -12,7 +12,11 @@
  */
 
 import { useEffect, useState } from 'react';
-import type { ProviderProjection, SettingsDiagnostic } from '../../types/golem';
+import type {
+  ProviderProjection,
+  SettingsDiagnostic,
+  SettingsSourceOrigin,
+} from '../../types/golem';
 import {
   changeStableID,
   type Change,
@@ -21,10 +25,19 @@ import {
 } from '../../types/golemConfig';
 import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
 import type { EditorFocusRequest } from './ApplyBar';
-import { Cell, Was } from './Cell';
+import { Cell, HeadRow, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
 import { ProviderEditor } from './ProviderEditor';
 import { StatusText, type StatusTone } from './StatusText';
+
+/** [#318] The header row and every spanning cell's `aria-colspan` read this one list. */
+const COLUMNS: readonly Column[] = [
+  { label: 'Provider' },
+  { label: 'Endpoint' },
+  { label: 'Type' },
+  { label: 'API key' },
+  { label: 'Actions', srOnly: true },
+];
 
 const CLASSIFICATION_LABEL: Record<ProviderProjection['classification'], string> = {
   local: 'Local',
@@ -79,6 +92,8 @@ export interface ProvidersCardProps {
   vault: KeyVault;
   /** False while the document is Limited, Invalid, or otherwise unwritable. */
   editable: boolean;
+  /** Where the loaded configuration came from: the key field warns for a working directory. */
+  sourceOrigin: SettingsSourceOrigin;
   /** The Apply bar asking for one of this card's editors (§3.3 chips). */
   focusRequest?: EditorFocusRequest | null;
   onStage: (changes: Change[], drop: string[]) => void;
@@ -95,6 +110,7 @@ export function ProvidersCard({
   stagedProviders = [],
   vault,
   editable,
+  sourceOrigin,
   focusRequest = null,
   onStage,
   onUnstagedChange,
@@ -261,15 +277,7 @@ export function ProvidersCard({
             role="table"
             aria-label="Providers"
           >
-            <div className={styles.headRow} role="row">
-              <span role="columnheader">Provider</span>
-              <span role="columnheader">Endpoint</span>
-              <span role="columnheader">Type</span>
-              <span role="columnheader">API key</span>
-              <span role="columnheader">
-                <span className={styles.srOnly}>Actions</span>
-              </span>
-            </div>
+            <HeadRow columns={COLUMNS} />
             {strips.map(({ provider, applied, editorId }) => {
               // [N2] React identity is the LIST + NAME, never the positional
               // `editorId`: unstaging one staged add shifts every later index, and an
@@ -390,7 +398,7 @@ export function ProvidersCard({
                     >
                       <p
                         role="cell"
-                        aria-colspan={5}
+                        aria-colspan={COLUMNS.length}
                         className={styles.rowDiagnostic}
                         data-tone={diagnostic.blocking ? 'blocking' : 'caution'}
                       >
@@ -407,7 +415,7 @@ export function ProvidersCard({
                   {expanded && (
                     <div role="row" className={styles.detailRow}>
                       {/* [C21] Visual spanning is not accessible spanning: name the span. */}
-                      <div role="cell" aria-colspan={5} className={styles.editorCell}>
+                      <div role="cell" aria-colspan={COLUMNS.length} className={styles.editorCell}>
                         <ProviderEditor
                           id={editorId}
                           provider={applied}
@@ -416,6 +424,7 @@ export function ProvidersCard({
                           takenNames={takenNames}
                           inUse={usedProviders.includes(provider.name)}
                           vault={vault}
+                          sourceOrigin={sourceOrigin}
                           rowKey={provider.name}
                           onStage={onStage}
                           onClose={() => close(provider.name, `${editorId}-edit`)}
@@ -455,6 +464,7 @@ export function ProvidersCard({
             takenNames={takenNames}
             inUse={false}
             vault={vault}
+            sourceOrigin={sourceOrigin}
             rowKey={ADD_ROW_KEY}
             // Staging hands the change to its own strip above, so the blank
             // form closes rather than lingering as a second copy of a provider

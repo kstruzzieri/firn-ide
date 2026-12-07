@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
 import { Panel, PanelAction } from '../layout';
-import { MinusIcon } from '../icons';
+import { FolderDotIcon, MinusIcon } from '../icons';
 import {
   useIDEStore,
   useExpandedPaths,
@@ -13,11 +13,13 @@ import {
   useTreeError,
   useActiveFileId,
   useWorkspace,
+  useShowHiddenFolders,
 } from '../../stores/ideStore';
 import { useDirectoryTree as useFetchDirectoryTree } from './useDirectoryTree';
 import { useFileTreePresentation } from '../../hooks/useFileTreePresentation';
 import { useOpenFolder } from '../../hooks/useOpenFolder';
 import { useEnsurePathLoaded } from '../../hooks/useEnsurePathLoaded';
+import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import { TreeRow, ROW_HEIGHT, rowDomId } from './TreeRow';
 import { TreeViewToggle } from './TreeViewToggle';
 import { WorkspaceTabs } from './WorkspaceTabs';
@@ -29,6 +31,7 @@ import { pathUnderRoot, relativePathFromRoot } from '../../utils/workspaceRegion
 import { useGitStatusByPath } from '../../stores/gitStore';
 import { normalizeFsPath } from '../../utils/paths';
 import { accentVar } from '../../utils/accent';
+import { isHiddenFolderName } from '../../utils/hiddenFolders';
 import styles from './FileExplorer.module.css';
 
 export function FileExplorer() {
@@ -39,6 +42,7 @@ export function FileExplorer() {
   const isLoadingTree = useIsLoadingTree();
   const treeError = useTreeError();
   const activeFileId = useActiveFileId();
+  const showHiddenFolders = useShowHiddenFolders();
 
   const presentation = useFileTreePresentation();
   const {
@@ -87,6 +91,8 @@ export function FileExplorer() {
     if (!ws || !relPath) return;
 
     const rel = relPath.split('/');
+    // A file inside a folder Show hidden folders hides is not revealed (#450).
+    if (!showHiddenFolders && rel.slice(0, -1).some(isHiddenFolderName)) return;
 
     void (async () => {
       const toExpand: string[] = [];
@@ -103,7 +109,7 @@ export function FileExplorer() {
       toExpand.forEach((p) => next.add(p));
       useIDEStore.setState({ expandedPaths: next, selectedPath: activeFileId });
     })();
-  }, [activeFileId, ensurePathLoaded, setSelectedPath, workspace]);
+  }, [activeFileId, ensurePathLoaded, setSelectedPath, workspace, showHiddenFolders]);
 
   // Workspace-View scoped hydration: when findScopedNode returns null (scopedError),
   // load the relDir chain in the background. If the path exists but was unloaded,
@@ -192,6 +198,7 @@ export function FileExplorer() {
         isRootExpanded,
         rootLabel,
         rootPath,
+        showHiddenFolders,
       }),
     [
       roots,
@@ -204,6 +211,7 @@ export function FileExplorer() {
       isRootExpanded,
       rootLabel,
       rootPath,
+      showHiddenFolders,
     ]
   );
 
@@ -283,32 +291,39 @@ export function FileExplorer() {
   }, []);
 
   const lastNavigation = useRef({ activeKey, navigationVersion });
+  // No dependencies: removal recovery must also run when the tree an error
+  // replaced comes back with the same rows (#522).
   useLayoutEffect(() => {
-    const navigated =
-      lastNavigation.current.activeKey !== activeKey ||
-      lastNavigation.current.navigationVersion !== navigationVersion;
+    const last = lastNavigation.current;
     lastNavigation.current = { activeKey, navigationVersion };
     const tree = scrollRef.current;
+    if (!tree || activeKey === null) return;
     const focusedElement = focusedElementRef.current;
-    const focusedRowRemoved =
+    if (
       document.activeElement === document.body &&
       focusedElement !== null &&
-      !focusedElement.isConnected;
-    // A refresh can shift the active row's index without moving focus: the row
-    // keeps its DOM node by key, and the viewport stays where the user left it.
-    if (!navigated && !focusedRowRemoved) return;
-    // Editor-driven reveals update the entry tab stop without taking focus
-    // from the editor or controls used to switch workspaces. A removed focused
-    // row drops browser focus to body, so carry that focus to a surviving row.
-    if (
-      !tree ||
-      activeKey === null ||
-      (!tree.contains(document.activeElement) && !focusedRowRemoved)
-    )
+      !focusedElement.isConnected
+    ) {
+      // A removed focused row, or a tree an error replaced, drops browser focus
+      // to the page. Carry it once to the active row, which stands nearest the
+      // removed one, and leave the viewport where it is (#521): the virtualizer
+      // restores a replaced tree's scroll, and the next arrow key scrolls the
+      // row into view. Focusing the row records it again.
+      focusedElementRef.current = null;
+      document.getElementById(rowDomId(activeKey))?.focus({ preventScroll: true });
       return;
+    }
+    // A refresh can shift the active row's index, or remove it so the active
+    // key falls back to a neighbour, without moving focus or the viewport.
+    const navigated =
+      last.navigationVersion !== navigationVersion ||
+      (last.activeKey !== activeKey && rows.some((row) => row.key === last.activeKey));
+    // Editor-driven reveals update the entry tab stop without taking focus
+    // from the editor or controls used to switch workspaces.
+    if (!navigated || !tree.contains(document.activeElement)) return;
     virtualizer.scrollToIndex(activeIndex, { align: 'auto' });
     document.getElementById(rowDomId(activeKey))?.focus({ preventScroll: true });
-  }, [activeKey, activeIndex, navigationVersion, virtualizer]);
+  });
 
   const handleActivate = useCallback(
     (kind: 'root' | 'entry', path?: string) => {
@@ -344,6 +359,16 @@ export function FileExplorer() {
     virtualizer.scrollToIndex(idx, { align: 'auto' });
   }, [selectedPath, rows, virtualizer, setActiveKey]);
 
+  // Only show the scoped error when the higher-priority content states are clear.
+  const scopedErrorShown =
+    !isLoadingTree && !treeError && workspace && !scopeHydrating && scopedError;
+  // Hydration clears the first transient error; only publish its settled result.
+  const scopedErrorAnnouncement = useMemo(
+    () => ({ text: scopedErrorShown ? 'Workspace folder not found' : '' }),
+    [scopedErrorShown]
+  );
+  const liveScopedError = useLiveAnnouncement(scopedErrorAnnouncement);
+
   const renderContent = () => {
     if (isLoadingTree) return <FileExplorerSkeleton />;
     if (treeError) return <FileExplorerError message={treeError} onRetry={refetch} />;
@@ -351,13 +376,7 @@ export function FileExplorer() {
       return <FileExplorerEmpty message="Open a folder to get started" onOpenFolder={openFolder} />;
     }
     if (scopeHydrating) return <FileExplorerSkeleton />;
-    if (scopedError) {
-      return (
-        <div className={styles.scopedError} role="status">
-          <p>Workspace folder not found</p>
-        </div>
-      );
-    }
+    if (scopedError) return null;
     if (roots.length === 0 && !rootUnreadable) {
       return <FileExplorerEmpty message="No files in workspace" onOpenFolder={openFolder} />;
     }
@@ -455,7 +474,12 @@ export function FileExplorer() {
 
   return (
     <Panel
-      title={<TreeViewToggle />}
+      title={
+        <span className={styles.headerControls}>
+          <TreeViewToggle />
+          <HiddenFoldersToggle />
+        </span>
+      }
       actions={
         <PanelAction
           icon={<MinusIcon />}
@@ -467,9 +491,41 @@ export function FileExplorer() {
     >
       <div className={styles.explorerBody}>
         {mode === 'workspace' && <WorkspaceTabs />}
-        <div className={styles.tree}>{renderContent()}</div>
+        <div className={styles.tree}>
+          {/* Keep one status node mounted before hydration settles. The visible
+              notice is its content, with no separate hidden copy. */}
+          <div className={styles.scopedErrorStatus} role="status">
+            {liveScopedError && (
+              <div className={styles.scopedError}>
+                <p>{liveScopedError}</p>
+              </div>
+            )}
+          </div>
+          {renderContent()}
+        </div>
       </div>
     </Panel>
+  );
+}
+
+/**
+ * Show hidden folders (#450): on by default, for every project. Off, the tree
+ * and search leave out dot-folders such as .github; the stored tree keeps them.
+ */
+function HiddenFoldersToggle() {
+  const show = useShowHiddenFolders();
+  const setShowHiddenFolders = useIDEStore((state) => state.setShowHiddenFolders);
+  return (
+    <button
+      type="button"
+      className={styles.hiddenToggle}
+      aria-label="Show hidden folders"
+      aria-pressed={show}
+      title="Show hidden folders"
+      onClick={() => setShowHiddenFolders(!show)}
+    >
+      <FolderDotIcon aria-hidden="true" />
+    </button>
   );
 }
 

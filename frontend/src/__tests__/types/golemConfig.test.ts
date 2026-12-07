@@ -58,6 +58,8 @@ import {
   editReachFor,
   reachOf,
   withReach,
+  narrowingOf,
+  touchedUseCasesOf,
 } from '../../types/golemConfig';
 
 const corpusDir = path.resolve(
@@ -667,24 +669,30 @@ describe('projected draft normalization', () => {
     expect(projected.changes[0]).not.toHaveProperty('confirmUnknownUseCases');
   });
 
-  it('widens the affected set to the use cases the current role already serves', () => {
+  it('asks about the use cases the current role serves only when the change touches them (#493)', () => {
     const base: DraftBaseProjection = {
       routes: [
         { useCase: 'chat', role: 'chat-role' },
         { useCase: 'summarize', role: 'chat-role' },
       ],
-      models: [modelRow({ routedUseCases: ['chat', 'summarize'] })],
+      models: [modelRow({ routedUseCases: ['chat', 'summarize'], thinkMode: 'auto' })],
     };
-    const projected = projectDraft(base, stage([routeChange({ useCase: 'chat' })]));
+    // An override that clears Think changes what summarize receives too:
+    // SetRoleOverrides writes every role on the selector.
+    const projected = projectDraft(base, stage([routeChange({ useCase: 'chat', thinkMode: '' })]));
     expect(projected.selectorUseCases.get('chat')).toEqual(['chat', 'summarize']);
     expect(selectorFields(projected.changes[0]).confirmUnknownUseCases).toEqual(['summarize']);
-    // An override sits on the selector the current role is on, so it governs
-    // summarize too — every override that is actually staged is applied
-    // through SetRoleOverrides, which gates every role on the selector (the
-    // editor never stages one that changes nothing: #311); a fork onto a
-    // selector nobody is on governs chat alone and summarize is
-    // confirmation-only (the source role is left as it was).
     expect(projected.governedUseCases.get('chat')).toEqual(['chat', 'summarize']);
+    // [#350] One that sets another Think mode touches summarize as well, yet
+    // narrows nothing: nothing to ask.
+    const reset = projectDraft(
+      base,
+      stage([routeChange({ useCase: 'chat', thinkMode: 'always' })])
+    );
+    expect(reset.governedUseCases.get('chat')).toEqual(['chat', 'summarize']);
+    expect(reset.changes[0]).not.toHaveProperty('confirmUnknownUseCases');
+    // A fork onto a selector nobody is on leaves the source role, and
+    // summarize with it, as it was: nothing to ask, chat alone to gate.
     const forked = projectDraft(
       base,
       stage([
@@ -695,6 +703,7 @@ describe('projected draft normalization', () => {
       ])
     );
     expect(forked.selectorUseCases.get('chat')).toEqual(['chat', 'summarize']);
+    expect(forked.changes[0]).not.toHaveProperty('confirmUnknownUseCases');
     expect(forked.governedUseCases.get('chat')).toEqual(['chat']);
   });
 
@@ -1113,12 +1122,12 @@ describe('governed set under the asserted-override rule (#311)', () => {
 
   it('governs the edited use case alone when a join exposes what the type derives on an unowned selector', () => {
     // The backend sends no override for this exposure, so upstream gates the
-    // new role alone; agent's chain through mimo-role is not in play. The
-    // confirmation set stays the wide one gateRolesFor asks for.
+    // new role alone; agent's chain through mimo-role is not in play. [#493]
+    // Nothing floorless is touched (analysis has a floor), so nothing is asked.
     const probe = probeRouteChange('analysis', mimo);
     expect(probe.exposedCaps).toEqual(DERIVED);
     expect(governedUseCasesOf(base, draft, probe)).toEqual(['analysis']);
-    expect(affectedUseCases(base, draft, probe)).toEqual(['analysis', 'agent']);
+    expect(affectedUseCases(base, draft, probe)).toEqual([]);
   });
 
   it('widens to the selector once a join exposes something other than the derived set', () => {
@@ -1149,7 +1158,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     const probe = probeRouteChange('analysis', written);
     expect(probe.exposedCaps).toEqual(DERIVED);
     expect(governedUseCasesOf(writtenBase, draft, probe)).toEqual(['analysis']);
-    expect(affectedUseCases(writtenBase, draft, probe)).toEqual(['analysis', 'agent']);
+    expect(affectedUseCases(writtenBase, draft, probe)).toEqual([]);
 
     const NARROW: CapabilityName[] = ['chat', 'stream'];
     const narrower = modelRow({
@@ -1704,6 +1713,18 @@ describe('floors across a selector (wave 4c)', () => {
     if (found === undefined) throw new Error(`no model role ${role}`);
     return found;
   };
+  /**
+   * [#493] A probe that also exposes generate, so the roles already on its
+   * selector show something new and their use cases are touched: the gate
+   * reads only what the draft touches, and these rows pin which of the
+   * selector's routes a join still meets.
+   */
+  const widen = (change: RouteChange): RouteChange => ({
+    ...change,
+    exposedCaps: CAPABILITY_NAMES.filter(
+      (cap) => cap === 'generate' || change.exposedCaps.includes(cap)
+    ),
+  });
 
   it('unions the floors of the use cases named, in canonical order', () => {
     expect(unionFloor(['reasoning'])).toEqual([]);
@@ -1715,23 +1736,25 @@ describe('floors across a selector (wave 4c)', () => {
     ]);
   });
 
-  it('lists what a candidate asks the user to confirm, the edited use case first', () => {
-    // reasoning's current role also serves agent; gpt-5's selector serves agent directly.
+  it('lists what a candidate asks the user to confirm: the floorless use cases it touches (#493)', () => {
+    // reasoning's current role also serves agent, and gpt-5's selector serves
+    // agent directly; the fork leaves both as they are, so only reasoning,
+    // which has no floor, is asked about.
     expect(
       affectedUseCases(
         base,
         cleanDraft(REVISION_A),
         probeRouteChange('reasoning', byRole('agent-role'))
       )
-    ).toEqual(['reasoning', 'agent']);
-    // A card on chat-role's selector adds chat to the set.
+    ).toEqual(['reasoning']);
+    // chat-role keeps the exposure it shows, so chat is not asked either.
     expect(
       affectedUseCases(
         base,
         cleanDraft(REVISION_A),
         probeRouteChange('reasoning', byRole('chat-role'))
       )
-    ).toEqual(['reasoning', 'agent', 'chat']);
+    ).toEqual(['reasoning']);
   });
 
   it('lists what a candidate governs: the changed use case, then the target selector routes', () => {
@@ -1743,31 +1766,26 @@ describe('floors across a selector (wave 4c)', () => {
         probeRouteChange('reasoning', byRole('agent-role'))
       )
     ).toEqual(['reasoning', 'agent']);
-    // …while on chat-role's selector agent — reached only through reasoning's
-    // CURRENT role — is confirmation-only: the fork leaves that role as it is.
+    // …while on chat-role's selector neither agent — reached only through
+    // reasoning's CURRENT role, which the fork leaves as it is — nor chat,
+    // whose exposure the join's list does not change (#493), is this
+    // change's to gate or to ask about.
     const ontoChat = probeRouteChange('reasoning', byRole('chat-role'));
-    expect(governedUseCasesOf(base, cleanDraft(REVISION_A), ontoChat)).toEqual([
-      'reasoning',
-      'chat',
-    ]);
-    expect(affectedUseCases(base, cleanDraft(REVISION_A), ontoChat)).toEqual([
-      'reasoning',
-      'agent',
-      'chat',
-    ]);
+    expect(governedUseCasesOf(base, cleanDraft(REVISION_A), ontoChat)).toEqual(['reasoning']);
+    expect(affectedUseCases(base, cleanDraft(REVISION_A), ontoChat)).toEqual(['reasoning']);
   });
 
   it('folds a staged change on the same selector into the set', () => {
     const draft = stage([
       routeChange({
-        useCase: 'chat',
+        useCase: 'summarize',
         modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
         exposedCaps: ['chat', 'stream', 'tool_call'],
       }),
     ]);
     expect(
       affectedUseCases(base, draft, probeRouteChange('reasoning', byRole('agent-role')))
-    ).toEqual(['reasoning', 'agent', 'chat']);
+    ).toEqual(['reasoning', 'summarize']);
   });
 
   it('names each missing capability with the use cases that need it', () => {
@@ -1824,6 +1842,8 @@ describe('floors across a selector (wave 4c)', () => {
     // An unassign is NOT a departure: the unbind runs after every route plan,
     // so the sibling's route is still bound when the join is gated. (agent is
     // Firn's run path and can never be unassigned; the sibling routes planning.)
+    // [#493] But no route is left to check once the Apply lands, so planning
+    // is no gate's: the governed set holds chat alone.
     const planRole: ModelProjection = { ...gpt5, role: 'plan-role', routedUseCases: ['planning'] };
     const withPlanning: DraftBaseProjection = {
       routes: [
@@ -1836,9 +1856,9 @@ describe('floors across a selector (wave 4c)', () => {
       governedUseCasesOf(
         withPlanning,
         stage([{ kind: 'route-unassign', useCase: 'planning' }]),
-        probeRouteChange('chat', planRole)
+        widen(probeRouteChange('chat', planRole))
       )
-    ).toEqual(['chat', 'planning']);
+    ).toEqual(['chat']);
   });
 
   it('keeps a use case a fork moves off the selector only for a join that runs before the fork', () => {
@@ -1866,7 +1886,7 @@ describe('floors across a selector (wave 4c)', () => {
       exposedCaps: ['chat', 'stream', 'tool_call'],
     });
     expect(
-      governedUseCasesOf(forked, stage([planningAway]), probeRouteChange('chat', pairRole))
+      governedUseCasesOf(forked, stage([planningAway]), widen(probeRouteChange('chat', pairRole)))
     ).toEqual(['chat', 'planning', 'summarize']);
 
     // route:analysis sorts before route:chat: analysis has left pair-role by
@@ -1885,7 +1905,11 @@ describe('floors across a selector (wave 4c)', () => {
     };
     const analysisAway: RouteChange = { ...planningAway, useCase: 'analysis' };
     expect(
-      governedUseCasesOf(forkedFirst, stage([analysisAway]), probeRouteChange('chat', analysisPair))
+      governedUseCasesOf(
+        forkedFirst,
+        stage([analysisAway]),
+        widen(probeRouteChange('chat', analysisPair))
+      )
     ).toEqual(['chat', 'summarize']);
   });
 
@@ -1948,9 +1972,8 @@ describe('floors across a selector (wave 4c)', () => {
     ]);
     for (const draft of [stage([agentAway]), stage([narrow, agentAway])]) {
       expect(governedUseCasesOf(sharedBase, draft, narrow)).toEqual(['chat']);
-      // The confirmation set is the backend's gateRolesFor on the applied
-      // document, and stays wide.
-      expect(affectedUseCases(sharedBase, draft, narrow)).toEqual(['chat', 'agent']);
+      // [#493] Both use cases have floors: nothing is asked.
+      expect(affectedUseCases(sharedBase, draft, narrow)).toEqual([]);
     }
     expect(
       projectDraft(sharedBase, stage([narrow, agentAway])).governedUseCases.get('chat')
@@ -2693,7 +2716,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
     ]);
   });
 
-  it('reports what the edit changes, which the gate it is checked against can exceed', () => {
+  it('reports what the edit changes, and the gate reads no route it leaves alone (#493)', () => {
     const draft = cleanDraft(REVISION_A);
     const noOp = probeRouteChange('analysis', mimo);
     const reach = editReachFor(base, draft, noOp);
@@ -2708,8 +2731,9 @@ describe('reach of a route edit, not its gate (#307)', () => {
       'reasoning',
     ]);
 
-    // An owner's set is not the derived one, so a join exposing exactly it is
-    // gated against every route on the selector, yet changes none of them.
+    // An owner's set is not the derived one, so a join exposing exactly it
+    // sends the list, which changes none of the selector's routes: [#493] the
+    // gate reads none of them but agent, checked on every Apply.
     const OWNED: CapabilityName[] = ['chat', 'stream', 'tool_call'];
     const owned = chainRow('cloud-mimo', 'mimo-v2.5', {
       effectiveCapabilities: OWNED,
@@ -2718,13 +2742,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
     });
     const ownedBase: DraftBaseProjection = { ...base, models: [pro, flash, owned] };
     const join = probeRouteChange('analysis', owned);
-    expect(governedUseCasesOf(ownedBase, draft, join)).toEqual([
-      'analysis',
-      'agent',
-      'chat',
-      'completion',
-      'reasoning',
-    ]);
+    expect(governedUseCasesOf(ownedBase, draft, join)).toEqual(['analysis', 'agent']);
     expect(editReachFor(ownedBase, draft, join)?.group).toMatchObject({
       sameModel: [],
       fallback: [],
@@ -2955,5 +2973,191 @@ describe('reach of a route edit, not its gate (#307)', () => {
       group: { sameModel: ['planning'] },
       peersChange: true,
     });
+  });
+});
+
+describe('narrowing (#350)', () => {
+  const ALL: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+  const fast = modelRow({
+    role: 'fast-role',
+    modelName: 'fast',
+    effectiveCapabilities: ALL,
+    capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+    exposedCapabilities: ALL,
+    capabilityOverride: ALL,
+    thinkMode: 'toggle',
+    routedUseCases: ['completion', 'summarize'],
+  });
+  const base: DraftBaseProjection = {
+    routes: [
+      { useCase: 'completion', role: 'fast-role' },
+      { useCase: 'summarize', role: 'fast-role' },
+    ],
+    models: [fast, modelRow({ role: 'other-role', modelName: 'other', routedUseCases: [] })],
+  };
+  const override = (over: Partial<RouteChange>): RouteChange =>
+    routeChange({
+      useCase: 'completion',
+      modelFacts: { provider: 'hosted', model: 'fast', type: 'dense' },
+      capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ALL,
+      thinkMode: 'toggle',
+      ...over,
+    });
+  const draft = cleanDraft(REVISION_A);
+
+  it('asks nothing for a change that only widens what a route receives', () => {
+    const widen = override({ exposedCaps: ['chat', 'generate', 'stream', 'tool_call'] });
+    expect(touchedUseCasesOf(base, [widen])).toEqual(new Set(['completion', 'summarize']));
+    expect(narrowingOf(base, [widen])).toEqual(new Map());
+    expect(affectedUseCases(base, draft, widen)).toEqual([]);
+  });
+
+  it('names what a narrowing change takes from every route it reaches', () => {
+    const narrow = override({ exposedCaps: ['chat', 'stream'] });
+    expect(narrowingOf(base, [narrow])).toEqual(
+      new Map([
+        ['completion', { loses: ['tool_call'], thinkCleared: false }],
+        ['summarize', { loses: ['tool_call'], thinkCleared: false }],
+      ])
+    );
+    expect(affectedUseCases(base, draft, narrow)).toEqual(['completion', 'summarize']);
+  });
+
+  it('counts a cleared Think as narrowing, and a set one as not', () => {
+    expect(narrowingOf(base, [override({ thinkMode: '' })]).get('completion')).toEqual({
+      loses: [],
+      thinkCleared: true,
+    });
+    expect(narrowingOf(base, [override({ thinkMode: 'always' })])).toEqual(new Map());
+  });
+
+  it('names the model a route moves to', () => {
+    const move = routeChange({
+      useCase: 'summarize',
+      modelFacts: { provider: 'hosted', model: 'other', type: 'dense' },
+    });
+    expect(narrowingOf(base, [move])).toEqual(
+      new Map([['summarize', { movesTo: 'other', loses: [], thinkCleared: false }]])
+    );
+  });
+});
+
+describe('the group that narrows asks (#350, Codex round 1)', () => {
+  const ALL: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+  const listed = (over: Partial<ModelProjection>): ModelProjection =>
+    modelRow({
+      effectiveCapabilities: ALL,
+      capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: ALL,
+      capabilityOverride: ALL,
+      ...over,
+    });
+  // completion runs on comp-role and falls back to chat-role, chat's own.
+  const base: DraftBaseProjection = {
+    routes: [
+      { useCase: 'completion', role: 'comp-role' },
+      { useCase: 'chat', role: 'chat-role' },
+    ],
+    models: [
+      listed({
+        role: 'comp-role',
+        modelName: 'comp',
+        routedUseCases: ['completion'],
+        fallbacks: ['chat-role'],
+      }),
+      listed({ role: 'chat-role', modelName: 'chat', routedUseCases: ['chat', 'completion'] }),
+    ],
+  };
+  const widen = routeChange({
+    useCase: 'completion',
+    modelFacts: { provider: 'hosted', model: 'comp', type: 'dense' },
+    capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+    exposedCaps: ['chat', 'generate', 'stream', 'tool_call'],
+  });
+  const narrow = routeChange({
+    useCase: 'chat',
+    modelFacts: { provider: 'hosted', model: 'chat', type: 'dense' },
+    capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+    exposedCaps: ['chat', 'stream'],
+  });
+
+  it("asks in chat's editor, and leaves completion's widening unasked", () => {
+    const widened = stage([widen]);
+    expect(affectedUseCases(base, cleanDraft(REVISION_A), widen)).toEqual([]);
+    expect(affectedUseCases(base, widened, narrow)).toEqual(['completion']);
+    const projected = projectDraft(base, stage([widen, { ...narrow, confirmUnknown: true }]));
+    const sent = new Map(
+      projected.changes.flatMap((change) =>
+        change.kind === 'route' ? [[change.useCase, change]] : []
+      )
+    );
+    expect(sent.get('completion')).not.toHaveProperty('confirmUnknownUseCases');
+    expect(sent.get('chat')?.confirmUnknownUseCases).toEqual(['completion']);
+  });
+});
+
+describe('a departure asks in the retarget, and a grown set needs a new acknowledgement (#350, Codex round 2)', () => {
+  const DERIVED: CapabilityName[] = ['chat', 'generate', 'stream'];
+  const base: DraftBaseProjection = {
+    routes: [
+      { useCase: 'chat', role: 'chat-role' },
+      { useCase: 'completion', role: 'comp-role' },
+    ],
+    models: [
+      modelRow({
+        role: 'chat-role',
+        modelName: 'mixed',
+        effectiveCapabilities: DERIVED,
+        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCapabilities: DERIVED,
+        capabilityOverride: DERIVED,
+        routedUseCases: ['chat'],
+      }),
+      modelRow({
+        role: 'comp-role',
+        modelName: 'mixed',
+        type: 'embedding',
+        effectiveCapabilities: ['embed'],
+        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        exposedCapabilities: DERIVED,
+        routedUseCases: ['completion'],
+      }),
+    ],
+  };
+  const join = routeChange({
+    useCase: 'summarize',
+    modelFacts: { provider: 'hosted', model: 'mixed', type: 'dense' },
+    capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+    exposedCaps: DERIVED,
+    confirmUnknown: true,
+    confirmUnknownUseCases: ['summarize'],
+  });
+  const leave = routeChange({
+    useCase: 'chat',
+    modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+  });
+  const sentOf = (draft: Draft) =>
+    new Map(
+      projectDraft(base, draft).changes.flatMap((change) =>
+        change.kind === 'route' ? [[change.useCase, change]] : []
+      )
+    );
+
+  it("asks about completion in chat's editor, not in summarize's join, which writes no list", () => {
+    expect(affectedUseCases(base, stage([join]), leave)).toEqual(['completion']);
+    const sent = sentOf(stage([join, { ...leave, confirmUnknown: true }]));
+    expect(sent.get('summarize')?.confirmUnknownUseCases).toEqual(['summarize']);
+    expect(sent.get('chat')?.confirmUnknownUseCases).toEqual(['completion']);
+  });
+
+  it('keeps an acknowledgement only while it covers what its group asks', () => {
+    expect(sentOf(stage([join])).get('summarize')?.confirmUnknown).toBe(true);
+    const stale = { ...join, confirmUnknownUseCases: ['vision'] };
+    expect(sentOf(stage([stale])).get('summarize')?.confirmUnknown).toBe(false);
+    // A change staged without a record of what it acknowledged keeps its flag.
+    const unrecorded: RouteChange = { ...join };
+    delete unrecorded.confirmUnknownUseCases;
+    expect(sentOf(stage([unrecorded])).get('summarize')?.confirmUnknown).toBe(true);
   });
 });

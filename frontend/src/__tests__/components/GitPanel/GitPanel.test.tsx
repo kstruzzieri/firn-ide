@@ -21,7 +21,7 @@ jest.mock('../../../utils/editorNavigation', () => ({
   ensureEditorFileOpen: (...args: unknown[]) => mockEnsureEditorFileOpen(...args),
 }));
 
-import { render, screen, fireEvent, act, within } from '@testing-library/react';
+import { render, screen, fireEvent, act, within, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GitPanel } from '../../../components/GitPanel';
 import { useGitStore } from '../../../stores/gitStore';
@@ -235,7 +235,12 @@ describe('GitPanel sections', () => {
     expect(GitUnstage).toHaveBeenCalledWith('/repo', ['docs/new.md']);
   });
 
-  it('disables track and untrack while another git op is in flight', () => {
+  // WebKit moves keyboard focus to <body> when the focused button becomes
+  // disabled and does not give it back; the packaged app recorded Track and
+  // Untrack losing focus the moment they were pressed, as their failure was
+  // announced. jsdom does not model that blur, so this pins the cause: an op in
+  // flight leaves both focusable, only aria-disabled, and a press does nothing.
+  it('keeps track and untrack focusable while another git op is in flight', () => {
     seed([file('new.md', '?', '?'), file('ita.md', '.', 'A')]);
     act(() => {
       useGitStore.setState({ opInFlight: 'pull' });
@@ -243,8 +248,26 @@ describe('GitPanel sections', () => {
 
     render(<GitPanel />);
 
-    expect(screen.getByRole('button', { name: 'Track new.md without staging' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Untrack ita.md' })).toBeDisabled();
+    for (const name of ['Track new.md without staging', 'Untrack ita.md']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(button);
+    }
+    expect(GitIntentToAdd).not.toHaveBeenCalled();
+    expect(GitUnstage).not.toHaveBeenCalled();
+
+    act(() => {
+      useGitStore.setState({ opInFlight: null });
+    });
+    expect(screen.getByRole('button', { name: 'Track new.md without staging' })).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
+    expect(screen.getByRole('button', { name: 'Untrack ita.md' })).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
   });
 
   it('conflict rows have no include checkbox until resolved', () => {
@@ -528,9 +551,13 @@ describe('GitPanel commit area', () => {
   });
 });
 
+/** Withheld entries Golem's file access rules deny. */
+const deniedPaths = (paths: readonly string[]): git.WithheldPath[] =>
+  paths.map((path) => ({ path, outside: false }));
+
 describe('GitPanel AI message generation', () => {
   const generated = (message: string, withheld: string[] = []) =>
-    ({ message, withheld }) as git.CommitMessageResult;
+    ({ message, withheld: deniedPaths(withheld) }) as git.CommitMessageResult;
 
   it.each([
     ['generated', 'feat: generated', []],
@@ -560,8 +587,12 @@ describe('GitPanel AI message generation', () => {
       await user.click(generate);
 
       expect(generate).toHaveTextContent('Generating…');
-      expect(generate).toBeDisabled();
-      expect(screen.getByRole('button', { name: /^commit$/i })).toBeDisabled();
+      // aria-disabled, not native: a natively disabled button loses focus.
+      expect(generate).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByRole('button', { name: /^commit$/i })).toHaveAttribute(
+        'aria-disabled',
+        'true'
+      );
       expect(status).toHaveTextContent('Generating commit message…');
       expect(status).toBeVisible();
       expect(input).toHaveAttribute('readonly');
@@ -586,6 +617,37 @@ describe('GitPanel AI message generation', () => {
       else expect(screen.getByTestId('git-error')).toHaveTextContent('model unavailable');
     }
   );
+
+  // #515: WebKit moves keyboard focus to <body> when the focused button becomes
+  // disabled, and nothing gave it back when generation ended. jsdom does not
+  // model that blur, so this pins the cause: the pressed Generate button is the
+  // same element throughout, never natively disabled, and still focused after.
+  it('keeps Generate focused and never natively disabled through a generation', async () => {
+    const user = userEvent.setup();
+    let resolve!: (result: git.CommitMessageResult) => void;
+    mockGenerate.mockReturnValueOnce(
+      new Promise<git.CommitMessageResult>((res) => {
+        resolve = res;
+      }) as unknown as ReturnType<typeof GitGenerateCommitMessage>
+    );
+    seed([file('main.go', 'A', '.')]);
+    act(() => {
+      useGitStore.setState({ aiAvailable: true });
+    });
+    render(<GitPanel />);
+    const generate = screen.getByRole('button', { name: /generate message/i });
+
+    await user.click(generate);
+    expect(generate).toHaveAttribute('aria-disabled', 'true');
+    expect(generate).toBeEnabled();
+    expect(generate).toHaveFocus();
+
+    await act(async () => resolve(generated('feat: add main', [])));
+
+    expect(screen.getByRole('button', { name: /generate message/i })).toBe(generate);
+    expect(generate).toHaveAttribute('aria-disabled', 'false');
+    expect(generate).toHaveFocus();
+  });
 
   it('hides the generate button when golem is unavailable', () => {
     seed([file('staged.ts', 'M', '.')]);
@@ -668,7 +730,7 @@ describe('GitPanel AI generation preserves current drafts', () => {
       });
       await act(async () => {
         if (message === null) reject(new Error('model unavailable'));
-        else resolve({ message, withheld: [...withheld] } as git.CommitMessageResult);
+        else resolve({ message, withheld: deniedPaths(withheld) } as git.CommitMessageResult);
       });
 
       expect(input).toHaveValue('my completed draft');
@@ -695,7 +757,12 @@ describe('GitPanel AI generation preserves current drafts', () => {
       useGitStore.getState().setCommitMessage('new draft');
     });
     await act(async () => {
-      resolve({ message: 'feat: generated', withheld: [] } as git.CommitMessageResult);
+      resolve({
+        message: 'feat: generated',
+        withheld: [],
+        model: 'qwen3-coder',
+        provider: 'ollama',
+      } as git.CommitMessageResult);
     });
 
     expect(input).toHaveValue('new draft');
@@ -706,6 +773,8 @@ describe('GitPanel AI generation preserves current drafts', () => {
     mockGenerate.mockResolvedValueOnce({
       message: 'feat: earlier',
       withheld: [],
+      model: 'qwen3-coder',
+      provider: 'ollama',
     } as git.CommitMessageResult);
     seed([file('main.go', 'A', '.')]);
     act(() => {
@@ -728,7 +797,7 @@ describe('GitPanel AI generation preserves current drafts', () => {
     fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
     expect(screen.queryByTestId('ai-suggestion')).not.toBeInTheDocument();
     await act(async () => {
-      resolve({ message: '', withheld: ['.env'] } as git.CommitMessageResult);
+      resolve({ message: '', withheld: deniedPaths(['.env']) } as git.CommitMessageResult);
     });
 
     expect(screen.getByTestId('ai-withheld')).toHaveTextContent(/no request was made/i);
@@ -740,6 +809,8 @@ describe('GitPanel AI generation preserves current drafts', () => {
     mockGenerate.mockResolvedValueOnce({
       message: 'feat: earlier',
       withheld: [],
+      model: 'qwen3-coder',
+      provider: 'ollama',
     } as git.CommitMessageResult);
     mockGitStatus.mockResolvedValue(repoStatus([file('main.go', 'A', '.')]));
     (GitCommit as jest.MockedFunction<typeof GitCommit>).mockResolvedValueOnce(
@@ -769,6 +840,8 @@ describe('GitPanel AI generation across a workspace switch', () => {
     mockGenerate.mockResolvedValueOnce({
       message: 'feat: old workspace',
       withheld: [],
+      model: 'qwen3-coder',
+      provider: 'ollama',
     } as git.CommitMessageResult);
     seed([file('main.go', 'A', '.')]);
     act(() => {
@@ -811,7 +884,12 @@ describe('GitPanel AI generation across a workspace switch', () => {
       useGitStore.getState().resetForWorkspace('/other');
     });
     await act(async () => {
-      resolve({ message: 'feat: late', withheld: [] } as git.CommitMessageResult);
+      resolve({
+        message: 'feat: late',
+        withheld: [],
+        model: 'qwen3-coder',
+        provider: 'ollama',
+      } as git.CommitMessageResult);
     });
 
     expect(useGitStore.getState().commitMessage).toBe('');
@@ -820,7 +898,7 @@ describe('GitPanel AI generation across a workspace switch', () => {
 
 describe('GitPanel AI withheld paths (#384)', () => {
   const generated = (message: string, withheld: string[] = []) =>
-    ({ message, withheld }) as git.CommitMessageResult;
+    ({ message, withheld: deniedPaths(withheld) }) as git.CommitMessageResult;
 
   it('lists the staged files withheld from the AI beside the generated message', async () => {
     mockGenerate.mockResolvedValue(generated('feat: generated', ['.env', 'old.key -> new.key']));
@@ -862,8 +940,68 @@ describe('GitPanel AI withheld paths (#384)', () => {
     const notice = screen.getByTestId('ai-withheld');
     expect(notice).toHaveTextContent(/no request was made/i);
     expect(within(notice).getByText('.env')).toBeInTheDocument();
+    expect(notice).toHaveTextContent(/Golem's file access rules/);
+    expect(notice).not.toHaveTextContent(/outside the open folder/i);
     expect(screen.queryByTestId('ai-suggestion')).not.toBeInTheDocument();
     expect(screen.queryByTestId('git-error')).not.toBeInTheDocument();
+  });
+});
+
+describe('GitPanel AI withheld reasons (#513)', () => {
+  const generate = async (message: string, withheld: git.WithheldPath[]) => {
+    mockGenerate.mockResolvedValue({ message, withheld } as git.CommitMessageResult);
+    seed([file('main.go', 'A', '.')]);
+    act(() => {
+      useGitStore.setState({ aiAvailable: true });
+    });
+    render(<GitPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
+    await act(async () => {});
+    return screen.getByTestId('ai-withheld');
+  };
+
+  it('says a lone staged file outside the open folder is outside it, not denied by the rules', async () => {
+    const notice = await generate('', [{ path: 'backend/main.go', outside: true }]);
+
+    expect(notice).toHaveTextContent(/no request was made/i);
+    expect(notice).not.toHaveTextContent(/file access rules/i);
+    const outside = within(notice).getByRole('list', { name: /outside the open folder/i });
+    expect(within(outside).getByText('backend/main.go')).toBeInTheDocument();
+  });
+
+  it('lists files outside the open folder apart from files the rules deny', async () => {
+    const notice = await generate('feat: generated', [
+      { path: 'backend/main.go', outside: true },
+      { path: '.env', outside: false },
+    ]);
+
+    expect(notice).toHaveTextContent(/may not mention/i);
+    const outside = within(notice).getByRole('list', { name: /outside the open folder/i });
+    const denied = within(notice).getByRole('list', { name: /Golem's file access rules/ });
+    expect(within(outside).getByText('backend/main.go')).toBeInTheDocument();
+    expect(within(outside).queryByText('.env')).not.toBeInTheDocument();
+    expect(within(denied).getByText('.env')).toBeInTheDocument();
+    expect(within(denied).queryByText('backend/main.go')).not.toBeInTheDocument();
+  });
+
+  it('names both groups when every staged file is withheld for either reason', async () => {
+    const notice = await generate('', [
+      { path: 'backend/main.go', outside: true },
+      { path: '.env', outside: false },
+    ]);
+
+    expect(notice).toHaveTextContent(/no request was made/i);
+    expect(within(notice).getAllByRole('list')).toHaveLength(2);
+    expect(
+      within(within(notice).getByRole('list', { name: /outside the open folder/i })).getByText(
+        'backend/main.go'
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(within(notice).getByRole('list', { name: /Golem's file access rules/ })).getByText(
+        '.env'
+      )
+    ).toBeInTheDocument();
   });
 });
 
@@ -881,6 +1019,69 @@ describe('GitPanel conflicts and errors', () => {
     const banner = screen.getByTestId('conflict-banner');
     expect(within(banner).getByText(/resolve conflicts on main/i)).toBeInTheDocument();
     expect(within(banner).getByRole('button', { name: /open clash\.go/i })).toBeInTheDocument();
+  });
+
+  // WebKit posts AXLiveRegionCreated, not AXLiveRegionChanged, for a live
+  // region inserted together with its text, and VoiceOver says nothing; the
+  // packaged app recorded that for a failed push's error strip and for a
+  // conflict banner. jsdom has no accessibility tree, so this pins the cause:
+  // one alert region is mounted before either arrives, and it keeps its class.
+  it('announces errors and conflict summaries through one persistent text-only region', async () => {
+    seed([]);
+    render(<GitPanel />);
+    const region = screen.getByRole('alert');
+    expect(region).toBeEmptyDOMElement();
+    const className = region.className;
+
+    act(() => {
+      useGitStore.setState({ lastError: 'hook rejected: lint failed' });
+    });
+    expect(screen.getByRole('alert')).toBe(region);
+    await waitFor(() => expect(region).toHaveTextContent('hook rejected: lint failed'));
+    expect(region.className).toBe(className);
+
+    seed([file('clash.go', 'U', 'U', true)]);
+    expect(screen.getByRole('alert')).toBe(region);
+    await waitFor(() => expect(region).toHaveTextContent('Resolve conflicts on main (1 file)'));
+    expect(within(region).queryAllByRole('button')).toHaveLength(0);
+    expect(region).not.toContainElement(screen.getByTestId('conflict-banner'));
+    expect(region.className).toBe(className);
+  });
+
+  // The packaged app recorded a repository that opens already in conflict:
+  // Source Control showed "Loading git status…", then mounted the alert region
+  // together with the banner, which WebKit reported as created and VoiceOver did
+  // not speak. Pin the cause: the region, and its parent (WebKit also rebuilds a
+  // region whose ancestor changes display type), are in the document while the
+  // status loads, and the summary arrives inside those same elements. A
+  // workspace switch back to loading keeps them too.
+  it('mounts the alert region while the status loads, so a repository already in conflict is announced', async () => {
+    act(() => {
+      useGitStore.getState().resetForWorkspace('/repo');
+    });
+    render(<GitPanel />);
+    expect(screen.getByText(/loading git status/i)).toBeInTheDocument();
+    const region = screen.getByRole('alert');
+    expect(region).toBeEmptyDOMElement();
+    const parent = region.parentElement!;
+    const parentClass = parent.className;
+
+    act(() => {
+      useGitStore.setState({ status: repoStatus([file('clash.go', 'U', 'U', true)]) });
+    });
+
+    expect(screen.getByRole('alert')).toBe(region);
+    expect(region.parentElement).toBe(parent);
+    expect(parent.className).toBe(parentClass);
+    await waitFor(() => expect(region).toHaveTextContent('Resolve conflicts on main (1 file)'));
+
+    act(() => {
+      useGitStore.getState().resetForWorkspace('/repo');
+    });
+    expect(screen.getByText(/loading git status/i)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toBe(region);
+    expect(region.parentElement).toBe(parent);
+    expect(region).toBeEmptyDOMElement();
   });
 
   it('shows operation errors inline', () => {
@@ -923,6 +1124,77 @@ describe('GitPanel conflicts and errors', () => {
     expect(screen.getByRole('button', { name: 'Open frontend/index.ts' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Open backend/index.ts' })).toBeInTheDocument();
   });
+
+  describe('conflict speech', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('announces one summary without reading the Resolve and Open controls', () => {
+      seed([file('a.txt', 'U', 'U', true), file('b.txt', 'U', 'U', true)]);
+      render(<GitPanel />);
+      const alert = screen.getByRole('alert');
+      act(() => jest.runOnlyPendingTimers());
+
+      expect(alert.textContent).toBe('Resolve conflicts on main (2 files)');
+      for (const name of ['Resolve a.txt', 'Open a.txt', 'Resolve b.txt', 'Open b.txt']) {
+        expect(alert).not.toContainElement(screen.getByRole('button', { name }));
+      }
+    });
+
+    it('does not republish the summary when a refresh only reorders the same conflicts', async () => {
+      seed([file('a.txt', 'U', 'U', true), file('b.txt', 'U', 'U', true)]);
+      render(<GitPanel />);
+      act(() => jest.runOnlyPendingTimers());
+      const alert = screen.getByRole('alert');
+      const mutations: MutationRecord[] = [];
+      const observer = new MutationObserver((records) => mutations.push(...records));
+      observer.observe(alert, { childList: true, characterData: true, subtree: true });
+      try {
+        await act(async () => {
+          useGitStore.setState({
+            status: repoStatus([file('b.txt', 'U', 'U', true), file('a.txt', 'U', 'U', true)]),
+          });
+        });
+        act(() => jest.runOnlyPendingTimers());
+        expect(mutations).toHaveLength(0);
+      } finally {
+        observer.disconnect();
+      }
+    });
+
+    it.each([
+      { phase: 'before the next open', mergeFocused: true, mergeAdvancePending: false },
+      { phase: 'between sessions', mergeFocused: false, mergeAdvancePending: true },
+      { phase: 'after the next open', mergeFocused: true, mergeAdvancePending: true },
+    ])('does not interrupt the merge handoff when status refresh lands $phase', (phase) => {
+      seed([file('a.txt', 'U', 'U', true), file('b.txt', 'U', 'U', true)]);
+      act(() => useGitStore.setState({ mergeFocused: true }));
+      render(<GitPanel />);
+      act(() => jest.runOnlyPendingTimers());
+      const alert = screen.getByRole('alert');
+      expect(alert).toBeEmptyDOMElement();
+
+      act(() => {
+        useGitStore.setState({
+          mergeFocused: phase.mergeFocused,
+          mergeAdvancePending: phase.mergeAdvancePending,
+          status: repoStatus([file('b.txt', 'U', 'U', true)]),
+        });
+      });
+      act(() => jest.runOnlyPendingTimers());
+      expect(alert).toBeEmptyDOMElement();
+      expect(screen.getByRole('button', { name: 'Resolve b.txt' })).toBeVisible();
+    });
+
+    it('still announces operation errors while the merge view owns conflict updates', () => {
+      seed([file('b.txt', 'U', 'U', true)]);
+      act(() => useGitStore.setState({ mergeFocused: true, lastError: 'Could not stage b.txt' }));
+      render(<GitPanel />);
+      act(() => jest.runOnlyPendingTimers());
+
+      expect(screen.getByRole('alert').textContent).toBe('Could not stage b.txt');
+    });
+  });
 });
 
 describe('GitPanel branch and sync controls', () => {
@@ -940,6 +1212,54 @@ describe('GitPanel branch and sync controls', () => {
     // push is single-flight-blocked while pull is in flight OR queued after;
     // both operations must eventually have been attempted once each.
     expect(GitPull).toHaveBeenCalledTimes(1);
+  });
+
+  // WebKit moves keyboard focus to <body> when the focused button becomes
+  // disabled and does not give it back; the packaged app recorded Push losing
+  // focus the moment it was pressed, just as its failure was announced. jsdom
+  // does not model that blur, so this pins the cause: an operation in flight
+  // leaves Pull, Push, Generate and Commit focusable, only aria-disabled.
+  it('keeps sync and commit buttons focusable while an operation is in flight', () => {
+    seed([file('a.ts', 'M', '.')], { ahead: 1, behind: 1 });
+    act(() => {
+      useGitStore.setState({ aiAvailable: true, commitMessage: 'msg', opInFlight: 'push' });
+    });
+
+    render(<GitPanel />);
+
+    for (const name of [/^pull 1/i, /^push 1/i, /^generate message$/i, /^commit$/i]) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toBeEnabled();
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+    }
+
+    act(() => {
+      useGitStore.setState({ opInFlight: null });
+    });
+    for (const name of [/^pull 1/i, /^push 1/i, /^generate message$/i, /^commit$/i]) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'false');
+    }
+  });
+
+  // Same WebKit focus loss: the packaged app recorded Refresh focused before
+  // the press and focus on nothing once the refresh it started had finished.
+  it('keeps Refresh focusable while a refresh is in flight, and ignores a press', () => {
+    seed([]);
+    act(() => {
+      useGitStore.setState({ isRefreshing: true });
+    });
+
+    render(<GitPanel />);
+    const refresh = screen.getByRole('button', { name: /refresh git status/i });
+    expect(refresh).toBeEnabled();
+    expect(refresh).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(refresh);
+    expect(mockGitStatus).not.toHaveBeenCalled();
+
+    act(() => {
+      useGitStore.setState({ isRefreshing: false });
+    });
+    expect(refresh).toHaveAttribute('aria-disabled', 'false');
   });
 
   it('disables pull when nothing is behind and push when nothing is ahead', () => {
@@ -1012,5 +1332,139 @@ describe('GitPanel branch and sync controls', () => {
     });
 
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  });
+});
+
+// #492: one plain line says which model wrote a generated message.
+describe('GitPanel generated-by line', () => {
+  const written = (message: string, over: Partial<git.CommitMessageResult> = {}) =>
+    ({
+      message,
+      withheld: [],
+      model: 'qwen3-coder',
+      provider: 'ollama',
+      ...over,
+    }) as git.CommitMessageResult;
+
+  const generateWith = async (result: git.CommitMessageResult, draft = '') => {
+    mockGenerate.mockResolvedValue(result);
+    seed([file('staged.ts', 'M', '.')]);
+    act(() => {
+      useGitStore.setState({ aiAvailable: true, commitMessage: draft });
+    });
+    render(<GitPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
+    await act(async () => {});
+  };
+
+  it('names the model under a message generated into the empty draft', async () => {
+    await generateWith(written('feat: generated'));
+
+    expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('feat: generated');
+    const line = screen.getByText('Written by qwen3-coder via ollama');
+    expect(line.closest('[aria-live], [role="status"], [role="log"], [role="alert"]')).toBeNull();
+    // The status region announces nothing for it.
+    expect(screen.getByRole('status')).toHaveTextContent('');
+  });
+
+  it('keeps the withheld notice in the status region and the line out of it', async () => {
+    await generateWith(written('feat: generated', { withheld: deniedPaths(['.env']) }));
+
+    const status = screen.getByRole('status');
+    expect(within(status).getByTestId('ai-withheld')).toHaveTextContent('.env');
+    expect(status).not.toHaveTextContent(/Written by/);
+    expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
+  });
+
+  it('follows a suggestion: Use keeps the line, Dismiss removes it', async () => {
+    await generateWith(written('feat: generated'), 'my draft');
+    expect(screen.getByTestId('ai-suggestion')).toHaveTextContent('feat: generated');
+    expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('my draft');
+
+    fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('feat: generated');
+    expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
+  });
+
+  // Codex r1: the suggestion is the panel's own state, so leaving the panel
+  // discards it; its line must go with it, not stay to name a model for the
+  // draft the user wrote.
+  it("drops a suggestion's line with the suggestion when the panel remounts", async () => {
+    await generateWith(written('feat: generated'), 'my draft');
+    expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
+
+    cleanup();
+    render(<GitPanel />);
+
+    expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('my draft');
+    expect(screen.queryByTestId('ai-suggestion')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
+  });
+
+  // Codex r2: the line names who wrote the text in the box, so it shows only
+  // while the box holds exactly that text.
+  it('drops the line once the generated message is edited or cleared', async () => {
+    await generateWith(written('feat: generated'));
+    const box = screen.getByRole('textbox', { name: /commit message/i });
+    expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: 'feat: generated, then edited' } });
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: '' } });
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
+    cleanup();
+    render(<GitPanel />);
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
+  });
+
+  it('drops the line once a used suggestion is edited', async () => {
+    await generateWith(written('feat: generated'), 'my draft');
+    fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+    expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('textbox', { name: /commit message/i }), {
+      target: { value: 'my own words' },
+    });
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
+  });
+
+  // Codex r3: a later attempt does not change who wrote the box's text.
+  it('keeps the box line through a failed retry, a dismissed suggestion and a remount', async () => {
+    await generateWith(written('feat: generated'));
+    const line = () => screen.queryByText('Written by qwen3-coder via ollama');
+    expect(line()).toBeInTheDocument();
+
+    mockGenerate.mockRejectedValueOnce(new Error('model unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
+    await act(async () => {});
+    expect(line()).toBeInTheDocument();
+
+    mockGenerate.mockResolvedValueOnce(
+      written('feat: another', { model: 'llama3.3', provider: 'ollama' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
+    await act(async () => {});
+    expect(screen.getByText('Written by llama3.3 via ollama')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(line()).toBeInTheDocument();
+
+    cleanup();
+    render(<GitPanel />);
+    expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('feat: generated');
+    expect(line()).toBeInTheDocument();
+  });
+
+  it('shows no line when nothing was sent', async () => {
+    await generateWith(written('', { withheld: deniedPaths(['.env']), model: '', provider: '' }));
+
+    expect(screen.getByTestId('ai-withheld')).toHaveTextContent(/no request was made/);
+    expect(screen.queryByText(/Written by/)).not.toBeInTheDocument();
   });
 });

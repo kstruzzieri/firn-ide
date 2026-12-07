@@ -56,7 +56,32 @@ func gitCmd(t *testing.T, dir string, args ...string) string {
 // initRepo creates a repo on branch main with one committed file.
 func initRepo(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	return initRepoAt(t, t.TempDir())
+}
+
+// spaceSuffixedDir is an empty folder whose name ends in a space, which git
+// keeps in every path it prints (#511). Windows does not allow such names.
+func spaceSuffixedDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow a folder name that ends in a space")
+	}
+	dir := filepath.Join(t.TempDir(), "project ")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// spaceSuffixedRepo is initRepo in a spaceSuffixedDir.
+func spaceSuffixedRepo(t *testing.T) string {
+	t.Helper()
+	return initRepoAt(t, spaceSuffixedDir(t))
+}
+
+// initRepoAt is initRepo in an existing empty dir.
+func initRepoAt(t *testing.T, dir string) string {
+	t.Helper()
 	gitCmd(t, dir, "init", "-b", "main")
 	gitCmd(t, dir, "config", "user.name", "Test")
 	gitCmd(t, dir, "config", "user.email", "test@example.com")
@@ -258,6 +283,36 @@ func TestService_Status_CleanRepo(t *testing.T) {
 	// so frontend path joins match watcher/tree paths.
 	if want, _ := filepath.EvalSymlinks(dir); got.RepoRoot != want {
 		t.Errorf("RepoRoot = %q, want %q", got.RepoRoot, want)
+	}
+}
+
+// A repository folder whose name ends in a space keeps the space in every
+// root Firn reads back from git, including runs from a subdirectory (#511).
+func TestService_RepoFolderNameEndingInSpace(t *testing.T) {
+	requireGit(t)
+	dir := spaceSuffixedRepo(t)
+	writeFile(t, dir, "sub/a.txt", "a\n")
+	writeFile(t, dir, "README.md", "hello\nworld\n")
+	patch := gitCmd(t, dir, "diff", "--unified=1", "--", "README.md")
+	sub := filepath.Join(dir, "sub")
+	svc := NewService()
+
+	got, err := svc.Status(ctx(), sub)
+	if err != nil {
+		t.Fatalf("Status() error = %v", err)
+	}
+	if want, _ := filepath.EvalSymlinks(dir); got.RepoRoot != want {
+		t.Errorf("RepoRoot = %q, want %q", got.RepoRoot, want)
+	}
+	if err := svc.Stage(ctx(), sub, []string{"sub/a.txt"}); err != nil {
+		t.Errorf("Stage() from a subdirectory error = %v", err)
+	}
+	if err := svc.ApplyPatch(ctx(), sub, patch, false); err != nil {
+		t.Errorf("ApplyPatch() from a subdirectory error = %v", err)
+	}
+	// git apply run from sub skips a patch outside it and still exits 0.
+	if staged := gitCmd(t, dir, "show", ":README.md"); staged != "hello\nworld\n" {
+		t.Errorf("index README.md = %q, want the patch applied", staged)
 	}
 }
 
@@ -926,4 +981,72 @@ func TestService_StagedChanges_RejectsRawPathspecSpellingAsCopySource(t *testing
 	if !errors.Is(err, ErrUnexpectedCopySource) || changes != nil {
 		t.Fatalf("StagedChanges() = %+v, %v, want no changes and ErrUnexpectedCopySource", changes, err)
 	}
+}
+
+// TestTrackedIgnored_ListsTrackedFilesIgnoreRulesMatch: git applies .gitignore
+// only to untracked files, so a file committed before a pattern matched it,
+// or inside a folder ignored after the fact, stays tracked (#536). The list
+// is relative to the directory asked about, so a workspace inside a repo
+// gets its own paths.
+func TestTrackedIgnored_ListsTrackedFilesIgnoreRulesMatch(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "ws/CLAUDE.md", "tracked\n")
+	writeFile(t, dir, "ws/data/kaggle/a.csv", "tracked\n")
+	writeFile(t, dir, "ws/keep.txt", "tracked\n")
+	gitCmd(t, dir, "add", ".")
+	gitCmd(t, dir, "commit", "-m", "track")
+	writeFile(t, dir, "ws/.gitignore", "**/CLAUDE.md\ndata/\n")
+	writeFile(t, dir, "ws/data/kaggle/u.csv", "untracked\n")
+
+	got, err := NewService().TrackedIgnored(context.Background(), filepath.Join(dir, "ws"))
+	if err != nil {
+		t.Fatalf("TrackedIgnored: %v", err)
+	}
+	want := []string{"CLAUDE.md", "data/kaggle/a.csv"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("TrackedIgnored = %q, want %q", got, want)
+	}
+}
+
+func TestTrackedIgnored_OutsideRepoIsEmpty(t *testing.T) {
+	requireGit(t)
+	if paths, err := NewService().TrackedIgnored(context.Background(), t.TempDir()); err != nil || len(paths) != 0 {
+		t.Fatalf("TrackedIgnored outside a repository = %v, %v; want empty success", paths, err)
+	}
+}
+
+func TestTrackedIgnored_DiscoveryFailuresRemainErrors(t *testing.T) {
+	requireGit(t)
+	root := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := NewService().TrackedIgnored(ctx, root); err == nil {
+		t.Fatal("TrackedIgnored with a cancelled context must fail")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: missing-git-dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewService().TrackedIgnored(context.Background(), root); err == nil {
+		t.Fatal("TrackedIgnored with a broken .git pointer must fail")
+	}
+	repo := initRepo(t)
+	if err := os.Rename(filepath.Join(repo, ".git", "HEAD"), filepath.Join(repo, ".git", "HEAD.saved")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewService().TrackedIgnored(context.Background(), repo); err == nil {
+		t.Fatal("TrackedIgnored with a missing HEAD must fail, not report a non-repository")
+	}
+	t.Run("symlinked subdirectory", func(t *testing.T) {
+		subdir := filepath.Join(repo, "subdir")
+		if err := os.Mkdir(subdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(subdir, alias); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		if _, err := NewService().TrackedIgnored(context.Background(), alias); err == nil {
+			t.Fatal("TrackedIgnored through a symlink must retain the damaged parent-repository error")
+		}
+	})
 }

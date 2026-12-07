@@ -142,7 +142,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function setPhase2CState(patch: Partial<ReturnType<typeof useIDEStore.getState>>) {
+/** Visible text only: the panel's sr-only status region repeats each message. */
+const onScreen = { ignore: '[data-testid="run-output-announcement"], script, style' };
+
+function setHistoryState(patch: Partial<ReturnType<typeof useIDEStore.getState>>) {
   useIDEStore.setState({
     ...useIDEStore.getInitialState(),
     workspace: { name: 'Repo', path: '/repo' },
@@ -196,7 +199,7 @@ it('loads a selected ordinary archive once and reuses its cached rich record', a
     [selected, ...newerPlaceholders].map((value) => [value.historyId, value])
   );
   mockGetRunHistoryRecord.mockResolvedValueOnce(record(selected, 'lazy output', '/repo/lazy'));
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: summaries,
     runHistoryRecords: { ...summaries },
     activeRunOutputId: null,
@@ -233,7 +236,7 @@ it('loads a selected ordinary archive once and reuses its cached rich record', a
 it('moves inner tab selection and view mode atomically in both directions', () => {
   const archivedBuild = summary(newestId, 'build', 300);
   const archivedTest = summary(otherId, 'test', 400);
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: {
       [newestId]: archivedBuild,
       [otherId]: archivedTest,
@@ -271,7 +274,7 @@ it('shows selected archive read failure and retries the demanded record', async 
   mockGetRunHistoryRecord
     .mockRejectedValueOnce(new Error('record unreadable'))
     .mockResolvedValueOnce(record(archivedBuild, 'recovered output', '/repo/recovered'));
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [newestId]: archivedBuild },
     runHistoryRecords: { [newestId]: archivedBuild },
     activeRunOutputId: `history:${newestId}`,
@@ -279,10 +282,24 @@ it('shows selected archive read failure and retries the demanded record', async 
   });
 
   render(<RunOutputPanel />);
-  expect(screen.getByText('Loading run output…')).toBeInTheDocument();
+  expect(screen.getByText('Loading run output…', onScreen)).toBeInTheDocument();
   expect(screen.queryByTestId('merged-entries')).not.toBeInTheDocument();
 
-  expect(await screen.findByRole('alert')).toHaveTextContent('record unreadable');
+  // The packaged app recorded the failure's region mounting together with its
+  // text, which WebKit reports as created and VoiceOver does not speak, and the
+  // message swapped role="status" for role="alert" on one element as its text
+  // changed, which WebKit announces not at all. jsdom has no accessibility
+  // tree, so this pins the cause: one status region says both, and it is the
+  // same element before and after the failure.
+  const region = screen.getByTestId('run-output-announcement');
+  expect(region).toHaveAttribute('role', 'status');
+  expect(region).toHaveTextContent('Loading run output…');
+  await waitFor(() =>
+    expect(region).toHaveTextContent('Could not load run output: record unreadable')
+  );
+  expect(screen.getByTestId('run-output-announcement')).toBe(region);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByText('Could not load run output: record unreadable', onScreen)).toBeVisible();
   expect(useIDEStore.getState().toast).toEqual({
     message: 'Failed to load run output: record unreadable',
     type: 'error',
@@ -296,12 +313,52 @@ it('shows selected archive read failure and retries the demanded record', async 
   );
 });
 
+// WebKit moves keyboard focus to <body> when the focused button leaves the
+// page and does not give it back; the packaged app recorded Retry unmounting
+// while the read it started ran, so the failure it came back with left focus
+// on nothing. Pin the cause: Retry stays mounted, enabled and focused through
+// the retry, aria-disabled so a second press does nothing, and it is the same
+// button once the read fails again.
+it('keeps Retry mounted and focused while a failed read retries', async () => {
+  const archivedBuild = summary(newestId, 'build', 300);
+  const retried = deferred<runhistory.Record>();
+  mockGetRunHistoryRecord
+    .mockRejectedValueOnce(new Error('record unreadable'))
+    .mockReturnValueOnce(retried.promise);
+  setHistoryState({
+    runHistorySummaries: { [newestId]: archivedBuild },
+    runHistoryRecords: { [newestId]: archivedBuild },
+    activeRunOutputId: `history:${newestId}`,
+    runOutputViewMode: 'merged',
+  });
+
+  render(<RunOutputPanel />);
+  const retry = await screen.findByRole('button', { name: 'Retry' });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(mockGetRunHistoryRecord).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
+  expect(retry).toBeEnabled();
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  expect(retry).toHaveFocus();
+  fireEvent.click(retry);
+  expect(mockGetRunHistoryRecord).toHaveBeenCalledTimes(2);
+
+  await act(async () => retried.reject(new Error('still unreadable')));
+  expect(
+    await screen.findByText('Could not load run output: still unreadable', onScreen)
+  ).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBe(retry);
+  expect(retry).toHaveAttribute('aria-disabled', 'false');
+  expect(retry).toHaveFocus();
+});
+
 it('ignores a delayed rich response after workspace ownership changes', async () => {
   const pending = deferred<runhistory.Record>();
   const workspaceA = summary(newestId, 'build', 300);
   const workspaceB = summary(newestId, 'test', 400);
   mockGetRunHistoryRecord.mockReturnValueOnce(pending.promise);
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [newestId]: workspaceA },
     runHistoryRecords: { [newestId]: workspaceA },
     activeRunOutputId: `history:${newestId}`,
@@ -311,7 +368,7 @@ it('ignores a delayed rich response after workspace ownership changes', async ()
   await waitFor(() => expect(mockGetRunHistoryRecord).toHaveBeenCalledWith(newestId));
 
   act(() => {
-    setPhase2CState({
+    setHistoryState({
       workspace: { name: 'Other', path: '/other' },
       workspaceEpoch: 8,
       runHistorySummaries: { [newestId]: workspaceB },
@@ -334,7 +391,7 @@ it('loads only the immediate archived Diff predecessor and lets redaction block 
     if (historyId === middleId) return record(middle, 'middle', '/repo/middle');
     return record(older, 'oldest', '/repo/oldest');
   });
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [olderId]: older, [middleId]: middle, [newestId]: newest },
     runHistoryRecords: { [olderId]: older, [middleId]: middle, [newestId]: newest },
     activeRunOutputId: `history:${newestId}`,
@@ -359,7 +416,7 @@ it('loads only the immediate archived Diff predecessor and lets redaction block 
   view.unmount();
   jest.clearAllMocks();
   const redactedMiddle = { ...middle, outputAvailable: false };
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: {
       [olderId]: older,
       [middleId]: redactedMiddle,
@@ -386,7 +443,7 @@ it('blocks archived Diff while its readable predecessor load has failed', async 
   const predecessor = summary(middleId, 'build', 200);
   const selected = summary(newestId, 'build', 300);
   mockGetRunHistoryRecord.mockRejectedValueOnce(new Error('predecessor unreadable'));
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: {
       [middleId]: predecessor,
       [newestId]: selected,
@@ -400,10 +457,18 @@ it('blocks archived Diff while its readable predecessor load has failed', async 
   });
 
   render(<RunOutputPanel />);
-  expect(screen.getByText('Loading previous run output…')).toBeInTheDocument();
+  expect(screen.getByText('Loading previous run output…', onScreen)).toBeInTheDocument();
   expect(screen.queryByTestId('diff-props')).not.toBeInTheDocument();
 
-  expect(await screen.findByRole('alert')).toHaveTextContent('predecessor unreadable');
+  const region = screen.getByTestId('run-output-announcement');
+  expect(region).toHaveTextContent('Loading previous run output…');
+  await waitFor(() =>
+    expect(region).toHaveTextContent('Could not load run output: predecessor unreadable')
+  );
+  expect(screen.getByTestId('run-output-announcement')).toBe(region);
+  expect(
+    screen.getByText('Could not load run output: predecessor unreadable', onScreen)
+  ).toBeVisible();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   expect(screen.queryByTestId('diff-props')).not.toBeInTheDocument();
   expect(useIDEStore.getState().toast).toEqual({
@@ -415,7 +480,7 @@ it('blocks archived Diff while its readable predecessor load has failed', async 
 it('keeps live and archived Diff predecessor namespaces isolated in both directions', () => {
   const archivedOlder = summary(olderId, 'build', 100);
   const archivedNewest = summary(newestId, 'build', 300);
-  setPhase2CState({
+  setHistoryState({
     runOutputs: {
       live1: liveOutput('live1', 'build', 'live older', 1),
       live2: liveOutput('live2', 'build', 'live newest', 2),
@@ -443,7 +508,7 @@ it('keeps live and archived Diff predecessor namespaces isolated in both directi
   expect(mockGetRunHistoryRecord).not.toHaveBeenCalled();
 
   view.unmount();
-  setPhase2CState({
+  setHistoryState({
     runOutputs: { live1: liveOutput('live1', 'build', 'live output', 1) },
     runInstanceIdsByProfile: { build: ['live1'] },
     latestRunInstanceIdByProfile: { build: 'live1' },
@@ -480,7 +545,7 @@ it('builds All from one current run per profile plus readable archive fallback o
     profileName: 'Deploy',
   });
   mockGetRunHistoryRecord.mockResolvedValueOnce(record(olderTest, 'archived test', '/repo/test'));
-  setPhase2CState({
+  setHistoryState({
     runOutputs: { live: liveOutput() },
     runInstanceIdsByProfile: { build: ['live'] },
     latestRunInstanceIdByProfile: { build: 'live' },
@@ -511,7 +576,7 @@ it('builds All from one current run per profile plus readable archive fallback o
   expect(mockGetRunHistoryRecord).not.toHaveBeenCalledWith(compoundId);
 
   view.unmount();
-  setPhase2CState({
+  setHistoryState({
     runOutputs: { live: liveOutput() },
     runInstanceIdsByProfile: { build: ['live'] },
     latestRunInstanceIdByProfile: { build: 'live' },
@@ -525,7 +590,7 @@ it('builds All from one current run per profile plus readable archive fallback o
 
 it('uses current profile names for archive tabs and disables deleted-profile controls', () => {
   const archivedBuild = summary(newestId, 'build', 300);
-  setPhase2CState({
+  setHistoryState({
     runProfiles: [
       {
         id: 'build',
@@ -564,7 +629,7 @@ it('keeps one archive visible during durable clear and tombstones it only after 
   const pending = deferred<void>();
   const archivedBuild = summary(newestId, 'build', 300);
   mockClearRunHistoryRecord.mockReturnValueOnce(pending.promise);
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [newestId]: archivedBuild },
     runHistoryRecords: {
       [newestId]: record(archivedBuild, 'newest', '/repo/newest'),
@@ -608,7 +673,7 @@ it('scopes pending archive clear ownership to the current workspace', async () =
   mockClearRunHistoryRecord
     .mockReturnValueOnce(pendingA.promise)
     .mockReturnValueOnce(pendingB.promise);
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [newestId]: archiveA },
     runHistoryRecords: { [newestId]: record(archiveA, 'A', '/repo/a') },
     activeRunOutputId: `history:${newestId}`,
@@ -619,7 +684,7 @@ it('scopes pending archive clear ownership to the current workspace', async () =
   expect(screen.getByRole('button', { name: 'Clear output' })).toBeDisabled();
 
   act(() => {
-    setPhase2CState({
+    setHistoryState({
       workspace: { name: 'Other', path: '/other' },
       workspaceEpoch: 8,
       runHistorySummaries: { [otherId]: archiveB },
@@ -645,7 +710,7 @@ it('scopes pending archive clear ownership to the current workspace', async () =
 it('keeps archive data and selection visible when durable clear fails', async () => {
   const archivedBuild = summary(newestId, 'build', 300);
   mockClearRunHistoryRecord.mockRejectedValueOnce(new Error('disk denied'));
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [newestId]: archivedBuild },
     runHistoryRecords: {
       [newestId]: record(archivedBuild, 'newest', '/repo/newest'),
@@ -674,7 +739,7 @@ it('clears live All immediately but tombstones archives only after zero-argument
   const archivedTest = summary(otherId, 'test', 200);
   const archivedDeploy = summary(newestId, 'deploy', 300, { profileName: 'Deploy' });
   mockClearAllRunHistory.mockReturnValueOnce(pending.promise);
-  setPhase2CState({
+  setHistoryState({
     runOutputs: { live: liveOutput() },
     runInstanceIdsByProfile: { build: ['live'] },
     latestRunInstanceIdByProfile: { build: 'live' },
@@ -729,7 +794,7 @@ it('clears live All immediately but tombstones archives only after zero-argument
 it('keeps archives after Clear All rejection while retaining existing live-clear routing', async () => {
   const archivedTest = summary(otherId, 'test', 200);
   mockClearAllRunHistory.mockRejectedValueOnce(new Error('history busy'));
-  setPhase2CState({
+  setHistoryState({
     runOutputs: { live: liveOutput() },
     runInstanceIdsByProfile: { build: ['live'] },
     latestRunInstanceIdByProfile: { build: 'live' },
@@ -770,7 +835,7 @@ it.each(['resolve', 'reject'] as const)(
     mockGetRunHistorySnapshot.mockResolvedValueOnce(
       new runhistory.Snapshot({ version: 1, summaries: [archiveB] })
     );
-    setPhase2CState({
+    setHistoryState({
       runHistorySummaries: { [newestId]: archiveA },
       runHistoryRecords: { [newestId]: record(archiveA, 'A', '/repo/a') },
       activeRunOutputId: ALL_PROFILES_ID,
@@ -786,7 +851,7 @@ it.each(['resolve', 'reject'] as const)(
     await waitFor(() => expect(mockClearAllRunHistory).toHaveBeenCalledWith());
 
     act(() => {
-      setPhase2CState({
+      setHistoryState({
         workspace: { name: 'Other', path: '/other' },
         workspaceEpoch: 8,
         runHistorySummaries: { [otherId]: archiveB },
@@ -822,7 +887,7 @@ it.each(['resolve', 'reject'] as const)(
 
 it('disables archive clear while profiles are loading or run events are paused', () => {
   const archivedBuild = summary(newestId, 'build', 300);
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [newestId]: archivedBuild },
     runHistoryRecords: {
       [newestId]: record(archivedBuild, 'newest', '/repo/newest'),
@@ -845,7 +910,7 @@ it('reports a failed All-timeline archive read once across sibling-driven effect
   const build = summary(olderId, 'build', 100);
   const test = summary(middleId, 'test', 200);
   const failing = summary(newestId, 'lint', 300);
-  setPhase2CState({
+  setHistoryState({
     activeRunOutputId: ALL_PROFILES_ID,
     runOutputViewMode: 'timeline',
     runProfiles: [
@@ -893,7 +958,7 @@ it('reports a failed All-timeline archive read once across sibling-driven effect
 it('leaves timeline mode onto the newest archived run when no live output exists', () => {
   const oldest = summary(olderId, 'build', 100);
   const newest = summary(middleId, 'test', 200);
-  setPhase2CState({
+  setHistoryState({
     activeRunOutputId: ALL_PROFILES_ID,
     runOutputViewMode: 'timeline',
     runHistorySummaries: { [oldest.historyId]: oldest, [newest.historyId]: newest },
@@ -911,7 +976,7 @@ it('adopts a retention tombstone instead of reporting the redacted record as inv
   // Stale belief: the store redacted this record for budget after the last
   // snapshot, so the frontend summary still advertises readable output.
   const stale = summary(olderId, 'build', 100);
-  setPhase2CState({
+  setHistoryState({
     activeRunOutputId: `history:${stale.historyId}`,
     runOutputViewMode: 'merged',
     runHistorySummaries: { [stale.historyId]: stale },
@@ -941,7 +1006,7 @@ it('adopts a retention tombstone instead of reporting the redacted record as inv
 it('still reports a structurally malformed archived record as an error', async () => {
   const showToast = jest.fn();
   const archived = summary(olderId, 'build', 100);
-  setPhase2CState({
+  setHistoryState({
     activeRunOutputId: `history:${archived.historyId}`,
     runOutputViewMode: 'merged',
     runHistorySummaries: { [archived.historyId]: archived },
@@ -965,9 +1030,40 @@ it('still reports a structurally malformed archived record as an error', async (
   expect(useIDEStore.getState().runHistorySummaries[archived.historyId].outputAvailable).toBe(true);
 });
 
+// The packaged app recorded a live run passing the saved-output limit while
+// Output showed it: the notice's region mounted together with its text, which
+// WebKit reports as created and VoiceOver does not speak. Pin the cause: the
+// status region is in the panel before the run turns partial, the notice
+// arrives in that same element, and the visible notice is not a second region.
+it('announces a live run turning partial through a status region mounted before it', () => {
+  setHistoryState({
+    runOutputs: { live: liveOutput() },
+    runInstanceIdsByProfile: { build: ['live'] },
+    latestRunInstanceIdByProfile: { build: 'live' },
+    runLaunchSeqByInstance: { live: 1 },
+    activeRunOutputId: 'live',
+    runOutputViewMode: 'merged',
+  });
+
+  render(<RunOutputPanel />);
+  const region = screen.getByTestId('run-output-announcement');
+  expect(region).toBeEmptyDOMElement();
+
+  act(() => {
+    const live = useIDEStore.getState().runOutputs.live;
+    useIDEStore.setState({ runOutputs: { live: { ...live, truncated: true } } });
+  });
+
+  expect(screen.getByTestId('run-output-announcement')).toBe(region);
+  expect(region).toHaveTextContent(/this log is partial/i);
+  expect(
+    screen.getAllByRole('status').filter((el) => /log is partial/i.test(el.textContent ?? ''))
+  ).toEqual([region]);
+});
+
 it('warns that an archived run is partial, and says so in Diff terms', async () => {
   const archived = summary(olderId, 'build', 100);
-  setPhase2CState({
+  setHistoryState({
     activeRunOutputId: `history:${archived.historyId}`,
     runOutputViewMode: 'merged',
     runHistorySummaries: { [archived.historyId]: archived },
@@ -983,7 +1079,9 @@ it('warns that an archived run is partial, and says so in Diff terms', async () 
   );
 
   render(<RunOutputPanel />);
-  await waitFor(() => expect(screen.getByText(/this log is partial/i)).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByText(/this log is partial/i, onScreen)).toBeInTheDocument()
+  );
 
   // In Diff the consequence is different: the missing head invents differences.
   act(() => {
@@ -991,14 +1089,14 @@ it('warns that an archived run is partial, and says so in Diff terms', async () 
   });
   await waitFor(() =>
     expect(
-      screen.getByText(/differences near the start of the output may not be real/i)
+      screen.getByText(/differences near the start of the output may not be real/i, onScreen)
     ).toBeInTheDocument()
   );
 });
 
 it('does not warn about a complete archived run', async () => {
   const archived = summary(olderId, 'build', 100);
-  setPhase2CState({
+  setHistoryState({
     activeRunOutputId: `history:${archived.historyId}`,
     runOutputViewMode: 'merged',
     runHistorySummaries: { [archived.historyId]: archived },
@@ -1017,7 +1115,7 @@ it('does not warn about a complete archived run', async () => {
 it('numbers archive tabs by history id rather than object identity', () => {
   const first = summary(olderId, 'build', 100);
   const second = summary(middleId, 'build', 200);
-  setPhase2CState({
+  setHistoryState({
     runHistorySummaries: { [first.historyId]: first, [second.historyId]: second },
   });
 

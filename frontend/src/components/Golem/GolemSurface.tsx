@@ -16,6 +16,7 @@ import {
   isLivePhase,
   selectedConversation,
   STATUS_LABEL,
+  turnReceipts,
   workspaceName,
 } from '../../golem/projection';
 import type { RunPhase } from '../../types/golem';
@@ -25,6 +26,7 @@ import type {
   ProjectedRun,
   ProjectedTranscript,
 } from '../../types/golemWindow';
+import { endpointScope } from '../../utils/golemConsentScope';
 import styles from './GolemPanel.module.css';
 
 /**
@@ -360,16 +362,25 @@ function ToolCluster({
 /** Render-layer view of the flat transcript: tool runs folded into clusters. */
 type TranscriptItem =
   | { type: 'entry'; entry: ProjectedTranscript }
-  | { type: 'cluster'; id: string; entries: ProjectedTranscript[] };
+  | { type: 'cluster'; id: string; entries: ProjectedTranscript[] }
+  | { type: 'receipt'; id: string; text: string };
 
 /**
  * Folds each run of consecutive `kind: 'tool'` entries into one cluster; any
  * non-tool entry breaks the run. Pure over the entry list — the projection
  * keeps entries flat, so this is the only place the grouping exists.
+ *
+ * A turn's receipt (#492) follows that run's last entry, so it closes the turn
+ * even when a later turn's prompt is already on screen.
  */
-function groupTranscript(transcript: ProjectedTranscript[]): TranscriptItem[] {
+function groupTranscript(
+  transcript: ProjectedTranscript[],
+  receipts: ReadonlyMap<string, string>
+): TranscriptItem[] {
+  const lastIndex = new Map<string, number>();
+  transcript.forEach((entry, index) => lastIndex.set(entry.runId, index));
   const items: TranscriptItem[] = [];
-  for (const entry of transcript) {
+  transcript.forEach((entry, index) => {
     if (entry.kind === 'tool') {
       const last = items[items.length - 1];
       if (last && last.type === 'cluster') last.entries.push(entry);
@@ -377,7 +388,11 @@ function groupTranscript(transcript: ProjectedTranscript[]): TranscriptItem[] {
     } else {
       items.push({ type: 'entry', entry });
     }
-  }
+    const receipt = receipts.get(entry.runId);
+    if (receipt !== undefined && lastIndex.get(entry.runId) === index) {
+      items.push({ type: 'receipt', id: `receipt:${entry.runId}`, text: receipt });
+    }
+  });
   return items;
 }
 
@@ -535,28 +550,55 @@ export function GolemSurface({
    * Deltas move the transcript but not a run's phase and not the pending
    * challenge, so a token stream leaves this string untouched and silent.
    */
-  const announcement = useMemo(() => {
-    if (!conversation) return '';
+  const announcement = useMemo((): { text: string; key: string } => {
+    if (!conversation) return { text: '', key: '' };
     const challenge = conversation.pendingConsentTurn?.challenge;
     if (challenge) {
-      return `Golem needs your approval to send this message to ${challenge.destination.provider}.`;
+      return {
+        text: `Golem needs your approval to send this message to ${challenge.destination.provider}.`,
+        key: 'consent',
+      };
     }
+    const runs = conversation.runs;
+    const terminal = (run: ProjectedRun | undefined): boolean =>
+      run?.phase === 'done' || run?.phase === 'failed' || run?.phase === 'canceled';
     let latest: ProjectedRun | null = null;
-    for (const run of Object.values(conversation.runs)) {
-      if (run.phase === 'done' || run.phase === 'failed' || run.phase === 'canceled') latest = run;
+    for (const run of Object.values(runs)) {
+      if (terminal(run)) latest = run;
     }
     // An error can arrive without moving any phase — a refused cancel restores
     // the run's previous phase and only appends a row — so the newest error row
     // is part of the derived string, not just the phases. Deltas never append
-    // one, so a stream still leaves this silent.
-    let lastError = '';
-    for (const entry of conversation.transcript) {
-      if (entry.kind === 'error') lastError = entry.text;
+    // one, so a stream still leaves this silent. Error rows stay in the
+    // transcript (#303), so a row counts only by the run that owns it (#395):
+    // the latest terminal run's, or a run still live. A row with no run (a
+    // send that never got a run id) counts only after every terminal run's
+    // rows. Ownership, not position: a canceled consent turn's only row is
+    // retagged to the run that replaces it, so the latest terminal run can own
+    // no rows at all.
+    const transcript = conversation.transcript;
+    const latestRunId = latest?.identity.runId;
+    let boundary = -1;
+    transcript.forEach((entry, index) => {
+      if (terminal(runs[entry.runId])) boundary = index;
+    });
+    let lastError: (typeof transcript)[number] | null = null;
+    for (let index = 0; index < transcript.length; index += 1) {
+      const entry = transcript[index];
+      if (entry.kind !== 'error') continue;
+      const owner = runs[entry.runId];
+      const counts = entry.runId === latestRunId || (owner ? !terminal(owner) : index > boundary);
+      if (counts) lastError = entry;
     }
     const phase = phaseAnnouncement(conversation, latest);
+    // The key names the run and error row the words came from, so the same
+    // words from a later run remount the node and are spoken again (#395).
+    const key = `${latestRunId ?? ''}:${lastError?.id ?? ''}`;
     // A terminal that already speaks that text does not say it twice.
-    if (lastError && !phase.includes(lastError)) return `${phase} Golem error. ${lastError}`.trim();
-    return phase;
+    if (lastError && !phase.includes(lastError.text)) {
+      return { text: `${phase} Golem error. ${lastError.text}`.trim(), key };
+    }
+    return { text: phase, key };
   }, [conversation]);
 
   const activeAnnouncement =
@@ -630,11 +672,19 @@ export function GolemSurface({
     if (element && pinnedRef.current) element.scrollTop = element.scrollHeight;
   }, [transcript]);
 
-  // Grouping is a pure fold over the entry list, memoised on the array identity
-  // so it re-runs once per transcript change (a delta) and not on unrelated
-  // re-renders like composer typing. The heavy per-chip work stays in the
-  // memoized ToolChip, so a delta still updates one row.
-  const renderItems = useMemo(() => groupTranscript(transcript ?? []), [transcript]);
+  // Grouping is a pure fold over the entry list and the runs' receipts,
+  // memoised on the conversation so it re-runs once per conversation change (a
+  // delta, a phase) and not on unrelated re-renders like composer typing. The
+  // heavy per-chip work stays in the memoized ToolChip, so a delta still
+  // updates one row.
+  const renderItems = useMemo(
+    () =>
+      groupTranscript(
+        conversation?.transcript ?? [],
+        conversation ? turnReceipts(conversation) : new Map()
+      ),
+    [conversation]
+  );
   // Only the newest cluster defaults open, and only while it holds a live tool —
   // that is the one the user needs to watch; finished clusters stay tucked away.
   const lastClusterId = useMemo(() => {
@@ -659,6 +709,11 @@ export function GolemSurface({
     if (frozen || composerPending || conversationId === null) return;
     if (draft.trim() === '') return;
     actions.send(conversationId, draft);
+    // [#550] A send leaves Send impossible (pending, then an empty draft), and
+    // WebKit drops keyboard focus from a button that disables itself. The next
+    // thing to do is type, so focus goes to the composer, which only turns
+    // read-only while the send is unacknowledged.
+    composerRef.current?.focus();
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -743,6 +798,15 @@ export function GolemSurface({
         }}
       >
         {renderItems.map((item) => {
+          // Plain text in a region that is not live: the receipt is read in
+          // place and never announced (#492).
+          if (item.type === 'receipt') {
+            return (
+              <p key={item.id} className={styles.receipt}>
+                {item.text}
+              </p>
+            );
+          }
           if (item.type === 'entry') {
             const live =
               item.entry.runId === activeRun?.identity.runId && isLivePhase(activeRun.phase);
@@ -830,6 +894,7 @@ export function GolemSurface({
               <dd>{pending.challenge.destination.endpoint}</dd>
             </div>
           </dl>
+          <p className={styles.consentCopy}>{endpointScope(pending.challenge.destination.model)}</p>
           <div className={styles.consentActions}>
             <button
               type="button"
@@ -899,7 +964,10 @@ export function GolemSurface({
           placeholder="Ask Golem…"
           rows={3}
           value={draft}
-          disabled={composerLocked}
+          // [#550] Read-only, not disabled, while a send or clear is pending:
+          // a disabled control loses keyboard focus in WebKit for good.
+          disabled={frozen || conversationId === null}
+          readOnly={composerPending}
           onChange={(event) => {
             if (composerLocked) return;
             onDraftChange(event.target.value);
@@ -944,10 +1012,10 @@ export function GolemSurface({
           parked here would make expanding or re-docking read it out again. */}
       {visible && (
         <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="false">
-          {announcement && <span>{announcement}</span>}
+          {announcement.text && <span key={announcement.key}>{announcement.text}</span>}
           {activeRun && activeAnnouncement && (
             <span key={activeRun.identity.runId}>
-              {announcement && ' '}
+              {announcement.text && ' '}
               {activeAnnouncement}
             </span>
           )}

@@ -11,6 +11,10 @@ import { cssRule } from '../helpers/cssRule';
 const mockStartProfile = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
 const mockStopProfile = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
 const mockRestartProfile = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
+const mockDeleteProfile = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
+const mockSaveProfile = jest.fn<Promise<unknown>, [unknown]>(() =>
+  Promise.resolve({ valid: true, errors: [] })
+);
 // ReloadRunProfiles resolves the snapshot it also emitted; loadWarnings tells the
 // panel whether a load problem remains.
 const reloadSnapshot = (loadWarnings: string[]) => ({
@@ -35,6 +39,8 @@ jest.mock('../../wails/bindings', () => ({
   StartRunProfile: (id: string) => mockStartProfile(id),
   StopRunProfile: (id: string) => mockStopProfile(id),
   RestartRunProfile: (id: string) => mockRestartProfile(id),
+  DeleteRunProfile: (id: string) => mockDeleteProfile(id),
+  SaveRunProfile: (profile: unknown) => mockSaveProfile(profile),
   PinRunProfile: jest.fn(() => Promise.resolve()),
   UnpinRunProfile: jest.fn(() => Promise.resolve()),
   SetActiveVariant: jest.fn(() => Promise.resolve()),
@@ -112,7 +118,7 @@ function makeRunOutput(
   } as RunOutput;
 }
 
-const setPhase2BState = (patch: Partial<ReturnType<typeof useIDEStore.getState>>) => {
+const setRunIdentityState = (patch: Partial<ReturnType<typeof useIDEStore.getState>>) => {
   useIDEStore.setState(patch);
 };
 
@@ -184,7 +190,7 @@ describe('RunProfiles panel header counter', () => {
   });
 
   it('uses the newest live execution for a mixed live-and-failed profile card', () => {
-    setPhase2BState({
+    setRunIdentityState({
       runProfiles: [pinnedProfile],
       runProfileState: {},
       runOutputs: {
@@ -206,7 +212,7 @@ describe('RunProfiles panel header counter', () => {
   });
 
   it('offers Run another with one live plus one terminal execution and removes it at the two-live cap', () => {
-    setPhase2BState({
+    setRunIdentityState({
       runProfiles: [pinnedProfile],
       runProfileState: {},
       runOutputs: {
@@ -226,7 +232,7 @@ describe('RunProfiles panel header counter', () => {
     expect(mockStartProfile).toHaveBeenCalledWith(pinnedProfile.id);
 
     act(() => {
-      setPhase2BState({
+      setRunIdentityState({
         runOutputs: {
           first: makeRunOutput(pinnedProfile.id, 'running', 'first', 20),
           second: makeRunOutput(pinnedProfile.id, 'idle', 'second', 21),
@@ -242,7 +248,7 @@ describe('RunProfiles panel header counter', () => {
   });
 
   it('badges the card only once a profile has more than one live execution', () => {
-    setPhase2BState({
+    setRunIdentityState({
       runProfiles: [pinnedProfile],
       runProfileState: {},
       runOutputs: {
@@ -261,7 +267,7 @@ describe('RunProfiles panel header counter', () => {
     expect(screen.queryByText('2 running')).not.toBeInTheDocument();
 
     act(() => {
-      setPhase2BState({
+      setRunIdentityState({
         runOutputs: {
           first: makeRunOutput(pinnedProfile.id, 'running', 'first', 20),
           second: makeRunOutput(pinnedProfile.id, 'idle', 'second', 21),
@@ -278,7 +284,7 @@ describe('RunProfiles panel header counter', () => {
     expect(screen.getByText('2 running')).toBeInTheDocument();
 
     act(() => {
-      setPhase2BState({
+      setRunIdentityState({
         runOutputs: {
           first: makeRunOutput(pinnedProfile.id, 'stopped', 'first', 20),
           second: makeRunOutput(pinnedProfile.id, 'running', 'second', 21),
@@ -520,6 +526,46 @@ describe('RunProfiles panel — load warnings notice', () => {
     expect(useIDEStore.getState().runEventsPaused).toBe(false);
   });
 
+  // PR #546 VoiceOver check 9: WebKit rebuilds an element's accessibility
+  // object when its display type changes. The live region's wrapper flipped
+  // from block to flex as the first warning arrived, so WebKit posted
+  // AXLiveRegionCreated for a region that already held the text, and VoiceOver
+  // said nothing. jsdom has no accessibility tree, so this pins the cause: the
+  // wrapper's declared display is the same with and without warnings.
+  it('keeps the live region wrapper display unchanged when warnings appear and clear', () => {
+    const css = readFileSync(
+      resolve(__dirname, '../../components/RunProfiles/RunProfiles.module.css'),
+      'utf8'
+    );
+    const displayOf = (el: HTMLElement) => {
+      let display = 'block';
+      for (const cls of Array.from(el.classList)) {
+        let rule = '';
+        try {
+          rule = cssRule(css, `.${cls}`);
+        } catch {
+          continue;
+        }
+        const declared = rule.match(/display:\s*([a-z-]+)/)?.[1];
+        if (declared) display = declared;
+      }
+      return display;
+    };
+    useIDEStore.setState({ profilesLoadWarnings: [], runEventsPaused: false });
+    render(<RunProfiles />);
+    const region = screen.getByRole('status');
+    const wrapper = region.parentElement as HTMLElement;
+    const clean = displayOf(wrapper);
+
+    act(() => useIDEStore.setState({ profilesLoadWarnings: ['changed on disk'] }));
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region.parentElement).toBe(wrapper);
+    expect(displayOf(wrapper)).toBe(clean);
+
+    act(() => useIDEStore.setState({ profilesLoadWarnings: [] }));
+    expect(displayOf(wrapper)).toBe(clean);
+  });
+
   it('does not change the warning live region while Reload starts and finishes', async () => {
     const user = userEvent.setup();
     const pending = deferred<unknown>();
@@ -721,7 +767,7 @@ describe('RunProfiles panel — load warnings notice', () => {
   it('leaves the live region itself unstyled so it stays in the accessibility tree while empty', () => {
     // display: none on an empty region removes it from the accessibility tree,
     // so a screen reader sees the region and its content appear in one step and
-    // may not announce it. The notice wrapper is styled only with warnings;
+    // may not announce it. The notice wrapper is decorated only with warnings;
     // jsdom resolves no module CSS, so the stylesheet is read too.
     useIDEStore.setState({ profilesLoadWarnings: [] });
     const { unmount } = render(<RunProfiles />);
@@ -739,6 +785,9 @@ describe('RunProfiles panel — load warnings notice', () => {
     expect(css).not.toMatch(/\.loadNotice:empty/);
   });
 
+  const panelStatus = () =>
+    screen.getAllByRole('status').find((el) => el.hasAttribute('data-run-profiles-status'));
+
   it('keeps the status region and Reload mounted while the profile form replaces the list', () => {
     // Saving from the form is exactly what the load refusal blocks, so the
     // notice must not unmount when the form takes the list's place.
@@ -748,7 +797,8 @@ describe('RunProfiles panel — load warnings notice', () => {
     render(<RunProfiles />);
 
     expect(screen.getByRole('button', { name: /^save$/i })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Saved profiles could not be loaded');
+    // The form has its own status region, for its workspace-mismatch warning.
+    expect(panelStatus()).toHaveTextContent('Saved profiles could not be loaded');
     expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
   });
 
@@ -759,7 +809,7 @@ describe('RunProfiles panel — load warnings notice', () => {
     render(<RunProfiles />);
 
     expect(screen.getByRole('button', { name: /^save$/i })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    expect(panelStatus()).toBeEmptyDOMElement();
   });
 
   it('wraps long paths in a warning instead of overflowing the sidebar', () => {
@@ -954,5 +1004,74 @@ describe('RunProfiles panel — view toggle', () => {
     // setTreeViewMode('project') sets activeWorkspaceId to 'project'
     expect(useIDEStore.getState().activeWorkspaceId).toBe('project');
     expect(screen.getByRole('button', { name: 'Project' })).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+// #552: the form replaces the list and New profile while it is open, so every way
+// of closing it unmounts the focused control, and WebKit leaves focus on <body>.
+describe('RunProfiles panel — focus after the profile form closes', () => {
+  beforeEach(() => {
+    useIDEStore.setState({ runProfileForm: null });
+  });
+
+  const newProfile = () => screen.getByRole('button', { name: 'New profile' });
+
+  it('returns focus to New profile when a create form is cancelled', async () => {
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    expect(newProfile()).not.toHaveFocus();
+    await user.click(newProfile());
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(newProfile()).toHaveFocus();
+  });
+
+  // Not to the profile's card: a save, reassignment or delete is followed by
+  // runprofiles:changed, which can remove or remount the card after it was
+  // focused, and Back can close the form while such a write is still in flight.
+  it('returns focus to New profile when an edit form goes back', async () => {
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    act(() => useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: pinnedProfile }));
+    await user.click(screen.getByRole('button', { name: 'Back to profiles' }));
+
+    expect(newProfile()).toHaveFocus();
+  });
+
+  it('returns focus to New profile after a save', async () => {
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    act(() => useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: pinnedProfile }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(useIDEStore.getState().runProfileForm).toBeNull());
+    expect(newProfile()).toHaveFocus();
+  });
+
+  it('returns focus to New profile after a delete', async () => {
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    act(() => useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: pinnedProfile }));
+    await user.click(screen.getByRole('button', { name: 'Delete profile' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
+
+    await waitFor(() => expect(useIDEStore.getState().runProfileForm).toBeNull());
+    expect(newProfile()).toHaveFocus();
+  });
+
+  it('leaves focus alone when the form closes while focus is elsewhere', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <button type="button">Outside</button>
+        <RunProfiles />
+      </>
+    );
+    await user.click(newProfile());
+    const outside = screen.getByRole('button', { name: 'Outside' });
+    outside.focus();
+    act(() => useIDEStore.getState().closeRunProfileForm());
+
+    expect(outside).toHaveFocus();
   });
 });

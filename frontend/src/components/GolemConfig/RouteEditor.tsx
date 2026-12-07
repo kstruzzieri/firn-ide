@@ -55,7 +55,9 @@ import {
 } from '../../types/golem';
 import {
   affectedUseCases,
+  narrowingFor,
   changeStableID,
+  exposureAfter,
   floorShortfalls,
   governedUseCasesOf,
   isFallbackTarget,
@@ -79,22 +81,27 @@ import {
   type DraftBaseProjection,
   type DropField,
   type FloorShortfall,
+  type Narrowing,
   type ModelFacts,
   type RouteChange,
 } from '../../types/golemConfig';
 import { listUseCases } from '../../utils/listUseCases';
 import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
 import { AbilityChips } from './AbilityChips';
+import { capabilityAnswers, golemSummary } from './golemModel';
 import styles from './GolemConfig.module.css';
 import { ModelBand } from './ModelBand';
 import { canonicalCaps } from './modelRows';
 import {
   abilitiesLine,
+  declaredWindow,
   effectiveThink,
   THINK_LABEL,
   editReachOf,
   pendingOf,
   usedByOf,
+  WINDOW_IN_FILE,
+  WINDOW_UNSET,
   type EditReach,
   type ManualModel,
   type Seed,
@@ -106,6 +113,9 @@ const copy = (code: Parameters<typeof formatSettingsDiagnostic>[0]): string =>
 
 const MODEL_INVALID = copy('model_invalid');
 const INELIGIBLE = copy('eligibility_ineligible');
+/** [#506] The Context window field holds text that is no window. */
+const WINDOW_INVALID =
+  'Enter the context window as a whole number of tokens, from 1 to 2,147,483,647, or leave it blank.';
 /** [W5-1] What an all-unticked checklist would actually persist. */
 const EMPTY_EXPOSURE =
   "Mark at least one capability before staging this route; an empty set falls back to the model type's defaults, not to nothing.";
@@ -133,6 +143,57 @@ const boldList = (names: readonly string[]): ReactNode =>
       <strong>{name}</strong>
     </Fragment>
   ));
+
+/**
+ * [#350][#337] What the change takes from each route the acknowledgement
+ * names — "This change moves summarize to gpt-5-mini and takes stream from
+ * completion and chat." — routes the change narrows the same way grouped
+ * under one clause. Said apart from why Firn asks, which is that it has no
+ * requirements on record for them.
+ */
+const narrowingSentence = (
+  useCases: readonly string[],
+  narrowed: ReadonlyMap<string, Narrowing>
+): ReactNode => {
+  const groups = new Map<string, { narrowing: Narrowing; names: string[] }>();
+  for (const useCase of useCases) {
+    const narrowing = narrowed.get(useCase);
+    if (narrowing === undefined) continue;
+    const key = JSON.stringify([narrowing.movesTo ?? '', narrowing.loses, narrowing.thinkCleared]);
+    const group = groups.get(key) ?? { narrowing, names: [] };
+    group.names.push(useCase);
+    groups.set(key, group);
+  }
+  const clauses: ReactNode[] = [];
+  for (const { narrowing, names } of groups.values()) {
+    if (narrowing.movesTo !== undefined)
+      clauses.push(
+        <>
+          moves {boldList(names)} to {narrowing.movesTo}
+        </>
+      );
+    if (narrowing.loses.length > 0)
+      clauses.push(
+        <>
+          takes {narrowing.loses.join(', ')} from {boldList(names)}
+        </>
+      );
+    if (narrowing.thinkCleared) clauses.push(<>clears Think for {boldList(names)}</>);
+  }
+  if (clauses.length === 0) return null;
+  return (
+    <>
+      This change{' '}
+      {clauses.map((clause, index) => (
+        <Fragment key={index}>
+          {index === 0 ? '' : index === clauses.length - 1 ? ' and ' : ', '}
+          {clause}
+        </Fragment>
+      ))}
+      .
+    </>
+  );
+};
 
 /**
  * [#307][#349] Who else the chosen model's values reach, by how: "agent also
@@ -225,6 +286,32 @@ export interface RouteEditorProps {
    * focus — the editor cannot, because it unmounts with the message.
    */
   onStaged: (announcement: string) => void;
+  /** [#490] A name for the band's filter, from the Golem model picker's pointer. */
+  queryRequest?: { query: string; nonce: number };
+  /** #490: render as the Golem model picker (design 5.1). */
+  golem?: GolemPicker;
+  /**
+   * [#490] Why Done may not stage now: the route's other editor holds
+   * unfinished input that staging here would replace. '' when it may.
+   */
+  stageBlocked?: string;
+}
+
+/**
+ * The Golem model picker is this editor for `agent` with the shared-role
+ * question and every route-editing control removed: the band over every
+ * provider, a summary and Details in the strip, and the edit-impact message
+ * in place of the Pending line. It stages through the same candidate, gates
+ * and `onStage` as the route editor; nothing here writes.
+ */
+export interface GolemPicker {
+  /**
+   * True when nothing else is staged on the page: the action reads Use model,
+   * and the owner applies the staged change at once. Otherwise it reads Done.
+   */
+  applies: boolean;
+  /** The pointer's action for a typed name the picker does not list. */
+  onNotListed: (name: string) => void;
 }
 
 /** The `factsKey` of a hand-declared model: its declared set, canonical. */
@@ -241,7 +328,8 @@ function seedFrom(
   staged: Change | undefined,
   current: ModelProjection | null,
   models: readonly ModelProjection[],
-  authority: RouteChange | undefined
+  authority: RouteChange | undefined,
+  held?: readonly CapabilityName[]
 ): Seed {
   // [W4-7] The exposure seeds EXACTLY from what is staged or applied. A floor
   // cap the model lacks is never added here: go-llm takes an asserted cap as
@@ -273,6 +361,10 @@ function seedFrom(
               model: facts.model,
               type: facts.type,
               caps: canonicalCaps(staged.capabilityFacts.caps),
+              // [#506] Reopening shows the window the change carries.
+              ...(facts.contextWindow === undefined
+                ? {}
+                : { contextWindow: facts.contextWindow.toLocaleString('en-US') }),
             }
           : null,
       exposed: canonicalCaps(staged.exposedCaps),
@@ -286,12 +378,15 @@ function seedFrom(
     // hand the group whatever Done stages here, so open on the group's own
     // exposure and Think — a Done that touches neither keeps them for the
     // group. For a row a JOIN governs, that Done is itself a change to the
-    // row's own Think, and the footer names it (see `heldSeed`).
+    // row's own Think, and the footer names it (see `heldSeed`). [#512] The
+    // route's own model opens on what its role `held` exposes after the rest
+    // of the draft (`exposureAfter`): a join Apply sends without a list
+    // leaves it as it is.
     return {
       provider: current.provider,
       defined: current,
       manual: null,
-      exposed: canonicalCaps(authority?.exposedCaps ?? current.exposedCapabilities),
+      exposed: canonicalCaps(held ?? authority?.exposedCaps ?? current.exposedCapabilities),
       think: authority?.thinkMode ?? current.thinkMode,
       ackUnknown: false,
       ackDrops: false,
@@ -311,12 +406,13 @@ function seedFrom(
 /**
  * What the ROW holds — the baseline the footer compares against. Its own
  * staged route, as coalesced; a staged unassignment holds nothing; otherwise
- * the applied model with the selector group's exposure (selector-wide, so the
- * row already shows it) but the group's Think only when the group OVERRIDES
- * the selector — a join writes no Think onto a neighbour, and RoutingCard
- * reads the row the same way. The editor still OPENS on the group's Think
- * ([W5-5], `seedFrom`), so a Done from here that carries a join's Think is a
- * change the summary names rather than a clean footer that hides it.
+ * the applied model with the exposure its role holds after the rest of the
+ * draft (`exposureAfter`, as the row shows it, #512), and the group's Think
+ * only when the group OVERRIDES the selector — a join writes no Think onto a
+ * neighbour, and RoutingCard reads the row the same way. The editor still
+ * OPENS on the group's Think ([W5-5], `seedFrom`), so a Done from here that
+ * carries a join's Think is a change the summary names rather than a clean
+ * footer that hides it.
  */
 function heldSeed(
   staged: Change | undefined,
@@ -327,7 +423,13 @@ function heldSeed(
 ): Seed {
   if (staged?.kind === 'route-unassign') return seedFrom(undefined, null, models, undefined);
   const authority = selectorAuthority(current, others);
-  const seed = seedFrom(staged, current, models, authority);
+  const seed = seedFrom(
+    staged,
+    current,
+    models,
+    authority,
+    current === null ? undefined : exposureAfter(base, others, current)
+  );
   if (staged?.kind === 'route' || current === null) return seed;
   const overrides = overridesSelector(base, others, {
     provider: current.provider,
@@ -352,6 +454,9 @@ export function RouteEditor({
   onClose,
   onUnstagedChange,
   onStaged,
+  queryRequest,
+  golem,
+  stageBlocked = '',
 }: RouteEditorProps) {
   /** Siblings the backend forks away from, rather than changing under them. */
   const sharedRole = (current?.routedUseCases ?? []).filter((other) => other !== useCase);
@@ -377,13 +482,35 @@ export function RouteEditor({
   const others = draft.changes.filter(
     (change) => !(change.kind === 'route' && change.useCase === useCase)
   );
+  /**
+   * [#512] The route's own model arrives with what its role exposes after the
+   * draft (`exposureAfter`), as the editor opens on it and the band judges its
+   * card (`cardProbe`): a join Apply sends without a list leaves it as it is.
+   * The route's own staging counts while it stays on this model (a re-pick
+   * restores it), never once it moves elsewhere (a re-pick returns).
+   */
+  const ownHeld = useMemo(() => {
+    if (current === null) return undefined;
+    const kept = draft.changes.filter(
+      (change) =>
+        !(
+          change.kind === 'route' &&
+          change.useCase === useCase &&
+          (change.modelFacts.provider !== current.provider ||
+            change.modelFacts.model !== current.modelName)
+        )
+    );
+    return canonicalCaps(exposureAfter(base, kept, current));
+  }, [current, base, draft, useCase]);
   const seed = useMemo(
     () =>
       seedFrom(
         preselect === undefined ? staged : undefined,
         preselect ?? current,
         models,
-        selectorAuthority(preselect ?? current, draft.changes)
+        selectorAuthority(preselect ?? current, draft.changes),
+        // A preselected model is one the route would join: the group's exposure.
+        preselect === undefined ? ownHeld : undefined
       ),
     // Derived once, at mount: the row remounts when the document moves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -391,12 +518,28 @@ export function RouteEditor({
   );
 
   const [provider, setProvider] = useState(seed.provider);
+  /** #490: the picker's provider select is a list filter that starts on All providers. */
+  const [listProvider, setListProvider] = useState('');
+  /** #490: Details, closed until the user opens it; open until the picker closes. */
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [defined, setDefined] = useState<ModelProjection | null>(seed.defined);
   const [manual, setManual] = useState<ManualModel | null>(seed.manual);
   const completedManualName = useRef(seed.manual?.model ?? null);
   const [exposed, setExposed] = useState<CapabilityName[]>(seed.exposed);
   const [think, setThink] = useState<ThinkMode>(seed.think);
   const [ackUnknown, setAckUnknown] = useState(seed.ackUnknown);
+  /**
+   * [#350] What the acknowledgement was given for: the question on screen
+   * when it was ticked, or the record the staged change carries. It covers
+   * nothing a later staging adds to the question; a staged change with no
+   * record covers whatever is asked.
+   */
+  const stagedAckFor = staged?.kind === 'route' ? staged.confirmUnknownUseCases : undefined;
+  const [ackedFor, setAckedFor] = useState<readonly string[] | undefined>(stagedAckFor);
+  // What the staged acknowledgement covered when the editor opened, captured
+  // with `baseline`'s flag: a question that grows while the editor is open is
+  // one the row does not hold an answer to, so renewing it stays a change.
+  const [baselineAckFor] = useState<readonly string[] | undefined>(stagedAckFor);
   const [ackDrops, setAckDrops] = useState(seed.ackDrops);
   // A fresh request for every Done press, including an identical refusal.
   // Keep the visible message and keyboard focus stable while the alert clears.
@@ -408,13 +551,21 @@ export function RouteEditor({
 
   // The facts the picker currently yields. `null` means "not choosable yet";
   // submit() names which half is missing.
+  // [#506] A blank window is omitted, never zero; text that is no window stages
+  // nothing either, and submit() refuses it by name.
+  const manualWindow = manual === null ? undefined : declaredWindow(manual.contextWindow);
   const facts: ModelFacts | null =
     provider === ''
       ? null
       : manual !== null
         ? manual.model === '' || manual.type === ''
           ? null
-          : { provider, model: manual.model, type: manual.type }
+          : {
+              provider,
+              model: manual.model,
+              type: manual.type,
+              ...(typeof manualWindow === 'number' ? { contextWindow: manualWindow } : {}),
+            }
         : defined === null
           ? null
           : modelFactsOf(defined);
@@ -444,7 +595,11 @@ export function RouteEditor({
    */
   const authority = selectorAuthority(defined, draft.changes);
   const offeredCaps =
-    authority?.exposedCaps ?? defined?.exposedCapabilities ?? capabilityFacts?.caps ?? [];
+    (defined === current ? ownHeld : undefined) ??
+    authority?.exposedCaps ??
+    defined?.exposedCapabilities ??
+    capabilityFacts?.caps ??
+    [];
 
   // Choosing a different model re-seeds the checklist from ITS exposure. Manual
   // joins adopt exact staged selectors in onManual; intermediate name edits do
@@ -479,6 +634,18 @@ export function RouteEditor({
     setThink(manual === null ? (authority?.thinkMode ?? defined?.thinkMode ?? '') : '');
     setAckDrops(false);
     setAckUnknown(false);
+  }
+  // [#490] The picker edits no exposure and no Think: both follow the chosen
+  // card and the draft as it stands, never a value an earlier render adopted
+  // from a staging that has since moved (render-phase adjustment).
+  if (golem !== undefined && manual === null && factsKey === seenKey) {
+    const liveExposed = canonicalCaps(offeredCaps);
+    const liveThink = authority?.thinkMode ?? defined?.thinkMode ?? '';
+    if (liveExposed.join(',') !== exposed.join(',')) {
+      setExposed(liveExposed);
+      setArrivalExposed(liveExposed);
+    }
+    if (liveThink !== think) setThink(liveThink);
   }
 
   // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
@@ -558,6 +725,11 @@ export function RouteEditor({
     candidate === null || unchanged(candidate)
       ? [useCase]
       : affectedUseCases(base, draft, candidate);
+  /** [#350] What the candidate takes from each route it narrows, for the question's wording. */
+  const narrowed =
+    candidate === null || unchanged(candidate)
+      ? new Map<string, Narrowing>()
+      : narrowingFor(base, draft, candidate);
   const governed = candidate === null ? [useCase] : governedBy(candidate);
   /** [W4-2] The floor this route must meet: the union over everything it governs. */
   const floor = unionFloor(governed);
@@ -596,6 +768,8 @@ export function RouteEditor({
     candidate !== null && unchanged(candidate)
       ? []
       : affected.filter((other) => !USE_CASE_FLOORS.has(other));
+  /** [#337] The question's first half: what the change takes from each route it names. */
+  const narrowingText = narrowingSentence(unknownUseCases, narrowed);
 
   /**
    * An override — the same full facts the role already names — is the one
@@ -691,8 +865,24 @@ export function RouteEditor({
    * retargets away before this join unlocks the selector even when a deriving
    * sibling (whose `exposedCapabilities` still shows the folded override)
    * remains. Owners on one selector agree (validation), so the lock is one set.
+   *
+   * [#506] A context window conflicts the same way — selectorPairConflict
+   * refuses two different NONZERO windows on one selector, so a blank field
+   * never conflicts — judged by the same staying rule against each sibling's
+   * window, with the order read against THIS join (`runsBeforeJoin`: a window
+   * is per change, so an earlier join of the group keeps no window in place),
+   * and against every other route staged onto the selector, whose plan writes
+   * its window into the document whichever order the two run in — restoring
+   * the applied model included. A declared name joining a selector inherits no
+   * window from it.
    */
   const conflictsByMode = new Map<ThinkMode, Set<string>>();
+  const conflictsByWindow = new Map<number, Set<string>>();
+  const holdsWindow = (tokens: number, names: readonly string[]) => {
+    const held = conflictsByWindow.get(tokens) ?? new Set<string>();
+    for (const name of names) held.add(name);
+    conflictsByWindow.set(tokens, held);
+  };
   const lockedBy = new Set<string>();
   let lockedCaps: CapabilityName[] | undefined;
   if (!isOverride && candidate !== null) {
@@ -726,8 +916,23 @@ export function RouteEditor({
     /** Whether the plan with this id runs before every other mutation of the group. */
     const runsFirst = (id: string): boolean =>
       groupMutations.every((other) => other === id || compareString(id, other) < 0);
-    /** Names holding the applied constraints, or null once those are replaced. */
-    const staying = (sibling: ModelProjection): string[] | null => {
+    /**
+     * [#506] A window is per change, never coalesced: an earlier mutation of
+     * the group meets a sibling's window only with its own, so for a window
+     * what counts is whether a plan runs before THIS join — and this join's
+     * own rewrite of the edited role replaces the old window for it.
+     */
+    const runsBeforeJoin = (id: string): boolean => id === joinId || compareString(id, joinId) < 0;
+    /**
+     * Names holding the applied constraints, or null once those are replaced.
+     * `runsBefore` says when a replacing plan has run: before every mutation of
+     * the group for the selector-scoped Think and capabilities, which coalesce
+     * across it; before this join for a window.
+     */
+    const staying = (
+      sibling: ModelProjection,
+      runsBefore: (id: string) => boolean = runsFirst
+    ): string[] | null => {
       const rewrite =
         sibling.routedUseCases.length === 1 ? staged.get(sibling.routedUseCases[0]) : undefined;
       // A same-selector retarget replaces the old lock — SetRoleModel rewrites
@@ -745,7 +950,7 @@ export function RouteEditor({
         base.routes.some(
           (route) => route.useCase === rewrite.useCase && route.role === sibling.role
         ) &&
-        runsFirst(changeStableID(rewrite))
+        runsBefore(changeStableID(rewrite))
       )
         return null;
       const leaving = leavingRoutes(base, staged, sibling);
@@ -759,8 +964,8 @@ export function RouteEditor({
         sibling.role === role && sharedRole.length === 0 && !isFallbackTarget(base, role);
       const gone =
         sibling.role === role
-          ? rewritten && runsFirst(joinId)
-          : departure !== undefined && runsFirst(changeStableID(departure));
+          ? rewritten && runsBefore(joinId)
+          : departure !== undefined && runsBefore(changeStableID(departure));
       if (gone) return null;
       const names = sibling.routedUseCases.filter(
         (other) =>
@@ -797,6 +1002,14 @@ export function RouteEditor({
       const capsDiffer =
         sibling.capabilityOverride !== undefined &&
         !sameCaps(sibling.capabilityOverride, candidate.exposedCaps);
+      const windowDiffers =
+        candidate.modelFacts.contextWindow !== undefined &&
+        sibling.contextWindow !== undefined &&
+        sibling.contextWindow !== candidate.modelFacts.contextWindow;
+      if (windowDiffers && sibling.contextWindow !== undefined) {
+        const holders = staying(sibling, runsBeforeJoin);
+        if (holders !== null) holdsWindow(sibling.contextWindow, holders);
+      }
       if (!thinkDiffers && !capsDiffer) continue;
       const names = staying(sibling);
       if (names === null) continue;
@@ -811,9 +1024,38 @@ export function RouteEditor({
       }
     }
   }
+  // Every other route staged onto the selector writes its window whichever
+  // order the plans run in — and so does restoring the applied model, which
+  // drops this row's own departure and leaves its window beside theirs.
+  if (candidate !== null) {
+    const joining = candidate.modelFacts.contextWindow;
+    for (const change of others) {
+      const theirs = change.kind === 'route' ? change.modelFacts.contextWindow : undefined;
+      if (
+        change.kind === 'route' &&
+        change.modelFacts.provider === candidate.modelFacts.provider &&
+        change.modelFacts.model === candidate.modelFacts.model &&
+        joining !== undefined &&
+        theirs !== undefined &&
+        theirs !== joining
+      )
+        holdsWindow(theirs, [change.useCase]);
+    }
+  }
   const thinkConflicts = [...conflictsByMode].map(([mode, names]) => ({ mode, names: [...names] }));
   const thinkConflictLine = ({ mode, names }: { mode: ThinkMode; names: string[] }): string =>
     `${listUseCases(names)} already ${agrees(names, 'sets', 'set')} Think to ${mode} on this model; a route joining it cannot set a different Think mode.`;
+  const windowConflicts = [...conflictsByWindow].map(([tokens, names]) => ({
+    tokens,
+    names: [...names].sort(compareString),
+  }));
+  /** [#506] The field is the declaration's to fix; a list card's window is its own. */
+  const windowRemedy = (tokens: number): string =>
+    manual === null
+      ? ''
+      : ` Enter ${tokens.toLocaleString('en-US')} in Context window, or leave it blank.`;
+  const windowConflictLine = ({ tokens, names }: { tokens: number; names: string[] }): string =>
+    `${listUseCases(names)} already ${agrees(names, 'sets', 'set')} the context window to ${tokens.toLocaleString('en-US')} on this model; a route joining it cannot declare a different one.${windowRemedy(tokens)}`;
   const capsConflict = lockedCaps === undefined ? null : { caps: lockedCaps, names: [...lockedBy] };
   const capsConflictLine = ({ caps, names }: { caps: CapabilityName[]; names: string[] }): string =>
     `${listUseCases(names)} already ${agrees(names, 'exposes', 'expose')} ${caps.join(', ')} on this model; a route joining it cannot expose a different set.`;
@@ -831,6 +1073,16 @@ export function RouteEditor({
     [current]
   );
 
+  /** [#512] A card's probe; the route's own model arrives with `ownHeld`, as a re-pick seeds it. */
+  const cardProbe = useCallback(
+    (model: ModelProjection): RouteChange => {
+      const role = cardRole(model);
+      const probe = probeRouteChange(useCase, role, draft.changes);
+      return role === current && ownHeld !== undefined ? { ...probe, exposedCaps: ownHeld } : probe;
+    },
+    [cardRole, useCase, draft, current, ownHeld]
+  );
+
   /**
    * [K6] One verdict per card, cached by role for the life of the draft: the
    * band re-renders on every keystroke in the declare form, and every verdict
@@ -841,7 +1093,7 @@ export function RouteEditor({
     return (model: ModelProjection): readonly FloorShortfall[] => {
       const cached = cache.get(model.role);
       if (cached !== undefined) return cached;
-      const probe = probeRouteChange(useCase, cardRole(model), draft.changes);
+      const probe = cardProbe(model);
       const verdict = withReach(
         floorShortfalls(probe.exposedCaps, governedBy(probe)),
         base,
@@ -851,7 +1103,7 @@ export function RouteEditor({
       cache.set(model.role, verdict);
       return verdict;
     };
-  }, [base, draft, useCase, governedBy, cardRole]);
+  }, [base, draft, useCase, governedBy, cardProbe]);
 
   /**
    * [rev 7] What a card WOULD expose, and the floor it would meet, for the
@@ -867,7 +1119,7 @@ export function RouteEditor({
     return (model: ModelProjection) => {
       const cached = cache.get(model.role);
       if (cached !== undefined) return cached;
-      const probe = probeRouteChange(useCase, cardRole(model), draft.changes);
+      const probe = cardProbe(model);
       const governedByCard = governedBy(probe);
       const verdict = {
         required: [...unionFloor(governedByCard)],
@@ -877,7 +1129,49 @@ export function RouteEditor({
       cache.set(model.role, verdict);
       return verdict;
     };
-  }, [draft, useCase, cardRole, governedBy]);
+  }, [cardProbe, governedBy]);
+
+  /**
+   * #490: the picker's strip for whichever card it reads out — what that card
+   * would expose against Golem's floor, then Details: every capability, its
+   * answer and source, each card's where this model's cards disagree.
+   */
+  const golemStrip = (model: ModelProjection, cards: readonly ModelProjection[]): ReactNode => {
+    const card = cardRole(model);
+    return (
+      <>
+        <p className={styles.detailCard} data-testid="golem-summary">
+          {golemSummary(previewFor(card).offered)}
+        </p>
+        <button
+          type="button"
+          className={`${styles.button} ${styles.small} ${styles.quiet}`}
+          aria-expanded={detailsOpen}
+          aria-controls={`${id}-details`}
+          onClick={() => setDetailsOpen((open) => !open)}
+        >
+          <span className={styles.caret} data-open={detailsOpen || undefined} aria-hidden="true" />
+          Details
+          <span className={styles.srOnly}>{` of ${model.modelName}`}</span>
+        </button>
+        <div id={`${id}-details`} hidden={!detailsOpen}>
+          <ul role="list" className={styles.answers}>
+            {capabilityAnswers(card, cards).map(({ cap, yes, source, agreement }) => (
+              <li key={cap}>
+                <span className={styles.identifier}>{cap}</span>
+                {`: ${yes ? 'yes' : 'no'}, ${source}`}
+                {agreement !== undefined && ` · ${agreement}`}
+              </li>
+            ))}
+          </ul>
+          {/* [#506] Plain text, read with Details: what a missing window costs chat. */}
+          {card.contextWindow === undefined && (
+            <p className={styles.fieldHint}>{`${WINDOW_UNSET} ${WINDOW_IN_FILE}`}</p>
+          )}
+        </div>
+      </>
+    );
+  };
 
   // An acknowledgement counts only while its question is on screen — on BOTH
   // sides. submit() sends `confirmDrops` only with drops to confirm and gates
@@ -886,13 +1180,21 @@ export function RouteEditor({
   // staged `confirmUnknown` outlives its question when the unknown use case
   // has since been staged elsewhere (coalescing copies the flag), so an
   // untouched editor must not read it as an edit withdrawn.
-  const asked = (seed: Seed): Seed => ({
+  // [#350] And only for the use cases it was given for.
+  const asked = (seed: Seed, ackFor: readonly string[] | undefined): Seed => ({
     ...seed,
-    ackUnknown: seed.ackUnknown && unknownUseCases.length > 0,
+    ackUnknown:
+      seed.ackUnknown &&
+      unknownUseCases.length > 0 &&
+      (ackFor === undefined || unknownUseCases.every((other) => ackFor.includes(other))),
     ackDrops: seed.ackDrops && drops.length > 0,
   });
-  const now = asked({ provider, defined, manual, exposed, think, ackUnknown, ackDrops });
-  const was = asked(baseline);
+  const now = asked({ provider, defined, manual, exposed, think, ackUnknown, ackDrops }, ackedFor);
+  // The picker cannot edit exposure or Think; adopting them never holds Apply.
+  const was = asked(
+    golem === undefined ? baseline : { ...baseline, exposed, think },
+    baselineAckFor
+  );
   /**
    * What Done would stage that the row does not hold, in words, for the
    * footer — and the one fact the Done/Cancel offer reads (routeEdit.ts), so
@@ -917,6 +1219,10 @@ export function RouteEditor({
   const clearRefusal = () => setRefusal('');
 
   const submit = () => {
+    if (stageBlocked !== '') {
+      setRefusal(stageBlocked);
+      return;
+    }
     if (provider === '') {
       setRefusal('Choose a provider first — a model needs the endpoint it runs on.');
       return;
@@ -932,6 +1238,10 @@ export function RouteEditor({
       }
       if (manual.type === '') {
         setRefusal('A model type is required before this route can be staged.');
+        return;
+      }
+      if (manualWindow === null) {
+        setRefusal(WINDOW_INVALID);
         return;
       }
     }
@@ -953,6 +1263,10 @@ export function RouteEditor({
       setRefusal(EMPTY_EXPOSURE);
       return;
     }
+    if (windowConflicts.length > 0) {
+      setRefusal(windowConflicts.map(windowConflictLine).join(' '));
+      return;
+    }
     if (capsConflict !== null) {
       setRefusal(capsConflictLine(capsConflict));
       return;
@@ -961,7 +1275,7 @@ export function RouteEditor({
       setRefusal(thinkConflicts.map(thinkConflictLine).join(' '));
       return;
     }
-    if (unknownUseCases.length > 0 && !ackUnknown) {
+    if (unknownUseCases.length > 0 && !now.ackUnknown) {
       setRefusal(
         `The requirements are unknown for ${unknownUseCases.join(', ')}. Confirm the change before staging it.`
       );
@@ -977,7 +1291,11 @@ export function RouteEditor({
     if (unchanged(candidate)) {
       onStage([], staged === undefined ? [] : [changeStableID(candidate)]);
       setRefusal('');
-      onStaged(`${useCase} model kept: ${candidate.modelFacts.model}`);
+      onStaged(
+        golem === undefined
+          ? `${useCase} model kept: ${candidate.modelFacts.model}`
+          : `Golem model kept: ${candidate.modelFacts.model}`
+      );
       return;
     }
 
@@ -986,15 +1304,24 @@ export function RouteEditor({
         {
           ...candidate,
           // The reducer derives the exact `confirmUnknownUseCases` set from the
-          // selector group; this is the acknowledgement that set requires.
+          // selector group; this is the acknowledgement that set requires,
+          // with a record of what it was given for [#350]: a later staging
+          // that grows the set does not inherit it.
           confirmUnknown: unknownUseCases.length > 0,
+          ...(unknownUseCases.length > 0
+            ? { confirmUnknownUseCases: [...unknownUseCases].sort(compareString) }
+            : {}),
           ...(drops.length > 0 ? { confirmDrops: drops } : {}),
         },
       ],
       []
     );
     setRefusal('');
-    onStaged(`${useCase} model staged: ${candidate.modelFacts.model}`);
+    onStaged(
+      golem === undefined
+        ? `${useCase} model staged: ${candidate.modelFacts.model}`
+        : `Golem model staged: ${candidate.modelFacts.model}`
+    );
   };
 
   const unassign = () => {
@@ -1010,6 +1337,10 @@ export function RouteEditor({
   // a confirmation when nothing is dropped any more, and with no drops this
   // editor asks no question that could correct it.
   const keep = () => {
+    if (stageBlocked !== '') {
+      setRefusal(stageBlocked);
+      return;
+    }
     const retained = draft.changes.find((change) => changeStableID(change) === `route:${useCase}`);
     if (retained?.kind === 'route') {
       const { confirmDrops, ...answered } = retained;
@@ -1033,7 +1364,9 @@ export function RouteEditor({
       {/* The row strip above IS the editor header (v9): the use case and its
           `editing…` status. A visible legend would cut the border line and
           leave a gap across the top, so the accessible name is sr-only. */}
-      <legend className={styles.srOnly}>{`Route ${useCase}`}</legend>
+      <legend className={styles.srOnly}>
+        {golem === undefined ? `Route ${useCase}` : 'Choose the Golem model'}
+      </legend>
 
       {/*
        * Treatment 1: band, then one master-detail strip. The exposure editor
@@ -1051,12 +1384,18 @@ export function RouteEditor({
         owners={floorOwners}
         preview={previewFor}
         models={models}
-        provider={provider}
+        provider={golem === undefined ? provider : listProvider}
         providers={providers}
         selected={defined}
         manual={manual}
+        queryRequest={queryRequest}
+        golem={
+          golem === undefined
+            ? undefined
+            : { current, strip: golemStrip, onNotListed: golem.onNotListed }
+        }
         exposure={
-          defined === null && manual === null ? undefined : (
+          golem !== undefined || (defined === null && manual === null) ? undefined : (
             <>
               {/* Direct children of the strip body, in block flow — see the
                   `.detailBody > * + *` rule for why no flex wrapper. */}
@@ -1124,6 +1463,11 @@ export function RouteEditor({
           )
         }
         onProviderChange={(next) => {
+          // The picker's select only narrows the list; the choice stays.
+          if (golem !== undefined) {
+            setListProvider(next);
+            return;
+          }
           setProvider(next);
           setDefined(null);
           setManual(null);
@@ -1131,6 +1475,8 @@ export function RouteEditor({
           clearRefusal();
         }}
         onSelect={(model) => {
+          // The picker lists every provider, so a card brings its own.
+          if (golem !== undefined) setProvider(model.provider);
           setDefined(cardRole(model));
           setManual(null);
           completedManualName.current = null;
@@ -1173,7 +1519,8 @@ export function RouteEditor({
           (its abilities and Think belong to it, so an edit reaches whatever
           uses it, falls back to it or is defined on it: [W4-8]/[W5-2]/[W5-4],
           Think reaching the applied siblings only through an override). */}
-      {(current !== null && assignedSiblings.length > 0) || reach !== undefined ? (
+      {golem === undefined &&
+      ((current !== null && assignedSiblings.length > 0) || reach !== undefined) ? (
         <div className={styles.disclosure} data-tone="caution">
           {current !== null && assignedSiblings.length > 0 && (
             <p className={styles.disclosureText}>
@@ -1211,6 +1558,15 @@ export function RouteEditor({
       ) : null}
 
       {/* Staging is refused while any of these stand. */}
+      {windowConflicts.map(({ tokens, names }) => (
+        <div key={tokens} className={styles.disclosure} data-tone="blocking">
+          <p className={styles.disclosureText}>
+            <strong>{listUseCases(names)}</strong> already {agrees(names, 'sets', 'set')} the
+            context window to <strong>{tokens.toLocaleString('en-US')}</strong> on this model; a
+            route joining it cannot declare a different one.{windowRemedy(tokens)}
+          </p>
+        </div>
+      ))}
       {capsConflict !== null && (
         <div className={styles.disclosure} data-tone="blocking">
           <p className={styles.disclosureText}>
@@ -1234,10 +1590,16 @@ export function RouteEditor({
       {/* Staging is refused until this is acknowledged. */}
       {unknownUseCases.length > 0 && (
         <div className={styles.disclosure} data-tone="caution">
+          {narrowingText !== null && <p className={styles.disclosureText}>{narrowingText}</p>}
           <p className={styles.disclosureText}>
             Firn has <strong>no requirements on record for {listUseCases(unknownUseCases)}</strong>,
-            so it cannot check this model for {agrees(unknownUseCases, 'it', 'them')}. Mark{' '}
-            <strong>Apply anyway</strong> to accept that.
+            so it cannot tell whether{' '}
+            {agrees(
+              unknownUseCases,
+              'it still has what it needs',
+              'they still have what they need'
+            )}
+            . Mark <strong>Apply anyway</strong> to accept that.
           </p>
           <label
             className={styles.checkbox}
@@ -1246,9 +1608,10 @@ export function RouteEditor({
             <input
               className={styles.checkboxInput}
               type="checkbox"
-              checked={ackUnknown}
+              checked={now.ackUnknown}
               onChange={(event) => {
                 setAckUnknown(event.target.checked);
+                setAckedFor([...unknownUseCases]);
                 clearRefusal();
               }}
             />
@@ -1326,7 +1689,35 @@ export function RouteEditor({
 
       {/* What Done would stage, said before it is pressed: the same facts
           `unstaged` reads, so an edit undone by hand reads as no change. */}
-      {unstaged && (
+      {/* #490: the picker's edit-impact message, in words, naming no role and
+          no chain: one fact to a line, a plain list beside the action, not a
+          live region. Neither Firn feature falls back (#491), so the fallbacks
+          a fork keeps matter only to the golem CLI. */}
+      {golem !== undefined && unstaged && facts !== null && (
+        <div className={styles.impact} id={`${id}-changes`} data-testid="golem-impact">
+          <ul role="list" className={styles.impactList}>
+            {candidate !== null && unchanged(candidate) ? (
+              <li>
+                Golem chat and commit messages keep <strong>{facts.model}</strong> via{' '}
+                {facts.provider}.
+              </li>
+            ) : (
+              <>
+                <li>
+                  Golem chat and commit messages will use <strong>{facts.model}</strong> via{' '}
+                  {facts.provider}.
+                </li>
+                <li>The golem CLI uses this setting too when it loads the same configuration.</li>
+                {(current?.fallbacks?.length ?? 0) > 0 && (
+                  <li>Its fallbacks are under Shared configuration.</li>
+                )}
+              </>
+            )}
+          </ul>
+        </div>
+      )}
+
+      {golem === undefined && unstaged && (
         <p className={styles.editorChanges} id={`${id}-changes`} data-testid="editor-changes">
           {/* The colon keeps the eyebrow (uppercase by CSS only) from running
               into the first clause's own capitalised label, for AT and eye alike. */}
@@ -1351,7 +1742,9 @@ export function RouteEditor({
             data-unstaged={unstaged || undefined}
             aria-describedby={unstaged ? `${id}-changes` : undefined}
           >
-            Done
+            {golem?.applies === true && unstaged && candidate !== null && !unchanged(candidate)
+              ? 'Use model'
+              : 'Done'}
           </button>
         )}
         {/* One element either way, so focus never falls to body when the

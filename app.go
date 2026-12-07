@@ -40,6 +40,9 @@ type App struct {
 	profileManager       *runprofile.ProjectRunProfileManager
 	profileWorkspaceRoot string
 	loadRunProfilesFn    func(*runprofile.ProjectRunProfileManager) error
+	// listTrackedIgnored lets tests hold a tracked-ignored listing open (#536).
+	// nil in production → gitService.TrackedIgnored.
+	listTrackedIgnored func(ctx context.Context, root string) ([]string, error)
 	// emitFn lets tests observe emitted events. nil in production → the v3 event bus.
 	emitFn func(event string, data any)
 	// quitFn lets tests observe the drain's final quit, which cannot run
@@ -153,7 +156,7 @@ func NewApp() *App {
 		workspaceBaseDir = filepath.Join(firnDir, "workspaces")
 	}
 
-	return &App{
+	app := &App{
 		dirReader:       filesystem.NewDirectoryReader(osFS),
 		fileReader:      filesystem.NewFileReader(osFS),
 		fileWriter:      filesystem.NewFileWriter(osFS),
@@ -168,6 +171,15 @@ func NewApp() *App {
 		gitService:      git.NewService(),
 		gitMsgGen:       git.NewMessageGenerator(),
 	}
+	// A workspace read again after another was open is listed again, and the
+	// tree may still show listings drawn from its old set.
+	app.dirReader.SetTrackedLister(app.firstTrackedIgnored, func(dirs []string) {
+		app.emit("filetree:stale", dirs)
+	})
+	// Tracked files a .gitignore rule matches: the tree lists them (#536), and
+	// ripgrep searches them only when named.
+	app.searchManager.SetIncludes(app.dirReader.TrackedIgnoredFiles)
+	return app
 }
 
 // ServiceStartup is the v3 service lifecycle hook Wails calls before the window
@@ -209,7 +221,6 @@ func (a *App) startup(ctx context.Context) {
 		consentPath = filepath.Join(a.firnDir, "golem-consent.json")
 	}
 	a.aiService = ai.NewService(ctx, a.osFS, consentPath, a.emit, firnUserAgent())
-	a.gitMsgGen.SetDestinationPolicySource(a.aiService.DestinationPolicy)
 	a.gitMsgGen.SetScopeSource(func(root string) (git.StagedScope, error) {
 		scope, err := a.aiService.StagedScope(root)
 		return git.StagedScope(scope), err
@@ -924,6 +935,8 @@ func (a *App) OpenFolderDialog() (string, error) {
 		return "", errors.New("folder dialog unavailable: application host not initialised")
 	}
 	return a.v3app.Dialog.OpenFile().
+		// Keep the picker with the project window when Firn regains focus.
+		AttachToWindow(a.mainWindow).
 		// macOS ignores open-panel titles; the call still applies elsewhere.
 		SetTitle("Open Folder").
 		CanChooseDirectories(true).
@@ -1180,14 +1193,24 @@ func (a *App) mutateAndEmitProfiles(fn func(*runprofile.ProjectRunProfileManager
 		a.profileMu.RUnlock()
 		return fmt.Errorf("no workspace loaded")
 	}
-	if err := fn(a.profileManager); err != nil {
+	err := fn(a.profileManager)
+	if !profileWriteChangedSnapshot(err) {
 		a.profileMu.RUnlock()
 		return err
 	}
 	snap := a.runProfilesSnapshot(a.profileManager)
 	a.profileMu.RUnlock()
 	a.emit("runprofiles:changed", snap)
-	return nil
+	return err
+}
+
+// profileWriteChangedSnapshot reports whether a profile write left a snapshot
+// the frontend has not seen: it succeeded, or it was refused because
+// run-profiles.json changed on disk (#397). That refusal latches a notice into
+// the snapshot, and the panel offers Reload, the remedy the refusal names, only
+// once it has that notice.
+func profileWriteChangedSnapshot(err error) bool {
+	return err == nil || errors.Is(err, runprofile.ErrProfilesFileChanged)
 }
 
 // SaveRunProfile validates and saves a run profile, emitting runprofiles:changed
@@ -1202,7 +1225,7 @@ func (a *App) SaveRunProfile(profile runprofile.RunProfile) (runprofile.Validati
 	}
 	result, err := a.profileManager.SaveProfile(profile)
 	var snap runprofile.RunProfilesSnapshot
-	shouldEmit := err == nil && result.Valid
+	shouldEmit := profileWriteChangedSnapshot(err) && (err != nil || result.Valid)
 	if shouldEmit {
 		snap = a.runProfilesSnapshot(a.profileManager)
 	}
@@ -1222,12 +1245,13 @@ func (a *App) DeleteRunProfile(id string) error {
 		return fmt.Errorf("no workspace loaded")
 	}
 	err := a.profileManager.DeleteProfile(id)
+	shouldEmit := profileWriteChangedSnapshot(err)
 	var snap runprofile.RunProfilesSnapshot
-	if err == nil {
+	if shouldEmit {
 		snap = a.runProfilesSnapshot(a.profileManager)
 	}
 	a.profileMu.RUnlock()
-	if err == nil {
+	if shouldEmit {
 		a.emit("runprofiles:changed", snap)
 	}
 	return err

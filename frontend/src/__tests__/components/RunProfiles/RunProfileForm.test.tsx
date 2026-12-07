@@ -231,6 +231,24 @@ it('stops auto-selecting the workspace once the user picks one', () => {
   expect(wsSelect.value).toBe('project');
 });
 
+// WebKit posts AXLiveRegionCreated, not AXLiveRegionChanged, for a live region
+// inserted together with its text, and VoiceOver says nothing; the packaged app
+// recorded that for the "looks like a Frontend command" warning. jsdom has no accessibility tree, so this pins the
+// cause: the region is mounted before the text arrives and keeps its class.
+it('mounts the mismatch status region before a warning arrives', () => {
+  useIDEStore.setState({ workspaces: defsWithGo, activeWorkspaceId: 'frontend' });
+  render(<RunProfileForm state={{ mode: 'create' }} />);
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'frontend' } });
+  const region = screen.getByRole('status');
+  expect(region).toBeEmptyDOMElement();
+
+  fireEvent.change(screen.getByLabelText(/^command/i), { target: { value: 'go test ./...' } });
+
+  expect(screen.getByRole('status')).toBe(region);
+  expect(region).toHaveTextContent(/looks like a Go command/i);
+  expect(region).not.toHaveAttribute('class');
+});
+
 it('warns (non-blocking) when the command does not match the selected workspace', () => {
   useIDEStore.setState({ workspaces: defsWithGo, activeWorkspaceId: 'frontend' });
   render(<RunProfileForm state={{ mode: 'create' }} />);
@@ -324,6 +342,120 @@ it('shows a rejected save inline and keeps the form open', async () => {
 
   expect(await screen.findByText(refusal)).toBeInTheDocument();
   expect(useIDEStore.getState().runProfileForm).not.toBeNull();
+});
+
+// PR #546 VoiceOver check: WebKit moves keyboard focus to <body> when the
+// focused button becomes disabled and does not give it back, so a Save that
+// disabled itself in flight dropped focus just as the refusal notice appeared.
+// jsdom does not model that blur, so this pins the cause instead: Save is never
+// natively disabled just because a save is in flight.
+it('keeps Save focusable while a save is in flight, and ignores a second press', async () => {
+  let rejectSave!: (err: Error) => void;
+  (SaveRunProfile as jest.Mock).mockImplementation(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectSave = reject;
+      })
+  );
+  useIDEStore.getState().openRunProfileForm({ mode: 'create' });
+  render(<RunProfileForm state={{ mode: 'create' }} />);
+  fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'My Dev' } });
+  fireEvent.change(screen.getByLabelText(/^command/i), { target: { value: 'npm run dev' } });
+  const save = screen.getByRole('button', { name: 'Save' });
+  fireEvent.click(save);
+
+  const inFlight = await screen.findByRole('button', { name: 'Saving' });
+  expect(inFlight).toBe(save);
+  expect(inFlight).not.toHaveAttribute('disabled');
+  expect(inFlight).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(inFlight);
+  expect(SaveRunProfile).toHaveBeenCalledTimes(1);
+
+  rejectSave(new Error('refused'));
+  expect(await screen.findByText('refused')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'false');
+});
+
+// Delete profile and Confirm delete replace each other in place, so the focused
+// button unmounts on every swap; WebKit then leaves keyboard focus on <body>.
+// fireEvent.click does not focus, so these tests focus the button first, as a
+// keyboard or VoiceOver press does.
+describe('delete row focus', () => {
+  const user: RunProfile = { ...detected, id: 'u1', source: 'user' };
+
+  function pressDelete() {
+    const del = screen.getByRole('button', { name: 'Delete profile' });
+    del.focus();
+    fireEvent.click(del);
+  }
+
+  it('moves focus to Confirm delete, and back to Delete profile on Cancel', () => {
+    render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
+    pressDelete();
+    expect(screen.getByRole('button', { name: 'Confirm delete' })).toHaveFocus();
+
+    const cancel = screen.getAllByRole('button', { name: 'Cancel' }).at(-1)!;
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toHaveFocus();
+  });
+
+  it('keeps Confirm delete focusable while deleting, and returns focus to Delete profile when refused', async () => {
+    let rejectDelete!: (err: Error) => void;
+    (DeleteRunProfile as jest.Mock).mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDelete = reject;
+        })
+    );
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
+    render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
+    pressDelete();
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' });
+    confirm.focus();
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'true'));
+    expect(confirm).not.toHaveAttribute('disabled');
+    fireEvent.click(confirm);
+    expect(DeleteRunProfile).toHaveBeenCalledTimes(1);
+
+    rejectDelete(new Error('run profile changes are not saved'));
+    expect(await screen.findByText('run profile changes are not saved')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toHaveFocus();
+    expect(useIDEStore.getState().runProfileForm).not.toBeNull();
+  });
+
+  it('leaves focus where it is when the delete row did not have it', async () => {
+    let rejectDelete!: (err: Error) => void;
+    (DeleteRunProfile as jest.Mock).mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDelete = reject;
+        })
+    );
+    render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
+    const name = screen.getByLabelText(/^name/i);
+
+    // Mouse presses: WebKit does not focus the button, so focus stays on Name.
+    name.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete profile' }));
+    expect(name).toHaveFocus();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).at(-1)!);
+    expect(name).toHaveFocus();
+
+    // Keyboard press on Confirm delete, then the user moves on before the refusal:
+    // where focus is when the delete fails decides, not where it was at the press.
+    pressDelete();
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(confirm).toHaveAttribute('aria-disabled', 'true'));
+    name.focus();
+    rejectDelete(new Error('refused'));
+
+    expect(await screen.findByText('refused')).toBeInTheDocument();
+    expect(name).toHaveFocus();
+  });
 });
 
 it('clears copied tags when customizing detected and command changes before save', () => {

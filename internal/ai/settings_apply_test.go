@@ -1383,10 +1383,11 @@ func TestPrepareSettingsApply(t *testing.T) {
 		},
 		{
 			// "shared" also serves summarize, so retargeting chat must fork the
-			// complete authored role and leave the sibling route untouched.
+			// complete authored role and leave the sibling route untouched (#493:
+			// so the fork touches chat alone and acknowledges nothing).
 			name: "shared-role fork",
 			changes: []Change{func() Change {
-				c := confirmUnknown(routeChange("chat", "ollama", "fork-model", "chat", "stream"), "summarize")
+				c := routeChange("chat", "ollama", "fork-model", "chat", "stream")
 				c.ConfirmDrops = []string{dropFieldSlots, dropFieldThinkTags}
 				return c
 			}()},
@@ -1453,7 +1454,7 @@ func TestPrepareSettingsApply(t *testing.T) {
 			// A real retarget drops the source role's projection-hidden fields;
 			// without the exact confirmation nothing may mutate.
 			name:       "drop confirmation required",
-			changes:    []Change{confirmUnknown(routeChange("chat", "ollama", "fork-model", "chat", "stream"), "summarize")},
+			changes:    []Change{routeChange("chat", "ollama", "fork-model", "chat", "stream")},
 			wantStatus: "drop_confirmation_required",
 			wantDrops: []ChangeDropSet{{ChangeID: identityRoute + ":chat",
 				Fields: []string{dropFieldSlots, dropFieldThinkTags}}},
@@ -1461,7 +1462,7 @@ func TestPrepareSettingsApply(t *testing.T) {
 		{
 			name: "partial drop confirmation is refused",
 			changes: []Change{func() Change {
-				c := confirmUnknown(routeChange("chat", "ollama", "fork-model", "chat", "stream"), "summarize")
+				c := routeChange("chat", "ollama", "fork-model", "chat", "stream")
 				c.ConfirmDrops = []string{dropFieldThinkTags}
 				return c
 			}()},
@@ -1700,13 +1701,39 @@ func TestPrepareSettingsApply(t *testing.T) {
 			},
 		},
 		{
+			// The acknowledgement is selector-scoped: two values on one model
+			// are a selector conflict, refused before the set is compared.
 			name: "per-use-case confirmation on a shared selector is refused",
 			changes: []Change{
 				confirmUnknown(routeChange("vision", "ollama", "multi-model", "chat", "stream"), "vision"),
 				confirmUnknown(routeChange("audio", "ollama", "multi-model", "chat", "stream"), "audio"),
 			},
 			wantStatus: "diagnostics",
-			wantCodes:  []string{codeEligibilityUnknown},
+			wantCodes:  []string{codeSelectorConflict},
+		},
+		{
+			// #493: a profile source checks every floor, yet asks only about
+			// the floorless routes the edit touches. Agent joins completion's
+			// model with the list completion already shows: completion is
+			// untouched, so nothing is acknowledged, and nothing refuses it.
+			name: "profile source edit leaves an untouched floorless route alone",
+			profile: `{
+  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "models": {
+    "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
+      "capabilities": ["chat", "stream", "tool_call"]},
+    "comp-m": {"name": "comp-model", "provider": "ollama", "type": "dense",
+      "capabilities": ["chat", "stream", "tool_call"]}
+  },
+  "defaults": {"agent": "agent-m", "completion": "comp-m"}
+}`,
+			source:  &ApplySource{Kind: applySourceProfile, ProfileID: "user/staged"},
+			changes: []Change{routeChange("agent", "ollama", "comp-model", "chat", "stream", "tool_call")},
+			check: func(t *testing.T, cfg *config.Config) {
+				if cfg.Models[cfg.Defaults["agent"]].Name != "comp-model" || cfg.Defaults["completion"] != "comp-m" {
+					t.Fatalf("defaults = %v, models = %v", cfg.Defaults, cfg.Models)
+				}
+			},
 		},
 		{
 			// The prepared document is the PROFILE's, scrubbed of every key
@@ -2629,13 +2656,6 @@ func wantFallbackDestinations() []ApplyDestination {
 	return []ApplyDestination{alpha, beta}
 }
 
-func sameApplyDestinations(got, want []ApplyDestination) bool {
-	return slices.EqualFunc(got, want, func(a, b ApplyDestination) bool {
-		return a.Provider == b.Provider && a.Model == b.Model && a.Endpoint == b.Endpoint &&
-			a.Classification == b.Classification && slices.Equal(a.Provenance, b.Provenance)
-	})
-}
-
 type applyHarness struct {
 	svc  *Service
 	rec  *emitRecorder
@@ -2929,10 +2949,7 @@ const chainTargetJSON = `{
 // failed, and the user was refused for a route that can serve analysis.
 func TestApplySettingsForkWithRedundantExposureSendsNoOverride(t *testing.T) {
 	h := newApplyHarness(t, chainTargetJSON)
-	change := confirmUnknown(
-		routeChange("analysis", "ollama", "mimo-model", "chat", "generate", "stream"),
-		"analysis",
-	)
+	change := routeChange("analysis", "ollama", "mimo-model", "chat", "generate", "stream")
 	res, err := h.svc.ApplySettings(h.request(t, change))
 	if err != nil {
 		t.Fatalf("ApplySettings(fork): %v", err)
@@ -2982,10 +2999,7 @@ func TestApplySettingsForkOntoARedundantlyOwnedSelectorSendsNoOverride(t *testin
 		t.Fatal("fixture replace did not apply")
 	}
 	h := newApplyHarness(t, redundantOwnerJSON)
-	change := confirmUnknown(
-		routeChange("analysis", "ollama", "mimo-model", "chat", "generate", "stream"),
-		"analysis",
-	)
+	change := routeChange("analysis", "ollama", "mimo-model", "chat", "generate", "stream")
 	res, err := h.svc.ApplySettings(h.request(t, change))
 	if err != nil {
 		t.Fatalf("ApplySettings(fork): %v", err)
@@ -3022,12 +3036,7 @@ const narrowerOwnerJSON = `{
 // land resolving chat, generate, stream beside an owner that holds less.
 func TestApplySettingsJoinWithDerivedExposureOntoANarrowerOwnerIsRefused(t *testing.T) {
 	h := newApplyHarness(t, narrowerOwnerJSON)
-	// analysis, the owner's use case, has no Firn floor: the wide confirmation
-	// set the join carries must name it.
-	join := confirmUnknown(
-		routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream"),
-		"analysis",
-	)
+	join := routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream")
 	res, err := h.svc.ApplySettings(h.request(t, join))
 	if err != nil {
 		t.Fatalf("ApplySettings(join): %v", err)
@@ -3061,16 +3070,8 @@ const ownerMovesAwayJSON = `{
 // the explicit set and write it.
 func TestApplySettingsJoinAfterTheOwnerMovesAwaySendsNoOverride(t *testing.T) {
 	h := newApplyHarness(t, ownerMovesAwayJSON)
-	leave := confirmUnknown(
-		routeChange("analysis", "ollama", "other-model", "chat", "generate", "stream"),
-		"analysis",
-	)
-	// The confirmation set is read from the original document, where ana-m
-	// still sits on shared-model, so the join confirms analysis as well.
-	join := confirmUnknown(
-		routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream"),
-		"analysis",
-	)
+	leave := routeChange("analysis", "ollama", "other-model", "chat", "generate", "stream")
+	join := routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream")
 	res, err := h.svc.ApplySettings(h.request(t, leave, join))
 	if err != nil {
 		t.Fatalf("ApplySettings(leave, join): %v", err)
@@ -3159,14 +3160,17 @@ func TestApplySettingsJoinMeetsAForkAwayOnlyIfItRunsFirst(t *testing.T) {
 		applied bool
 	}{
 		{join: "translate", applied: true}, // route:translate sorts after route:chat
-		{join: "analysis", applied: false}, // route:analysis sorts before route:chat
+		{join: "approval", applied: false}, // route:approval sorts before route:chat
 	}
 	for _, tc := range cases {
 		t.Run(tc.join, func(t *testing.T) {
 			h := newApplyHarness(t, joinAroundForkAwayJSON)
 			before := h.targetBytes(t)
 			res, err := h.svc.ApplySettings(h.request(t,
-				confirmUnknown(routeChange("chat", "ollama", "chat-model", "chat", "stream"), "summarize"),
+				// #493: chat's fork touches only chat; the join's list
+				// changes what summarize receives on x-m, so the join's
+				// group asks about it.
+				routeChange("chat", "ollama", "chat-model", "chat", "stream"),
 				confirmUnknown(routeChange(tc.join, "ollama", "shared-model", "chat", "generate"),
 					tc.join, "summarize"),
 			))
@@ -3467,10 +3471,7 @@ func TestApplySettingsRemovingRedundantOwnerPreservesSelectorSlots(t *testing.T)
 func TestApplySettingsForkWithNarrowingExposureIsRefusedByUseCase(t *testing.T) {
 	h := newApplyHarness(t, chainTargetJSON)
 	before := h.targetBytes(t)
-	change := confirmUnknown(
-		routeChange("analysis", "ollama", "mimo-model", "chat", "stream"),
-		"analysis",
-	)
+	change := routeChange("analysis", "ollama", "mimo-model", "chat", "stream")
 	res, err := h.svc.ApplySettings(h.request(t, change))
 	if err != nil {
 		t.Fatalf("ApplySettings(narrowing fork): %v", err)
@@ -3496,10 +3497,7 @@ func TestApplySettingsForkWithNarrowingExposureIsRefusedByUseCase(t *testing.T) 
 func TestApplySettingsOverrideRemovalThatBreaksAChainSiblingIsRefusedByUseCase(t *testing.T) {
 	h := newApplyHarness(t, chainTargetJSON)
 	before := h.targetBytes(t)
-	change := confirmUnknown(
-		routeChange("analysis", "ollama", "deepseek-model", "chat", "stream"),
-		"analysis",
-	)
+	change := routeChange("analysis", "ollama", "deepseek-model", "chat", "stream")
 	res, err := h.svc.ApplySettings(h.request(t, change))
 	if err != nil {
 		t.Fatalf("ApplySettings(override removal): %v", err)
@@ -3600,7 +3598,8 @@ func TestApplySettingsRetargetEvaluatesTheDerivedSetWhenItOmitsTheOverride(t *te
 
 // TestCheckPreparedDocumentNamesAnIndirectlyBrokenUseCase pins the completed-
 // document loop: a Firn floor the request never names but the finished
-// document no longer meets is reported on THAT use case. The apply path
+// document no longer meets is reported on THAT use case, when the Apply
+// touched it. The apply path
 // reaches this loop only when upstream's own gate passed (see the selector
 // override test above, where it does not).
 func TestCheckPreparedDocumentNamesAnIndirectlyBrokenUseCase(t *testing.T) {
@@ -3617,13 +3616,19 @@ func TestCheckPreparedDocumentNamesAnIndirectlyBrokenUseCase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseDocument: %v", err)
 	}
-	res := checkPreparedDocument(doc, SettingsApplyRequest{})
+	touched := &applyGates{scope: map[string]bool{"agent": true, "embedding": true}}
+	res := checkPreparedDocument(doc, SettingsApplyRequest{}, touched)
 	if res == nil || res.Status != "diagnostics" || len(res.Diagnostics) != 1 ||
 		res.Diagnostics[0].Code != codeEligibilityIneligible ||
 		res.Diagnostics[0].SubjectKind != "use_case" ||
 		res.Diagnostics[0].SubjectName != "embedding" {
 		t.Fatalf("checkPreparedDocument = %+v, want embedding %s diagnostic",
 			res, codeEligibilityIneligible)
+	}
+	// #493: a use case the Apply did not touch is not this edit's to refuse.
+	untouched := &applyGates{scope: map[string]bool{"agent": true}}
+	if res := checkPreparedDocument(doc, SettingsApplyRequest{}, untouched); res != nil {
+		t.Fatalf("checkPreparedDocument(embedding untouched) = %+v, want nil", res)
 	}
 }
 
@@ -3695,54 +3700,31 @@ func TestApplySettingsConsentMatrix(t *testing.T) {
 	}
 }
 
-// TestApplySettingsChallengesTheWholeNewRemoteBatch: a write that opens more
-// than one new remote destination asks about ALL of them at once, and the
-// single confirmation commits the whole batch durably. Nothing here unbinds
-// the agent route: what moves is where two of its fallbacks point.
-func TestApplySettingsChallengesTheWholeNewRemoteBatch(t *testing.T) {
+// TestApplySettingsAsksNothingForFallbackDestinations (#491): Golem chat and
+// commit messages send to the agent's model alone, so a write that points two
+// of its fallbacks at new remote destinations opens no destination Firn
+// reaches. It applies on the first call and grants nothing.
+func TestApplySettingsAsksNothingForFallbackDestinations(t *testing.T) {
 	consentPath := filepath.Join(t.TempDir(), "consent", "grants.json")
 	h := newApplyHarnessWithConsent(t, fallbackChainTargetJSON, consentPath)
-	req := h.request(t, remoteFallbackChanges()...)
 	before := h.targetBytes(t)
 
-	res, err := h.svc.ApplySettings(req)
+	res, err := h.svc.ApplySettings(h.request(t, remoteFallbackChanges()...))
 	if err != nil {
 		t.Fatalf("ApplySettings: %v", err)
 	}
 	if err := validateSettingsApplyResult(res); err != nil {
 		t.Fatalf("result is not contract-valid: %v (%+v)", err, res)
 	}
-	if res.Status != "consent_required" {
-		t.Fatalf("status = %q, want consent_required (%+v)", res.Status, res)
+	if res.Status != "applied" || res.Challenge != nil {
+		t.Fatalf("res = %+v, want applied with no challenge", res)
 	}
-	if want := wantFallbackDestinations(); !sameApplyDestinations(res.Challenge.Destinations, want) {
-		t.Fatalf("challenge destinations = %+v, want %+v", res.Challenge.Destinations, want)
-	}
-	if !bytes.Equal(before, h.targetBytes(t)) {
-		t.Fatal("the challenge wrote to the target")
+	if bytes.Equal(before, h.targetBytes(t)) {
+		t.Fatal("the write published nothing")
 	}
 	for _, dest := range wantFallbackDestinations() {
 		if h.svc.consent.Has(destinationDigest(dest.Provider, dest.Endpoint)) {
-			t.Fatalf("the challenge granted %s", dest.Provider)
-		}
-	}
-
-	confirmed := h.confirm(t, res.Challenge.Token, req)
-	if confirmed.Status != "applied" {
-		t.Fatalf("confirm = %+v, want applied", confirmed)
-	}
-	if bytes.Equal(before, h.targetBytes(t)) {
-		t.Fatal("the confirmation published nothing")
-	}
-	// Durable, not merely in memory: only a store reopened from the same file
-	// proves the whole batch survived the write.
-	reopened, err := OpenConsentStore(filesystem.NewOS(), consentPath)
-	if err != nil {
-		t.Fatalf("reopen consent store: %v", err)
-	}
-	for _, dest := range wantFallbackDestinations() {
-		if !reopened.Has(destinationDigest(dest.Provider, dest.Endpoint)) {
-			t.Fatalf("the reopened store holds no grant for %q", dest.Provider)
+			t.Fatalf("the write granted %s", dest.Provider)
 		}
 	}
 }

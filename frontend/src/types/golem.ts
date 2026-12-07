@@ -130,6 +130,10 @@ export interface RunView {
   request?: TurnDraft; // absent when reconstructed only from backend Status
   userEntryId?: string;
   error?: string;
+  /** The target the backend admitted this run for (#492): what its receipt names. */
+  destination?: ProviderDestination;
+  /** The model `run.finished` named, "provider/model"; owner-only, never projected. */
+  model?: string;
 }
 
 export interface QueuedTurn extends TurnDraft {
@@ -577,6 +581,7 @@ export type SettingsDiagnosticCode =
   | 'defaults_invalid'
   | 'key_reference_malformed'
   | 'key_reference_unavailable'
+  | 'key_reference_refused'
   | 'selector_conflict'
   | 'identifier_not_editable'
   // Write/action codes: produced by the apply pipeline, never by a load.
@@ -740,6 +745,7 @@ const DIAGNOSTIC_CODES: readonly SettingsDiagnosticCode[] = [
   'defaults_invalid',
   'key_reference_malformed',
   'key_reference_unavailable',
+  'key_reference_refused',
   'selector_conflict',
   'identifier_not_editable',
   'invalid_argument',

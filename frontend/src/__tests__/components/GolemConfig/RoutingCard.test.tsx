@@ -4,6 +4,7 @@ import { RoutingCard } from '../../../components/GolemConfig/RoutingCard';
 import { routeRowKey } from '../../../components/GolemConfig/routingRows';
 import {
   CAPABILITY_NAMES,
+  type CapabilityName,
   type ModelProjection,
   type ProviderProjection,
 } from '../../../types/golem';
@@ -15,6 +16,7 @@ import {
   type Change,
   type RouteChange,
 } from '../../../types/golemConfig';
+import { expectSpansMatchHeaders, headerLabels } from '../../helpers/tableHeaders';
 
 const model: ModelProjection = {
   role: 'chat-role',
@@ -147,7 +149,7 @@ describe('route editor Done (firn-ide#284)', () => {
   const announcementRegion = () =>
     screen
       .getAllByRole('status')
-      .find((region) => !screen.getByRole('table', { name: 'Model routing' }).contains(region));
+      .find((region) => !screen.getAllByRole('table').some((table) => table.contains(region)));
 
   it('closes the editor, restores focus to Edit, and announces from a region that survives', async () => {
     const user = userEvent.setup();
@@ -903,6 +905,94 @@ describe('selector-wide siblings (firn-ide#315, wave 6 reach)', () => {
   });
 });
 
+describe('a join that writes no capability list (#512)', () => {
+  // embedding runs on shared-model through an embedding-typed role, chat on a
+  // model of its own; neither role holds an explicit list.
+  const routes = [
+    { useCase: 'chat', role: 'chat-role' },
+    { useCase: 'embedding', role: 'embed-role' },
+  ];
+  const derivedDense: CapabilityName[] = ['chat', 'generate', 'stream'];
+  const models: ModelProjection[] = [
+    {
+      ...model,
+      modelName: 'chat-model',
+      effectiveCapabilities: derivedDense,
+      capabilityFacts: { caps: derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: derivedDense,
+    },
+    {
+      ...model,
+      role: 'embed-role',
+      modelName: 'shared-model',
+      type: 'embedding',
+      effectiveCapabilities: ['embed'],
+      capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: ['embed'],
+      routedUseCases: ['embedding'],
+    },
+  ];
+  /** chat moves onto shared-model, declared Dense with `exposedCaps`. */
+  const join = (exposedCaps: CapabilityName[]) =>
+    change({
+      modelFacts: { provider: 'hosted', model: 'shared-model', type: 'dense' },
+      capabilityFacts: { caps: exposedCaps, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps,
+      thinkMode: '',
+    });
+
+  it('leaves the unchanged route on the shared model with its own capabilities', () => {
+    // The exposure is what Dense derives and nothing on the selector holds a
+    // list, so Apply sends no override: embedding keeps embed.
+    renderProjected(routes, models, join(derivedDense));
+    const row = screen.getByTestId('route-row-embedding');
+    expect(within(row).queryByText('Incompatible')).not.toBeInTheDocument();
+    expect(within(row).getByText('Ready')).toBeInTheDocument();
+  });
+
+  it('still reads the route Incompatible when the join asserts a list', () => {
+    // An exposure Dense does not derive is sent as a selector-wide list.
+    renderProjected(routes, models, join(['chat', 'stream']));
+    const row = screen.getByTestId('route-row-embedding');
+    expect(within(row).getByText('Incompatible')).toBeInTheDocument();
+    expect(row).toHaveTextContent('needs embed');
+  });
+
+  it('reads a route Incompatible once the selector loses the only list it ran on', () => {
+    // agent's role holds shared-model's only list; planning's role derives and
+    // shows that list. agent moving to its own model takes the list along, so
+    // planning is left with what Dense derives: no tool_call.
+    const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const onShared = (role: string, useCase: string, list?: CapabilityName[]): ModelProjection => ({
+      ...model,
+      role,
+      modelName: 'shared-model',
+      effectiveCapabilities: list ?? derivedDense,
+      capabilityFacts: { caps: list ?? derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCapabilities: agentList,
+      ...(list === undefined ? {} : { capabilityOverride: list }),
+      routedUseCases: [useCase],
+    });
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'planning', role: 'plan-role' },
+      ],
+      [onShared('agent-role', 'agent', agentList), onShared('plan-role', 'planning')],
+      change({
+        useCase: 'agent',
+        modelFacts: { provider: 'hosted', model: 'agent-model', type: 'dense' },
+        capabilityFacts: { caps: agentList, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: agentList,
+        thinkMode: '',
+      })
+    );
+    const row = screen.getByTestId('route-row-planning');
+    expect(within(row).getByText('Incompatible')).toBeInTheDocument();
+    expect(row).toHaveTextContent('needs tool_call');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Wave 4d: a defined model can be routed from its own row.
 // ---------------------------------------------------------------------------
@@ -1027,7 +1117,7 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(assign()).toHaveAttribute('aria-expanded', 'true');
     expect(assign()).toHaveAttribute('aria-controls', list().id);
     expect(list()).toHaveFocus();
-    expect(within(list()).getAllByRole('option')).toHaveLength(4);
+    expect(within(list()).getAllByRole('option')).toHaveLength(5);
     // spare-m declares chat + stream: agent and planning need tool_call, embedding
     // needs embed — the same clause the picker's blocked card carries.
     expect(optionNamed('agent')).toHaveAttribute('aria-disabled', 'true');
@@ -1037,6 +1127,8 @@ describe('Defined models — Assign (wave 4d)', () => {
       within(optionNamed('planning')).getByText('planning needs tool_call')
     ).toBeInTheDocument();
     expect(optionNamed('chat')).not.toHaveAttribute('aria-disabled');
+    // #493: analysis has chat's floor, which spare-m meets.
+    expect(optionNamed('analysis')).not.toHaveAttribute('aria-disabled');
     // The open row and its list are one outlined group, keyed apart from the bare row (C6).
     expect(screen.getByTestId('defined-model-row-spare').parentElement).toHaveAttribute(
       'role',
@@ -1111,7 +1203,7 @@ describe('Defined models — Assign (wave 4d)', () => {
     render(<RoutingCard {...props()} />);
     await user.click(assign());
     const options = within(list()).getAllByRole('option');
-    // The first ENABLED use case (chat) is active on open; agent is index 0 and disabled.
+    // The first ENABLED use case (analysis) is active on open; agent is index 0 and disabled.
     expect(list()).toHaveAttribute('aria-activedescendant', options[1].id);
     await user.keyboard('{ArrowDown}');
     expect(list()).toHaveAttribute('aria-activedescendant', options[2].id);
@@ -1119,7 +1211,7 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(reveal).toHaveBeenCalledTimes(2);
     expect(reveal).toHaveBeenLastCalledWith({ block: 'nearest' });
     await user.keyboard('{End}');
-    expect(list()).toHaveAttribute('aria-activedescendant', options[3].id);
+    expect(list()).toHaveAttribute('aria-activedescendant', options[4].id);
     await user.keyboard('{Home}');
     expect(list()).toHaveAttribute('aria-activedescendant', options[0].id);
     // Enter on a disabled use case is a no-op: the list stays.
@@ -1134,8 +1226,8 @@ describe('Defined models — Assign (wave 4d)', () => {
     const user = userEvent.setup();
     render(<RoutingCard {...props()} />);
     await user.click(assign());
-    await user.keyboard('{Enter}'); // chat is active on open
-    expect(screen.getByRole('group', { name: 'Route chat' })).toBeInTheDocument();
+    await user.keyboard('{Enter}'); // analysis is active on open
+    expect(screen.getByRole('group', { name: 'Route analysis' })).toBeInTheDocument();
     expect(screen.getByTestId('model-detail')).toHaveTextContent('spare-m');
   });
 
@@ -1240,6 +1332,18 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(p.onStage).not.toHaveBeenCalled();
     expect(within(screen.getByTestId('route-row-chat')).getByText('gpt-5')).toBeInTheDocument();
   });
+
+  it('spans the open Assign list across every header column (#318)', async () => {
+    render(<RoutingCard {...props()} />);
+    await userEvent.click(assign());
+    expect(expectSpansMatchHeaders()).toBe(1);
+  });
+
+  it('names each table’s columns, Actions for assistive technology only (#318)', () => {
+    render(<RoutingCard {...props()} />);
+    const route = ['Use case', 'Provider', 'Model', 'Think', 'Status', '(Actions)'];
+    expect(headerLabels()).toEqual([route, route, ['Role', 'Provider', 'Model', '(Actions)']]);
+  });
 });
 
 // #344: a routing row names the role it runs through, so a profile whose role
@@ -1272,8 +1376,11 @@ describe('the role a routing row runs through (#344)', () => {
     // The space is a text node, not margin: a screen reader reads text, and a
     // margin alone would run the two together ("rolefast").
     expect(line?.textContent).toBe('role fast');
-    // It sits in the use-case cell, under the use case it qualifies.
-    expect(line?.closest('[role="cell"]')?.firstChild?.textContent).toBe('agent');
+    // It sits in the use-case cell, under the use case it qualifies: #490
+    // labels agent by the consumer Firn has, its key beneath.
+    const cell = line?.closest('[role="cell"]');
+    expect(cell?.firstChild?.textContent).toBe('Golem chat and commit messages');
+    expect(cell?.childNodes[1]?.textContent).toBe('agent');
     // The role named like the use case is still the Defined models row it was.
     expect(
       within(screen.getByTestId('defined-model-row-agent')).getByText('agent')
@@ -1421,4 +1528,29 @@ describe('the role a routing row runs through (#344)', () => {
     });
     expect(roleLine(screen.getByTestId('route-row-chat'))).toBeNull();
   });
+});
+
+it('spans a route diagnostic and an open route editor across every header column (#318)', async () => {
+  render(
+    <RoutingCard
+      routes={[{ useCase: 'chat', role: 'chat-role' }]}
+      models={[model]}
+      providers={[provider]}
+      draft={cleanDraft('0'.repeat(64))}
+      changes={[]}
+      rows={new Map()}
+      roleRows={new Map()}
+      selectorUseCases={new Map()}
+      routeReach={new Map()}
+      reachGroups={[]}
+      diagnostics={[
+        { code: 'duplicate_keys', subjectKind: 'use_case', subjectName: 'chat', blocking: false },
+      ]}
+      editable
+      onStage={() => {}}
+      onUnstagedChange={() => {}}
+    />
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Edit route chat' }));
+  expect(expectSpansMatchHeaders()).toBe(2);
 });
