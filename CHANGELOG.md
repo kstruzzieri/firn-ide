@@ -288,6 +288,10 @@ to skip and keeps focus on buttons while they work.
   saved as a profile. Literal keys in that file keep working, as do `${NAME}` keys in your user
   configuration. To use the file as it is, set `GO_LLM_CONFIG` to its path. A
   Firn opened from Finder or the Dock starts in `/` and was not exposed. (#524)
+- Firn now saves `.firn/run-profiles.json` and `.firn/run-recency.json` through
+  a temporary file with a random name before moving it into place, instead of a
+  fixed name that a repository could already have in its `.firn` folder.
+  Releases since v0.9.0 used the fixed name.
 
 ### Known limitations
 
