@@ -260,7 +260,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] xterm.js frontend — themed terminal with Firn Glacier colors
 - [x] Multiple terminal sessions — create, switch, close, rename, drag-to-reorder
 - [x] Graceful process termination — SIGHUP via PTY close with SIGKILL fallback
-- [x] Shell integration — OSC 133 command separators and exit-status error markers (zsh/bash)
+- [x] Shell integration — OSC 133 command separators and exit-status error markers (zsh/bash; see [what bash setups are supported](docs/shell-integration-bash.md))
 
 **Run Output Panel**
 - [x] Per-profile output display with tab selection
