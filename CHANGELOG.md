@@ -49,10 +49,11 @@ to skip and keeps focus on buttons while they work.
   destinations… are refused, so the model it sends to cannot change under it.
   A configuration with no agent model, or none at all, refuses generation with
   chat's reason. A model with no context window now generates a message
-  instead of being refused (#506); a declared window too small for the staged
-  diff sends nothing and says so. Generation identifies as Firn and sends a
-  session header only to opencode, as chat does. The golem command-line tool
-  keeps its fallbacks. (#491, #610)
+  instead of being refused (#506). Firn limits the staged diff to 48 KiB as
+  encoded for the prompt, and a declared window too small for that prompt
+  sends nothing and says so. Generation identifies as Firn and sends a session
+  header only to opencode, as chat does. The golem command-line tool keeps its
+  fallbacks. (#491, #610)
 
 ### Golem Configuration
 
@@ -89,9 +90,10 @@ to skip and keeps focus on buttons while they work.
   change alters. A route the change leaves alone no longer blocks it, even when
   that route already falls short of its use case's requirements; the route says
   so on its own row instead. The Golem model list lets you pick only models
-  Apply would accept. The `analysis` use case now has the same requirements as
-  `chat`, so Firn checks a model for it instead of asking you to accept it.
-  (#493)
+  with the capabilities Golem needs; Apply still refuses one whose provider
+  endpoint Firn cannot use. The `analysis` use case now has the same
+  requirements as `chat`, so Firn checks a model for it instead of asking you
+  to accept it. (#493)
 - Golem Configuration asks you to mark Apply anyway only when a change can
   narrow a use case Firn has no requirements on record for: by binding it to a
   model, moving it to another model, or taking a capability or Think setting
@@ -125,11 +127,13 @@ to skip and keeps focus on buttons while they work.
 ### Workspace
 
 - The file tree and search show folders whose names start with a dot, such as
-  `.github`, except `.git`, `.hg` and `.svn`. The Show hidden folders button at
-  the top of the file explorer, drawn as a folder with a dot, hides them again;
-  search follows it, and Firn remembers the choice. A folder that changed while
-  it was out of view, under a collapsed folder or in a Workspace View, no
-  longer shows its old contents when it comes back into view. (#450)
+  `.github`, except `.git`, `.hg` and `.svn`, and search also looks in files
+  whose names start with a dot, such as `.env`. The Show hidden folders button
+  at the top of the file explorer, drawn as a folder with a dot, or the
+  Explorer: Toggle Hidden Folders command hides those folders again, search
+  follows it, and Firn remembers the choice. A folder that changed while it
+  was out of view, under a collapsed folder or in a Workspace View, no longer
+  shows its old contents when it comes back into view. (#450)
 - The file tree and search show files git tracks even when a `.gitignore`
   pattern matches them, as git does: a committed file stays visible, and an
   ignored folder that holds committed files shows just those files. The tree
@@ -325,6 +329,8 @@ to skip and keeps focus on buttons while they work.
 - Firn's own git commands let git discover a bare repository on its own, so git
   run in a folder that is, or sits inside, a crafted bare repository can start a
   program that repository's configuration names (#605).
+- Search looks in a file that git tracks and a `.gitignore` pattern matches
+  even when a `.ignore` or `.rgignore` file also excludes it (#670).
 
 ## [0.15.0] - 2026-11-14
 
