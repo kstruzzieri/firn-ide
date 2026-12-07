@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.16.0] - Pending
+## [0.16.0] - 2026-12-07
 
 Golem Configuration opens on a Golem model card that changes the model running
 Golem chat and commit messages in one step, and the Add provider form can fill
