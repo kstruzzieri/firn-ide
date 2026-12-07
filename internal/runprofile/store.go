@@ -556,21 +556,26 @@ func (s *Store) writeRecencyLocked(state map[string]ProfileUIState) error {
 	return s.atomicWriteLocked(recencyFileName, data)
 }
 
+// unsyncedFS exposes only the FileSystem methods, so WriteFileAtomic writes
+// without fsyncing the file or the .firn directory, as this store always has.
+// A failed directory sync lands after the rename: the file would be written
+// but the save reported as failed, and its baseline left stale.
+// ponytail: no durability; a crash can leave an empty file, which Load treats
+// as absent. Fsync here only with a sync failure that still counts as saved.
+type unsyncedFS struct{ filesystem.FileSystem }
+
 // atomicWriteLocked writes data to <root>/<relName> via a sibling temp file and
 // a rename, so a torn write can never corrupt the destination — important
-// because the recency sidecar is written frequently. Caller holds s.mu.
+// because the recency sidecar is written frequently. The temp name is random:
+// .firn comes from the repository, so a file or link already at a fixed name
+// would be written through. Caller holds s.mu.
 func (s *Store) atomicWriteLocked(relName string, data []byte) error {
 	dir := filepath.Join(s.workspaceRoot, ".firn")
 	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating .firn directory: %w", err)
 	}
-	finalPath := filepath.Join(s.workspaceRoot, relName)
-	tmpPath := finalPath + ".tmp"
-	if err := s.fs.WriteFile(tmpPath, data, fs.FileMode(0o644)); err != nil {
-		return fmt.Errorf("writing temp file %s: %w", relName, err)
-	}
-	if err := s.fs.Rename(tmpPath, finalPath); err != nil {
-		return fmt.Errorf("renaming %s into place: %w", relName, err)
+	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, filepath.Join(s.workspaceRoot, relName), data, fs.FileMode(0o644)); err != nil {
+		return fmt.Errorf("writing %s: %w", relName, err)
 	}
 	return nil
 }

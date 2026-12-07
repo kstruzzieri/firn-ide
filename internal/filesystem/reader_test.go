@@ -1300,9 +1300,9 @@ func TestSetTrackedLister_ReadSwitchAlwaysRelistsReopenedRoot(t *testing.T) {
 			if _, err := reader.TrackedIgnoredFiles(root, true); err != nil {
 				t.Fatal(err)
 			}
-			_, otherErr := reader.TrackedIgnoredFiles(other, true)
-			if (otherErr != nil) != test.otherFails {
-				t.Fatalf("other root error = %v, want failure=%t", otherErr, test.otherFails)
+			// A failed listing reads on without tracked files (#669).
+			if otherFiles, otherErr := reader.TrackedIgnoredFiles(other, true); otherErr != nil || len(otherFiles) != 0 {
+				t.Fatalf("other root = %v, %v; want no files and no error", otherFiles, otherErr)
 			}
 			if !test.otherFails {
 				reader.SetTrackedIgnored(root, []string{"old.md"}) // A late status while other is open.
@@ -1313,6 +1313,27 @@ func TestSetTrackedLister_ReadSwitchAlwaysRelistsReopenedRoot(t *testing.T) {
 				t.Fatalf("reopened root = %v, %v; want fresh new.md", files, err)
 			}
 		})
+	}
+}
+
+// TestRefreshTrackedIgnored_FirstSetAfterReadWithoutReportsReplaced (#669):
+// the listing that stores root's first set after a read went ahead without
+// one reports replaced itself, under the lock that stores it, so whichever
+// overlapping caller wins reports the folders. Another root's first set
+// stays an ordinary first publication.
+func TestRefreshTrackedIgnored_FirstSetAfterReadWithoutReportsReplaced(t *testing.T) {
+	root, other := filepath.FromSlash("/ws/a"), filepath.FromSlash("/ws/b")
+	reader := NewDirectoryReader(&Mock{})
+	reader.SetTrackedLister(func(string) ([]string, error) { return nil, errors.New("listing unavailable") }, nil)
+	if _, err := reader.TrackedIgnoredFiles(root, true); err != nil {
+		t.Fatal(err)
+	}
+	dirs, replaced, err := reader.RefreshTrackedIgnored(root, func() ([]string, error) { return []string{"a.md"}, nil })
+	if err != nil || !replaced || len(dirs) != 1 || dirs[0] != root {
+		t.Fatalf("first set after a read without = %v, %t, %v; want replaced naming %s", dirs, replaced, err, root)
+	}
+	if _, replaced, err := reader.RefreshTrackedIgnored(other, func() ([]string, error) { return []string{"b.md"}, nil }); err != nil || replaced {
+		t.Fatalf("first set of a root read normally = %t, %v; want not replaced", replaced, err)
 	}
 }
 
@@ -1331,8 +1352,12 @@ func TestSetTrackedLister_FailedReopenRemainsRetryable(t *testing.T) {
 		return []string{"a.md"}, nil
 	}, nil)
 	for _, path := range []string{root, other, root, root} {
-		if _, err := reader.TrackedIgnoredFiles(path, true); (err != nil) != (path == other) {
-			t.Fatalf("TrackedIgnoredFiles(%s) error = %v; want only the uncached other root to fail", path, err)
+		files, err := reader.TrackedIgnoredFiles(path, true)
+		if err != nil {
+			t.Fatalf("TrackedIgnoredFiles(%s) error = %v; a failed listing must not fail the read (#669)", path, err)
+		}
+		if path == other && len(files) != 0 {
+			t.Fatalf("TrackedIgnoredFiles(%s) = %v; an uncached root whose listing failed has no tracked files", path, files)
 		}
 	}
 	if calls != 3 {
