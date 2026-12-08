@@ -36,7 +36,7 @@ Firn IDE brings the focused, keyboard-first productivity of JetBrains IDEs to a 
 | Dependency Upgrades | **COMPLETE** | #40 |
 | Code Quality | **IN PROGRESS** | #42 closed; #41 remains an incremental extraction constraint, not a standalone refactor project |
 | Accessibility | **COMPLETE** | #43 closed via PR #201 after the WCAG AA remainder and automated evidence landed; a human VoiceOver/NVDA pass remains prudent release validation |
-| Future Features | **IN PROGRESS** | #44 shipped via PR #206 and is closed; #45/#46 are unlocked; #226 Golem chat panel shipped via PR #262 on the #165 embedded runtime; #263 Phase 1 and slices A and B shipped via PRs #269/#270/#272, Slice C named profiles and the narrow-pane redesign via PR #333 (2026-09-18, closing #284/#308/#309/#310/#315), exposure chips, filled model cards and the model note via PR #343 (2026-09-20), the staged-changes bar's deltas in the rows' amber-italic glyph via PR #347 (2026-09-21, closing #345), each routing row's role line and the Defined models band via PR #354 (2026-09-24, closing #344/#348), and text separators for assistive technology via PR #357 (2026-09-25, closing #356), all after the release; #285 phase routing shipped via PR #287, and #271 center panel and undock shipped via PR #288; #264/#265, the polish follow-ups #289/#291, the role picker (#353), and the configuration-workspace follow-ups filed from its live gates and reviews (#293, #307, #311, #314, #316-#319, #321-#323, #335-#338, #340-#342, #349, #350, #355) remain open, with #312 and #339 closed as shipped in #333 and #334 folded into #353; the new-chat, run-profile and restore defects #359-#361 are scheduled by the release contracts |
+| Future Features | **IN PROGRESS** | #44 shipped via PR #206 and is closed; #45/#46 are unlocked; #226 Golem chat panel shipped via PR #262 on the #165 embedded runtime; #263 Phase 1 and slices A and B shipped via PRs #269/#270/#272, Slice C named profiles and the narrow-pane redesign via PR #333 (2026-09-18, closing #284/#308/#309/#310/#315), exposure chips, filled model cards and the model note via PR #343 (2026-09-20), the staged-changes bar's deltas in the rows' amber-italic glyph via PR #347 (2026-09-21, closing #345), each routing row's role line and the Defined models band via PR #354 (2026-09-24, closing #344/#348), and text separators for assistive technology via PR #357 (2026-09-25, closing #356), all after the release; #285 phase routing shipped via PR #287, and #271 center panel and undock shipped via PR #288; #264/#265, the polish follow-ups #289/#291, the role picker (#353), and the configuration-workspace follow-ups filed from its live gates and reviews (#293, #317, #319, #321, #323, #336, #340-#342; the rest filed then, #307, #311, #314, #316, #318, #322, #335, #337, #338, #349, #350 and #355, are closed) remain open, with #312 and #339 closed as shipped in #333 and #334 folded into #353; the new-chat, run-profile and restore defects #359-#361 are scheduled by the release contracts |
 | Platform | **COMPLETE** | #273 Wails v3.0.0-beta.16 host migration shipped via PRs #274/#280; macOS floor raised to 12, Linux pinned to WebKit2GTK 4.1 (GTK3); #281 (GTK4 + WebKitGTK 6.0, gates v3.1) and #282 hygiene follow-ups open |
 | Bug Fixes | **COMPLETE** | #33, #34, #194, and #204 closed; linked-worktree Git isolation shipped via PR #197; editor nav-scroll (#216/#218) and clipped run-profile adopt button (#227) fixed |
 
@@ -81,9 +81,11 @@ plus the post-freeze fixes its [contract](releases/v0.16.0.md) admitted:
 4. **Terminal:** terminals set `TERM`, hang up their shell on close so it can
    save its history, and keep zsh history in its usual file (#556, #558,
    #560).
-5. **Accessibility:** VoiceOver speaks announcements it used to skip or
-   repeat, and keyboard focus stays on busy buttons and in the run-profile
-   form (#550, #547, #552, #591).
+5. **Accessibility:** VoiceOver speaks status and error messages it used to
+   skip, and the destination approval prompt no longer repeats itself every
+   second. Busy buttons keep keyboard focus or move it to the next place to
+   work, and the run-profile form keeps focus in its delete row and hands it
+   to New profile when it closes (#550, #591, #547, #552).
 
 **v0.15.0 (2026-11-14)** shipped what `develop` held at the 2026-11-04 freeze,
 plus the post-freeze fixes its [contract](releases/v0.15.0.md) admitted:
