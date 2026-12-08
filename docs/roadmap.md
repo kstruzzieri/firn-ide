@@ -36,7 +36,7 @@ Firn IDE brings the focused, keyboard-first productivity of JetBrains IDEs to a 
 | Dependency Upgrades | **COMPLETE** | #40 |
 | Code Quality | **IN PROGRESS** | #42 closed; #41 remains an incremental extraction constraint, not a standalone refactor project |
 | Accessibility | **COMPLETE** | #43 closed via PR #201 after the WCAG AA remainder and automated evidence landed; a human VoiceOver/NVDA pass remains prudent release validation |
-| Future Features | **IN PROGRESS** | #44 shipped via PR #206 and is closed; #45/#46 are unlocked; #226 Golem chat panel shipped via PR #262 on the #165 embedded runtime; #263 Phase 1 and slices A and B shipped via PRs #269/#270/#272, Slice C named profiles and the narrow-pane redesign via PR #333 (2026-09-18, closing #284/#308/#309/#310/#315), exposure chips, filled model cards and the model note via PR #343 (2026-09-20), the staged-changes bar's deltas in the rows' amber-italic glyph via PR #347 (2026-09-21, closing #345), each routing row's role line and the Defined models band via PR #354 (2026-09-24, closing #344/#348), and text separators for assistive technology via PR #357 (2026-09-25, closing #356), all after the release; #285 phase routing shipped via PR #287, and #271 center panel and undock shipped via PR #288; #264/#265, the polish follow-ups #289/#291, the role picker (#353), and the configuration-workspace follow-ups filed from its live gates and reviews (#293, #307, #311, #314, #316-#319, #321-#323, #335-#338, #340-#342, #349, #350, #355) remain open, with #312 and #339 closed as shipped in #333 and #334 folded into #353; the new-chat, run-profile and restore defects #359-#361 are scheduled by the release contracts |
+| Future Features | **IN PROGRESS** | #44 shipped via PR #206 and is closed; #45/#46 are unlocked; #226 Golem chat panel shipped via PR #262 on the #165 embedded runtime; #263 Phase 1 and slices A and B shipped via PRs #269/#270/#272, Slice C named profiles and the narrow-pane redesign via PR #333 (2026-09-18, closing #284/#308/#309/#310/#315), exposure chips, filled model cards and the model note via PR #343 (2026-09-20), the staged-changes bar's deltas in the rows' amber-italic glyph via PR #347 (2026-09-21, closing #345), each routing row's role line and the Defined models band via PR #354 (2026-09-24, closing #344/#348), and text separators for assistive technology via PR #357 (2026-09-25, closing #356), all after the release; #285 phase routing shipped via PR #287, and #271 center panel and undock shipped via PR #288; #264/#265, the polish follow-ups #289/#291, the role picker (#353), and the configuration-workspace follow-ups filed from its live gates and reviews (#293, #317, #319, #321, #323, #336, #340-#342; the rest filed then, #307, #311, #314, #316, #318, #322, #335, #337, #338, #349, #350 and #355, are closed) remain open, with #312 and #339 closed as shipped in #333 and #334 folded into #353; the new-chat, run-profile and restore defects #359-#361 are scheduled by the release contracts |
 | Platform | **COMPLETE** | #273 Wails v3.0.0-beta.16 host migration shipped via PRs #274/#280; macOS floor raised to 12, Linux pinned to WebKit2GTK 4.1 (GTK3); #281 (GTK4 + WebKitGTK 6.0, gates v3.1) and #282 hygiene follow-ups open |
 | Bug Fixes | **COMPLETE** | #33, #34, #194, and #204 closed; linked-worktree Git isolation shipped via PR #197; editor nav-scroll (#216/#218) and clipped run-profile adopt button (#227) fixed |
 
@@ -48,16 +48,44 @@ This section supersedes the archived delivery narrative below for current priori
 
 ### Repository health
 
-- `v0.15.0` is live from `main` at `6fd3aae` (PR #576, 2026-11-14). The release workflow, Build, Tests, and Lint passed. macOS amd64/arm64, Linux amd64, Windows amd64, and `SHA256SUMS` are published, all built with go1.27.4 (#574).
-- Releases now run on a three-week train, each with a contract in [`docs/releases/`](releases/README.md): `v0.15.0` shipped 2026-11-14, four days after its planned 2026-11-10 (its contract records why), and `v0.16.0` targets 2026-11-30, moved from 2026-12-01 when its freeze moved to 2026-11-25. A patch release is cut only for a regression or data loss.
+- `v0.16.0` is live from `main` at `717e525` (PR #688, 2026-12-07). The release workflow, Build, Tests, and Lint passed. macOS amd64/arm64, Linux amd64, Windows amd64, and `SHA256SUMS` are published, all built with go1.27.4.
+- Releases now run on a three-week train, each with a contract in [`docs/releases/`](releases/README.md): `v0.16.0` shipped 2026-12-07, a week after its planned 2026-11-30 (its contract records why), and `v0.17.0` targets 2027-01-05, moved from 2026-12-22 when #684 joined it first. A patch release is cut only for a regression or data loss.
 - #39 removed the eager all-language chunk: initial static JavaScript fell from **541,248 gzip bytes to 399,225 gzip bytes** (26.24%) with a manifest regression gate.
 - Git, LSP, search, commands, and merge-session state already have dedicated seams. Do not run #41 as a big-bang refactor; extract only the run domain if #146 directly needs it.
-- Release documentation and install examples now target `v0.15.0`.
+- Release documentation and install examples now target `v0.16.0`.
 - PR #228 raised the module to **Go 1.25** and switched every workflow from a repeated `go-version` literal to `go-version-file: 'go.mod'`, so the module is the single source of truth for future upgrades. The pinned `golangci-lint` v2.11.4 is built with go1.26.1 and therefore analyzes a 1.25 module without complaint. Workflow Wails installs now pin `wails3` to the module's `v3.0.0-beta.16`; cross-platform PR verification remains a future release-engineering improvement. #373 (PR #420, 2026-10-10) moved the `toolchain` line to go1.27.2 after Go 1.25 left security support; the `go 1.25.0` directive stays, golangci-lint is pinned at v2.14.0 (the first release that reads go1.27.2 export data), the Taskfiles name garble v0.18.0 for obfuscated builds, and the generated bindings were regenerated (Go 1.27 routes `json.RawMessage` through `encoding/json/jsontext`).
 - #194 removed the linked-worktree Git-environment safety gate; new worktrees may branch from current `develop` after verifying a clean baseline.
 - The merge-resolution MVP (#164 Phase 2) generated its own follow-up backlog — #219-#223 — and the Phase 3 confidence layer added #240-#242, rather than any observed regression. Treat those as scoped enhancements, not defects.
 
 ### Latest delivery wave
+
+**v0.16.0 (2026-12-07)** shipped what `develop` held at the 2026-11-25 freeze,
+plus the post-freeze fixes its [contract](releases/v0.16.0.md) admitted:
+
+1. **Golem model:** a model card that changes the model behind Golem chat and
+   commit messages in one step (#490), provider presets in the Add provider
+   form (#322), commit messages sent only to that model (#491), a line naming
+   the model a request went to (#492), Apply that checks only Golem's model
+   and the routes a change touches (#493, #350, #337), and a Declare form that
+   sets a model's context window (#506). A `models.json` in Firn's starting
+   folder can no longer read environment variables (#524).
+2. **File tree and search:** dot-folders and tracked files a `.gitignore`
+   pattern matches, with a Show hidden folders button (#450, #536). PR #671
+   fixed a regression from #540 after the freeze: a folder git cannot list
+   shows in the tree and search again (#669).
+3. **Saving and files:** a run-profiles file Firn finds changed on disk is not
+   saved over, and an unreadable last-run file is not rewritten (#397,
+   #442); file names keep a backslash on macOS and Linux (#510); open files
+   without unsaved edits reload when git replaces them (#563); and run-profile
+   files are written through temporary files with random names (#673).
+4. **Terminal:** terminals set `TERM`, hang up their shell on close so it can
+   save its history, and keep zsh history in its usual file (#556, #558,
+   #560).
+5. **Accessibility:** VoiceOver speaks status and error messages it used to
+   skip, and the destination approval prompt no longer repeats itself every
+   second. Busy buttons keep keyboard focus or move it to the next place to
+   work, and the run-profile form keeps focus in its delete row and hands it
+   to New profile when it closes (#550, #591, #547, #552).
 
 **v0.15.0 (2026-11-14)** shipped what `develop` held at the 2026-11-04 freeze,
 plus the post-freeze fixes its [contract](releases/v0.15.0.md) admitted:
