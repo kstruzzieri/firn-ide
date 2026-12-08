@@ -113,7 +113,8 @@ commit messages under the same sensitive-path rules: a staged file the policy
 denies is withheld from the model by name and content, and the Git panel lists
 it locally.
 
-Still ahead: durable multi-conversation history (#264), token and context usage
+Still ahead: a chat list for each workspace that follows the open workspace
+(#684), chats kept across a restart (#264), token and context usage
 once `go-llm` emits it (#265), and a guarded preview-and-apply mode for
 mutating edits (#261).
 
@@ -299,7 +300,7 @@ If the Golem consent store becomes unavailable — a banner appears, and remote 
 - [ ] Git merge follow-ups — auto-merged region hints (#220), key-hold preview (#219), multi-file conflict rail (#221), bulk take-Current/Incoming (#223), pre-stage diagnostics check (#240), base-relative word marks (#241)
 - [ ] Git — richer branch/VCS menu (#166)
 - [ ] Context menus (#45) and breadcrumb navigation (#46)
-- [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, durable multi-conversation history (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
+- [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, a chat list for each workspace (#684), chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
 - [ ] Linux — GTK4 and WebKitGTK 6.0 (#281), required before Wails v3.1, which drops the GTK3 path this release targets
 
 ## Project Structure
@@ -404,7 +405,7 @@ See the [Roadmap](docs/roadmap.md) for implementation progress and all tracked i
 
 Active tracks:
 
-1. **Golem:** v0.17.0 moves Firn to go-llm v0.8.0 with runtime profiles (#480, #494), lists a provider's models for the current key (#495) and lets the picker and route editor offer and check every listed model (#496), says where each capability answer comes from (#459), and names the provider behind a refused run for most refusals (#497). The configuration UI epic (#263) stays open for the add-use-case control, the role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and the Slice D inventory-backed picker. After those come durable multi-conversation history (#264), whose design comes first, and token/context usage (#265), which waits on `go-llm` emitting usage; guarded preview mode (#261) follows. Model card contrast (#293) rolls to v0.17.0's Stretch list, Golem chat readability (#291, #381) is on the v0.17.0 milestone, and the panel/undock follow-ups (#289) are queued behind the rest.
+1. **Golem:** v0.17.0 first makes Golem chat follow the open workspace, with a chat list for each workspace (#684), then moves Firn to go-llm v0.8.0 with runtime profiles (#480, #494), lists a provider's models for the current key (#495) and lets the picker and route editor offer and check every listed model (#496), says where each capability answer comes from (#459), and names the provider behind a refused run for most refusals (#497). Provider API keys added in Golem settings already go to the system credential store on `develop` (#435) and ship with it. The configuration UI epic (#263) stays open for the add-use-case control, the role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and the Slice D inventory-backed picker. After those come chats kept across a restart (#264), whose design comes first, and token/context usage (#265), which waits on `go-llm` emitting usage; guarded preview mode (#261) follows. Model card contrast (#293) rolls to v0.17.0's Stretch list, Golem chat readability (#291, #381) is on the v0.17.0 milestone, and the panel/undock follow-ups (#289) are queued behind the rest.
 2. **Platform:** Linux must move to GTK4 and WebKitGTK 6.0 (#281) before Wails v3.1 can be adopted, since v3.1 drops the GTK3 path this release still targets. Migration hygiene follow-ups are tracked in #282.
 3. **Git merge:** #164 is closed; the remaining backlog is auto-merged region hints (#220), key-hold preview (#219), the multi-file conflict rail (#221), bulk take-Current/Incoming (#223), and the phase 3 diagnostics follow-ups (#240, #241). Destructive VCS operations (#166) come after.
 4. **Command UX:** context menus (#45) and breadcrumbs (#46), both reusing the #44 command registry.

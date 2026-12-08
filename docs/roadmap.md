@@ -48,16 +48,42 @@ This section supersedes the archived delivery narrative below for current priori
 
 ### Repository health
 
-- `v0.15.0` is live from `main` at `6fd3aae` (PR #576, 2026-11-14). The release workflow, Build, Tests, and Lint passed. macOS amd64/arm64, Linux amd64, Windows amd64, and `SHA256SUMS` are published, all built with go1.27.4 (#574).
-- Releases now run on a three-week train, each with a contract in [`docs/releases/`](releases/README.md): `v0.15.0` shipped 2026-11-14, four days after its planned 2026-11-10 (its contract records why), and `v0.16.0` targets 2026-11-30, moved from 2026-12-01 when its freeze moved to 2026-11-25. A patch release is cut only for a regression or data loss.
+- `v0.16.0` is live from `main` at `717e525` (PR #688, 2026-12-07). The release workflow, Build, Tests, and Lint passed. macOS amd64/arm64, Linux amd64, Windows amd64, and `SHA256SUMS` are published, all built with go1.27.4.
+- Releases now run on a three-week train, each with a contract in [`docs/releases/`](releases/README.md): `v0.16.0` shipped 2026-12-07, a week after its planned 2026-11-30 (its contract records why), and `v0.17.0` targets 2027-01-05, moved from 2026-12-22 when #684 joined it first. A patch release is cut only for a regression or data loss.
 - #39 removed the eager all-language chunk: initial static JavaScript fell from **541,248 gzip bytes to 399,225 gzip bytes** (26.24%) with a manifest regression gate.
 - Git, LSP, search, commands, and merge-session state already have dedicated seams. Do not run #41 as a big-bang refactor; extract only the run domain if #146 directly needs it.
-- Release documentation and install examples now target `v0.15.0`.
+- Release documentation and install examples now target `v0.16.0`.
 - PR #228 raised the module to **Go 1.25** and switched every workflow from a repeated `go-version` literal to `go-version-file: 'go.mod'`, so the module is the single source of truth for future upgrades. The pinned `golangci-lint` v2.11.4 is built with go1.26.1 and therefore analyzes a 1.25 module without complaint. Workflow Wails installs now pin `wails3` to the module's `v3.0.0-beta.16`; cross-platform PR verification remains a future release-engineering improvement. #373 (PR #420, 2026-10-10) moved the `toolchain` line to go1.27.2 after Go 1.25 left security support; the `go 1.25.0` directive stays, golangci-lint is pinned at v2.14.0 (the first release that reads go1.27.2 export data), the Taskfiles name garble v0.18.0 for obfuscated builds, and the generated bindings were regenerated (Go 1.27 routes `json.RawMessage` through `encoding/json/jsontext`).
 - #194 removed the linked-worktree Git-environment safety gate; new worktrees may branch from current `develop` after verifying a clean baseline.
 - The merge-resolution MVP (#164 Phase 2) generated its own follow-up backlog — #219-#223 — and the Phase 3 confidence layer added #240-#242, rather than any observed regression. Treat those as scoped enhancements, not defects.
 
 ### Latest delivery wave
+
+**v0.16.0 (2026-12-07)** shipped what `develop` held at the 2026-11-25 freeze,
+plus the post-freeze fixes its [contract](releases/v0.16.0.md) admitted:
+
+1. **Golem model:** a model card that changes the model behind Golem chat and
+   commit messages in one step (#490), provider presets in the Add provider
+   form (#322), commit messages sent only to that model (#491), a line naming
+   the model a request went to (#492), Apply that checks only Golem's model
+   and the routes a change touches (#493, #350, #337), and a Declare form that
+   sets a model's context window (#506). A `models.json` in Firn's starting
+   folder can no longer read environment variables (#524).
+2. **File tree and search:** dot-folders and tracked files a `.gitignore`
+   pattern matches, with a Show hidden folders button (#450, #536). PR #671
+   fixed a regression from #540 after the freeze: a folder git cannot list
+   shows in the tree and search again (#669).
+3. **Saving and files:** a run-profiles file Firn finds changed on disk is not
+   saved over, and an unreadable last-run file is not rewritten (#397,
+   #442); file names keep a backslash on macOS and Linux (#510); open files
+   without unsaved edits reload when git replaces them (#563); and run-profile
+   files are written through temporary files with random names (#673).
+4. **Terminal:** terminals set `TERM`, hang up their shell on close so it can
+   save its history, and keep zsh history in its usual file (#556, #558,
+   #560).
+5. **Accessibility:** VoiceOver speaks announcements it used to skip or
+   repeat, and keyboard focus stays on busy buttons and in the run-profile
+   form (#550, #547, #552, #591).
 
 **v0.15.0 (2026-11-14)** shipped what `develop` held at the 2026-11-04 freeze,
 plus the post-freeze fixes its [contract](releases/v0.15.0.md) admitted:
