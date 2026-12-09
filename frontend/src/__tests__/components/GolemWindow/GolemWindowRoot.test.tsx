@@ -36,7 +36,6 @@ for (const path of FORBIDDEN) {
     throw new Error(`GolemWindowRoot must not reach ${path}`);
   });
 }
-
 const stopSatellite = jest.fn();
 const startSatellite = jest.fn(() => stopSatellite);
 const requestReDockMock = jest.fn(() => Promise.resolve());
@@ -636,6 +635,100 @@ describe('window chrome contract', () => {
     expect(barCss.slice(barCss.indexOf('@media (prefers-reduced-motion: reduce)'))).toContain(
       '.control'
     );
+  });
+
+  // The window reuses Plan A's classes outside `.panel` (title bar, chips row).
+  // A `var(--golem-*)` with no declaration above it is invalid at computed-value
+  // time: the workspace chip drew white and the live dot vanished (#694). No
+  // stylesheet is loaded here, but identity-obj-proxy renders each class under
+  // its own name, so every rule that reads a Golem hue can be matched against
+  // the live window and each match must sit inside a rule that declares it.
+  // Ceiling: a token scan, not a CSS parser. A declaration inside an at-rule
+  // counts as unconditional, and a class name both stylesheets define is
+  // checked against both.
+  it('declares every Golem hue above each element of the window that reads it', () => {
+    install(
+      viewOf(
+        conversation({
+          activeRunId: 'r1',
+          runs: {
+            r1: { identity: { ...identity('conv-a'), runId: 'r1' }, phase: 'running', lastSeq: 0 },
+          },
+        })
+      )
+    );
+    render(<GolemWindowRoot />);
+    // Each state a hue is drawn in: the run is live and the disclosure open.
+    screen.getByText('Connection').closest('details')!.open = true;
+
+    const rules = [
+      ...(panelCss + css).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g),
+    ].map(([, selectors, body]) => ({
+      // Commas inside :not() or :is() do not separate selectors.
+      selectors: selectors.split(/,(?![^(]*\))/).map((selector) => selector.trim()),
+      declares: [...body.matchAll(/(--golem-[\w-]+)\s*:/g)].map((match) => match[1]),
+      reads: [...body.matchAll(/var\(\s*(--golem-[\w-]+)/g)].map((match) => match[1]),
+    }));
+    const scopeOf = (hue: string) =>
+      rules.filter((rule) => rule.declares.includes(hue)).flatMap((rule) => rule.selectors);
+
+    const matched: string[] = [];
+    const unscoped = rules.flatMap(({ selectors, reads }) =>
+      reads.length === 0
+        ? []
+        : selectors.flatMap((selector) => {
+            // A pseudo-element is drawn by, and a state pseudo-class applies to,
+            // the element the rest of the selector names: that element is the
+            // one that has to see the hue, in any state.
+            const query = selector.replace(/::[\w-]+|:(hover|focus-visible|focus|active)\b/g, '');
+            const elements = [...document.querySelectorAll(query)];
+            if (elements.length > 0) matched.push(selector);
+            return elements.flatMap((element) =>
+              reads
+                .filter((hue) => element.closest(scopeOf(hue).join(',') || ':not(*)') === null)
+                .map((hue) => `${selector} reads ${hue}`)
+            );
+          })
+    );
+
+    // The four the window draws outside `.panel`: without them in the match
+    // set this would pass on a render that never reached its chrome.
+    expect(matched).toEqual(
+      expect.arrayContaining([
+        ".tileIcon[data-live='true']",
+        '.liveDot',
+        '.workspace',
+        '.chipDetails[open] .chipSummary',
+      ])
+    );
+    expect([...new Set(unscoped)]).toEqual([]);
+  });
+
+  // identity-obj-proxy answers any key with its own name, so the test above
+  // cannot tell `panelStyles.hues` from `styles.hues`: the window stylesheet
+  // defines no `.hues`, and in the app that class would declare nothing. This
+  // pins every class the window reads to the stylesheet it reads it from.
+  it('reads each class from the stylesheet that defines it', () => {
+    const dir = resolve(__dirname, '../../../components/GolemWindow');
+    const source = readFileSync(resolve(dir, 'GolemWindowRoot.tsx'), 'utf8');
+    const sheets = new Map(
+      [...source.matchAll(/^import (\w+) from '(.+\.module\.css)';$/gm)].map(([, name, file]) => [
+        name,
+        readFileSync(resolve(dir, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''),
+      ])
+    );
+    expect([...sheets.keys()]).toEqual(
+      expect.arrayContaining(['barStyles', 'panelStyles', 'styles'])
+    );
+
+    const references = [...source.matchAll(/\b(\w+)\.(\w+)\b/g)].filter(([, name]) =>
+      sheets.has(name)
+    );
+    expect(references.map(([reference]) => reference)).toContain('panelStyles.hues');
+    const undefinedClasses = references
+      .filter(([, name, key]) => !new RegExp(`\\.${key}(?![\\w-])`).test(sheets.get(name)!))
+      .map(([reference]) => reference);
+    expect(undefinedClasses).toEqual([]);
   });
 });
 

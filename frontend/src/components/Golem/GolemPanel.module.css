@@ -26,13 +26,21 @@
  *   --golem-red     the mockups' cancel uses --err (#ef4444), which lands at
  *                   3.90:1 on its own 12% tint — under AA. Lifted to the ramp's
  *                   lighter red: same idiom, 5.00:1 (hover tint 18%, 4.53:1).
+ *
+ * `.hues` carries them for a host whose Golem chrome sits outside `.panel`:
+ * the undocked window draws its title bar and chips row as siblings of it, so
+ * the window root wears `.hues` too. That root also carries
+ * data-accent="project", so --golem-accent resolves to the same blue there.
  */
-.panel {
+.panel,
+.hues {
   --golem-accent: var(--accent);
   --golem-teal: #12b5cd;
   --golem-purple: var(--palette-purple);
   --golem-red: var(--palette-red);
+}
 
+.panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
