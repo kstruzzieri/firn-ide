@@ -140,27 +140,17 @@ export function GolemWindowRoot() {
   return (
     // data-accent pins the window to the glacier accent the docked panel uses,
     // so the two hosts of the same conversation never differ in hue. `hues`
-    // declares the Golem colors here: the title bar and chips row below are
-    // siblings of `.panel`, so they would not see its declarations.
+    // declares the Golem colors here: the chips row below is a sibling of
+    // `.panel`, so it would not see its declarations.
     <div className={`${styles.window} ${panelStyles.hues}`} data-accent="project">
       <header className={styles.titlebar} data-traffic-lights={isMac() ? 'true' : undefined}>
         <span className={styles.wordmark}>
-          {/* The mark doubles as the live indicator. Decorative — the sr-only
-              status beside it carries the state. */}
-          <img
-            className={panelStyles.tileIcon}
-            src={golemIcon}
-            alt=""
-            draggable={false}
-            data-live={statusLabel ? 'true' : undefined}
-          />
+          {/* Decorative, and still while a run is live: the chat shows the run
+              (its working line, or the approval it waits on), and the sr-only
+              status beside it names the phase. */}
+          <img src={golemIcon} alt="" draggable={false} />
           <span className={styles.name}>GOLEM</span>
-          {statusLabel && (
-            <>
-              <span className={panelStyles.liveDot} aria-hidden="true" />
-              <span className={panelStyles.srOnly}>{statusLabel}</span>
-            </>
-          )}
+          {statusLabel && <span className={panelStyles.srOnly}>{statusLabel}</span>}
         </span>
         <div className={barStyles.controls}>
           <button

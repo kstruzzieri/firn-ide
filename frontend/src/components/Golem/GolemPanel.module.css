@@ -28,7 +28,7 @@
  *                   lighter red: same idiom, 5.00:1 (hover tint 18%, 4.53:1).
  *
  * `.hues` carries them for a host whose Golem chrome sits outside `.panel`:
- * the undocked window draws its title bar and chips row as siblings of it, so
+ * the undocked window draws its chips row as a sibling of it, so
  * the window root wears `.hues` too. That root also carries
  * data-accent="project", so --golem-accent resolves to the same blue there.
  */
@@ -62,31 +62,12 @@
   flex: none;
 }
 
-/* While a run is active the mark breathes: a smooth opacity fade 100%↔30% plus
-   a constant soft golem-blue halo so it reads as "lit". Opacity is animated, not
-   `drop-shadow` — WKWebView does not interpolate an animated `drop-shadow`
-   filter and snaps between keyframes (the blink); opacity tweens reliably. The
-   halo is a static filter, so it never blinks and dims together with the mark. */
-.tileIcon[data-live='true'] {
-  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--golem-accent) 40%, transparent));
-  animation: golemBreathe 2s ease-in-out infinite;
-}
-
 /* The undock control's glyph. A character rather than an icon component: it is
    the standard "open in a new window" mark, and the button's label carries the
    meaning for anyone who cannot see it. */
 .undockGlyph {
   font-size: 13px;
   line-height: 1;
-}
-
-.liveDot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background-color: var(--golem-accent);
-  box-shadow: 0 0 8px var(--golem-accent);
-  animation: golemBreath 1.2s ease-in-out infinite;
 }
 
 .chipsRow {
@@ -139,17 +120,7 @@
   overflow-wrap: anywhere;
 }
 
-@keyframes golemBreathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
-}
-
-/* The streaming caret / working dot blink. */
+/* The streaming caret's blink: the one thing a run animates. */
 @keyframes golemBreath {
   50% {
     opacity: 0.4;
@@ -214,7 +185,8 @@
 }
 
 /* The working line under the transcript: an obvious "agent is running" notice,
-   dim like the surrounding chrome, with a glowing golem-blue pulse. */
+   dim like the surrounding chrome. Its words and timer say the run is live, so
+   it carries no pulsing dot. */
 .workingNotice {
   display: flex;
   align-items: center;
@@ -222,16 +194,6 @@
   padding: 4px 2px;
   color: var(--text-muted);
   font-size: 11px;
-}
-
-.workingDot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--golem-accent);
-  box-shadow: 0 0 6px var(--golem-accent);
-  animation: golemBreath 1.2s ease-in-out infinite;
 }
 
 .workingElapsed {
@@ -959,9 +921,6 @@
     transition: none;
   }
 
-  .tileIcon[data-live='true'],
-  .liveDot,
-  .workingDot,
   .transcript[data-live='true'] .entry.assistant:last-child .entryText::after {
     animation: none;
   }

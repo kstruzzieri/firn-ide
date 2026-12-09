@@ -14,7 +14,7 @@ export interface PanelCommandBarProps {
   name: string;
   /** Glyph for the 26px tile. Decorative; the name carries the meaning. */
   tile: ReactNode;
-  /** Live dot, counts — rendered after the name inside the identity. */
+  /** Status or counts (GOLEM's sr-only phase) — rendered after the name inside the identity. */
   meta?: ReactNode;
   /** Right-aligned controls. Siblings of the identity, never inside it (spec §4.1). */
   controls?: ReactNode;

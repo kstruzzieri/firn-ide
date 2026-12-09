@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it holds a quote. The text itself never changes. Go messages stay
   plain. (#623)
 
+### Changed
+
+- Golem no longer pulses or glows while it works: the icon stays still, and
+  the blinking dots beside its name and in the working line are gone. The
+  working line's words and timer show that a run is live, and the cursor at
+  the end of a reply still marks where new text is arriving. (#684)
+
 ### Fixed
 
 - The bash shell integration keeps working when your own shell options are on.
@@ -137,9 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picked again or moved to another project or folder. (#627)
 
 - The undocked Golem window now draws the same colors as the docked panel:
-  the workspace chip is tinted, the dot beside GOLEM shows while a run is
-  live, the Golem icon glows during a run, and an open Connection chip has
-  its accent border. (#694)
+  the workspace chip is tinted and an open Connection chip has its accent
+  border. (#694)
 
 ### Security
 

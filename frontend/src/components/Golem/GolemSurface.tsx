@@ -208,7 +208,6 @@ function RunningNotice({ activity }: { activity: string }) {
   }, []);
   return (
     <div className={styles.workingNotice} aria-hidden="true">
-      <span className={styles.workingDot} />
       <span>{activity}</span>
       <span aria-hidden="true">·</span>
       <span className={styles.workingElapsed}>{formatElapsed(elapsed)}</span>

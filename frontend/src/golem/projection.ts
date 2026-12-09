@@ -134,8 +134,8 @@ export const isLivePhase = (phase: RunPhase): boolean =>
   phase === 'canceling';
 
 /**
- * The host chrome's live status, also carried as sr-only text beside the
- * breathing mark. Keyed by exactly the live phases, so a present label doubles
+ * The host chrome's live status, carried as sr-only text beside the Golem
+ * name. Keyed by exactly the live phases, so a present label doubles
  * as the "something is happening" flag — the transcript's live rail node reads
  * it rather than testing `isLivePhase` a second time.
  */
