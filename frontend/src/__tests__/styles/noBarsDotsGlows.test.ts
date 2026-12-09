@@ -204,7 +204,45 @@ function themeRules(file: string): Rule[] {
   return rules;
 }
 
-/** Classes each component applies together, read from array and template literals. */
+/** Every `className={...}` expression, braces balanced, so concatenation counts. */
+function classNameSpans(source: string): string[] {
+  const spans: string[] = [];
+  for (const m of source.matchAll(/className=\{/g)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    for (; i < source.length && depth > 0; i++) {
+      if (source[i] === '{') depth++;
+      else if (source[i] === '}') depth--;
+    }
+    spans.push(source.slice(m.index, i));
+  }
+  return spans;
+}
+
+/**
+ * A `const`/`let` assignment's right side, to its top-level `;`, so a class list
+ * built by concatenation (`styles.row + (on ? ' ' + styles.active : '')`) counts.
+ * Functions are skipped: a component body's classes are not one element's.
+ */
+function assignmentSpans(source: string): string[] {
+  const spans: string[] = [];
+  for (const m of source.matchAll(/\b(?:const|let)\s+\w+\s*=/g)) {
+    let depth = 0;
+    let i = m.index + m[0].length;
+    for (; i < source.length; i++) {
+      const c = source[i];
+      if ('([{'.includes(c)) depth++;
+      else if (')]}'.includes(c)) depth--;
+      else if (c === ';' && depth === 0) break;
+      if (depth < 0) break;
+    }
+    const span = source.slice(m.index, i);
+    if (!span.includes('=>') && !/\bfunction\b/.test(span)) spans.push(span);
+  }
+  return spans;
+}
+
+/** Classes each component applies together: `className` expressions, arrays, templates. */
 function compositions(): Composition {
   const found: Composition = new Map();
   for (const path of walk(SRC, (n) => /\.tsx?$/.test(n) && !/\.test\./.test(n))) {
@@ -213,7 +251,8 @@ function compositions(): Composition {
       const css = toPosix(relative(SRC, resolve(path, '..', spec)));
       const byClass = found.get(css) ?? new Map<string, Set<string>>();
       const ref = new RegExp(`\\b${name}\\.(\\w+)`, 'g');
-      for (const [span] of source.matchAll(/`[^`]*`|\[[^[\]]*\]/g)) {
+      const literals = [...source.matchAll(/`[^`]*`|\[[^[\]]*\]/g)].map((m) => m[0]);
+      for (const span of [...literals, ...classNameSpans(source), ...assignmentSpans(source)]) {
         const classes = [...span.matchAll(ref)].map((m) => `.${m[1]}`);
         for (const a of classes) {
           for (const b of classes) {
@@ -280,10 +319,13 @@ function anyCornerRounded(decls: Map<string, string>): string | null {
   return rounded ? radius.join(' ') : null;
 }
 
+/** The selector's last compound, with a CSS Modules `:global(...)` wrapper removed. */
+const subjectOf = (selector: string) =>
+  (splitTop(selector, ' ').pop() ?? '').replace(/^:global\(([^)]*)\)/, '$1');
+
 /** `.sessionTab.dragOver::before` → `.sessionTab`: the element's own base class. */
 function baseClass(selector: string): string | null {
-  const last = splitTop(selector, ' ').pop() ?? '';
-  return last.match(/^\.[\w-]+/)?.[0] ?? null;
+  return subjectOf(selector).match(/^\.[\w-]+/)?.[0] ?? null;
 }
 
 const pseudoOf = (selector: string) => selector.match(/::?(before|after)\b/)?.[1] ?? null;
@@ -300,15 +342,18 @@ function effective(rule: Rule, rules: Rule[], partners: Set<string>): Map<string
   const base = baseClass(rule.selector);
   const pseudo = pseudoOf(rule.selector);
   const merged = new Map<string, string>();
+  const context = contextOf(rule.selector);
   for (const other of rules) {
     if (other.file !== rule.file || other === rule || other.at.length > 0) continue;
-    const context = contextOf(rule.selector);
+    // A context-free rule applies everywhere; another context is another element.
+    const sameContext = [context, ''].includes(contextOf(other.selector));
     const layered = pseudo
-      ? baseClass(other.selector) === base &&
+      ? base !== null &&
+        baseClass(other.selector) === base &&
         pseudoOf(other.selector) === pseudo &&
-        // A context-free rule applies everywhere; another context is another element.
-        [context, ''].includes(contextOf(other.selector))
-      : other.selector === base || partners.has(other.selector);
+        sameContext
+      : sameContext &&
+        (subjectOf(other.selector) === base || partners.has(subjectOf(other.selector)));
     if (layered) for (const [k, v] of other.decls) merged.set(k, v);
   }
   for (const [k, v] of rule.decls) merged.set(k, v);
@@ -354,24 +399,23 @@ function edgeBar(d: Map<string, string>, pseudo: boolean): string | null {
     // At the left edge: a centred grip line (`left: 50%`) is not an edge bar.
     const left = d.get('left') ?? (inset.length > 0 ? (inset[3] ?? inset[1] ?? inset[0]) : 'auto');
     const atLeft = left === 'auto' || (px(left) ?? Infinity) <= 2;
-    const fill = d.get('background') ?? d.get('background-color') ?? d.get('background-image');
-    if (
-      width !== null &&
-      width >= 2 &&
-      width <= 4 &&
-      tall &&
-      atLeft &&
-      fill &&
-      !isTransparent(fill)
-    ) {
+    // Any visible layer fills it: a gradient over a transparent colour still draws.
+    const fill = ['background', 'background-color', 'background-image']
+      .map((prop) => d.get(prop))
+      .find((value) => value !== undefined && !isTransparent(value));
+    if (width !== null && width >= 2 && width <= 4 && tall && atLeft && fill) {
       return `${width}px stripe`;
     }
   }
   return null;
 }
 
+/** Only a colour that is black as a whole: `var(--a, #000)` or a mix is not. */
 const isShade = (color: string) =>
-  /rgba?\(\s*0[\s,]+0[\s,]+0\b|#000(000)?\b|\bblack\b/i.test(color) || isTransparent(color);
+  isTransparent(color) ||
+  /^(black|#000([0-9a-f]|000([0-9a-f]{2})?)?|rgba?\(\s*0[\s,]+0[\s,]+0\s*([,/][^()]*)?\))$/i.test(
+    color.trim()
+  );
 
 /** A glow: no offset, a blur wider than a 1px soft edge, and not a black shade. */
 function glows(shadow: string): boolean {
@@ -431,9 +475,13 @@ function scan(rules: Rule[], composition: Composition, kept: Kept[] = KEPT): Hit
         stripes.add(group);
         report('curved bar', `${bar}; radius ${radius}`);
       }
-    } else {
-      // Only a rule's own declarations draw a bar; the cascade decides its corners.
-      const bar = edgeBar(d, false);
+    } else if (
+      [...d.keys()].some((k) => /^(border|border-(left|inline-start)(-\w+)?|box-shadow)$/.test(k))
+    ) {
+      // A rule that touches the left edge is judged on what the cascade layers:
+      // a coloured left border over a transparent base one, or a border every
+      // side shares, both depend on the rules beneath.
+      const bar = edgeBar(layered, false);
       const radius = bar ? leftCornersRounded(layered) : null;
       if (bar && radius) report('curved bar', `${bar}; radius ${radius}`);
     }
@@ -464,6 +512,10 @@ describe('#697 no curved edge bars, status dots or glows', () => {
     expect(
       composition.get('components/RunProfiles/RunProfileCard.module.css')?.get('.justRan')
     ).toContain('.card');
+    // Concatenated className expressions count too.
+    expect(
+      composition.get('components/FileExplorer/TreeRow.module.css')?.get('.row')?.size
+    ).toBeGreaterThan(0);
   });
 
   it('finds none outside the kept list', () => {
@@ -508,6 +560,19 @@ describe('#697 no curved edge bars, status dots or glows', () => {
       ).toEqual(['curved bar']);
     });
 
+    it('flags a bar on a :global() element and over a transparent base border', () => {
+      expect(
+        check(
+          ".h :global(.act) { border-radius: 4px; }\n.h :global(.act[data-d='C']) { border-left: 3px solid red; }"
+        )
+      ).toEqual(['curved bar']);
+      expect(
+        check(
+          '.j { border-left: 2px solid transparent; border-radius: 6px; }\n.j.on { border-left-color: red; }'
+        )
+      ).toEqual(['curved bar']);
+    });
+
     it('flags a rounded stripe, also split across rules or filled by an image', () => {
       expect(
         check(
@@ -520,6 +585,11 @@ describe('#697 no curved edge bars, status dots or glows', () => {
             '.r.on::before { background-image: repeating-linear-gradient(red 0 4px, transparent 4px 7px); }'
         )
       ).toEqual(['curved bar']);
+      expect(
+        check(
+          '.r::before { position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background-color: transparent; background-image: linear-gradient(red, red); }'
+        )
+      ).toEqual(['curved bar']);
     });
 
     it('allows straight bars, hairlines, full borders and focus rings', () => {
@@ -528,6 +598,18 @@ describe('#697 no curved edge bars, status dots or glows', () => {
       expect(check('.a { box-shadow: inset 1px 0 0 red; border-radius: 4px; }')).toEqual([]);
       expect(check('.a { box-shadow: inset 0 0 0 1px red; border-radius: 4px; }')).toEqual([]);
       expect(check('.a { border: 2px solid red; border-radius: 4px; }')).toEqual([]);
+      // A second rule repeating one side of a full border (the Golem settings spinner).
+      expect(
+        check(
+          '.s { border: 2px solid grey; border-radius: 50%; }\n.s { border-left: 2px solid grey; }'
+        )
+      ).toEqual([]);
+      // Two unrelated attribute pseudo-elements must not merge into a stripe.
+      expect(
+        check(
+          '[data-a]::after { border-radius: 2px; }\n[data-b]::after { position: absolute; top: 0; bottom: 0; width: 3px; background: red; }'
+        )
+      ).toEqual([]);
       expect(
         check('.a { border-left: 2px solid red; border-right: 2px solid red; border-radius: 4px; }')
       ).toEqual([]);
@@ -578,12 +660,14 @@ describe('#697 no curved edge bars, status dots or glows', () => {
         check('.g { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--a) 45%, transparent)); }')
       ).toEqual(['glow']);
       expect(check('@keyframes p { 50% { box-shadow: 0 0 16px 4px red; } }')).toEqual(['glow']);
+      expect(check('.g { filter: drop-shadow(0 0 8px var(--accent, #000)); }')).toEqual(['glow']);
     });
 
     it('allows shade shadows, soft edges and rings', () => {
       expect(check('.g { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }')).toEqual([]);
       expect(check('.g { box-shadow: 0 0 12px rgba(0, 0, 0, 0.5); }')).toEqual([]);
       expect(check('.g { box-shadow: 0 0 6px rgb(0 0 0 / 0.5); }')).toEqual([]);
+      expect(check('.g { box-shadow: 0 0 6px #0008; }')).toEqual([]);
       expect(check('.g { box-shadow: 0 0 0 2px var(--focus-ring); }')).toEqual([]);
       expect(check('.g { box-shadow: 0 0 1px var(--accent); }')).toEqual([]);
     });
