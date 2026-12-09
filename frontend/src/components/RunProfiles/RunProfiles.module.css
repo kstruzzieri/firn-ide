@@ -62,7 +62,6 @@
    stays out of the accessibility tree. Only the SVG's alpha counts. Top
    centres it on the first 16.5px line of .loadNoticeText. */
 .loadNotice::before {
-  --warning-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/%3E%3Cline x1='12' y1='9' x2='12' y2='13'/%3E%3Cline x1='12' y1='17' x2='12.01' y2='17'/%3E%3C/svg%3E");
   content: '';
   position: absolute;
   top: 10px;
@@ -70,8 +69,8 @@
   width: 13px;
   height: 13px;
   background-color: var(--status-warning);
-  -webkit-mask: var(--warning-mark) center / contain no-repeat;
-  mask: var(--warning-mark) center / contain no-repeat;
+  -webkit-mask: var(--glyph-warning) center / contain no-repeat;
+  mask: var(--glyph-warning) center / contain no-repeat;
 }
 
 /* Long or many warnings scroll here so they never squeeze the list away, and

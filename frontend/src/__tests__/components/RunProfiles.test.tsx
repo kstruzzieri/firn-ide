@@ -817,8 +817,9 @@ describe('RunProfiles panel — load warnings notice', () => {
     const mark = cssRule(css, '.loadNotice::before');
     expect(mark).toMatch(/position:\s*absolute/);
     expect(mark).toMatch(/background-color:\s*var\(--status-warning\)/);
-    expect(mark).toMatch(/--warning-mark:\s*url\("data:image\/svg\+xml,/);
-    expect(mark).toMatch(/(?:^|[\s;])mask:\s*var\(--warning-mark\)/);
+    // The shared glyph token (tokens.css), prefixed for older WebKit too.
+    expect(mark).toMatch(/(?:^|[\s;])mask:\s*var\(--glyph-warning\)/);
+    expect(mark).toMatch(/-webkit-mask:\s*var\(--glyph-warning\)/);
     expect(mark).not.toMatch(/border-radius/);
   });
 

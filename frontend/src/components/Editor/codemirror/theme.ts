@@ -473,9 +473,12 @@ export function buildChromeRules(palette: SyntaxPalette) {
       borderLeft: 'none',
       whiteSpace: 'pre-wrap',
     },
-    '.cm-diagnostic-error, .cm-diagnostic-warning, .cm-panel-lint .cm-diagnostic': {
-      paddingLeft: '20px',
-    },
+    // Every row of a tooltip that holds an icon takes the gutter, so an info
+    // line under an error starts where the error's text does.
+    '.cm-tooltip-lint:has(.firn-diagnostic-severity) .cm-diagnostic, .cm-panel-lint .cm-diagnostic':
+      {
+        paddingLeft: '20px',
+      },
     '.firn-diagnostic-severity': {
       width: '13px',
       height: '13px',
@@ -489,9 +492,10 @@ export function buildChromeRules(palette: SyntaxPalette) {
     '.cm-diagnostic-warning .firn-diagnostic-severity': {
       color: colors.warning,
     },
-    // The panel's selected row takes the system Highlight colours; a fixed
-    // red or amber would fight them, so the icon follows the row's text.
-    '.cm-panel-lint [aria-selected] .firn-diagnostic-severity': {
+    // While the panel has focus its selected row takes the system Highlight
+    // colours; a fixed red or amber would fight them, so the icon follows the
+    // row's text. Unfocused, the row keeps the plugin's grey and the icon its hue.
+    '.cm-panel-lint ul:focus [aria-selected] .firn-diagnostic-severity': {
       color: 'inherit',
     },
     '.cm-diagnosticSource': {

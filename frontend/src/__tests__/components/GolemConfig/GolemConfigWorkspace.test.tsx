@@ -144,7 +144,9 @@ describe('GolemConfig stylesheet', () => {
     expect(glyph).toMatch(/content: ''/);
     expect(glyph).toMatch(/width: 12px;\s*height: 12px/);
     expect(glyph).toMatch(/background-color: var\(--status-warning\)/);
-    expect(glyph).toMatch(/mask: url\("data:image\/svg\+xml,[^"]*M10\.29 3\.86/);
+    // The shared glyph token (tokens.css), prefixed for older WebKit too.
+    expect(glyph).toMatch(/(?:^|[\s;])mask: var\(--glyph-warning\)/);
+    expect(glyph).toMatch(/-webkit-mask: var\(--glyph-warning\)/);
     expect(glyph).not.toMatch(/border-radius/);
   });
 

@@ -129,6 +129,27 @@ describe('#113 diagnostic tooltip surface', () => {
   });
 });
 
+describe('#697 lint row alignment', () => {
+  const rules = buildChromeRules(getSyntaxPalette('glacier')) as Record<string, unknown>;
+
+  it('gives every row of an iconed tooltip the gutter, so mixed severities line up', () => {
+    const gutter = Object.keys(rules).find((selector) =>
+      selector.includes('.cm-tooltip-lint:has(.firn-diagnostic-severity) .cm-diagnostic')
+    );
+    expect(gutter).toBeDefined();
+    expect((rules[gutter!] as Record<string, string>).paddingLeft).toBe('20px');
+  });
+
+  it('lets the icon follow the selected row only while the panel has focus', () => {
+    expect(Object.keys(rules)).toContain(
+      '.cm-panel-lint ul:focus [aria-selected] .firn-diagnostic-severity'
+    );
+    expect(Object.keys(rules)).not.toContain(
+      '.cm-panel-lint [aria-selected] .firn-diagnostic-severity'
+    );
+  });
+});
+
 describe('#623 diagnostic tooltip code colors', () => {
   const TOKEN_ROLES = [
     'keyword',

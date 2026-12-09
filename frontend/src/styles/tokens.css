@@ -144,6 +144,12 @@
   --panel-radius: 10px;
   --content-padding: 6px;
 
+  /* #697: AlertTriangleIcon's drawing as a CSS mask, for a warning mark drawn
+     where the markup must not change (a live region's element). Only its alpha
+     counts; fill the box with a colour and mask it:
+     `mask: var(--glyph-warning) center / contain no-repeat`. */
+  --glyph-warning: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/%3E%3Cline x1='12' y1='9' x2='12' y2='13'/%3E%3Cline x1='12' y1='17' x2='12.01' y2='17'/%3E%3C/svg%3E");
+
   /* Typography. Both faces ship with the app (entry.ts, #656); the system
      names after them cover only the moment before the bundled file loads.
      --font-mono is mirrored in utils/fonts.ts for xterm, which cannot read a
