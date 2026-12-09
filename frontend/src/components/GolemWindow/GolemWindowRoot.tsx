@@ -139,8 +139,10 @@ export function GolemWindowRoot() {
 
   return (
     // data-accent pins the window to the glacier accent the docked panel uses,
-    // so the two hosts of the same conversation never differ in hue.
-    <div className={styles.window} data-accent="project">
+    // so the two hosts of the same conversation never differ in hue. `hues`
+    // declares the Golem colors here: the title bar and chips row below are
+    // siblings of `.panel`, so they would not see its declarations.
+    <div className={`${styles.window} ${panelStyles.hues}`} data-accent="project">
       <header className={styles.titlebar} data-traffic-lights={isMac() ? 'true' : undefined}>
         <span className={styles.wordmark}>
           {/* The mark doubles as the live indicator. Decorative — the sr-only

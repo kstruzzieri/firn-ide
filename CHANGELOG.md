@@ -136,6 +136,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Firn says why. For a pick, Firn skips the message if you have since
   picked again or moved to another project or folder. (#627)
 
+- The undocked Golem window now draws the same colors as the docked panel:
+  the workspace chip is tinted, the dot beside GOLEM shows while a run is
+  live, the Golem icon glows during a run, and an open Connection chip has
+  its accent border. (#694)
+
 ### Security
 
 - API keys added in Golem settings are stored in the system credential store
