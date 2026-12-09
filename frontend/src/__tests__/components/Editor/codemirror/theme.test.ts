@@ -148,6 +148,11 @@ describe('#697 lint row alignment', () => {
       '.cm-panel-lint [aria-selected] .firn-diagnostic-severity'
     );
   });
+
+  it('paints the unfocused selected row dark, not the plugin grey under light text', () => {
+    const row = rules['.cm-panel.cm-panel-lint ul [aria-selected]'] as Record<string, string>;
+    expect(row.backgroundColor).toBe('#243147');
+  });
 });
 
 describe('#623 diagnostic tooltip code colors', () => {

@@ -494,9 +494,16 @@ export function buildChromeRules(palette: SyntaxPalette) {
     },
     // While the panel has focus its selected row takes the system Highlight
     // colours; a fixed red or amber would fight them, so the icon follows the
-    // row's text. Unfocused, the row keeps the plugin's grey and the icon its hue.
+    // row's text.
     '.cm-panel-lint ul:focus [aria-selected] .firn-diagnostic-severity': {
       color: 'inherit',
+    },
+    // Unfocused, the plugin paints the selected row #ddd, under light text
+    // (1.24:1) and the severity icons (amber 1.58:1, red 2.77:1). Firn's active surface
+    // keeps text 11.94:1, the error icon 3.48:1 and the warning icon 6.09:1.
+    // The plugin's :focus rule is more specific, so Highlight still wins there.
+    '.cm-panel.cm-panel-lint ul [aria-selected]': {
+      backgroundColor: colors.surfaceActive,
     },
     '.cm-diagnosticSource': {
       color: colors.foregroundSecondary,
