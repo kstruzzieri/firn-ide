@@ -306,43 +306,63 @@ describe('GolemPanel destination', () => {
   });
 });
 
-// ── header live indicator (the breathing logo + sr-only phase) ────────────────
+// ── header live indicator (the sr-only phase) ─────────────────────────────────
 
 describe('GolemPanel live indicator', () => {
-  it('names the live phase and breathes the logo, and is quiet while idle', async () => {
+  // The reply cursor is the one moving mark a run shows: it says where text is
+  // landing. The working line's words and timer say the run is live, so no dot
+  // pulses and nothing glows. Ceiling: a token scan of the two Golem sheets;
+  // the docked bar's tile comes from PanelCommandBar.module.css and is not in it.
+  it('animates only the reply cursor, and no Golem rule draws a glow', () => {
+    const sheets = [
+      'src/components/Golem/GolemPanel.module.css',
+      'src/components/GolemWindow/GolemWindowRoot.module.css',
+    ]
+      .map((file) => readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''))
+      .join('\n');
+    const animated = [...sheets.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(
+      ([, selectors, body]) => {
+        const name = /animation(?:-name)?\s*:(?!\s*none\b)\s*([\w-]+)/.exec(body)?.[1];
+        return name ? [{ selector: selectors.trim(), name }] : [];
+      }
+    );
+
+    expect(animated.map((rule) => rule.selector)).toEqual([
+      ".transcript[data-live='true'] .entry.assistant:last-child .entryText::after",
+    ]);
+    // The cursor still blinks: the keyframes it names exist.
+    expect(sheets).toContain(`@keyframes ${animated[0].name} {`);
+    expect(sheets).not.toMatch(/box-shadow|drop-shadow/);
+  });
+
+  it('names the live phase while a run is live, and is quiet while idle', async () => {
     hydrate();
     selectFocused();
-    const { container } = render(<GolemPanel visible />);
-    // The logo is decorative (alt="", aria-hidden) so it has no role; query it
-    // directly to read its live-pulse attribute.
-    const logo = () => container.querySelector('img') as HTMLImageElement;
+    render(<GolemPanel visible />);
 
     expect(screen.queryByText('RUNNING')).not.toBeInTheDocument();
-    expect(logo()).not.toHaveAttribute('data-live');
 
     type('long one');
     pressEnter();
     await flush();
 
-    // The phase is readable (sr-only) and the logo carries the visual pulse.
+    // The phase is readable (sr-only).
     expect(screen.getByText('RUNNING')).toBeInTheDocument();
-    expect(logo()).toHaveAttribute('data-live', 'true');
 
     // A cancel the backend has not answered yet is its own phase, and the
-    // sr-only label is the only surface that names it.
+    // sr-only label names it for a screen reader (the working line's
+    // "Canceling…" is aria-hidden).
     mockCancelGolemRun.mockReturnValueOnce(new Promise(() => {}));
     fireEvent.click(screen.getByRole('button', { name: /cancel the current golem run/i }));
 
     expect(screen.getByText('CANCELING')).toBeInTheDocument();
     expect(screen.queryByText('RUNNING')).not.toBeInTheDocument();
-    expect(logo()).toHaveAttribute('data-live', 'true');
 
     act(() => {
       store().ingestRunStatus({ identity: runIdentity(RUN_A), state: 'canceled' });
     });
 
     expect(screen.queryByText('CANCELING')).not.toBeInTheDocument();
-    expect(logo()).not.toHaveAttribute('data-live');
   });
 
   it('shows a working notice while a run is live and removes it on terminal', async () => {

@@ -199,24 +199,12 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
           panel="golem"
           name="GOLEM"
           tile={
-            // The mark doubles as the live indicator: it breathes while a run is
-            // active. Decorative — the sr-only status in `meta` carries the state.
-            <img
-              className={styles.tileIcon}
-              src={golemIcon}
-              alt=""
-              draggable={false}
-              data-live={statusLabel ? 'true' : undefined}
-            />
+            // Decorative, and still while a run is live: the chat shows the run
+            // (its working line, or the approval it waits on), and the sr-only
+            // status in `meta` names its phase.
+            <img src={golemIcon} alt="" draggable={false} />
           }
-          meta={
-            statusLabel ? (
-              <>
-                <span className={styles.liveDot} aria-hidden="true" />
-                <span className={styles.srOnly}>{statusLabel}</span>
-              </>
-            ) : undefined
-          }
+          meta={statusLabel ? <span className={styles.srOnly}>{statusLabel}</span> : undefined}
           controls={
             <>
               <PanelBarButton label="Configuration" onClick={actions.openConfig}>

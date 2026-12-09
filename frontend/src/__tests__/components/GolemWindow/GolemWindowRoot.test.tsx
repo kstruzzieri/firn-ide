@@ -630,16 +630,17 @@ describe('window chrome contract', () => {
     const panelReduced = panelCss.slice(
       panelCss.indexOf('@media (prefers-reduced-motion: reduce)')
     );
-    expect(panelReduced).toContain(".tileIcon[data-live='true']");
-    expect(panelReduced).toContain('.liveDot');
+    expect(panelReduced).toContain(
+      ".transcript[data-live='true'] .entry.assistant:last-child .entryText::after"
+    );
     expect(barCss.slice(barCss.indexOf('@media (prefers-reduced-motion: reduce)'))).toContain(
       '.control'
     );
   });
 
-  // The window reuses Plan A's classes outside `.panel` (title bar, chips row).
-  // A `var(--golem-*)` with no declaration above it is invalid at computed-value
-  // time: the workspace chip drew white and the live dot vanished (#694). No
+  // The window reuses Plan A's classes outside `.panel` (the chips row). A
+  // `var(--golem-*)` with no declaration above it is invalid at computed-value
+  // time: the workspace chip drew white (#694). No
   // stylesheet is loaded here, but identity-obj-proxy renders each class under
   // its own name, so every rule that reads a Golem hue can be matched against
   // the live window and each match must sit inside a rule that declares it.
@@ -691,15 +692,10 @@ describe('window chrome contract', () => {
           })
     );
 
-    // The four the window draws outside `.panel`: without them in the match
+    // The two the window draws outside `.panel`: without them in the match
     // set this would pass on a render that never reached its chrome.
     expect(matched).toEqual(
-      expect.arrayContaining([
-        ".tileIcon[data-live='true']",
-        '.liveDot',
-        '.workspace',
-        '.chipDetails[open] .chipSummary',
-      ])
+      expect.arrayContaining(['.workspace', '.chipDetails[open] .chipSummary'])
     );
     expect([...new Set(unscoped)]).toEqual([]);
   });
