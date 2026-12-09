@@ -121,16 +121,18 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(host.lastChild!.textContent).toContain('[basedpyright reportAssignmentType]');
   });
 
-  it('leaves a message with no quoted code on the default plain renderer', () => {
+  it('leaves a message with no quoted code plain', () => {
     const diagnostic = toCM('Expression value is unused', PY, { source: 'basedpyright' });
-    expect(diagnostic.renderMessage).toBeUndefined();
     expect(diagnostic.message).toBe('Expression value is unused [basedpyright]');
+    const host = render(diagnostic);
+    expect(host.textContent).toBe(diagnostic.message);
+    expect(codeSpans(host)).toEqual([]);
   });
 
   it('treats an unbalanced quote as prose without throwing', () => {
     const message = 'Expected expression "foo';
     expect(() => toCM(message, PY)).not.toThrow();
-    expect(toCM(message, PY).renderMessage).toBeUndefined();
+    expect(codeSpans(render(toCM(message, PY)))).toEqual([]);
   });
 
   it('keeps a delimiter inside pyright-echoed code from coloring the prose after it', () => {
@@ -242,19 +244,21 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
     expect(host.textContent).toBe(`${RUSTC_MISMATCH} [rustc E0308]`);
     expect(codeSpans(host)).toEqual(['i32', '&str']);
 
-    expect(toCM(RA_NATIVE, RS).renderMessage).toBeUndefined();
+    expect(codeSpans(render(toCM(RA_NATIVE, RS)))).toEqual([]);
   });
 
+  // An info diagnostic gets a renderer only for quoted code, so its presence
+  // shows what was found even where the language module is not loaded.
   it.each(['/proj/a.js', '/proj/a.jsx', '/proj/a.ts', '/proj/a.tsx'])(
     'finds single-quoted code in tsserver messages for %s',
     (file) => {
-      expect(toCM("Cannot find name 'x'.", file).renderMessage).toBeDefined();
-      expect(toCM('Cannot find name "x".', file).renderMessage).toBeUndefined();
+      expect(toCM("Cannot find name 'x'.", file, { severity: 3 }).renderMessage).toBeDefined();
+      expect(toCM('Cannot find name "x".', file, { severity: 3 }).renderMessage).toBeUndefined();
     }
   );
 
   it('leaves gopls messages plain', () => {
-    expect(toCM(GOPLS_CONVERT, GO).renderMessage).toBeUndefined();
+    expect(codeSpans(render(toCM(GOPLS_CONVERT, GO)))).toEqual([]);
   });
 
   it('shows the text unchanged when the file language is not loaded', () => {
@@ -290,5 +294,48 @@ describe('lspToCMDiagnostics code highlighting (#623)', () => {
         : diagnostic.message;
       expect(visible).toBe(message);
     }
+  });
+});
+
+// Colour was the tooltip's only severity cue before #697 retired its bars. The
+// icon is named and holds no text node, so the rendered text still equals the
+// message, and the lint panel (Cmd+Shift+M), which uses the same renderer,
+// gets the same icon.
+describe('lspToCMDiagnostics severity icon (#697)', () => {
+  function icon(host: HTMLElement) {
+    return host.querySelector('svg.firn-diagnostic-severity');
+  }
+
+  it.each([
+    [1, 'Error'],
+    [2, 'Warning'],
+  ])('names severity %i "%s" with an icon before the message', (severity, label) => {
+    const plain = render(toCM('Expression value is unused', PY, { severity }));
+    expect(plain.firstChild).toBe(icon(plain));
+    expect(icon(plain)).toHaveAttribute('role', 'img');
+    expect(icon(plain)).toHaveAttribute('aria-label', label);
+    expect(icon(plain)!.textContent).toBe('');
+    expect(plain.textContent).toBe('Expression value is unused');
+
+    const coded = render(toCM(PYRIGHT_ASSIGN, PY, { severity }));
+    expect(icon(coded)).toHaveAttribute('aria-label', label);
+    expect(coded.textContent).toBe(PYRIGHT_ASSIGN);
+    expect(codeSpans(coded)).toHaveLength(4);
+  });
+
+  it.each([3, 4, undefined])('gives severity %s no icon', (severity) => {
+    // No quoted code: CodeMirror's plain renderer, as before.
+    expect(toCM('Expression value is unused', PY, { severity }).renderMessage).toBeUndefined();
+
+    const coded = render(toCM(PYRIGHT_ASSIGN, PY, { severity }));
+    expect(icon(coded)).toBeNull();
+    expect(coded.textContent).toBe(PYRIGHT_ASSIGN);
+  });
+
+  it('keeps the icon while the language module is still loading', () => {
+    const message = "Type 'string' is not assignable to type 'number'.";
+    const host = render(toCM(message, UNLOADED_TSX, { severity: 2 }));
+    expect(icon(host)).toHaveAttribute('aria-label', 'Warning');
+    expect(host.textContent).toBe(message);
   });
 });

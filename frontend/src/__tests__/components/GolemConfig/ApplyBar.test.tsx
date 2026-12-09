@@ -160,6 +160,23 @@ describe('Apply bar reach groups (wave 6)', () => {
     expect(within(gpt6).queryByTestId('reach-divider')).not.toBeInTheDocument();
   });
 
+  // #697: the badge's dot is gone, so "same model" and "fallback" print as
+  // words. "edited" stays screen-reader only. The leading space stays inside
+  // the kind's text, so the names above do not change.
+  it('prints how a route is reached as a word, except edited', () => {
+    renderBar(route());
+    const gpt5 = group('gpt-5');
+    const kind = (name: RegExp) =>
+      within(gpt5).getByRole('button', { name }).querySelector('span:last-child');
+    expect(kind(/^analysis/)).toHaveClass('badgeKind');
+    expect(kind(/^analysis/)).not.toHaveClass('srOnly');
+    expect(kind(/^analysis/)?.textContent).toBe(' same model');
+    expect(kind(/^completion/)).toHaveClass('badgeKind');
+    expect(kind(/^completion/)?.textContent).toBe(' fallback');
+    expect(kind(/^agent/)).toHaveClass('srOnly');
+    expect(kind(/^agent/)?.textContent).toBe(' edited');
+  });
+
   it('opens the right row from a header, a same-model badge and a fallback badge', async () => {
     const { onOpenChange } = renderBar(route());
     const gpt5 = group('gpt-5');

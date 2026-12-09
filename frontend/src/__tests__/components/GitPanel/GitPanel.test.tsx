@@ -524,6 +524,11 @@ describe('GitPanel commit area', () => {
     const receipt = screen.getByTestId('commit-receipt');
     expect(within(receipt).getByText(/1a2b3c4/)).toBeInTheDocument();
     expect(within(receipt).getByText(/feat: add thing/)).toBeInTheDocument();
+    // #697: a check before "Committed" replaces the green edge bar; the words
+    // already say it, so the mark stays out of the accessibility tree.
+    const mark = receipt.querySelector('svg');
+    expect(mark).toHaveAttribute('aria-hidden', 'true');
+    expect(within(receipt).getByText(/^Committed/).firstChild).toBe(mark);
   });
 
   it('warns when staged files span multiple workspaces', () => {
@@ -695,6 +700,10 @@ describe('GitPanel AI message generation', () => {
     );
     const suggestion = screen.getByTestId('ai-suggestion');
     expect(within(suggestion).getByText('feat: generated')).toBeInTheDocument();
+    // #697: a pen before the text marks the draft in place of the accent bar.
+    const mark = suggestion.querySelector('svg');
+    expect(mark).toHaveAttribute('aria-hidden', 'true');
+    expect(suggestion.firstElementChild).toBe(mark);
 
     fireEvent.click(within(suggestion).getByRole('button', { name: /use/i }));
     expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('feat: generated');

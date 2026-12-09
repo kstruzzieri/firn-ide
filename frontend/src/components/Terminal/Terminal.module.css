@@ -147,6 +147,8 @@
 
 /* ── Session tabs (Terminal 1, Terminal 2, …) ────────────────── */
 .sessionTab {
+  /* Anchors the drop caret (.dragOver::before). */
+  position: relative;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -450,8 +452,17 @@
   opacity: 0.4;
 }
 
-.sessionTab.dragOver {
-  box-shadow: inset 2px 0 0 var(--accent);
+/* A straight caret in the 2px gap before the tab, not an inset bar that bent
+   round the tab's radius (#697). Absolute, so no tab moves. */
+.sessionTab.dragOver::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: -2px;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 /* ── Context menu ────────────────────────────────────────────── */

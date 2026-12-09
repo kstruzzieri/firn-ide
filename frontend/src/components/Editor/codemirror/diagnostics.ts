@@ -144,22 +144,65 @@ function findCodeSpans(text: string, quoting: CodeQuoting): Array<[number, numbe
   return spans;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 /**
- * Renders `message` with each code span colored by the file's own language
- * parser, the way the hover tooltip colors code. Text outside the spans,
- * including the quote delimiters, and `suffix` stay plain text; the visible
- * text always equals message+suffix.
+ * Feather alert-circle and alert-triangle, the icons/ components the rest of
+ * the app marks errors and warnings with. Info and hint have no mark (#697).
  */
-function renderCodeMessage(
+const SEVERITY_ICONS: Partial<Record<Diagnostic['severity'], { label: string; d: string }>> = {
+  error: { label: 'Error', d: 'M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0zM12 8v4M12 16h.01' },
+  warning: {
+    label: 'Warning',
+    d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0zM12 9v4M12 17h.01',
+  },
+};
+
+/**
+ * The severity icon, named because it replaced a coloured bar that was the
+ * tooltip's only severity cue. It holds no text node, so the rendered text
+ * still equals the message.
+ */
+function severityIcon({ label, d }: { label: string; d: string }): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'firn-diagnostic-severity');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', label);
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', d);
+  svg.appendChild(path);
+  return svg;
+}
+
+/**
+ * Renders `message` after the severity icon, with each code span colored by
+ * the file's own language parser, the way the hover tooltip colors code. Text
+ * outside the spans, including the quote delimiters, and `suffix` stay plain
+ * text; the visible text always equals message+suffix.
+ */
+function renderMessage(
   message: string,
   spans: Array<[number, number]>,
   suffix: string,
-  filePath: string
+  filePath: string,
+  severity: Diagnostic['severity']
 ): Node {
-  // The language module loads lazily; until it has, show the text unchanged.
-  if (!getLoadedLanguageSupport(filePath)) return document.createTextNode(message + suffix);
-
   const fragment = document.createDocumentFragment();
+  const icon = SEVERITY_ICONS[severity];
+  if (icon) fragment.append(severityIcon(icon));
+
+  // The language module loads lazily; until it has, show the text unchanged.
+  if (spans.length === 0 || !getLoadedLanguageSupport(filePath)) {
+    fragment.append(message + suffix);
+    return fragment;
+  }
+
   let last = 0;
   for (const [from, to] of spans) {
     fragment.append(message.slice(last, from));
@@ -177,11 +220,12 @@ function renderCodeMessage(
 
 /**
  * Converts LSP diagnostics into CodeMirror Diagnostic objects for the given document.
- * Clamps positions to valid document bounds. `message` stays the plain string,
- * and messages that quote code also get a `renderMessage` that marks that code.
- * CodeMirror renders it in both the hover tooltip and its lint panel (Cmd+Shift+M);
- * theme.ts colors the marked code in the tooltip only, so panel rows, including
- * the system-highlighted selected row, keep their inherited text color.
+ * Clamps positions to valid document bounds. `message` stays the plain string;
+ * errors, warnings and messages that quote code also get a `renderMessage` that
+ * adds the severity icon and marks that code. CodeMirror renders it in both the
+ * hover tooltip and its lint panel (Cmd+Shift+M); theme.ts colors the marked code
+ * in the tooltip only, so panel rows, including the system-highlighted selected
+ * row, keep their inherited text color.
  */
 export function lspToCMDiagnostics(
   lspDiagnostics: LSPDiagnostic[],
@@ -208,14 +252,15 @@ export function lspToCMDiagnostics(
       .join(' ');
     const suffix = label ? ` [${label}]` : '';
     const spans = quoting ? findCodeSpans(diag.message, quoting) : [];
+    const severity = mapSeverity(diag.severity);
 
     result.push({
       from: Math.max(0, from),
       to: Math.max(from, Math.min(to, doc.length)),
-      severity: mapSeverity(diag.severity),
+      severity,
       message: diag.message + suffix,
-      ...(spans.length > 0 && {
-        renderMessage: () => renderCodeMessage(diag.message, spans, suffix, filePath),
+      ...((spans.length > 0 || SEVERITY_ICONS[severity]) && {
+        renderMessage: () => renderMessage(diag.message, spans, suffix, filePath, severity),
       }),
     });
   }

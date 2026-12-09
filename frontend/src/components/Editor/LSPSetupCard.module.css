@@ -1,7 +1,6 @@
 .card {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  gap: 8px;
   padding: 6px 12px;
   font-size: 12px;
   line-height: 1.4;
@@ -9,16 +8,29 @@
   background: var(--surface-elevated);
 }
 
-.error {
-  border-left: 3px solid var(--status-error);
+/* Error and warning carry an icon where a tone bar was (#697). */
+.icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  /* Centred on the message's first line. */
+  margin-top: calc((1.4em - 14px) / 2);
 }
 
-.warning {
-  border-left: 3px solid var(--status-warning);
+.errorIcon {
+  color: var(--status-error);
 }
 
-.info {
-  border-left: 3px solid var(--palette-blue);
+.warningIcon {
+  color: var(--status-warning);
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .actions {

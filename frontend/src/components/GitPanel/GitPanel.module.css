@@ -220,12 +220,24 @@
 
 /* ── AI suggestion / scope guard ───────────────────────────────────────── */
 
+/* #697: a pen before the text marks the draft, not an edge bar; the actions
+   sit in the text's column. */
 .aiSuggestion {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 6px;
   padding: 6px 8px;
   border: 1px solid var(--surface-border);
-  border-left: 3px solid var(--accent);
   border-radius: 4px;
+  background: var(--surface-elevated);
   font-size: 12px;
+}
+
+.aiSuggestionIcon {
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+  color: var(--text-secondary);
 }
 
 .aiSuggestionText {
@@ -234,6 +246,7 @@
 }
 
 .aiSuggestionActions {
+  grid-column: 2;
   display: flex;
   gap: 6px;
 }
@@ -285,13 +298,21 @@
 .receipt {
   padding: 8px;
   border: 1px solid var(--surface-border);
-  border-left: 3px solid var(--status-success);
   border-radius: 5px;
   font-size: 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   align-items: flex-start;
+}
+
+/* #697: the check before "Committed" replaces the green edge bar. */
+.receiptIcon {
+  width: 13px;
+  height: 13px;
+  margin-right: 4px;
+  vertical-align: -2px;
+  color: var(--status-success);
 }
 
 .receiptHead code {

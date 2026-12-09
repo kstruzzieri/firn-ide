@@ -109,16 +109,23 @@ describe('#113 diagnostic tooltip surface', () => {
     expect(lint.padding).toBeDefined();
   });
 
-  it('styles diagnostics and per-severity accents', () => {
-    expect(rules['.cm-diagnostic']).toBeDefined();
-    const error = rules['.cm-diagnostic-error'] as Record<string, string>;
-    const warning = rules['.cm-diagnostic-warning'] as Record<string, string>;
-    const info = rules['.cm-diagnostic-info'] as Record<string, string>;
-    expect(error.borderLeft).toContain('#EF4444');
-    expect(warning.borderLeft).toContain('#F59E0B');
-    expect(info.borderLeft).toContain('#3B82F6');
-    const hint = rules['.cm-diagnostic-hint'] as Record<string, string>;
-    expect(hint.borderLeft).toContain('#64748B');
+  // #697 retired the per-severity left bars; a named icon from diagnostics.ts
+  // carries error and warning instead, and info and hint have no mark.
+  it('marks severity with an icon, not a bar', () => {
+    // CodeMirror's base theme draws a 5px bar per severity; this cancels it.
+    expect((rules['.cm-diagnostic'] as Record<string, string>).borderLeft).toBe('none');
+    const severityRules = Object.entries(rules).filter(([selector]) =>
+      selector.includes('.cm-diagnostic-')
+    );
+    expect(severityRules.length).toBeGreaterThan(0);
+    for (const [, body] of severityRules) {
+      expect(body).not.toHaveProperty('borderLeft');
+      expect(body).not.toHaveProperty('boxShadow');
+    }
+    const color = (selector: keyof typeof rules) =>
+      (rules[selector] as Record<string, string>).color;
+    expect(color('.cm-diagnostic-error .firn-diagnostic-severity')).toBe('#EF4444');
+    expect(color('.cm-diagnostic-warning .firn-diagnostic-severity')).toBe('#F59E0B');
   });
 });
 

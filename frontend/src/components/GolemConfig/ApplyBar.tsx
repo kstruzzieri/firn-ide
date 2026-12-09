@@ -234,14 +234,17 @@ export function ApplyBar({
       {useCase}
       {/* #356: spaces in the text, not margins, so the chip's name reads "chat
           was gpt-5-mini edited" rather than one word. The space before the WAS
-          line replaces its `.badge .was` margin; the kind is screen-reader only. */}
+          line replaces its `.badge .was` margin. #697: "same model" and
+          "fallback" print in place of the dot; "edited" is screen-reader only. */}
       {was !== undefined && (
         <>
           {' '}
           <Was value={was} />
         </>
       )}
-      <span className={styles.srOnly}>{` ${kind === 'same-model' ? 'same model' : kind}`}</span>
+      <span className={kind === 'edited' ? styles.srOnly : styles.badgeKind}>
+        {` ${kind === 'same-model' ? 'same model' : kind}`}
+      </span>
     </button>
   );
 

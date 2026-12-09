@@ -114,15 +114,38 @@ describe('GolemConfig stylesheet', () => {
     expect(css()).not.toContain('data-blocking');
   });
 
-  // Affected is sky (the mockup's light blue) on all three marks — the dashed
-  // stripe, the hollow status dot, the badge dot — never --palette-blue, which
-  // read purple against the slate rows (Keith's wave-6 live gate).
-  it('paints every Affected mark in --palette-sky', () => {
+  // #697: Keith banned the edge stripe and the status dot. A staged or reached
+  // row says so in its Status word, keeping its tint; an Apply bar badge says
+  // how a route is reached in a muted interface-font word, and a fallback badge
+  // keeps its dashed outline. --palette-blue read purple against the slate rows
+  // (Keith's wave-6 live gate) and stays out.
+  it('marks changed and Affected rows with words, never a stripe or a dot', () => {
     const text = css();
-    expect(text).toMatch(/\.row\[data-mark='fallback'\]::before \{[^}]*var\(--palette-sky\)/s);
-    expect(text).toMatch(/\.status\[data-tone='info'\] \.statusDot \{[^}]*var\(--palette-sky\)/s);
-    expect(text).toMatch(/\.badge\[data-kind='fallback'\]::before \{[^}]*var\(--palette-sky\)/s);
+    expect(text).not.toMatch(/\.row\[data-(changed|mark)[^\]]*\]::(before|after)/);
+    expect(text).not.toMatch(/statusDot/);
+    expect(text).not.toMatch(/\.(chip|badge)[^{]*::(before|after)/);
+    expect(text).toMatch(/\.badge\[data-kind='fallback'\] \{[^}]*border-style: dashed/s);
+    const kind = text.match(/^\.badgeKind \{[^}]*\}/m)?.[0] ?? '';
+    expect(kind).toMatch(/font-family: var\(--font-ui\)/);
+    expect(kind).toMatch(/font-size: 10px/);
+    expect(kind).toMatch(/color: var\(--text-muted\)/);
     expect(text).not.toMatch(/var\(--palette-blue\)/);
+  });
+
+  // #697: a warning triangle replaces the caution's amber edge rule, drawn in
+  // CSS because one caution is the key field's aria-live hint: its element and
+  // its display must not change. The copy says it, so the glyph is unnamed.
+  it('marks a field caution with a warning triangle, not an edge rule', () => {
+    const text = css();
+    const caution = text.match(/^\.fieldCaution \{[^}]*\}/m)?.[0] ?? '';
+    expect(caution).toMatch(/color: var\(--text-secondary\)/);
+    expect(caution).not.toMatch(/border|display/);
+    const glyph = text.match(/^\.fieldCaution::before \{[^}]*\}/m)?.[0] ?? '';
+    expect(glyph).toMatch(/content: ''/);
+    expect(glyph).toMatch(/width: 12px;\s*height: 12px/);
+    expect(glyph).toMatch(/background-color: var\(--status-warning\)/);
+    expect(glyph).toMatch(/mask: url\("data:image\/svg\+xml,[^"]*M10\.29 3\.86/);
+    expect(glyph).not.toMatch(/border-radius/);
   });
 
   // [W6] jsdom computes no cascade, so the reach tint's specificity and the
@@ -224,7 +247,7 @@ describe('GolemConfig stylesheet', () => {
     expect(horizontalMargins('x { margin: 2px 0; margin-top: 4px; }')).toEqual([]);
     expect(horizontalMargins('x { margin-inline-start: 6px; }')).toEqual(['6px']);
     expect(horizontalMargins('x { margin: 0 6px 0 0; }')).toEqual(['6px']);
-    for (const selector of ['.was b', '.roleLine b', '.badge .was', '.emptyNote b']) {
+    for (const selector of ['.was b', '.roleLine b', '.badge .was', '.badgeKind', '.emptyNote b']) {
       const escaped = selector.replace(/\./g, '\\.');
       const rule = text.match(new RegExp(`^${escaped} \\{[^}]*\\}`, 'm'))?.[0] ?? '';
       expect({ selector, found: rule !== '' }).toEqual({ selector, found: true });

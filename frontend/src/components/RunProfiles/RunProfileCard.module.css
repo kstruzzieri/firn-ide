@@ -498,13 +498,11 @@
   color: var(--card-accent);
 }
 
-/* ── Just-ran highlight: workspace-accent tint + accent left rail ── */
+/* ── Just-ran highlight: workspace-accent tint; the chip names it ── */
 
+/* No left rail: on the 10px-rounded card it bent round the corners (#697). */
 .justRan {
   background: color-mix(in srgb, var(--card-accent) 12%, transparent);
-  border-left: 2px solid var(--card-accent);
-  /* Compensate left padding so inner content stays aligned */
-  padding-left: 14px;
 }
 
 /* Concurrency chip in row 1: shown only when a profile has more than one live
@@ -523,7 +521,8 @@
   white-space: nowrap;
 }
 
-/* Small accent "just ran" chip in row 1, alongside the status badge. */
+/* Small "just ran" chip in row 1, alongside the status badge. Accent-tinted
+   ground, primary text: accent text failed 4.5:1 on five workspace accents (#697). */
 .justRanChip {
   flex-shrink: 0;
   font-size: 9px;
@@ -533,7 +532,7 @@
   padding: 1px 6px;
   border-radius: 9px;
   background: color-mix(in srgb, var(--card-accent) 14%, transparent);
-  color: var(--card-accent);
+  color: var(--text-primary);
   white-space: nowrap;
 }
 

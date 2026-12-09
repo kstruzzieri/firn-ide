@@ -256,8 +256,6 @@
 .editorHost :global(.cm-mergeResolution-ghost) {
   margin: 4px 0 0;
   padding: 6px 8px;
-  border-left: 2px solid var(--surface-border-subtle);
-  border-radius: 0;
   background: var(--surface-elevated);
   color: var(--text-secondary);
   font-family: var(--font-mono);
@@ -430,14 +428,25 @@
   min-width: 0;
 }
 
-/* Added while a notice shows; decoration only, never display. */
+/* Added while a notice shows; decoration only, never display. An icon, not
+   a coloured edge, marks it (#697). */
 .notice {
   padding: 8px 10px;
   border-bottom: 1px solid var(--surface-border);
-  border-left: 3px solid var(--status-warning);
   background: var(--surface-elevated);
   color: var(--text-primary);
   font-size: 11px;
+}
+
+.noticeIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--status-warning);
+}
+
+.refusalIcon {
+  color: var(--status-error);
 }
 
 .noticeMessage {

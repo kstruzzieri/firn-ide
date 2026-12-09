@@ -429,7 +429,7 @@ export function ProvidersCard({
                 update.apiFormat !== applied.apiFormat
                   ? applied.apiFormat
                   : null;
-              // [C23] Stripe from the projected marker (covers adds, removes, key-only changes).
+              // [C23] Changed per the projected marker (covers adds, removes, key-only changes).
               const changed = markers?.modified === true || markers?.keyStaged === true;
               const row = (
                 <div

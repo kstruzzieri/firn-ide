@@ -1,12 +1,12 @@
 /*
  * Golem configuration workspace (#263 Slice B, spec §4, mockup v10).
  *
- * Grammar, verbatim from §4.7: only buttons are filled; status is a dot plus
- * plain text, never a bordered pill; cards hold tables of records; errors
- * render inside the row group that owns them. Data is plain text with mono
- * identifiers. Instructional copy never drops below --text-muted (6.71:1 on
- * --surface-panel); --text-disabled is reserved for the inert em-dash placeholder
- * and for status dots, which always carry a text label beside them.
+ * Grammar, from §4.7: only buttons are filled; status is plain text, never a
+ * bordered pill (#697 dropped the dot beside it); cards hold tables of records;
+ * errors render inside the row group that owns them. Data is plain text with
+ * mono identifiers. Instructional copy never drops below --text-muted (6.71:1
+ * on --surface-panel); --text-disabled is reserved for the inert em-dash
+ * placeholder.
  *
  * The v10 mockup's palette is this app's token set already (--base/--frame/
  * --panel/--elevated/--hover/--border/--tp/--ts/--tm/--td/--accent/--teal/
@@ -564,8 +564,9 @@
   gap: 6px;
 }
 
-/* ── status: dot + text, never a bordered pill ──────────────────────────── */
+/* ── status: plain text, never a bordered pill ──────────────────────────── */
 
+/* #697: no status dot. Every caller passes a word, which carries the state. */
 .status {
   display: inline-flex;
   flex-wrap: wrap; /* [W6] a detail sub-line wraps under the label */
@@ -573,40 +574,6 @@
   gap: 7px;
   font-size: 12px;
   color: var(--text-secondary);
-}
-
-.statusDot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background-color: var(--text-disabled);
-}
-
-.status[data-tone='ok'] .statusDot {
-  background-color: var(--status-success);
-  box-shadow: 0 0 0 1px var(--status-success) inset;
-}
-
-.status[data-tone='warn'] .statusDot {
-  background-color: var(--status-warning);
-  box-shadow: 0 0 0 1px var(--status-warning) inset;
-}
-
-.status[data-tone='bad'] .statusDot {
-  background-color: var(--palette-red);
-  box-shadow: 0 0 0 1px var(--palette-red) inset;
-}
-
-/* Ruling 10: Limited is a hollow amber ring; Missing / No model a hollow muted ring. */
-.status[data-tone='limited'] .statusDot {
-  background-color: transparent;
-  box-shadow: 0 0 0 1px var(--status-warning) inset;
-}
-
-.status[data-tone='dim'] .statusDot {
-  background-color: transparent;
-  box-shadow: 0 0 0 1px var(--text-muted) inset;
 }
 
 .status[data-tone='dim'] {
@@ -965,14 +932,31 @@
   overflow-wrap: anywhere;
 }
 
-/* #322: a hint that warns. The copy carries the warning; the rule only draws
-   the eye, so the text keeps the label's contrast rather than the hue's. */
+/* #322: a hint that warns. The copy carries the warning; the glyph only draws
+   the eye, so the text keeps the label's contrast rather than the hue's.
+   #697: a warning triangle replaces the amber edge rule. It is drawn here, not
+   in the markup, because one caution is the key field's aria-live hint, whose
+   element and display must not change; the copy says it, so it has no name.
+   The hanging indent keeps wrapped lines under the text, not the glyph. */
 .fieldCaution {
-  padding-left: 8px;
-  border-left: 2px solid var(--status-warning);
+  padding-left: 17px;
+  text-indent: -17px;
   font-size: 11px;
   line-height: 1.45;
   color: var(--text-secondary);
+}
+
+/* Feather alert-triangle, as AlertTriangleIcon draws it. */
+.fieldCaution::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  vertical-align: -2px;
+  background-color: var(--status-warning);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/%3E%3Cpath d='M12 9v4M12 17h.01'/%3E%3C/svg%3E")
+    center / contain no-repeat;
 }
 
 /* #322 presets: the dropdown spans both columns of the wide grid, its facts
@@ -2377,18 +2361,20 @@ select.input {
   gap: 6px;
 }
 
-/* The badge is a chip whose dot says how the route is reached. */
-.badge[data-kind='same-model']::before {
-  opacity: 0.6;
-}
-
+/* The badge is a chip that says in words how the route is reached (#697: no
+   dot). A fallback badge keeps a dashed outline. */
 .badge[data-kind='fallback'] {
   border-style: dashed;
 }
 
-.badge[data-kind='fallback']::before {
-  background-color: transparent;
-  box-shadow: 0 0 0 1px var(--palette-sky) inset;
+/* "same model" or "fallback" after the route name; "edited" stays screen-reader
+   only. The interface font sets it apart from the monospace name. No margin:
+   the markup's leading space separates them, and assistive technology reads it
+   (#356). */
+.badgeKind {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  color: var(--text-muted);
 }
 
 /* #356: the chip's markup puts a space before the WAS line, which spaces it
@@ -2889,43 +2875,20 @@ select.input {
 
 /* ── change trace, usage, jumps (ruling 7) ─────────────────────────────── */
 
-.row[data-changed] {
-  position: relative;
-}
-
-/* Inset 9px top/bottom so the stripe never meets a rounded corner; 5px further
-   in inside the editing group. */
-.row[data-changed]::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 0 2px 2px 0;
-  background-color: var(--status-warning);
-}
-
-.editGroup > .row[data-changed]::before {
-  left: 5px;
-  border-radius: 2px;
-}
+/* #697: a changed row draws no edge stripe. Its Status cell says Modified,
+   Affected, Needs review or No model, and a reached row keeps the tint below. */
 
 /* ── [W6] reach: how a staged model change reaches a row ────────────────── */
 
-/* Edited here: the stripe widens to 4px and the row takes the staged tint.
-   `.row.row` lifts the specificity to (0,3,0) under EVERY parent (.table,
-   .editGroup, .noticeGroup); later in source, it wins the tie with the
-   zebra and hover rules above, which would otherwise paint over the tint. */
+/* Edited here: the row takes the staged tint. `.row.row` lifts the
+   specificity to (0,3,0) under EVERY parent (.table, .editGroup,
+   .noticeGroup); later in source, it wins the tie with the zebra and hover
+   rules above, which would otherwise paint over the tint. */
 .row.row[data-mark='edited'] {
   background-color: color-mix(in srgb, var(--status-warning) 9%, transparent);
 }
 
-.row[data-mark='edited']::before {
-  width: 4px;
-}
-
-/* Same model: the change arrives through the selector, so a softer stripe and tint. */
+/* Same model: the change arrives through the selector, so a softer tint. */
 .row.row[data-mark='same-model'] {
   background-color: color-mix(in srgb, var(--status-warning) 5%, transparent);
 }
@@ -2935,41 +2898,11 @@ select.input {
    4.21:1, under the 4.5:1 floor). The token guard in
    __tests__/styles/tokens.test.ts pairs muted text with the raw surfaces only and
    cannot see this composed mix, so that file carries a computed check for it. A
-   fallback row has no tint and takes the plain hover above. */
+   fallback row keeps its own values, so it has no tint and takes the plain
+   hover above. */
 .row.row[data-mark='edited']:hover,
 .row.row[data-mark='same-model']:hover {
   background-color: color-mix(in srgb, var(--surface-hover) 92%, var(--status-warning));
-}
-
-.row[data-mark='same-model']::before {
-  opacity: 0.6;
-}
-
-/* Fallback: the row's own values stay, so no tint — a dashed blue stripe only,
-   drawn as a repeating gradient on the same inset pseudo-element the staged
-   stripe uses (the stylesheet guard forbids one-sided borders for a reason).
-   These rows carry no data-changed, so the stripe is drawn here. */
-.row[data-mark='fallback'] {
-  position: relative;
-}
-
-.row[data-mark='fallback']::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 0 2px 2px 0;
-  background-image: repeating-linear-gradient(
-    to bottom,
-    var(--palette-sky) 0 4px,
-    transparent 4px 7px
-  );
-}
-
-.editGroup > .row[data-mark='fallback']::before {
-  left: 5px;
 }
 
 /* A value with a WAS line is staged, not applied (legend). */
@@ -2978,17 +2911,10 @@ select.input {
   color: var(--status-warning);
 }
 
-/* Hollow blue dot: reached, own values unchanged. */
-.status[data-tone='info'] .statusDot {
-  background-color: transparent;
-  box-shadow: 0 0 0 1px var(--palette-sky) inset;
-}
-
-/* The status sub-line wraps under the label, aligned past the dot (7px + 7px gap);
-   `.status` itself wraps (declared once, above). */
+/* The status sub-line wraps under the label; `.status` itself wraps (declared
+   once, above). */
 .statusDetail {
   flex-basis: 100%;
-  padding-left: 14px;
   font-size: 10px;
   line-height: 1.4;
   color: var(--text-muted);
@@ -3034,7 +2960,7 @@ select.input {
    1.20:1 (panel, edited / same-model) and 1.01:1 / 1.08:1 (elevated) — no
    outline at all, against the 3:1 WCAG 1.4.11 asks. --palette-cyan, the
    band's chosen-card colour, was Keith's live-gate pick: --text-muted read
-   white against the amber, and --palette-sky is this card's Affected mark
+   white against the amber, and --palette-sky was this card's Affected mark
    (the editor's off-state ability chips keep --text-muted, on
    --surface-base). It holds 6.4:1 / 6.9:1 on the panel tints and 5.8:1 /
    6.2:1 on the elevated ones (a hovered row paints the 92% hover mix beneath
@@ -3113,17 +3039,6 @@ select.input {
    says so. Information, not an inert placeholder, so --text-muted. */
 .pending {
   color: var(--text-muted);
-}
-
-.chip::before {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 5px;
-  border-radius: 50%;
-  background-color: var(--status-warning);
-  vertical-align: 1px;
 }
 
 .bannerRef {

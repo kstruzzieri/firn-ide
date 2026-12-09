@@ -1,6 +1,13 @@
 import { Fragment, useId, useMemo, useState } from 'react';
 import { Panel, PanelAction } from '../layout';
-import { RestartIcon, ChevronRightIcon, ChevronDownIcon, GitBranchIcon } from '../icons';
+import {
+  RestartIcon,
+  ChevronRightIcon,
+  ChevronDownIcon,
+  GitBranchIcon,
+  PenIcon,
+  CheckIcon,
+} from '../icons';
 import { useGitStore, useGitStatusSnapshot, type MessageWriter } from '../../stores/gitStore';
 import {
   useIDEStore,
@@ -360,6 +367,7 @@ function CommitArea({ stagedCount, disabled }: { stagedCount: number; disabled: 
       />
       {suggestion && (
         <div className={styles.aiSuggestion} data-testid="ai-suggestion">
+          <PenIcon className={styles.aiSuggestionIcon} aria-hidden="true" />
           <div className={styles.aiSuggestionText}>{suggestion.text}</div>
           <div className={styles.aiSuggestionActions}>
             <button
@@ -512,6 +520,7 @@ function CommitReceiptCard() {
   return (
     <div className={styles.receipt} data-testid="commit-receipt">
       <div className={styles.receiptHead}>
+        <CheckIcon className={styles.receiptIcon} aria-hidden="true" />
         Committed <code>{receipt.hash}</code> on {receipt.branch}
       </div>
       <div className={styles.receiptSubject}>{receipt.subject}</div>
