@@ -782,10 +782,11 @@ export function GolemSurface({
           )}
         </p>
       )}
-      {/* Provider-supplied strings: two identical warnings are still two rows. */}
+      {/* Provider-supplied strings: two identical warnings are still two rows.
+          Such a string need not say it is a warning, so the glyph is named (#697). */}
       {inlineWarnings.map((warning, index) => (
         <p key={`${index}-${warning}`} className={styles.warning}>
-          <AlertTriangleIcon className={styles.rowMark} aria-hidden="true" />
+          <AlertTriangleIcon className={styles.rowMark} role="img" aria-label="Warning" />
           {warning}
         </p>
       ))}

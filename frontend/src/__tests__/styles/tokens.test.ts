@@ -5,6 +5,16 @@ import { cssRule } from '../helpers/cssRule';
 
 const css = readFileSync(resolve(__dirname, '../../styles/tokens.css'), 'utf8');
 
+it('raises the docked Golem panel haze threefold, to match the rail (#697)', () => {
+  const ideShellCss = readFileSync(
+    resolve(__dirname, '../../components/layout/IDEShell.module.css'),
+    'utf8'
+  );
+  expect(cssRule(ideShellCss, '.golemPanel')).toMatch(
+    /box-shadow:\s*0 0 22px color-mix\(in srgb, var\(--accent-project\) 18%, transparent\)/
+  );
+});
+
 it('draws --glyph-warning as AlertTriangleIcon does (#697)', () => {
   // One drawing for the warning mark, whether React or a CSS mask draws it.
   const token = css.match(/--glyph-warning:\s*url\("data:image\/svg\+xml,([^"]+)"\)/)?.[1];
@@ -270,7 +280,11 @@ it('pins the golem rail and bar to the project accent instead of the live worksp
       panelRailCss,
       'PanelRail.module.css',
       ".rail[data-panel='golem']",
-      [mix('--rail-key-glow', 75)],
+      [
+        mix('--rail-key-glow', 75),
+        // #697: the haze, three times stronger with the icon glow.
+        /box-shadow:\s*0 0 18px color-mix\(in srgb, var\(--accent-project\) 24%, transparent\)/,
+      ],
     ],
     [
       panelCommandBarCss,

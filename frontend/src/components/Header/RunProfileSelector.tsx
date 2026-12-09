@@ -234,9 +234,11 @@ export function RunProfileSelector() {
       ? `Stop selected profile: ${target.name}`
       : vs === 'stopping'
         ? `Stopping ${target.name}`
-        : vs === 'failed' || vs === 'stopped'
-          ? `Restart selected profile: ${target.name}`
-          : `Run selected profile: ${target.name}`;
+        : vs === 'failed'
+          ? `Restart failed profile: ${target.name}`
+          : vs === 'stopped'
+            ? `Restart selected profile: ${target.name}`
+            : `Run selected profile: ${target.name}`;
 
   return (
     <div className={styles.wrap}>
@@ -246,6 +248,7 @@ export function RunProfileSelector() {
         onClick={onAction}
         disabled={runControlsDisabled || !target || vs === 'stopping'}
         aria-label={actionLabel}
+        data-state={vs}
       >
         {actionIcon}
       </button>

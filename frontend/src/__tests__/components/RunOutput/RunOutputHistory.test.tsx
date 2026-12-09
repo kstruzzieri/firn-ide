@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { RunOutputPanel } from '../../../components/RunOutput/RunOutputPanel';
-import { RunOutputTabs } from '../../../components/RunOutput/RunOutputTabs';
+import { RunOutputTabs, RunStateGlyph } from '../../../components/RunOutput/RunOutputTabs';
 import { RunOutputToolbar } from '../../../components/RunOutput/RunOutputToolbar';
 import { useIDEStore } from '../../../stores/ideStore';
 import { ALL_PROFILES_ID } from '../../../types/runOutput';
@@ -489,4 +489,10 @@ it('reports auto-scroll as pressed and marks it with a check only while on (#697
   expect(toggle).toHaveAttribute('aria-pressed', 'false');
   expect(toggle.querySelector('svg')).toBeNull();
   expect(toggle).toHaveTextContent('Auto-scroll');
+});
+
+it('draws an unknown saved-run state as idle, never as nothing (#697)', () => {
+  // A saved run's state is a free-form backend string.
+  render(<RunStateGlyph state="interrupted" />);
+  expect(screen.getByRole('img')).toHaveAccessibleName('Idle');
 });

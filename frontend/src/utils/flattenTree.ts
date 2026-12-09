@@ -106,8 +106,9 @@ export function flattenVisibleTree(opts: FlattenOptions): FlatRow[] {
         isDir &&
         (entry.children === undefined ||
           shownEntries(entry.children, showHiddenFolders).length > 0);
-      // Feeds only the rail; the row has no file-accent dot since #697.
-      const fileAccent = getFileAccent?.(entry) ?? null;
+      // Feeds only the Workspace View rail; the row has no file-accent dot
+      // since #697, so Project View (no ownership rail) skips the lookup.
+      const fileAccent = getOwnershipAccent ? (getFileAccent?.(entry) ?? null) : null;
       rows.push({
         kind: 'entry',
         key: entry.path,

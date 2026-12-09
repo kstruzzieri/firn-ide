@@ -23,6 +23,11 @@
      so there is no corner state dot (#697). */
   justify-content: center;
 }
+/* Failed and stopped both show Restart: the failed one is red, and its name
+   says "failed" (#697; the corner dot used to tell them apart). 4.74:1. */
+.action[data-state='failed'] {
+  color: var(--status-error);
+}
 .trigger {
   border-radius: 0 6px 6px 0;
   padding: 0 8px;
