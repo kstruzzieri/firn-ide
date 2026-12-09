@@ -7,9 +7,10 @@
  * string with a host callback, and the nine explicit actions.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { useState, type ComponentType, type SVGProps } from 'react';
 import { GolemSurface, type GolemSurfaceActions } from '../../../components/Golem/GolemSurface';
+import { AlertCircleIcon, AlertTriangleIcon } from '../../../components/icons';
 import { parseGolemView } from '../../../types/golemWindow';
 import type { GolemView } from '../../../types/golemWindow';
 
@@ -546,5 +547,97 @@ describe('GolemSurface visibility', () => {
     rerender(<Harness view={view} actions={actions} focusRevision={1} />);
 
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Frontend' }));
+  });
+});
+
+// #697: a status row or tool group says what it is in words; a glyph marks only
+// a warning, an error or a failed group, and never a dot.
+describe('GolemSurface status marks', () => {
+  /** What an icon draws, to tell one glyph from another. */
+  const drawing = (Icon: ComponentType<SVGProps<SVGSVGElement>>) =>
+    render(<Icon />, { container: document.createElement('div') }).container.firstElementChild!
+      .innerHTML;
+
+  const withConversation = (over: Record<string, unknown>) =>
+    baseView({
+      conversations: {
+        [identity.conversationId]: {
+          ...baseView().conversations[identity.conversationId],
+          ...over,
+        },
+      },
+    });
+
+  it('leaves a notice bare and leads a warning and an error with a hidden glyph', () => {
+    render(
+      <Harness
+        view={withConversation({
+          available: false,
+          warnings: ['No API key is configured.'],
+          transcript: [{ id: 'err-1', runId: RUN_A, kind: 'error', text: 'The provider refused.' }],
+        })}
+        actions={actionsMock()}
+      />
+    );
+
+    expect(
+      screen.getByText('Golem is unavailable in this workspace.').querySelector('svg')
+    ).toBeNull();
+
+    const warning = screen.getByText('No API key is configured.').querySelector('svg');
+    expect(warning).toHaveAttribute('aria-hidden', 'true');
+    expect(warning?.innerHTML).toBe(drawing(AlertTriangleIcon));
+
+    const error = screen.getByText('The provider refused.').closest('.error')?.querySelector('svg');
+    expect(error).toHaveAttribute('aria-hidden', 'true');
+    expect(error?.innerHTML).toBe(drawing(AlertCircleIcon));
+  });
+
+  it('marks a failed tool group, says "running" on a live one, and leaves a finished one bare', () => {
+    const tool = (id: string, activity: string) => ({
+      id,
+      runId: RUN_A,
+      kind: 'tool',
+      text: '',
+      toolName: 'search',
+      activity,
+    });
+    const reply = (id: string) => ({ id, runId: RUN_A, kind: 'assistant', text: id });
+    render(
+      <Harness
+        view={withConversation({
+          transcript: [
+            tool('a1', 'done'),
+            tool('a2', 'failed'),
+            reply('first'),
+            tool('b1', 'done'),
+            tool('b2', 'running'),
+            reply('second'),
+            tool('c1', 'done'),
+            tool('c2', 'done'),
+          ],
+        })}
+        actions={actionsMock()}
+      />
+    );
+    const group = (status: RegExp) => screen.getByRole('button', { name: status });
+
+    const failed = group(/2 tool calls, some failed/);
+    expect(failed.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(failed.querySelector('svg')?.innerHTML).toBe(drawing(AlertCircleIcon));
+    expect(failed).not.toHaveTextContent('running');
+
+    const running = group(/2 tool calls, in progress/);
+    expect(running.querySelector('svg')).toBeNull();
+    expect(within(running).getByText('running')).toHaveAttribute('aria-hidden', 'true');
+
+    const done = group(/2 tool calls, all completed/);
+    expect(done.querySelector('svg')).toBeNull();
+    expect(done).not.toHaveTextContent('running');
+
+    // The old status dot carried its state as data-status; nothing does now.
+    for (const header of [failed, running, done]) {
+      expect(header.querySelector('[data-status]')).toBeNull();
+    }
   });
 });

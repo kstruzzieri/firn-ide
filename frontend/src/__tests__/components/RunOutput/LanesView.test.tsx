@@ -99,10 +99,13 @@ describe('LanesView', () => {
 
     const toggle = screen.getByRole('button', { name: /sync scroll/i });
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    // A check marks it on, nothing marks it off; aria-pressed carries the state (#697).
+    expect(toggle.querySelector('svg')).toBeNull();
 
     fireEvent.click(toggle);
 
     expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(localStorage.getItem('firn.lanesSyncScroll')).toBe('true');
   });
 

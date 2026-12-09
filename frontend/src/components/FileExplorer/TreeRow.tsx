@@ -38,7 +38,6 @@ export interface TreeRowProps {
   isExpanded: boolean;
   isSelected: boolean;
   regionAccent: WorkspaceAccent | null;
-  fileAccent: WorkspaceAccent | null;
   ownershipAccent?: WorkspaceAccent | null;
   setSize: number;
   posInSet: number;
@@ -75,7 +74,6 @@ function TreeRowImpl({
   isExpanded,
   isSelected,
   regionAccent,
-  fileAccent,
   ownershipAccent,
   setSize,
   posInSet,
@@ -134,7 +132,6 @@ function TreeRowImpl({
         {
           paddingLeft: `${indentPx}px`,
           ...(regionAccent ? { '--region-accent': `var(--accent-${regionAccent})` } : {}),
-          ...(fileAccent ? { '--file-accent': accentVar(fileAccent) } : {}),
           ...(ownershipAccent ? { '--ownership-accent': accentVar(ownershipAccent) } : {}),
         } as React.CSSProperties
       }
@@ -175,9 +172,6 @@ function TreeRowImpl({
       )}
 
       <FileIcon name={name} isDir={isDir} isExpanded={isExpanded} className={styles.icon} />
-      {fileAccent && (
-        <span className={styles.fileAccent} data-testid="file-accent-marker" aria-hidden="true" />
-      )}
       <span className={styles.name}>{name}</span>
       {unreadable && (
         <span

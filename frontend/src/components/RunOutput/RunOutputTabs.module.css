@@ -36,33 +36,27 @@
   color: var(--text-disabled);
 }
 
-.tabDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+/* Run-state glyphs (#697): still, never spun or pulsed. A class plus an
+   attribute, so the colour outranks `.sessionTab svg` in the terminal's run
+   tabs, which tints every icon with the accent. */
+.runState {
+  width: 11px;
+  height: 11px;
   flex-shrink: 0;
-  background: var(--text-disabled);
 }
-
-/* State dot colors */
-.dotRunning {
-  background: var(--status-success);
-  animation: tabDotPulse 1.5s ease-in-out infinite;
+.runState[data-state='running'],
+.runState[data-state='success'] {
+  color: var(--status-success);
 }
-.dotStopping {
-  background: var(--status-warning);
-  animation: tabDotPulse 1.2s ease-in-out infinite;
+.runState[data-state='failed'] {
+  color: var(--status-error);
 }
-.dotFailed {
-  background: var(--status-error);
+.runState[data-state='stopping'] {
+  color: var(--status-warning);
 }
-.dotSuccess {
-  background: var(--status-success);
-  opacity: 0.5;
-}
-.dotStopped,
-.dotIdle {
-  background: var(--text-disabled);
+.runState[data-state='stopped'],
+.runState[data-state='idle'] {
+  color: var(--text-muted);
 }
 
 /* Active tab name colors */
@@ -71,14 +65,4 @@
 }
 .nameFailed {
   color: var(--status-error);
-}
-
-@keyframes tabDotPulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
 }

@@ -154,19 +154,14 @@
 
 .autoscrollIndicator.pinned {
   color: var(--accent);
+  background: var(--accent-dim);
 }
 
-.autoscrollDot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--text-muted);
+/* The check before "Auto-scroll" while it is on (#697, was a dot). */
+.toggleCheck {
+  width: 11px;
+  height: 11px;
   flex-shrink: 0;
-  transition: background var(--transition);
-}
-
-.autoscrollIndicator.pinned .autoscrollDot {
-  background: var(--accent);
 }
 
 /* ── Output Content Area ───────────────────────────────── */
@@ -292,23 +287,6 @@
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 6%, transparent);
 }
 
-.stdoutHeader .laneDot {
-  background: var(--accent);
-  opacity: 0.6;
-}
-
-.stderrHeader .laneDot {
-  background: var(--status-error);
-  opacity: 0.6;
-}
-
-.laneDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
 /* Compact sync-scroll toggle, pinned to the right edge of the stderr header. */
 .laneSyncToggle {
   display: inline-flex;
@@ -339,18 +317,14 @@
 .laneSyncToggle[aria-pressed='true'] {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-dim);
 }
 
-.laneSyncDot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.5;
-}
-
-.laneSyncToggle[aria-pressed='true'] .laneSyncDot {
-  opacity: 1;
+/* The check while sync is on (#697, was a dot); nothing marks it off. */
+.laneSyncCheck {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
 }
 
 /* Independent scroll region for one lane — packs only its own stream's lines. */

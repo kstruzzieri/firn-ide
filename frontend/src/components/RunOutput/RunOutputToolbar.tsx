@@ -18,6 +18,7 @@ import {
 } from '../../utils/profileActions';
 import { ALL_PROFILES_ID, historyIdFromSelection, historySelectionId } from '../../types/runOutput';
 import type { RunOutputViewMode } from '../../types/runOutput';
+import { CheckIcon } from '../icons';
 import styles from './RunOutput.module.css';
 
 const VIEW_MODES: Array<{ id: RunOutputViewMode; label: string }> = [
@@ -332,9 +333,10 @@ export function RunOutputToolbar() {
         className={`${styles.autoscrollIndicator} ${autoScroll ? styles.pinned : ''}`}
         onClick={toggleAutoScroll}
         title={autoScroll ? 'Auto-scroll enabled' : 'Auto-scroll disabled'}
-        aria-label="Toggle auto-scroll"
+        aria-pressed={autoScroll}
       >
-        <span className={styles.autoscrollDot} />
+        {/* #697: a check and the selection fill when on, the word alone when off. */}
+        {autoScroll && <CheckIcon className={styles.toggleCheck} aria-hidden="true" />}
         Auto-scroll
       </button>
     </div>

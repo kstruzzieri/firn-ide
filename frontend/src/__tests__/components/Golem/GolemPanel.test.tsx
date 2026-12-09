@@ -2006,7 +2006,9 @@ describe('GolemPanel tool clustering', () => {
     const header = screen.getByRole('button', { name: /2 tool calls, in progress/i });
     expect(header).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('glob')).toBeInTheDocument();
-    expect(screen.getByText('running')).toBeInTheDocument();
+    // The running chip, and the header's own word for the group (#697).
+    expect(within(screen.getByRole('button', { name: /glob/ })).getByText('running')).toBeVisible();
+    expect(within(header).getByText('running')).toBeInTheDocument();
   });
 
   it('reveals a tool chip detail as text, rendering markup literally', async () => {

@@ -12,7 +12,6 @@ const mkRow = (over: Partial<FlatRow> & { key: string }): FlatRow => ({
   isExpanded: false,
   isSelected: false,
   regionAccent: null,
-  fileAccent: null,
   ownershipAccent: null,
   setSize: 1,
   posInSet: 1,

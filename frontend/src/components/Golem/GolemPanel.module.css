@@ -236,34 +236,37 @@
 }
 
 /*
- * Status rows are flat metadata, not content cards: no box, no border bar.
- * Severity lives in the leading dot (the repo's color-as-marker convention,
- * 3:1 floor) while the text itself stays slate at AA contrast.
+ * Status rows are flat metadata, not content cards: no box, no border bar and,
+ * since #697, no dot. A notice is its words alone; a warning leads with an
+ * amber triangle. The text itself stays slate at AA contrast.
  */
 .notice,
 .warning {
-  position: relative;
   margin: 0;
-  padding: 2px 0 2px 14px;
+  padding: 2px 0;
   color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.5;
 }
 
-.notice::before,
-.warning::before {
-  content: '';
-  position: absolute;
-  top: 8px; /* optically centered on the first line */
-  left: 2px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background-color: var(--text-muted);
+/* A flex row, so a wrapped line starts under the text, not under the glyph. */
+.warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
 }
 
-.warning::before {
-  background-color: var(--status-warning);
+.warning .rowMark {
+  color: var(--status-warning);
+}
+
+/* The leading glyph of a warning or an error row. 2px down centres it on a
+   first line of 16.5px (11px at 1.5) or 16.8px (12px at the body's 1.4). */
+.rowMark {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
 }
 
 /* Inline text action inside the unavailable notice — a link, not a chip,
@@ -324,22 +327,16 @@
   animation: golemBreath 1s infinite;
 }
 
-/* Errors keep the repo's color-as-marker convention: a leading red dot, same
-   geometry as the notice/warning dots above. */
+/* An error leads with a red circle, laid out like a warning's triangle (#697). */
 .entry.error {
-  padding-left: 14px;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 6px;
   color: var(--text-secondary);
 }
 
-.entry.error::before {
-  content: '';
-  position: absolute;
-  top: 9px; /* optically centered on the first line */
-  left: 2px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background-color: var(--status-error);
+.entry.error .rowMark {
+  color: var(--status-error);
 }
 
 /* #492: the model a turn went to, closing that turn as one quiet line. */
@@ -587,9 +584,10 @@
 }
 
 /*
- * A collapsed run of tool calls. The header carries the summary and a leading
- * status marker (failed > running > done), colour as marker at the 3:1 floor
- * while --text-secondary summary text holds 6.96:1 on --surface-panel.
+ * A collapsed run of tool calls. The header carries the summary; since #697 a
+ * failed group leads with a red circle, a running one ends with the word
+ * "running", and a finished one carries nothing more. --text-secondary summary
+ * text holds 6.96:1 on --surface-panel.
  */
 .cluster {
   display: flex;
@@ -620,18 +618,9 @@
 
 .clusterMarker {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--text-muted); /* done: 6.71:1 on --surface-panel */
-}
-
-.clusterMarker[data-status='running'] {
-  background-color: var(--golem-accent); /* 8.34:1 */
-}
-
-.clusterMarker[data-status='failed'] {
-  background-color: var(--status-error); /* 4.75:1 */
+  width: 11px;
+  height: 11px;
+  color: var(--status-error);
 }
 
 .clusterSummary {
@@ -642,6 +631,7 @@
   font-family: var(--font-mono);
 }
 
+.clusterRunning,
 .clusterChevron {
   flex: none;
   color: var(--text-muted);

@@ -250,7 +250,7 @@ it('moves inner tab selection and view mode atomically in both directions', () =
   });
 
   render(<RunOutputTabs />);
-  fireEvent.click(screen.getByRole('button', { name: 'Test (saved)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Passed Test (saved)' }));
   expect(useIDEStore.getState()).toMatchObject({
     activeRunOutputId: `history:${otherId}`,
     runOutputViewMode: 'diff',
@@ -262,7 +262,7 @@ it('moves inner tab selection and view mode atomically in both directions', () =
     runOutputViewMode: 'timeline',
   });
 
-  fireEvent.click(screen.getByRole('button', { name: 'Build (saved)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Passed Build (saved)' }));
   expect(useIDEStore.getState()).toMatchObject({
     activeRunOutputId: `history:${newestId}`,
     runOutputViewMode: 'merged',
@@ -613,7 +613,7 @@ it('uses current profile names for archive tabs and disables deleted-profile con
       <RunOutputToolbar />
     </>
   );
-  expect(screen.getByRole('button', { name: 'Compile (saved)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Passed Compile (saved)' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Stop profile' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'Re-run profile' }));
   expect(mockStartProfile).toHaveBeenCalledWith('build');
@@ -621,7 +621,7 @@ it('uses current profile names for archive tabs and disables deleted-profile con
   expect(mockRestartInstance).not.toHaveBeenCalled();
 
   act(() => useIDEStore.setState({ runProfiles: [] }));
-  expect(screen.getByRole('button', { name: 'Archived Build (saved)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Passed Archived Build (saved)' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Re-run profile' })).toBeDisabled();
 });
 
@@ -649,7 +649,7 @@ it('keeps one archive visible during durable clear and tombstones it only after 
   await waitFor(() => expect(mockClearRunHistoryRecord).toHaveBeenCalledWith(newestId));
   expect(mockClearRunHistoryRecord).toHaveBeenCalledTimes(1);
   expect(clear).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Build (saved)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Passed Build (saved)' })).toBeInTheDocument();
   expect(useIDEStore.getState().runHistoryRecords[newestId]).toMatchObject({ version: 1 });
 
   await act(async () => pending.resolve());
@@ -662,7 +662,7 @@ it('keeps one archive visible during durable clear and tombstones it only after 
   expect(useIDEStore.getState().runHistorySummaries[newestId]).not.toHaveProperty('version');
   expect(useIDEStore.getState().runHistorySummaries[newestId]).not.toHaveProperty('entries');
   expect(useIDEStore.getState().runHistorySummaries[newestId]).not.toHaveProperty('workingDir');
-  expect(screen.queryByRole('button', { name: 'Build (saved)' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Passed Build (saved)' })).not.toBeInTheDocument();
 });
 
 it('scopes pending archive clear ownership to the current workspace', async () => {
@@ -730,7 +730,7 @@ it('keeps archive data and selection visible when durable clear fails', async ()
   expect(useIDEStore.getState().runHistorySummaries[newestId]).toEqual(archivedBuild);
   expect(useIDEStore.getState().runHistoryRecords[newestId]).toMatchObject({ version: 1 });
   expect(useIDEStore.getState().activeRunOutputId).toBe(`history:${newestId}`);
-  expect(screen.getByRole('button', { name: 'Build (saved)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Passed Build (saved)' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Clear output' })).toBeEnabled();
 });
 
@@ -777,7 +777,7 @@ it('clears live All immediately but tombstones archives only after zero-argument
   expect(mockClearAllRunHistory).toHaveBeenCalledTimes(1);
   expect(useIDEStore.getState().runOutputs.live).toBeUndefined();
   expect(useIDEStore.getState().runHistorySummaries[otherId].outputAvailable).toBe(true);
-  expect(screen.getByRole('button', { name: 'Test (saved)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Passed Test (saved)' })).toBeInTheDocument();
 
   await act(async () => pending.resolve());
   await clearBarrier;
@@ -817,7 +817,7 @@ it('keeps archives after Clear All rejection while retaining existing live-clear
   expect(useIDEStore.getState().runOutputs.live).toBeUndefined();
   expect(useIDEStore.getState().runHistorySummaries[otherId]).toEqual(archivedTest);
   expect(useIDEStore.getState().runHistoryRecords[otherId]).toMatchObject({ version: 1 });
-  expect(screen.getByRole('button', { name: 'Test (saved)' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Passed Test (saved)' })).toBeInTheDocument();
 });
 
 it.each(['resolve', 'reject'] as const)(

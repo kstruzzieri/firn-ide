@@ -531,26 +531,6 @@
   color: var(--status-warning);
 }
 
-.loadingDot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  margin-right: 6px;
-  animation: pulse 1s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 0.4;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
 /* Visually hidden but in the accessibility tree, so the status region can
    speak while staying mounted and out of the layout. */
 .srOnly {

@@ -174,7 +174,7 @@
   color: var(--text-secondary);
 }
 
-/* Per-workspace total in Project-View group headers (the "· M" in "● N running · M") */
+/* Per-workspace total in Project-View group headers (the "· M" in "N running · M") */
 .groupTotal {
   font-size: 9px;
   font-weight: 600;
@@ -182,13 +182,6 @@
   font-family: var(--font-mono);
   letter-spacing: 0.03em;
   margin-left: 4px;
-}
-
-.workspaceDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 
 details.group > summary {

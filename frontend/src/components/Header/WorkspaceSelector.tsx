@@ -8,7 +8,6 @@ import {
   useIDEStore,
 } from '../../stores/ideStore';
 import { EventsOn } from '../../wails/runtime';
-import { accentVar } from '../../utils/accent';
 import { getPlatform } from '../../utils/platform';
 
 const MENU_ID = 'workspace-selector-menu';
@@ -141,11 +140,6 @@ export function WorkspaceSelector() {
         aria-expanded={isOpen}
         aria-controls={isOpen ? MENU_ID : undefined}
       >
-        <span
-          className={styles.dot}
-          style={{ background: accentVar(active?.accent ?? 'project') }}
-          aria-hidden="true"
-        />
         <span className={styles.name}>{active?.name ?? 'Project'}</span>
         <ChevronDownIcon className={styles.chevron} aria-hidden="true" />
       </button>
@@ -173,11 +167,6 @@ export function WorkspaceSelector() {
               onClick={() => select(w.id)}
               title={w.relDir || './'}
             >
-              <span
-                className={styles.dot}
-                style={{ background: accentVar(w.accent) }}
-                aria-hidden="true"
-              />
               <span className={styles.itemName}>{w.name}</span>
               <span className={styles.itemDir}>{w.relDir || './'}</span>
             </button>

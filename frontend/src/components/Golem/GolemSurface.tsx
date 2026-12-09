@@ -27,6 +27,7 @@ import type {
   ProjectedTranscript,
 } from '../../types/golemWindow';
 import { endpointScope } from '../../utils/golemConsentScope';
+import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
 import styles from './GolemPanel.module.css';
 
 /**
@@ -146,6 +147,8 @@ const TranscriptRow = memo(function TranscriptRow({
 }: ProjectedTranscript & { live: boolean }) {
   return (
     <div className={`${styles.entry} ${styles[entry.kind]}`}>
+      {/* The words say it is an error; the glyph only repeats it (#697). */}
+      {entry.kind === 'error' && <AlertCircleIcon className={styles.rowMark} aria-hidden="true" />}
       <div className={styles.bubble}>
         {entry.kind === 'assistant' ? (
           live ? (
@@ -339,10 +342,19 @@ function ToolCluster({
         aria-label={label}
         onClick={onToggle}
       >
-        <span className={styles.clusterMarker} data-status={status} aria-hidden="true" />
+        {/* #697: only a failure is marked, and a live group says so in words.
+            Both hidden: the header's name already states the status. */}
+        {status === 'failed' && (
+          <AlertCircleIcon className={styles.clusterMarker} aria-hidden="true" />
+        )}
         <span className={styles.clusterSummary}>
           {entries.length} tools · {toolNameSummary(entries)}
         </span>
+        {status === 'running' && (
+          <span className={styles.clusterRunning} aria-hidden="true">
+            running
+          </span>
+        )}
         <span className={styles.clusterChevron} aria-hidden="true">
           {expanded ? '▾' : '▸'}
         </span>
@@ -773,6 +785,7 @@ export function GolemSurface({
       {/* Provider-supplied strings: two identical warnings are still two rows. */}
       {inlineWarnings.map((warning, index) => (
         <p key={`${index}-${warning}`} className={styles.warning}>
+          <AlertTriangleIcon className={styles.rowMark} aria-hidden="true" />
           {warning}
         </p>
       ))}

@@ -13,6 +13,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { OutputEntry } from '../../types/runOutput';
 import { OutputLine } from './OutputLine';
+import { CheckIcon } from '../icons';
 import styles from './RunOutput.module.css';
 
 interface LanesViewProps {
@@ -125,15 +126,9 @@ function Lane({
     }
   }, [entries.length, autoScroll, virtualizer]);
 
-  const headerClass =
-    stream === 'stdout'
-      ? `${styles.laneHeader} ${styles.stdoutHeader}`
-      : `${styles.laneHeader} ${styles.stderrHeader}`;
-
   return (
     <div className={styles.lane}>
-      <div className={headerClass}>
-        <span className={styles.laneDot} />
+      <div className={styles.laneHeader}>
         {label}
         {children}
       </div>
@@ -321,7 +316,7 @@ export function LanesView({ entries, autoScroll, workingDir, workspacePath }: La
             aria-pressed={sync}
             title={sync ? 'Sync scroll enabled' : 'Sync scroll disabled'}
           >
-            <span className={styles.laneSyncDot} />
+            {sync && <CheckIcon className={styles.laneSyncCheck} aria-hidden="true" />}
             Sync scroll
           </button>
         </Lane>

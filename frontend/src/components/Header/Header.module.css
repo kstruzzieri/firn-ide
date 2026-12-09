@@ -95,14 +95,6 @@
   outline-offset: 2px;
 }
 
-.workspaceDot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 6px var(--accent-glow);
-}
-
 .workspaceName {
   color: var(--accent);
   font-weight: 500;

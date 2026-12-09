@@ -1,4 +1,6 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { RunOutputPanel } from '../../../components/RunOutput/RunOutputPanel';
 import { RunOutputTabs } from '../../../components/RunOutput/RunOutputTabs';
 import { RunOutputToolbar } from '../../../components/RunOutput/RunOutputToolbar';
@@ -134,7 +136,7 @@ it('renders retained ordinary tabs in indexed order with profile and opaque run 
 
   const labels = screen.getAllByRole('button').map((button) => button.textContent);
   expect(labels).toEqual(['Build (previous)', 'Build', 'Test', 'All']);
-  fireEvent.click(screen.getByRole('button', { name: 'Build (previous)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Passed Build (previous)' }));
   expect(useIDEStore.getState().activeRunOutputId).toBe('r1');
 });
 
@@ -154,13 +156,12 @@ it('labels two live executions by stable launch order and keeps selection keyed 
 
   render(<RunOutputTabs />);
 
-  const firstRunTab = screen.getByRole('button', { name: 'Build, Run 1' });
-  const secondRunTab = screen.getByRole('button', { name: 'Build, Run 2' });
+  // Each tab's state glyph names its state, so it leads the tab's name.
+  const firstRunTab = screen.getByRole('button', { name: 'Stopping Build, Run 1' });
+  const secondRunTab = screen.getByRole('button', { name: 'Running Build, Run 2' });
   expect(firstRunTab).toBeInTheDocument();
   expect(secondRunTab).toBeInTheDocument();
   expect(screen.queryByText(/previous|older|newer/i)).not.toBeInTheDocument();
-  expect(firstRunTab.querySelector('span')).toHaveClass('dotStopping');
-  expect(secondRunTab.querySelector('span')).toHaveClass('dotRunning');
 
   fireEvent.click(firstRunTab);
   expect(useIDEStore.getState().activeRunOutputId).toBe('first');
@@ -223,11 +224,37 @@ it('does not apply another profile lifecycle state to a colliding historical run
 
   render(<RunOutputTabs />);
 
-  const historicalDot = screen
-    .getByRole('button', { name: 'Build (previous)' })
-    .querySelector('span');
-  expect(historicalDot).toHaveClass('dotSuccess');
-  expect(historicalDot).not.toHaveClass('dotStopping');
+  const historical = screen.getByRole('button', { name: 'Passed Build (previous)' });
+  expect(within(historical).getByRole('img')).toHaveAccessibleName('Passed');
+});
+
+it('marks each run state with a still, named glyph instead of a dot (#697)', () => {
+  setRunIdentityState({
+    runOutputs: {
+      a: output('a', 'pa', 'a', 'work', 'running', 1),
+      b: output('b', 'pb', 'b', 'work', 'success', 2),
+      c: output('c', 'pc', 'c', 'work', 'failed', 3),
+      d: output('d', 'pd', 'd', 'work', 'stopped', 4),
+      e: output('e', 'pe', 'e', 'work', 'running', 5),
+    },
+    runInstanceIdsByProfile: { pa: ['a'], pb: ['b'], pc: ['c'], pd: ['d'], pe: ['e'] },
+    latestRunInstanceIdByProfile: { pa: 'a', pb: 'b', pc: 'c', pd: 'd', pe: 'e' },
+    runLaunchSeqByInstance: { a: 1, b: 2, c: 3, d: 4, e: 5 },
+    stoppingRunInstanceIds: ['e'],
+  });
+
+  render(<RunOutputTabs />);
+
+  for (const name of ['Running pa', 'Passed pb', 'Failed pc', 'Stopped pd', 'Stopping pe']) {
+    const glyph = within(screen.getByRole('button', { name })).getByRole('img');
+    expect(glyph.tagName.toLowerCase()).toBe('svg');
+  }
+  // A running arc stays still: the tabs' stylesheet carries no motion at all.
+  const css = readFileSync(
+    resolve(__dirname, '../../../components/RunOutput/RunOutputTabs.module.css'),
+    'utf8'
+  );
+  expect(css).not.toMatch(/animation|@keyframes/);
 });
 
 it('does not show All for two retained runs of one profile', () => {
@@ -444,4 +471,22 @@ it('resolves a compound aggregate run instance for rendering and controls', asyn
   });
   expect(mockStopProfile).toHaveBeenCalledWith('ci');
   expect(mockRestartProfile).toHaveBeenCalledWith('ci');
+});
+
+it('reports auto-scroll as pressed and marks it with a check only while on (#697)', () => {
+  useIDEStore.setState({ runOutputAutoScroll: true });
+
+  render(<RunOutputToolbar />);
+
+  // Named by its word, so with aria-pressed VoiceOver says "Auto-scroll, toggle
+  // button, selected" rather than "Toggle auto-scroll, toggle button".
+  const toggle = screen.getByRole('button', { name: 'Auto-scroll' });
+  expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+  fireEvent.click(toggle);
+
+  expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  expect(toggle.querySelector('svg')).toBeNull();
+  expect(toggle).toHaveTextContent('Auto-scroll');
 });

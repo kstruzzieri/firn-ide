@@ -23,18 +23,6 @@
   }
 }
 
-@keyframes hdotPulse {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 3px rgba(34, 197, 94, 0.4);
-  }
-  50% {
-    opacity: 0.4;
-    box-shadow: none;
-  }
-}
-
 @keyframes failedPulse {
   0% {
     box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4);
@@ -437,49 +425,6 @@
   background: rgba(34, 197, 94, 0.3);
 }
 
-/* ── Run History Dots (row-bottom) ──────────────────────────── */
-
-.history {
-  display: flex;
-  gap: 2px;
-  margin-left: auto;
-  align-items: center;
-}
-
-.historyDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.historyDotOk {
-  background: rgba(34, 197, 94, 0.4);
-}
-.historyDotErr {
-  background: rgba(239, 68, 68, 0.4);
-}
-.historyDotStopped {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.historyDotActive {
-  background: #22c55e;
-  animation: hdotPulse 1.5s ease-in-out infinite;
-}
-
-.historyDuration {
-  font-size: 10px;
-  color: var(--text-disabled);
-  font-family: var(--font-mono);
-}
-
-.historyOverflow {
-  font-size: 10px;
-  color: var(--text-disabled);
-  margin-left: 4px;
-}
-
 /* ── Adopt Button (inline in row 1, recent/detected only) ───── */
 
 .adoptBtn {
@@ -552,24 +497,19 @@
   font-size: 12px;
   flex-shrink: 0;
 }
-/* Hollow ring by default; fills solid with the workspace accent when this is the
-   Cmd+R target, so the selected profile reads at a glance. */
-.targetDot {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  box-sizing: border-box;
-  border: 1.5px solid var(--text-muted);
-  background: transparent;
-  transition: all 0.15s ease;
+/* Target glyph (#697): muted when off; on the Cmd+R target it takes the card
+   accent and its centre circle (TargetIcon's last) fills, so on and off differ
+   by shape as well as colour. No glow. */
+.targetIcon {
+  width: 13px;
+  height: 13px;
 }
-.targetToggle:hover .targetDot {
-  border-color: var(--card-accent);
+.targetToggle:hover,
+.targetToggleOn {
+  color: var(--card-accent);
 }
-.targetToggleOn .targetDot {
-  background: var(--card-accent);
-  border-color: var(--card-accent);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--card-accent) 65%, transparent);
+.targetToggleOn svg circle:last-child {
+  fill: currentColor;
 }
 /* Selected Cmd+R target: highlight the whole card (accent border + ring + wash).
    border-style:solid overrides the dormant dashed outline when active. */

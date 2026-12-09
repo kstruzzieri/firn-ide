@@ -270,7 +270,7 @@ it('pins the golem rail and bar to the project accent instead of the live worksp
       panelRailCss,
       'PanelRail.module.css',
       ".rail[data-panel='golem']",
-      [mix('--rail-key-glow', 25)],
+      [mix('--rail-key-glow', 75)],
     ],
     [
       panelCommandBarCss,

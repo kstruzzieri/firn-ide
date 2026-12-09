@@ -155,7 +155,6 @@ export const Header = memo(function Header({
           aria-haspopup="menu"
           aria-controls={isMenuOpen ? MENU_ID : undefined}
         >
-          <span className={styles.workspaceDot} aria-hidden="true" />
           <span className={styles.workspaceName}>{workspaceName}</span>
           <ChevronDownIcon className={styles.chevron} aria-hidden="true" />
         </button>

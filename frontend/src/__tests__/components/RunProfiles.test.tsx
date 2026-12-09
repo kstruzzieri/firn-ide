@@ -174,6 +174,20 @@ describe('RunProfiles panel header counter', () => {
     expect(screen.getByText(/\d+ total/i)).toBeInTheDocument();
   });
 
+  // #697: the count reads "N running" with no leading bullet.
+  it('shows the running count without a bullet', () => {
+    useIDEStore.setState({
+      runOutputs: { r1: makeRunOutput(pinnedProfile.id, 'running') },
+      runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+      latestRunInstanceIdByProfile: { [pinnedProfile.id]: 'r1' },
+    });
+
+    render(<RunProfiles />);
+
+    expect(screen.getByText('1 running')).toBeInTheDocument();
+    expect(screen.queryByText(/●/)).not.toBeInTheDocument();
+  });
+
   // #652 moved the counts out of the title onto the toolbar row; the form hides
   // the view toggle there but must not take the counts with it.
   it('keeps the counts, without the view toggle, while the profile form is open', () => {
@@ -466,6 +480,23 @@ describe('RunProfiles panel — project view', () => {
     render(<RunProfiles />);
     expect(screen.getByText('Frontend')).toBeInTheDocument();
     expect(screen.getByText('Go')).toBeInTheDocument();
+  });
+
+  // #697: no colour dot before the workspace name and no bullet before the
+  // group's running count.
+  it('renders workspace group headers without a dot or a bullet', () => {
+    useIDEStore.setState({
+      runOutputs: { r1: makeRunOutput(pinnedProfile.id, 'running') },
+      runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+      latestRunInstanceIdByProfile: { [pinnedProfile.id]: 'r1' },
+    });
+    render(<RunProfiles />);
+
+    const header = screen.getByText('Frontend').parentElement as HTMLElement;
+    expect(header.firstElementChild).toHaveTextContent('Frontend');
+    // Panel counter plus the Frontend group header.
+    expect(screen.getAllByText('1 running')).toHaveLength(2);
+    expect(screen.queryByText(/●/)).not.toBeInTheDocument();
   });
 
   it('renders the Detected section inside a <details> element', () => {

@@ -35,7 +35,10 @@ export interface FileTreePresentation {
    * Workspace View → uniform resolver returning the active workspace accent.
    */
   getRegionAccent?: (entry: FileEntry) => WorkspaceAccent | null;
-  /** Fixed Docker/Terraform accent, independent of the workspace region tint. */
+  /**
+   * Fixed Docker/Terraform accent. Overrides the Workspace View ownership rail;
+   * never the region tint, and no longer drawn as a dot beside the name (#697).
+   */
   getFileAccent: (entry: FileEntry) => WorkspaceAccent | null;
   /** Workspace View only: per-row workspace ownership accent. */
   getOwnershipAccent?: (entry: FileEntry) => WorkspaceAccent | null;

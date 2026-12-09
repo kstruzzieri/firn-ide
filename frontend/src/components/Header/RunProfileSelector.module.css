@@ -19,9 +19,9 @@
   border-radius: 6px 0 0 6px;
   border-right: none;
   padding: 0 8px;
-  /* Center the play/stop glyph; the status dot is a corner pip (absolute below). */
+  /* Center the play/stop glyph. The glyph and aria-label carry the run state,
+     so there is no corner state dot (#697). */
   justify-content: center;
-  position: relative;
 }
 .trigger {
   border-radius: 0 6px 6px 0;
@@ -46,24 +46,6 @@
 .chevron {
   opacity: 0.6;
   flex-shrink: 0;
-}
-.dot {
-  position: absolute;
-  bottom: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: transparent;
-}
-.dot[data-state='running'] {
-  background: var(--status-success);
-}
-.dot[data-state='failed'] {
-  background: var(--status-error);
-}
-.dot[data-state='stopping'] {
-  background: var(--status-warning);
 }
 .popover {
   position: absolute;
@@ -93,11 +75,6 @@
   padding: 5px 10px 3px;
   font-size: 11px;
   font-weight: 600;
-}
-.wsDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
 }
 .section {
   padding: 2px 0;

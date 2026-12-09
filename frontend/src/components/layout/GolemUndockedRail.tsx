@@ -5,6 +5,7 @@ import { useGolemStore } from '../../stores/golemStore';
 import { reorderTargetForKey } from '../../utils/centerReorder';
 import { golemAttention, type GolemAttention } from '../../utils/golemAttention';
 import { isMac } from '../../utils/platform';
+import { RailAttention } from './PanelRail';
 import styles from './PanelRail.module.css';
 
 const ATTENTION_TEXT: Record<NonNullable<GolemAttention>, string> = {
@@ -21,7 +22,7 @@ const ATTENTION_TEXT: Record<NonNullable<GolemAttention>, string> = {
  * buttons inside one named group, rather than one control with a mode.
  *
  * It keeps the rest of the rail's contract: the pinned project accent, the
- * attention dot with its text, and the center-reorder chord, which still works
+ * attention glyph with its text, and the center-reorder chord, which still works
  * because reordering the pair is a layout act this window still owns.
  */
 export function GolemUndockedRail() {
@@ -66,7 +67,7 @@ export function GolemUndockedRail() {
       <span className={styles.glyph} aria-hidden="true">
         <img src={golemIcon} alt="" draggable={false} />
       </span>
-      {attention && <span className={styles.dot} aria-hidden="true" />}
+      {attention && <RailAttention attention={attention} />}
       <span className={styles.label} aria-hidden="true">
         GOLEM
       </span>

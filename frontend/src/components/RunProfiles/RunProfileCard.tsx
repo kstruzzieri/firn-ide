@@ -3,7 +3,7 @@ import { StatusBadge } from './StatusBadge';
 import { ExpandedPanel } from './ExpandedPanel';
 import { getTagColor } from '../../utils/tagColors';
 import { formatDuration } from '../../utils/formatDuration';
-import { PlayIcon, StopIcon, RestartIcon, LoaderIcon } from '../icons';
+import { PlayIcon, StopIcon, RestartIcon, LoaderIcon, TargetIcon } from '../icons';
 import {
   PinRunProfile,
   UnpinRunProfile,
@@ -337,7 +337,7 @@ export function RunProfileCard({
           }
           title="Cmd+R target"
         >
-          <span className={styles.targetDot} aria-hidden="true" />
+          <TargetIcon className={styles.targetIcon} aria-hidden="true" />
         </button>
         {renderActionButton()}
         {canRunAnother && (

@@ -640,10 +640,7 @@ const PanelBody = memo(function PanelBody({
     case 'loading':
       return (
         <div className={styles.statePanel}>
-          <span>
-            <span className={styles.loadingDot} aria-hidden="true" />
-            Searching…
-          </span>
+          <span>Searching…</span>
         </div>
       );
 
