@@ -176,6 +176,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Every build, test, lint and release job now runs on Go 1.27.5, the `toolchain`
+  line in `go.mod`, fixing six Go standard-library advisories flagged by
+  `govulncheck` in Go 1.27.4 (GO-2026-7037, GO-2026-7038, GO-2026-7039,
+  GO-2026-7049, GO-2026-7051, and GO-2026-7052 in `net/http`, `mime/multipart`,
+  and `encoding/json`).
+
 - API keys added in Golem settings are stored in the system credential store
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
   Linux without a Secret Service, Settings warns that a key will be saved in
