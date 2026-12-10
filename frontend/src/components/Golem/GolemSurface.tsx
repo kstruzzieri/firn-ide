@@ -140,11 +140,8 @@ function ModelButton({
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
-      const active = document.activeElement;
-      const shouldRestoreFocus =
-        active === null || active === document.body || anchorRef.current?.contains(active);
       setOpen(false);
-      if (shouldRestoreFocus) buttonRef.current?.focus();
+      buttonRef.current?.focus();
     };
     document.addEventListener('mousedown', onPointer);
     document.addEventListener('focusin', onFocusIn);
