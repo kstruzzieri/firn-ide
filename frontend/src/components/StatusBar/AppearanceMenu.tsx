@@ -104,6 +104,13 @@ export function AppearanceMenu() {
     <div
       className={styles.picker}
       ref={containerRef}
+      // Escape closes from anywhere in the menu, the button included: Shift+Tab
+      // from the first list lands there with the menu still open.
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return;
+        event.preventDefault();
+        close(true);
+      }}
       onBlur={(event) => {
         if (!open) return;
         const nextTarget = event.relatedTarget;
@@ -173,9 +180,6 @@ export function AppearanceMenu() {
                         } else if (event.key === 'ArrowUp') {
                           event.preventDefault();
                           moveFocus(groupIndex, index, -1);
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault();
-                          close(true);
                         } else if (event.key === 'Tab') {
                           // The tab stop follows the list, not the option the
                           // arrows reached. Past the last list Tab leaves the

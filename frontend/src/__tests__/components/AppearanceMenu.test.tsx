@@ -120,9 +120,14 @@ describe('AppearanceMenu', () => {
     await user.tab({ shift: true });
     expect(trigger()).toHaveFocus();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    // Forward again from the button: the editor theme, then the Golem chat.
-    await user.tab();
+    // Escape still closes it from the button.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(trigger()).toHaveFocus();
+    // Down reopens it on the chosen editor theme; Tab moves to the Golem chat.
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(within(list('Editor theme')).getByRole('option', { selected: true })).toHaveFocus();
     await user.tab();
     await user.keyboard('{ArrowDown}');
     await user.keyboard(' ');
