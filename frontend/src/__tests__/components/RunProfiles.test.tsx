@@ -803,6 +803,29 @@ describe('RunProfiles panel — load warnings notice', () => {
     expect(css).not.toMatch(/\.loadNotice:empty/);
   });
 
+  // #697: the notice is a bordered box with a warning triangle, not an amber
+  // edge bar. The triangle is a CSS mask on the wrapper, so the live region
+  // keeps its place and shape for VoiceOver (see the display test above).
+  it('marks the load notice with a warning triangle, not an edge bar', () => {
+    const css = readFileSync(
+      resolve(__dirname, '../../components/RunProfiles/RunProfiles.module.css'),
+      'utf8'
+    );
+    const notice = cssRule(css, '.loadNotice');
+    expect(notice).not.toMatch(/border-left/);
+    expect(notice).toMatch(/border:\s*1px solid var\(--surface-border\)/);
+    const mark = cssRule(css, '.loadNotice::before');
+    expect(mark).toMatch(/position:\s*absolute/);
+    expect(mark).toMatch(/background-color:\s*var\(--status-warning\)/);
+    // The shared glyph token (tokens.css), with -webkit-mask-* longhands
+    // because older WebKit rejects `/ contain` in the `-webkit-mask` shorthand.
+    expect(mark).toMatch(/(?:^|[\s;])mask:\s*var\(--glyph-warning\)/);
+    expect(mark).toMatch(/-webkit-mask-image:\s*var\(--glyph-warning\)/);
+    expect(mark).toMatch(/-webkit-mask-size:\s*contain/);
+    expect(mark).not.toMatch(/-webkit-mask:\s*[^;]*\//);
+    expect(mark).not.toMatch(/border-radius/);
+  });
+
   const panelStatus = () =>
     screen.getAllByRole('status').find((el) => el.hasAttribute('data-run-profiles-status'));
 

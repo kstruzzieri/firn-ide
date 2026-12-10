@@ -90,6 +90,21 @@ describe('CompoundExecutionView', () => {
     }
   });
 
+  // #697: the state word is a stage's only status mark; the dot that repeated
+  // it in colour is gone.
+  it('marks a stage state with its word and no dot', () => {
+    const compound = makeCompound({
+      state: 'failed',
+      steps: [makeStep({ idx: 0, state: 'failed' })],
+    });
+
+    render(<CompoundExecutionView compound={compound} />);
+
+    const row = screen.getByRole('button', { name: /Step 0/ });
+    expect(row).toHaveTextContent('Failed');
+    expect(row.querySelector('[aria-hidden="true"]')).toBeNull();
+  });
+
   it('auto-selects the running stage on mount', () => {
     const steps = [
       makeStep({ idx: 0, state: 'success' }),

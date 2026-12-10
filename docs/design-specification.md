@@ -118,7 +118,7 @@ worsens the weakest pair.
 
 A separate `--palette-*` ramp (`blue`, `green`, `cyan`, `orange`, `purple`, `amber`)
 exists for UI needing several distinguishable colors with no workspace meaning —
-Structure view symbol kinds, the LSP setup card. Do not use it for workspace identity.
+Structure view symbol kinds. Do not use it for workspace identity.
 
 Every fallback-less `var(--x)` a stylesheet writes must resolve: to a `:root` token
 in `tokens.css`, to a custom property the stylesheet itself declares, or to one set

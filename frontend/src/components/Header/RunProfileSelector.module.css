@@ -118,8 +118,13 @@
 .row:hover {
   background: rgba(255, 255, 255, 0.05);
 }
-.rowSel {
-  box-shadow: inset 2px 0 0 var(--accent);
+/* Fill and a semibold name, no edge bar (#697). Two classes and after
+   .row:hover, so hovering the selected row cannot erase the fill. */
+.row.rowSel {
+  background: var(--accent-dim);
+}
+.row.rowSel .rowName {
+  font-weight: 600;
 }
 .rowSelect {
   flex: 1;

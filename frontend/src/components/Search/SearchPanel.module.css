@@ -204,8 +204,10 @@
   outline-offset: -2px;
 }
 
+/* #697: the same sky fill as a focused row, mixed over the panel because the
+   sticky header must stay opaque for rows scrolling beneath it. */
 .fileHeader.focused {
-  background: var(--surface-hover);
+  background: color-mix(in srgb, var(--focus-ring) 12%, var(--surface-panel));
 }
 
 .chevron {
@@ -296,15 +298,20 @@
   outline-offset: -2px;
 }
 
+/* #697: a sky fill, not an edge bar. Fixed token, same reason as above. */
 .resultRow.focused {
-  background: var(--surface-hover);
-  /* Inset bar: selection cue that survives colorblind viewing and doesn't
-     rely on background contrast alone. Fixed token, same reason as above. */
-  box-shadow: inset 2px 0 0 var(--focus-ring);
+  background: color-mix(in srgb, var(--focus-ring) 12%, transparent);
 }
 
 .resultRow.focused .lineText {
   color: var(--text-primary);
+}
+
+/* The cue that survives colour-blind viewing: syntax tokens override the
+   line text colour, so weight carries it. */
+.resultRow.focused .lineNumber,
+.resultRow.focused .lineText {
+  font-weight: 600;
 }
 
 .lineNumber {
@@ -368,6 +375,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+}
+
+/* A match's own tint melts into the focused row's fill, so outline it; inset
+   because .lineText clips overflow. */
+.resultRow.focused .match {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 
 /* ── #215 Dimmed syntax tokens ───────────────────────────────────────────────

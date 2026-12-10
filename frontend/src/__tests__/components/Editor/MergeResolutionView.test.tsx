@@ -232,13 +232,20 @@ describe('MergeResolutionView', () => {
     // Mounted empty before any refusal: a region inserted together with its
     // text reaches VoiceOver as created, not changed, and is not spoken.
     const refusal = screen.getByTestId('merge-refusal');
+    const slot = refusal.parentElement as HTMLElement;
     expect(refusal).toHaveAttribute('role', 'alert');
     expect(refusal).toBeEmptyDOMElement();
+    expect(slot.querySelector('svg')).toBeNull();
 
     act(() => onResolutionRefused?.('B', 'ambiguous-eof'));
 
     expect(screen.getByTestId('merge-refusal')).toBe(refusal);
+    expect(refusal.parentElement).toBe(slot);
     expect(refusal).toHaveTextContent(/Take Both.*Current or Incoming/i);
+    // The icon that replaced the amber bar (#697) sits beside the region, out
+    // of the accessibility tree: the refusal's text already says it.
+    expect(slot.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(refusal.querySelector('svg')).toBeNull();
     expect(recordDecision).not.toHaveBeenCalled();
     expect(reopenDecision).not.toHaveBeenCalled();
     expect(markMergeDirty).not.toHaveBeenCalled();
@@ -959,6 +966,7 @@ describe('MergeResolutionView external-change notice', () => {
       const assertive = within(notice).getByRole('alert');
       expect(notice.textContent).toBe('');
       expect(slot).toHaveClass('noticeSlot');
+      expect(slot.querySelector('svg')).toBeNull();
 
       rerender(
         <MergeResolutionView
@@ -975,6 +983,10 @@ describe('MergeResolutionView external-change notice', () => {
       expect(within(notice).getByRole('status')).toBe(polite);
       expect(polite).toHaveTextContent('changed outside Firn');
       expect(slot).toHaveClass('noticeSlot', 'notice');
+      // The icon that replaced the amber bar (#697) is the regions' sibling,
+      // never their wrapper, and stays out of the accessibility tree.
+      expect(slot.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+      expect(notice.querySelector('svg')).toBeNull();
 
       rerender(
         <MergeResolutionView
@@ -996,6 +1008,7 @@ describe('MergeResolutionView external-change notice', () => {
       );
       expect(cssRule(css, '.noticeSlot')).toMatch(/display:\s*flex/);
       expect(cssRule(css, '.notice')).not.toMatch(/display/);
+      expect(cssRule(css, '.notice')).not.toMatch(/border-left/);
     }
   );
 

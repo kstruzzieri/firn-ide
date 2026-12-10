@@ -462,27 +462,48 @@ export function buildChromeRules(palette: SyntaxPalette) {
       maxWidth: '460px',
       zIndex: '1300',
     },
+    // `borderLeft: none` cancels the bar CodeMirror's base theme draws per
+    // severity. Errors and warnings carry a named icon instead (diagnostics.ts,
+    // #697), hung in a left gutter so wrapped and multi-line messages stay
+    // aligned; info and hint have no mark. Every lint panel row keeps the
+    // gutter, so its text lines up across severities.
     '.cm-diagnostic': {
       padding: '2px 0',
       marginLeft: '0',
       borderLeft: 'none',
       whiteSpace: 'pre-wrap',
     },
-    '.cm-diagnostic-error': {
-      borderLeft: `3px solid ${colors.error}`,
-      paddingLeft: '8px',
+    // Every row of a tooltip that holds an icon takes the gutter, so an info
+    // line under an error starts where the error's text does.
+    '.cm-tooltip-lint:has(.firn-diagnostic-severity) .cm-diagnostic, .cm-panel-lint .cm-diagnostic':
+      {
+        paddingLeft: '20px',
+      },
+    '.firn-diagnostic-severity': {
+      width: '13px',
+      height: '13px',
+      marginLeft: '-20px',
+      marginRight: '7px',
+      verticalAlign: '-2px',
     },
-    '.cm-diagnostic-warning': {
-      borderLeft: `3px solid ${colors.warning}`,
-      paddingLeft: '8px',
+    '.cm-diagnostic-error .firn-diagnostic-severity': {
+      color: colors.error,
     },
-    '.cm-diagnostic-info': {
-      borderLeft: `3px solid ${colors.info}`,
-      paddingLeft: '8px',
+    '.cm-diagnostic-warning .firn-diagnostic-severity': {
+      color: colors.warning,
     },
-    '.cm-diagnostic-hint': {
-      borderLeft: `3px solid ${colors.foregroundMuted}`,
-      paddingLeft: '8px',
+    // While the panel has focus its selected row takes the system Highlight
+    // colours; a fixed red or amber would fight them, so the icon follows the
+    // row's text.
+    '.cm-panel-lint ul:focus [aria-selected] .firn-diagnostic-severity': {
+      color: 'inherit',
+    },
+    // Unfocused, the plugin paints the selected row #ddd, under light text
+    // (1.24:1) and the severity icons (amber 1.58:1, red 2.77:1). Firn's active surface
+    // keeps text 11.94:1, the error icon 3.48:1 and the warning icon 6.09:1.
+    // The plugin's :focus rule is more specific, so Highlight still wins there.
+    '.cm-panel.cm-panel-lint ul [aria-selected]': {
+      backgroundColor: colors.surfaceActive,
     },
     '.cm-diagnosticSource': {
       color: colors.foregroundSecondary,

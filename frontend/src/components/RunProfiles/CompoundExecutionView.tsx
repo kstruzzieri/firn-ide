@@ -297,7 +297,6 @@ export function CompoundExecutionView({ compound }: CompoundExecutionViewProps) 
                   aria-current={isSelected ? 'true' : undefined}
                   onClick={() => setSelectedStage(step.idx)}
                 >
-                  <span className={styles.stageDot} data-state={step.state} aria-hidden="true" />
                   <span className={styles.stageInfo}>
                     <span className={styles.stageName}>{step.name}</span>
                     <span className={styles.stageMeta}>

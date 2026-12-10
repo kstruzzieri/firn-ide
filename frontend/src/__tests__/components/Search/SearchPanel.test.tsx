@@ -1,4 +1,6 @@
 import { javascript } from '@codemirror/lang-javascript';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 
 jest.mock('../../../hooks/useSearchSyntaxSupports', () => ({
   useSearchSyntaxSupports: jest.fn(() => new Map()),
@@ -980,5 +982,24 @@ describe('SearchPanel — dimmed syntax tokens (#215)', () => {
     expect(rows[MAX_SEARCH_HIGHLIGHTED_ROWS].querySelector('[class*="tok-"]')).toBeNull();
     const lastArg = spy.mock.calls[spy.mock.calls.length - 1][0] as string[];
     expect(lastArg).toEqual(['a.ts']);
+  });
+});
+
+describe('SearchPanel — keyboard row styling (#697)', () => {
+  const css = readFileSync(
+    resolve(__dirname, '../../../components/Search/SearchPanel.module.css'),
+    'utf8'
+  );
+
+  // Syntax tokens override the line text colour, so weight is the cue that
+  // does not rely on colour; matches get an outline because their own tint
+  // melts into the row's.
+  it('marks the focused row by weight and outlines its matches', () => {
+    expect(css).toMatch(
+      /\.resultRow\.focused \.lineNumber,\s*\.resultRow\.focused \.lineText\s*\{[^}]*font-weight:\s*600/
+    );
+    expect(css).toMatch(
+      /\.resultRow\.focused \.match\s*\{[^}]*outline:\s*1px solid var\(--focus-ring\)/
+    );
   });
 });

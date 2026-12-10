@@ -15,6 +15,7 @@ import { useEditorSyntaxTheme } from '../../stores/ideStore';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import { GitConflictStages, GitFileAtRev } from '../../wails/bindings';
 import { decisionLabel, describeMergeAnnouncement } from './mergeAnnouncement';
+import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
 import styles from './MergeResolutionView.module.css';
 
 type BaseStrip =
@@ -261,9 +262,11 @@ function MergeExternalNotice({
   // Both regions are mounted while empty, under a slot whose display never
   // changes (`.notice` only decorates it): a region inserted together with its
   // text, or whose parent changes display type with it, reaches VoiceOver as
-  // created, not changed, and is not spoken.
+  // created, not changed, and is not spoken. The icon is the regions' sibling,
+  // never their wrapper, and hidden: the message says what happened.
   return (
     <div className={shown ? `${styles.noticeSlot} ${styles.notice}` : styles.noticeSlot}>
+      {shown && <AlertTriangleIcon className={styles.noticeIcon} aria-hidden="true" />}
       <span className={styles.noticeMessage} data-testid="merge-notice">
         <span role="status">{polite}</span>
         <span role="alert">{assertive}</span>
@@ -763,6 +766,12 @@ function TextResolutionContent({
       <div
         className={resolutionRefusal ? `${styles.noticeSlot} ${styles.notice}` : styles.noticeSlot}
       >
+        {resolutionRefusal && (
+          <AlertCircleIcon
+            className={`${styles.noticeIcon} ${styles.refusalIcon}`}
+            aria-hidden="true"
+          />
+        )}
         <span className={styles.noticeMessage} role="alert" data-testid="merge-refusal">
           {resolutionRefusal}
         </span>

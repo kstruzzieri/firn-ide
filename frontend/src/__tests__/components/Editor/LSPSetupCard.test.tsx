@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LSPSetupCard } from '../../../components/Editor/LSPSetupCard';
 import { describeSetup } from '../../../components/Editor/lspSetupNotice';
@@ -127,6 +127,24 @@ describe('LSPSetupCard', () => {
     expect(screen.getByRole('status')).toBe(region);
     expect(region).toHaveTextContent(/no python interpreter/i);
     expect(region).not.toHaveAttribute('class');
+  });
+
+  // Colour was the only tone carrier before #697, so the icon that replaced the
+  // tone bar is named; it sits inside the region, so VoiceOver reads it first.
+  it.each([
+    ['missing_server', 'Error'],
+    ['missing_interpreter', 'Warning'],
+  ] as const)('names the %s tone with an icon', (setupState, label) => {
+    render(<LSPSetupCard status={status({ setupState })} workspacePath="/proj" />);
+    const region = screen.getByRole('status');
+    expect(within(region).getByRole('img', { name: label })).toBeInTheDocument();
+    expect(region).not.toHaveAttribute('class');
+  });
+
+  it('gives an info notice no icon', () => {
+    render(<LSPSetupCard status={status({ setupState: 'provisioning' })} workspacePath="/proj" />);
+    expect(screen.getByRole('status')).toHaveTextContent(/setting up language server/i);
+    expect(screen.queryByRole('img')).toBeNull();
   });
 
   it('renders the message and hint for missing_interpreter', () => {

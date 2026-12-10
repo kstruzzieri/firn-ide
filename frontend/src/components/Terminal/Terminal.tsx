@@ -357,13 +357,16 @@ export function Terminal() {
                   const isRenaming = session.id === renamingId;
                   const isDragging = dragIndex === index;
                   const isDragOver = dragOverIndex === index && dragIndex !== index;
+                  // A forward drag lands after the target (the store removes the
+                  // dragged tab first), so its caret goes on the target's right.
+                  const landsAfter = isDragOver && dragIndex !== null && dragIndex < index;
                   const sessionTabId = `terminal-session-tab-${session.id}`;
                   const sessionPanelId = `terminal-session-panel-${session.id}`;
 
                   return (
                     <div
                       key={session.id}
-                      className={`${styles.sessionTab} ${isActive ? styles.active : ''} ${isDragging ? styles.dragging : ''} ${isDragOver ? styles.dragOver : ''}`}
+                      className={`${styles.sessionTab} ${isActive ? styles.active : ''} ${isDragging ? styles.dragging : ''} ${isDragOver ? styles.dragOver : ''} ${landsAfter ? styles.dragOverAfter : ''}`}
                       draggable={!isRenaming}
                       onDragStart={(e) => handleDragStart(e, index)}
                       onDragOver={(e) => handleDragOver(e, index)}

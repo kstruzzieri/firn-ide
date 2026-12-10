@@ -469,6 +469,7 @@
   margin-left: auto;
 }
 
+/* No radius, so the added/removed gutter stays straight (#697). */
 .diffLine {
   display: flex;
   align-items: flex-start;
@@ -476,7 +477,6 @@
   white-space: pre-wrap;
   word-break: break-all;
   padding: 0 4px;
-  border-radius: 2px;
 }
 
 .diffText {

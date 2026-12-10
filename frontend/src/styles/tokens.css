@@ -68,17 +68,11 @@
 
   /* Generic hue ramp. These are NOT workspace accents — they are a neutral
    * palette for UI that needs several distinguishable colours with no workspace
-   * meaning (Structure view symbol kinds, the LSP setup card). Kept separate so
-   * repointing a workspace accent cannot silently restyle a symbol kind. */
+   * meaning (Structure view symbol kinds). Kept separate so repointing a
+   * workspace accent cannot silently restyle a symbol kind. */
   --palette-blue: #2563eb;
   --palette-green: #22c55e;
   --palette-cyan: #06b6d4;
-  /* The Golem config Affected mark. Deliberately a literal that duplicates
-   * --accent-project (like --files-key duplicates --accent-go): the mark must
-   * not move when a workspace accent is repointed, and it must be the mockup's
-   * sky, not --palette-blue, which reads purple on slate. Pinned in
-   * __tests__/styles/tokens.test.ts. */
-  --palette-sky: #38bdf8;
   --palette-orange: #f97316;
   --palette-purple: #a855f7;
   --palette-amber: #f59e0b;
@@ -143,6 +137,13 @@
   --panel-gap: 6px;
   --panel-radius: 10px;
   --content-padding: 6px;
+
+  /* #697: AlertTriangleIcon's drawing as a CSS mask, for a warning mark drawn
+     where the markup must not change (a live region's element). Only its alpha
+     counts; fill the box with a colour and mask it with `-webkit-mask-*`
+     longhands (older WebKit rejects `/ contain` in `-webkit-mask` shorthand)
+     alongside `mask: var(--glyph-warning) center / contain no-repeat`. */
+  --glyph-warning: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'/%3E%3Cline x1='12' y1='9' x2='12' y2='13'/%3E%3Cline x1='12' y1='17' x2='12.01' y2='17'/%3E%3C/svg%3E");
 
   /* Typography. Both faces ship with the app (entry.ts, #656); the system
      names after them cover only the moment before the bundled file loads.

@@ -7,7 +7,6 @@
   border-radius: 8px;
   color: var(--text-muted);
   transition: all var(--transition);
-  position: relative;
 }
 
 .activityBtn:hover {
@@ -15,22 +14,10 @@
   background: var(--surface-hover);
 }
 
+/* #697: a selection fill and the accent icon, no dot or glow. */
 .activityBtn.active {
   color: var(--accent);
-  background: radial-gradient(circle at center, var(--accent-glow) 0%, transparent 70%);
-}
-
-.activityBtn.active::after {
-  content: '';
-  position: absolute;
-  bottom: 2px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px var(--accent-glow);
+  background: var(--accent-dim);
 }
 
 .activityBtn:focus-visible {

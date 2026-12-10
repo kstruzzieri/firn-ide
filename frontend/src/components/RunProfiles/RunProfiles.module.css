@@ -37,19 +37,43 @@
 /* Wraps the warning status region and its sibling Reload button. Always
    applied, so the wrapper's display type never changes: WebKit rebuilds the
    live region's accessibility object on a display change, and VoiceOver then
-   does not announce the warning that arrived with it. */
+   does not announce the warning that arrived with it. Positioned for the same
+   reason: the notice's triangle needs an anchor, and this never toggles. */
 .loadNoticeSlot {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
 }
 
-/* Added while there are warnings; decoration only, never display. */
+/* Added while there are warnings; decoration only, never display. A bordered
+   box with a warning triangle, not an amber edge bar (#697). The left padding
+   makes room for the triangle: 8px inset, 13px mark, 6px gap. */
 .loadNotice {
-  padding: 8px;
+  padding: 8px 8px 8px 27px;
   margin: 8px 8px 0;
-  border-left: 2px solid var(--status-warning);
+  border: 1px solid var(--surface-border);
+  border-radius: 4px;
+}
+
+/* Feather's alert-triangle as a mask, drawn in CSS so the live region inside
+   keeps its DOM for VoiceOver; the copy says what went wrong, so the mark
+   stays out of the accessibility tree. Only the SVG's alpha counts. Top
+   centres it on the first 16.5px line of .loadNoticeText. */
+.loadNotice::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  left: 8px;
+  width: 13px;
+  height: 13px;
+  background-color: var(--status-warning);
+  -webkit-mask-image: var(--glyph-warning);
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask: var(--glyph-warning) center / contain no-repeat;
 }
 
 /* Long or many warnings scroll here so they never squeeze the list away, and

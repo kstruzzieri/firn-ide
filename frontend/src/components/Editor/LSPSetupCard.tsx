@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { LSPServerStatus } from '../../stores/lspStore';
 import { useIDEStore, useWorkspace } from '../../stores/ideStore';
 import { describeSetup } from './lspSetupNotice';
+import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
 import {
   LSPRetryProvision,
   LSPSetInterpreter,
@@ -81,63 +82,80 @@ export function LSPSetupCard({
   return (
     <div role="status" aria-live="polite">
       {notice && (
-        <div className={`${styles.card} ${styles[notice.tone]}`}>
-          <span className={styles.message}>{notice.message}</span>
-          <span className={styles.hint}>{notice.hint}</span>
-          {showActions && (
-            <div className={styles.actions}>
-              {action === 'retry' && status && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    LSPRetryProvision(status.family, targetRoot).catch((error) =>
-                      showActionError('retry LSP provisioning', error)
-                    )
-                  }
-                >
-                  Retry
-                </button>
-              )}
-              {wantsPicker && (
-                <select
-                  ref={selectRef}
-                  aria-label="Select interpreter"
-                  defaultValue=""
-                  onChange={(e) => {
-                    if (!e.target.value) return;
-                    const epoch = ++epochRef.current;
-                    LSPSetInterpreter(openedFolder, targetRoot, e.target.value).catch((error) => {
-                      if (epoch !== epochRef.current) return;
-                      showActionError('set the Python interpreter', error);
-                      // Reset in place: a remount would drop keyboard focus.
-                      if (selectRef.current) selectRef.current.value = '';
-                    });
-                  }}
-                >
-                  <option value="" disabled>
-                    Select interpreter...
-                  </option>
-                  {candidates.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {status?.configSource === 'override' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    LSPClearInterpreter(openedFolder, targetRoot).catch((error) =>
-                      showActionError('reset the Python interpreter', error)
-                    )
-                  }
-                >
-                  Reset to auto
-                </button>
-              )}
-            </div>
+        <div className={styles.card}>
+          {/* Named: colour alone carried the tone before #697. Info has no mark. */}
+          {notice.tone === 'error' && (
+            <AlertCircleIcon
+              className={`${styles.icon} ${styles.errorIcon}`}
+              role="img"
+              aria-label="Error"
+            />
           )}
+          {notice.tone === 'warning' && (
+            <AlertTriangleIcon
+              className={`${styles.icon} ${styles.warningIcon}`}
+              role="img"
+              aria-label="Warning"
+            />
+          )}
+          <div className={styles.body}>
+            <span className={styles.message}>{notice.message}</span>
+            <span className={styles.hint}>{notice.hint}</span>
+            {showActions && (
+              <div className={styles.actions}>
+                {action === 'retry' && status && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      LSPRetryProvision(status.family, targetRoot).catch((error) =>
+                        showActionError('retry LSP provisioning', error)
+                      )
+                    }
+                  >
+                    Retry
+                  </button>
+                )}
+                {wantsPicker && (
+                  <select
+                    ref={selectRef}
+                    aria-label="Select interpreter"
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      const epoch = ++epochRef.current;
+                      LSPSetInterpreter(openedFolder, targetRoot, e.target.value).catch((error) => {
+                        if (epoch !== epochRef.current) return;
+                        showActionError('set the Python interpreter', error);
+                        // Reset in place: a remount would drop keyboard focus.
+                        if (selectRef.current) selectRef.current.value = '';
+                      });
+                    }}
+                  >
+                    <option value="" disabled>
+                      Select interpreter...
+                    </option>
+                    {candidates.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {status?.configSource === 'override' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      LSPClearInterpreter(openedFolder, targetRoot).catch((error) =>
+                        showActionError('reset the Python interpreter', error)
+                      )
+                    }
+                  >
+                    Reset to auto
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

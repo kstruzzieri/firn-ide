@@ -634,6 +634,37 @@ describe('Terminal component', () => {
     expect(useIDEStore.getState().activeTerminalSessionId).toBe('term-2');
   });
 
+  it('draws the drop caret on the side the dragged tab will land (#697)', () => {
+    useIDEStore.setState({
+      terminalSessions: [
+        { id: 'term-1', title: 'Terminal 1' },
+        { id: 'term-2', title: 'Terminal 2' },
+        { id: 'term-3', title: 'Terminal 3' },
+      ],
+      activeTerminalSessionId: 'term-1',
+    });
+
+    render(<Terminal />);
+
+    const list = screen.getByRole('tablist', { name: 'Terminal sessions' });
+    const outer = (name: RegExp) =>
+      within(list).getByRole('tab', { name }).closest('.sessionTab') as HTMLElement;
+    const dataTransfer = { setData: jest.fn(), getData: jest.fn(), dropEffect: '' };
+
+    // Forward: the store removes the dragged tab, then inserts at the target's
+    // index, so Terminal 1 dropped on Terminal 3 lands after it.
+    fireEvent.dragStart(outer(/Terminal 1/), { dataTransfer });
+    fireEvent.dragOver(outer(/Terminal 3/), { dataTransfer });
+    expect(outer(/Terminal 3/)).toHaveClass('dragOver', 'dragOverAfter');
+    fireEvent.dragEnd(outer(/Terminal 1/), { dataTransfer });
+
+    // Backward: Terminal 3 dropped on Terminal 1 lands before it.
+    fireEvent.dragStart(outer(/Terminal 3/), { dataTransfer });
+    fireEvent.dragOver(outer(/Terminal 1/), { dataTransfer });
+    expect(outer(/Terminal 1/)).toHaveClass('dragOver');
+    expect(outer(/Terminal 1/)).not.toHaveClass('dragOverAfter');
+  });
+
   it('associates each session tab with its terminal panel', () => {
     useIDEStore.setState({
       terminalSessions: [

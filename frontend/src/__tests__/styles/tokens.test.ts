@@ -4,6 +4,18 @@ import { WORKSPACE_ACCENTS } from '../../utils/accent';
 import { cssRule } from '../helpers/cssRule';
 
 const css = readFileSync(resolve(__dirname, '../../styles/tokens.css'), 'utf8');
+
+it('draws --glyph-warning as AlertTriangleIcon does (#697)', () => {
+  // One drawing for the warning mark, whether React or a CSS mask draws it.
+  const token = css.match(/--glyph-warning:\s*url\("data:image\/svg\+xml,([^"]+)"\)/)?.[1];
+  expect(token).toBeDefined();
+  const svg = decodeURIComponent(token!);
+  expect(svg).toContain(
+    "d='M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z'"
+  );
+  expect(svg).toContain("x1='12' y1='9' x2='12' y2='13'");
+  expect(svg).toContain("x1='12' y1='17' x2='12.01' y2='17'");
+});
 const terminalCss = readFileSync(
   resolve(__dirname, '../../components/Terminal/Terminal.module.css'),
   'utf8'
@@ -520,16 +532,6 @@ it.each([
     expect(contrast(parseHex(token('palette-cyan')), backdrop)).toBeGreaterThanOrEqual(3);
   }
 );
-
-// [W6] The Affected mark is --palette-sky: a FIXED literal that duplicates
-// --accent-project's on purpose (like --files-key duplicates --accent-go), so
-// the mark never moves when a workspace accent is repointed — and never reads
-// purple like --palette-blue did. Only the literal is pinned: an equality with
-// --accent-project would fail in exactly the repointing case the token exists
-// to survive, and a ΔE seat is impossible at distance 0 from the accent.
-it('pins --palette-sky to the Glacier sky literal', () => {
-  expect(token('palette-sky')).toBe('#38bdf8');
-});
 
 it.each([
   ['Terminal problem source', terminalCss, '.problemsSource', 'surface-panel'],

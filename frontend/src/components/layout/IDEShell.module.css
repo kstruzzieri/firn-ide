@@ -203,16 +203,15 @@
 /* The drop-line rides the far edge of the target island. Its containing block is
    established unconditionally on `.centerArea` / `.golemPanel` — toggling
    `position` on `dragenter` would re-establish the containing block of the whole
-   editor + terminal subtree for the length of a drag. */
+   editor + terminal subtree for the length of a drag. Square and unlit: no
+   radius, no glow (#697). */
 [data-center-panel][data-drop-over='true']::after {
   content: '';
   position: absolute;
   top: 12px;
   bottom: 12px;
-  width: 3px;
-  border-radius: 2px;
+  width: 2px;
   background: var(--accent-project);
-  box-shadow: 0 0 10px var(--accent-project);
   pointer-events: none;
 }
 

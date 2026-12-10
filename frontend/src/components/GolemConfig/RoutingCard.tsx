@@ -635,9 +635,9 @@ export function RoutingCard({
             : [];
     const unsaid = shared.filter((other) => !named.includes(other));
     // Ruling 7: one `WAS` line per field whose APPLIED value differs — `applied`
-    // being the DRAFT BASE row [A2]. [C23] The stripe itself follows the projected
+    // being the DRAFT BASE row [A2]. [C23] `data-changed` follows the projected
     // row marker — the shipped definition of "this row has a staged change" — so
-    // think-only, exposure-only and assign-into-empty changes stripe too. [C5] Only
+    // think-only, exposure-only and assign-into-empty changes mark the row too. [C5] Only
     // `modified`: `keyStaged` is set on PROVIDER rows alone, so the disjunct this
     // line used to carry could never be true here.
     const changed = markers?.modified === true;
@@ -1020,13 +1020,14 @@ export function RoutingCard({
                     data-testid={`defined-model-row-${model.role}`}
                     className={styles.row}
                     data-expanded={listOpen || undefined}
-                    // [X11] A staged `role-remove` stripes its row like every other
-                    // staged change, and a landed `role:` jump flashes it. [W6] So does
-                    // a selector override that rewrites this role: the same stripe and
-                    // tint a same-model route row carries — unless a removal is staged
-                    // too, whose full-strength stripe is the stronger fact (the mark
-                    // would dim it); the row then forfeits the same-model tint and the
-                    // `model changes` sub-line alone says the override reaches it.
+                    // [X11] A staged `role-remove` marks its row changed like every
+                    // other staged change, and a landed `role:` jump flashes it. [W6] So
+                    // does a selector override that rewrites this role, with the tint a
+                    // same-model route row carries — unless a removal is staged too,
+                    // which is the stronger fact; the row then forfeits the same-model
+                    // tint and the `model changes` sub-line alone says the override
+                    // reaches it. The row carries no edge stripe (#697): its Status
+                    // column says what changed.
                     data-changed={
                       markers?.modified === true || markers?.affected === true || undefined
                     }
