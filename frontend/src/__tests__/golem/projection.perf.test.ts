@@ -106,6 +106,10 @@ function longChat(turns: number, charsPerTurn: number): ConversationView {
       },
     },
     lastFailedTurn: null,
+    title: null,
+    lastActivityAt: 0,
+    folderLabel: '',
+    repoKey: '',
   };
 }
 

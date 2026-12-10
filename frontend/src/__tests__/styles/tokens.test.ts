@@ -255,6 +255,162 @@ it('holds AA contrast for bar names on the tinted command-bar gradient', () => {
   }
 });
 
+// #381 / #291: the Golem transcript reads its own --golem-* set, declared on
+// GolemPanel.module.css's `.panel` as references to tokens here. Each pair is
+// one the transcript paints, resolved through the stylesheet rather than
+// restated, so repointing a --golem-* name re-runs the floors #381 set:
+// body text 7:1, secondary and tertiary text 4.5:1, marks and focus ring 3:1.
+const golemPanelCss = readFileSync(
+  resolve(__dirname, '../../components/Golem/GolemPanel.module.css'),
+  'utf8'
+);
+
+/** The --golem-* set the selectors paint, later rules overriding earlier ones. */
+function golemSet(...selectors: string[]): Record<string, RGB> {
+  const set: Record<string, RGB> = {};
+  for (const selector of selectors) {
+    for (const [, name, ref] of cssRule(golemPanelCss, selector).matchAll(
+      /--golem-([\w-]+):\s*var\(--([\w-]+)\)/g
+    )) {
+      set[name] = parseHex(token(ref));
+    }
+  }
+  return set;
+}
+
+/** Resolves `--golem-accent` through `.panel, .hues` and the pinned `project` accent block. */
+function golemAccentColor(): RGB {
+  const accentRef = cssRule(golemPanelCss, '.panel,\n.hues').match(
+    /--golem-accent:\s*var\(--([\w-]+)\)/
+  )?.[1];
+  expect(accentRef).toBe('accent');
+  const projectAccentRef = cssRule(css, "[data-accent='project']").match(
+    /--accent:\s*var\(--([\w-]+)\)/
+  )?.[1];
+  expect(projectAccentRef).toBeDefined();
+  return parseHex(token(projectAccentRef!));
+}
+
+// Ink (#684) overrides some of Quiet's names on the same panel.
+it.each([
+  ['Quiet', ['.panel']],
+  ['Ink', ['.panel', ".panel[data-surface='ink']"]],
+])('holds the %s Golem transcript to its contrast floors', (_, selectors) => {
+  const golem = golemSet(...selectors);
+  const golemAccent = golemAccentColor();
+  // Every name a pair below reads; a literal or a missing one fails here
+  // rather than as a TypeError inside contrast().
+  expect(Object.keys(golem)).toEqual(
+    expect.arrayContaining([
+      'ground',
+      'raised',
+      'code',
+      'body',
+      'heading',
+      'secondary',
+      'tertiary',
+      'list',
+      'edge',
+    ])
+  );
+  const hover = parseHex(token('surface-hover'));
+  const band = parseHex(token('surface-elevated'));
+  const focusRing = parseHex(token('focus-ring'));
+  const openRow = composite(parseHex(token('accent-project')), golem.list, 0.12);
+  const pairs: [string, RGB, RGB, number][] = [
+    ['answer text', golem.body, golem.ground, 7],
+    ['your question', golem.body, golem.raised, 7],
+    ['inline code, code blocks', golem.body, golem.code, 7],
+    ['headings', golem.heading, golem.ground, 7],
+    ['table header row', golem.heading, golem.raised, 7],
+    ['links', golemAccent, golem.ground, 7],
+    ['tool rows, quotes, notices, error rows', golem.secondary, golem.ground, 4.5],
+    ['times, model line, link address, struck text', golem.tertiary, golem.ground, 4.5],
+    ['tertiary text on raised (table header)', golem.tertiary, golem.raised, 4.5],
+    ['opened tool call: labels', golem.tertiary, golem.code, 4.5],
+    ['opened tool call: values', golem.secondary, golem.code, 4.5],
+    ['focus ring', parseHex(token('focus-ring')), golem.ground, 3],
+    ['running tool mark', golemAccent, golem.ground, 3],
+    ['failed tool and error marks', parseHex(token('status-error')), golem.ground, 3],
+    ['warning mark', parseHex(token('status-warning')), golem.ground, 3],
+    // The chat list (#684): rows on its raised ground, the open row on the
+    // tree's 12% accent fill, the hover on --surface-hover.
+    ['chat names in the list', golem.body, golem.list, 7],
+    ['times in the list', golem.tertiary, golem.list, 4.5],
+    ['open chat', golem.heading, openRow, 7],
+    ['time on the open chat', golem.secondary, openRow, 4.5],
+    ['count and time when hovered', golem.secondary, hover, 4.5],
+    ['list edge', golem.edge, golem.ground, 3],
+    ['toggle edge on hover', golem.edge, hover, 3],
+    ['focus ring on the list', focusRing, golem.list, 3],
+    ['focus ring on a hovered row', focusRing, hover, 3],
+    ['focus ring on the open chat', focusRing, openRow, 3],
+    // Layout O (#684): the chat band on the tab-bar ground, its line against
+    // the chat, and the model button with its details.
+    ['open chat name in the band', golem.heading, band, 7],
+    ['time in the band', golem.tertiary, band, 4.5],
+    ['line under the band', golem.edge, golem.ground, 3],
+    ['model button', golem.secondary, golem.list, 4.5],
+    ['model name on the button', golem.heading, golem.list, 7],
+    ['the word Remote', parseHex(token('status-warning')), golem.list, 4.5],
+    ['the word Remote when hovered', parseHex(token('status-warning')), hover, 4.5],
+    ['header place on tinted bar', golem.secondary, openRow, 4.5],
+    ['connection details: labels', golem.tertiary, golem.list, 4.5],
+    ['connection details: values', golem.body, golem.list, 7],
+  ];
+  for (const [pair, foreground, background, floor] of pairs) {
+    expect({ pair, passes: contrast(foreground, background) >= floor }).toEqual({
+      pair,
+      passes: true,
+    });
+  }
+});
+
+it.each([
+  ['.panel', /background-color:\s*var\(--golem-ground\)/],
+  ['.entry.user .bubble', /background-color:\s*var\(--golem-raised\)/],
+  ['.entry.user .bubble', /color:\s*var\(--golem-body\)/],
+  ['.entry.assistant .bubble', /color:\s*var\(--golem-body\)/],
+  ['.markdown th', /background-color:\s*var\(--golem-raised\)/],
+  ['.markdown th', /color:\s*var\(--golem-heading\)/],
+  ['.markdown code', /background-color:\s*var\(--golem-code\)/],
+  ['.toolDetail', /background-color:\s*var\(--golem-code\)/],
+  ['.mdLink', /color:\s*var\(--golem-accent\)/],
+  ['.receipt', /color:\s*var\(--golem-tertiary\)/],
+  ['.workingElapsed', /color:\s*var\(--golem-tertiary\)/],
+  ['.destinationPair dt', /color:\s*var\(--golem-tertiary\)/],
+  ['.destinationPair dd', /color:\s*var\(--golem-secondary\)/],
+  ['.queuedInput', /background-color:\s*var\(--golem-code\)/],
+  ['.queuedState', /color:\s*var\(--golem-tertiary\)/],
+  [".toolIcon[data-status='running']", /color:\s*var\(--golem-accent\)/],
+  [".toolIcon[data-status='failed']", /color:\s*var\(--status-error\)/],
+])('pins Golem transcript %s to its surface/text token', (selector, pattern) => {
+  expect(cssRule(golemPanelCss, selector)).toMatch(pattern);
+});
+
+it('pins Golem markdown table cells to --golem-body', () => {
+  // `.markdown th,\n.markdown td` appears earlier for shared cell geometry, so
+  // match the standalone `.markdown td` rule directly (not preceded by a comma).
+  const stripped = golemPanelCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const tdBody = stripped.match(/(?<!,\n)^\.markdown td\s*\{([^}]*)\}/m)?.[1];
+  expect(tdBody).toMatch(/color:\s*var\(--golem-body\)/);
+});
+
+it('guards Golem table wrapping, tool row sizing, and single focus-visible declaration', () => {
+  expect(cssRule(golemPanelCss, '.markdown th,\n.markdown td')).toMatch(
+    /overflow-wrap:\s*break-word/
+  );
+  expect(cssRule(golemPanelCss, '.toolChip,\n.clusterHeader')).toMatch(/min-height:\s*24px/);
+  expect(cssRule(golemPanelCss, '.toolName')).toMatch(/text-overflow:\s*ellipsis/);
+  expect(cssRule(golemPanelCss, '.toolState')).toMatch(/flex:\s*none/);
+  expect(cssRule(golemPanelCss, '.toolState')).toMatch(/white-space:\s*nowrap/);
+  expect(cssRule(golemPanelCss, '.toolDetail')).toMatch(/max-width:\s*calc\(100%\s*-\s*20px\)/);
+
+  const stripped = golemPanelCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  expect(stripped.match(/\.toolChip:focus-visible/g)).toHaveLength(1);
+  expect(stripped.match(/\.clusterHeader:focus-visible/g)).toHaveLength(1);
+});
+
 it('defines the #271 layout tokens', () => {
   expect(css).toMatch(/--panel-golem-width:\s*420px/);
   expect(css).toMatch(/--panel-rail-width:\s*40px/);

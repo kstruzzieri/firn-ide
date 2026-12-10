@@ -1,17 +1,19 @@
-import { useMemo, type KeyboardEvent } from 'react';
+import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDraftStore } from '../../golem/draftStore';
 import { reportGolemWindowError, undockGolem } from '../../golem/windowRelay';
 import {
   activeRunOf,
   buildGolemView,
+  chatPlace,
+  newChatState,
+  readOnlyCause,
   selectedConversation,
   STATUS_LABEL,
-  workspaceName,
 } from '../../golem/projection';
 import { useGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
-import { boundedGolemMessage, type GolemActionResult } from '../../types/golem';
+import type { GolemActionResult } from '../../types/golem';
 import { focusConfigTab } from '../../utils/editorSurface';
 import golemIcon from '../../assets/branding/golem-icon.svg';
 import { PlusIcon, SettingsIcon } from '../icons';
@@ -22,7 +24,7 @@ import styles from './GolemPanel.module.css';
 /**
  * The docked host for the Golem chat (#226; docked half of #271 §5.1).
  *
- * Two jobs, and only two: the command bar and connection chips that belong to
+ * Two jobs, and only two: the command bar and header context that belong to
  * the IDE's panel chrome, and the *adapter* that turns the passive
  * `GolemSurface`'s callbacks into store calls. The chat tree itself lives in
  * `GolemSurface`, which the undocked window renders with the same projection
@@ -46,18 +48,6 @@ const reportRefusal = (result: GolemActionResult): void => {
   if (result.ok) return;
   useIDEStore.getState().showToast(result.reason ?? UNEXPLAINED_REFUSAL, 'error');
 };
-
-/**
- * Escape closes the connection disclosure and hands focus back to its summary —
- * the behaviour a dialog-like disclosure owes the keyboard, which `<details>`
- * does not supply on its own.
- */
-function closeDetailsOnEscape(event: KeyboardEvent<HTMLDetailsElement>) {
-  if (event.key !== 'Escape' || !event.currentTarget.open) return;
-  event.preventDefault();
-  event.currentTarget.open = false;
-  event.currentTarget.querySelector<HTMLElement>('summary')?.focus();
-}
 
 interface GolemPanelProps {
   /**
@@ -90,6 +80,10 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       hydratedIdentity: state.hydratedIdentity,
       selectedConversationId: state.selectedConversationId,
       composerFocusRevision: state.composerFocusRevision,
+      chatSurface: state.chatSurface,
+      folderLabel: state.folderLabel,
+      repoKey: state.repoKey,
+      lastChatByWorkspace: state.lastChatByWorkspace,
     }))
   );
   const view = useMemo(() => buildGolemView(slices), [slices]);
@@ -103,12 +97,6 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
   const draft = useDraftStore((state) =>
     conversationId === null ? '' : (state.drafts[conversationId] ?? '')
   );
-  // New chat drops the draft only once the backend reset lands (#361), so the
-  // composer is locked until then: text typed meanwhile would be erased too.
-  const resetting = useGolemStore(
-    (state) =>
-      conversationId !== null && state.conversations[conversationId]?.resetting !== undefined
-  );
 
   // Not manually memoized: the React Compiler keeps this stable on its own, and
   // a hand-written useCallback over `conversationId` defeats its analysis.
@@ -120,11 +108,10 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
   /**
    * The docked adapter. Admission is synchronous here — the store is in this
    * window — so an accepted Send drops the draft in the same tick and a refused
-   * one keeps it and explains itself. New chat is the exception: it answers
-   * once the backend reset has, with the composer locked in between. (The
-   * satellite holds its lock open until the relay acknowledges instead, and
-   * must not run this clearing adapter: an uncertain relay failure has to keep
-   * both the draft and the action id.)
+   * one keeps it and explains itself. New chat keeps the chat it leaves, draft
+   * and all (#684). (The satellite holds its Send lock open until the relay
+   * acknowledges instead, and must not run this clearing adapter: an uncertain
+   * relay failure has to keep both the draft and the action id.)
    */
   const actions = useMemo<GolemSurfaceActions>(
     () => ({
@@ -133,25 +120,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
         if (result.ok) useDraftStore.getState().clear(id);
         else reportRefusal(result);
       },
-      clear(id) {
-        const refused = (result: GolemActionResult) => {
-          reportRefusal(result);
-          // New chat disabled itself for the reset, dropping the focus it
-          // held. A clear re-arms the composer; a refusal must too, or a
-          // keyboard user is left on <body>.
-          useGolemStore.getState().requestComposerFocus();
-        };
-        void useGolemStore
-          .getState()
-          .clearConversation(id)
-          .then((result) => {
-            if (result.ok) useDraftStore.getState().clear(id);
-            else refused(result);
-          })
-          // A throw inside a store update rejects instead of refusing; it is
-          // still a refusal to the user, never an unhandled rejection.
-          .catch((error: unknown) => refused({ ok: false, reason: boundedGolemMessage(error) }));
-      },
+      newChat: (id) => reportRefusal(useGolemStore.getState().newChat(id)),
       allowAndSend: (id, runId, challengeId) =>
         reportRefusal(useGolemStore.getState().allowAndSend(id, runId, challengeId)),
       cancelRun: (runId) => reportRefusal(useGolemStore.getState().cancelRun(runId)),
@@ -168,23 +137,11 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
 
   const activeRun = activeRunOf(conversation);
   const statusLabel = activeRun ? STATUS_LABEL[activeRun.phase] : undefined;
-  const destination = conversation?.destination ?? null;
+  const readOnly = conversation !== null && readOnlyCause(view, conversation) !== null;
 
-  // "New chat" resets the conversation to a fresh idle state. It is blocked
-  // while a run is live or a consent is pending — the store refuses the clear
-  // there anyway (a live run could re-hydrate a cleared conversation), so a
-  // disabled button reads as the honest affordance. It is also pointless with
-  // nothing to clear: an empty transcript, no draft in *this* host, and no
-  // queued turns.
-  const clearBusy =
-    conversation !== null &&
-    (conversation.activeRunId !== null || conversation.pendingConsentTurn !== null);
-  const clearEmpty =
-    conversation !== null &&
-    conversation.transcript.length === 0 &&
-    draft === '' &&
-    conversation.queuedTurns.length === 0;
-  const canClear = conversation !== null && !frozen && !resetting && !clearBusy && !clearEmpty;
+  // New chat starts another chat and keeps this one (#684). Whenever it is off
+  // its tooltip names why (board F), so it is never refused after a click.
+  const newChat = newChatState(view, conversation);
   // Deliberately not gated on `bridgePhase`: a window is a place to put the
   // chat, and it opens with no repository bound at all (#271 §5.3).
   const canUndock = windowPhase === 'closed' && !frozen;
@@ -193,7 +150,8 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
     // data-accent pins the whole panel to the glacier accent the way
     // Terminal.tsx does, so Send, focus rings, and the Golem chrome share one
     // accent regardless of the workspace.
-    <div className={styles.panel} data-accent="project">
+    // data-surface is the Appearance menu's Golem chat colours (#684).
+    <div className={styles.panel} data-accent="project" data-surface={view.chatSurface}>
       <div className={styles.chrome}>
         <PanelCommandBar
           panel="golem"
@@ -204,7 +162,22 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
             // status in `meta` names its phase.
             <img src={golemIcon} alt="" draggable={false} />
           }
-          meta={statusLabel ? <span className={styles.srOnly}>{statusLabel}</span> : undefined}
+          meta={
+            conversation || statusLabel ? (
+              <>
+                {/* Layout O (#684): the chat's folder and workspace, shortened
+                    with an ellipsis (the tooltip has it all), and a read-only
+                    chat's state outside that span, so it is never cut off. */}
+                {conversation && (
+                  <span className={styles.hdrContext} title={chatPlace(conversation)}>
+                    {chatPlace(conversation)}
+                  </span>
+                )}
+                {readOnly && <span className={styles.hdrRo}>· Read-only</span>}
+                {statusLabel && <span className={styles.srOnly}>{statusLabel}</span>}
+              </>
+            ) : undefined
+          }
           controls={
             <>
               <PanelBarButton label="Configuration" onClick={actions.openConfig}>
@@ -227,11 +200,11 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
               </PanelBarButton>
               <PanelBarButton
                 label="New chat"
-                title={clearBusy ? 'Finish or cancel the current run first' : 'New chat'}
-                disabled={!canClear}
+                title={frozen ? 'Golem is moving windows' : newChat.title}
+                disabled={!newChat.enabled || frozen}
                 onClick={() => {
-                  if (frozen || resetting || conversationId === null) return;
-                  actions.clear(conversationId);
+                  if (frozen || !newChat.enabled || conversationId === null) return;
+                  actions.newChat(conversationId);
                 }}
               >
                 <PlusIcon aria-hidden="true" />
@@ -240,39 +213,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
           }
           onCollapse={() => useIDEStore.getState().setGolemPanelCollapsed(true)}
         />
-        <div className={styles.chipsRow}>
-          <span className={styles.workspace}>
-            {conversation ? workspaceName(conversation) : 'No workspace'}
-          </span>
-          {destination && (
-            <span className={styles.badge} data-classification={destination.classification}>
-              {destination.classification === 'local' ? 'Local' : 'Remote'}
-            </span>
-          )}
-          {!destination && <span className={styles.badge}>Unknown</span>}
-          {destination && (
-            <span className={styles.modelChip}>
-              <span className={styles.provider}>{destination.provider}</span>
-              <span aria-hidden="true">·</span>
-              <span className={styles.model}>{destination.model}</span>
-            </span>
-          )}
-          {/* D5: the exact endpoint stays reachable — it is the only place the
-              machine a prompt would reach is spelled out — but behind a native
-              disclosure instead of a permanent third row. Escape closes it and
-              returns focus to the summary. */}
-          <details className={styles.chipDetails} onKeyDown={closeDetailsOnEscape}>
-            <summary className={styles.chipSummary}>Connection</summary>
-            <div className={styles.chipDetailsBody}>
-              {destination && <span className={styles.endpoint}>{destination.endpoint}</span>}
-              <span>Context: prompt only</span>
-            </div>
-          </details>
-        </div>
       </div>
-
-      {/* Spec §5.3: the frozen host says why its composer is disabled. */}
-      {frozen && <p className={styles.notice}>Moving Golem to its own window…</p>}
 
       <GolemSurface
         view={view}
@@ -280,10 +221,11 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
         onDraftChange={onDraftChange}
         actions={actions}
         frozen={frozen}
-        // Docked admission settles inside the handler; only New chat holds the
-        // composer open across a render, while its backend reset is in flight.
-        composerPending={resetting}
-        resetting={resetting}
+        // Spec §5.3: the frozen host says why its composer is disabled, placed
+        // beneath the chat band so it never splits the header block.
+        frozenNotice={frozen ? 'Moving Golem to its own window…' : undefined}
+        // Docked admission settles inside the handler, so nothing is pending.
+        composerPending={false}
         focusRevision={view.composerFocusRevision}
         visible={visible}
       />

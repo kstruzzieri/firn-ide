@@ -26,6 +26,10 @@ const emptyView: GolemView = {
   conversations: {},
   composerFocusRevision: 0,
   processedThrough: 0,
+  chatSurface: 'quiet',
+  folderLabel: '',
+  repoKey: '',
+  homeConversationId: null,
 };
 
 it('admits concurrent duplicate and lost-ack retries exactly once', async () => {
@@ -43,6 +47,10 @@ it('admits concurrent duplicate and lost-ack retries exactly once', async () => 
     conversations: {},
     composerFocusRevision: 0,
     processedThrough: 0,
+    chatSurface: 'quiet',
+    folderLabel: '',
+    repoKey: '',
+    homeConversationId: null,
   };
   const core = createMainRelayCore({
     instance: 1,
@@ -318,18 +326,18 @@ describe('main relay core', () => {
     });
     try {
       const first = core.receive(actionEnvelope(1, { type: 'select', conversationId: 'c1' }));
-      const second = core.receive(actionEnvelope(2, { type: 'clear', conversationId: 'c1' }));
+      const second = core.receive(actionEnvelope(2, { type: 'newChat', conversationId: 'c1' }));
       await flush();
       expect(order).toEqual(['select:start']);
       releaseFirst();
       await Promise.all([first, second]);
-      expect(order).toEqual(['select:start', 'select:end', 'clear:start', 'clear:end']);
+      expect(order).toEqual(['select:start', 'select:end', 'newChat:start', 'newChat:end']);
 
       // The same id carrying a different body is a contract break, not a retry.
-      await core.receive(actionEnvelope(1, { type: 'clear', conversationId: 'c9' }));
+      await core.receive(actionEnvelope(1, { type: 'newChat', conversationId: 'c9' }));
       const acks = bus.sent('main', 'ack');
       expect(acks[acks.length - 1].payload).toMatchObject({ id: 1, ok: false });
-      expect(order).toEqual(['select:start', 'select:end', 'clear:start', 'clear:end']);
+      expect(order).toEqual(['select:start', 'select:end', 'newChat:start', 'newChat:end']);
     } finally {
       core.dispose();
     }
@@ -970,7 +978,7 @@ describe('satellite core', () => {
         closed = true;
       });
       // New actions are blocked the moment the handoff starts.
-      await expect(core.send({ type: 'clear', conversationId: 'c1' })).rejects.toThrow();
+      await expect(core.send({ type: 'newChat', conversationId: 'c1' })).rejects.toThrow();
       await flush();
       // An unacknowledged Send prevents close: nothing was read or transferred.
       expect(readDrafts).not.toHaveBeenCalled();

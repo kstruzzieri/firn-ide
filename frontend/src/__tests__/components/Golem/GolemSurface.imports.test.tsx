@@ -48,7 +48,7 @@ const inertActions = {
   updateQueued: noop,
   removeQueued: noop,
   select: noop,
-  clear: noop,
+  newChat: noop,
   openConfig: noop,
 };
 
@@ -59,6 +59,10 @@ const view: GolemView = {
   selectedConversationId: identity.conversationId,
   composerFocusRevision: 0,
   processedThrough: 0,
+  chatSurface: 'quiet',
+  folderLabel: '',
+  repoKey: '',
+  homeConversationId: null,
   conversations: {
     [identity.conversationId]: {
       identity,
@@ -74,6 +78,10 @@ const view: GolemView = {
       runs: {},
       pendingConsentTurn: null,
       lastFailedTurn: false,
+      title: null,
+      lastActivityAt: 0,
+      folderLabel: '',
+      repoKey: '',
     },
   },
 };

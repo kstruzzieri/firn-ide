@@ -17,7 +17,11 @@
           "selectedConversationId": null,
           "conversations": {},
           "composerFocusRevision": 0,
-          "processedThrough": 0
+          "processedThrough": 0,
+          "chatSurface": "quiet",
+          "folderLabel": "",
+          "repoKey": "",
+          "homeConversationId": null
         }
       },
       {
@@ -33,7 +37,11 @@
           "selectedConversationId": null,
           "conversations": {},
           "composerFocusRevision": 0,
-          "processedThrough": 0
+          "processedThrough": 0,
+          "chatSurface": "quiet",
+          "folderLabel": "",
+          "repoKey": "",
+          "homeConversationId": null
         }
       }
     ],

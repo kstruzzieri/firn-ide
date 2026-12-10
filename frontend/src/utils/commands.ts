@@ -333,6 +333,22 @@ export const createCommands = (openFolder: () => void): Command[] => [
     },
     enabled: () => useGolemStore.getState().windowState.phase === 'ready',
   },
+  // The Appearance menu's Golem chat choice (#684), offered only when it would
+  // change something.
+  {
+    id: 'golem-chat-ink',
+    title: 'Golem: Use darker chat',
+    keywords: ['appearance', 'ink', 'dark', 'colors', 'theme'],
+    run: () => useGolemStore.getState().setChatSurface('ink'),
+    enabled: () => useGolemStore.getState().chatSurface !== 'ink',
+  },
+  {
+    id: 'golem-chat-quiet',
+    title: 'Golem: Use default chat',
+    keywords: ['appearance', 'quiet', 'colors', 'theme'],
+    run: () => useGolemStore.getState().setChatSurface('quiet'),
+    enabled: () => useGolemStore.getState().chatSurface !== 'quiet',
+  },
   {
     id: 'swap-center-panels',
     title: 'Swap Files and Golem panels',

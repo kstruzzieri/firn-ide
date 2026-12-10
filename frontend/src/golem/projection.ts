@@ -1,4 +1,10 @@
-import type { GolemStoreState, ProviderDestination, RunPhase } from '../types/golem';
+import type {
+  ConversationIdentity,
+  ConversationView,
+  GolemStoreState,
+  ProviderDestination,
+  RunPhase,
+} from '../types/golem';
 import type { GolemView, ProjectedConversation, ProjectedRun } from '../types/golemWindow';
 
 /**
@@ -18,7 +24,7 @@ import type { GolemView, ProjectedConversation, ProjectedRun } from '../types/go
  */
 /**
  * Exactly the slices the projection reads. Narrower than `GolemStoreState` on
- * purpose: it lets a host memoize on those six subscriptions instead of on a
+ * purpose: it lets a host memoize on those seven subscriptions instead of on a
  * whole-store `getState()` read the dependency checker cannot see through.
  */
 export type GolemProjectionSource = Pick<
@@ -29,6 +35,10 @@ export type GolemProjectionSource = Pick<
   | 'hydratedIdentity'
   | 'selectedConversationId'
   | 'composerFocusRevision'
+  | 'chatSurface'
+  | 'folderLabel'
+  | 'repoKey'
+  | 'lastChatByWorkspace'
 >;
 
 export function buildGolemView(state: GolemProjectionSource): GolemView {
@@ -37,6 +47,11 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     ProjectedConversation
   >;
   for (const [id, c] of Object.entries(state.conversations)) {
+    // Only the open chat ships its transcript, queue and finished runs (#684):
+    // kept chats would otherwise grow every view toward the relay's size limit.
+    // Any other chat needs only its name, its time and its live runs, for the
+    // list and the background rows.
+    const open = id === state.selectedConversationId;
     conversations[id] = {
       identity: c.identity,
       workspaceLabel: c.workspaceLabel,
@@ -48,8 +63,11 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
       initError: c.initError,
       destination: c.destination,
       activeRunId: c.activeRunId,
-      queuedTurns: c.queuedTurns.map((turn) => ({ ...turn, contextRefs: [...turn.contextRefs] })),
-      transcript: c.transcript.map((entry) => ({
+      queuedTurns: (open ? c.queuedTurns : []).map((turn) => ({
+        ...turn,
+        contextRefs: [...turn.contextRefs],
+      })),
+      transcript: (open ? c.transcript : []).map((entry) => ({
         id: entry.id,
         runId: entry.runId,
         kind: entry.kind,
@@ -59,16 +77,18 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
         ...(entry.activity === undefined ? {} : { activity: entry.activity }),
       })),
       runs: Object.fromEntries(
-        Object.entries(c.runs).map(([runId, run]): [string, ProjectedRun] => [
-          runId,
-          {
-            identity: run.identity,
-            phase: run.phase,
-            lastSeq: run.lastSeq,
-            ...(run.error === undefined ? {} : { error: run.error }),
-            ...(run.destination === undefined ? {} : { destination: run.destination }),
-          },
-        ])
+        Object.entries(c.runs)
+          .filter(([, run]) => open || isLivePhase(run.phase))
+          .map(([runId, run]): [string, ProjectedRun] => [
+            runId,
+            {
+              identity: run.identity,
+              phase: run.phase,
+              lastSeq: run.lastSeq,
+              ...(run.error === undefined ? {} : { error: run.error }),
+              ...(run.destination === undefined ? {} : { destination: run.destination }),
+            },
+          ])
       ),
       pendingConsentTurn:
         c.pendingConsentTurn === null
@@ -78,8 +98,15 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
               challenge: c.pendingConsentTurn.challenge,
             },
       lastFailedTurn: c.lastFailedTurn !== null,
+      title: c.title,
+      lastActivityAt: c.lastActivityAt,
+      folderLabel: c.folderLabel,
+      repoKey: c.repoKey,
     };
   }
+  // The chat the open workspace is on, for a read-only view's way back.
+  const home = state.hydratedIdentity?.conversationId ?? null;
+  const homeChat = home === null ? undefined : state.lastChatByWorkspace[home];
   return {
     bridgePhase: state.bridgePhase,
     bridgeError: state.bridgeError,
@@ -88,6 +115,11 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     composerFocusRevision: state.composerFocusRevision,
     processedThrough: 0, // stamped by the instance's main relay at flush time
     conversations,
+    chatSurface: state.chatSurface,
+    folderLabel: state.folderLabel,
+    repoKey: state.repoKey,
+    homeConversationId:
+      home === null ? null : homeChat && homeChat in conversations ? homeChat : home,
   };
 }
 
@@ -171,16 +203,162 @@ export const activeRunOf = (conversation: ProjectedConversation | null): Project
   conversation?.activeRunId != null ? (conversation.runs[conversation.activeRunId] ?? null) : null;
 
 /**
- * Whether a projected conversation is still bound to the identity the backend
- * most recently hydrated. An unbound conversation cannot accept a turn, and its
- * identity is the only thing the backend would reject it by.
+ * Whether a chat belongs to the workspace the backend most recently hydrated
+ * (#684): same epoch, same workspace, and the workspace's own chat ID prefix.
+ * Only such a chat accepts a turn; any other is read-only.
  */
-export const isBound = (view: GolemView, conversation: ProjectedConversation): boolean => {
-  const current = view.hydratedIdentity;
-  return (
-    current !== null &&
-    current.repoEpoch === conversation.identity.repoEpoch &&
-    current.workspaceId === conversation.identity.workspaceId &&
-    current.conversationId === conversation.identity.conversationId
-  );
+export const isBoundTo = (
+  hydrated: ConversationIdentity | null,
+  identity: ConversationIdentity
+): boolean =>
+  hydrated !== null &&
+  hydrated.repoEpoch === identity.repoEpoch &&
+  hydrated.workspaceId === identity.workspaceId &&
+  chatWorkspaceKey(identity.conversationId) === hydrated.conversationId;
+
+export const isBound = (view: GolemView, conversation: ProjectedConversation): boolean =>
+  isBoundTo(view.hydratedIdentity, conversation.identity);
+
+// ── chats (#684) ──────────────────────────────────────────────────────────────
+
+/**
+ * The workspace a chat belongs to, named by that workspace's first chat ID.
+ * A later chat's ID is that ID, a dot and a UUID (internal/ai/identity.go
+ * ConversationInWorkspace), so the ID itself says where it belongs.
+ */
+export const chatWorkspaceKey = (conversationId: string): string => {
+  const dot = conversationId.indexOf('.');
+  return dot < 0 ? conversationId : conversationId.slice(0, dot);
 };
+
+/** How much of the first question a chat keeps as its name. */
+export const CHAT_TITLE_LIMIT = 80;
+
+/**
+ * A chat's name from its first question: whitespace collapsed, and past
+ * CHAT_TITLE_LIMIT cut at the last word boundary with an ellipsis. A first
+ * word too long for the limit is cut inside it rather than left whole.
+ */
+export function chatTitle(message: string): string {
+  const text = message.replace(/\s+/g, ' ').trim();
+  if (text.length <= CHAT_TITLE_LIMIT) return text;
+  const space = text.lastIndexOf(' ', CHAT_TITLE_LIMIT);
+  let cut = space > 0 ? space : CHAT_TITLE_LIMIT;
+  // Never split a UTF-16 surrogate pair (e.g. an emoji) at the cut boundary.
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  }
+  return `${text.slice(0, cut).trimEnd()}…`;
+}
+
+/** The name a chat shows: its first question, or "New chat" before one. */
+export const chatName = (conversation: Pick<ProjectedConversation, 'title'>): string =>
+  conversation.title ?? 'New chat';
+
+/**
+ * Nothing asked and nothing waiting: a workspace keeps at most one such chat,
+ * and New chat is off while it is open. A draft does not count; it stays with
+ * the chat it was typed in.
+ *
+ * On `ProjectedConversation`, only valid for the selected conversation because
+ * `buildGolemView` strips transcripts, queues, and finished runs from other chats.
+ */
+export const isEmptyChat = (conversation: ConversationView | ProjectedConversation): boolean =>
+  conversation.title === null &&
+  conversation.transcript.length === 0 &&
+  conversation.queuedTurns.length === 0 &&
+  conversation.activeRunId === null &&
+  conversation.pendingConsentTurn === null &&
+  !conversation.lastFailedTurn &&
+  Object.keys(conversation.runs).length === 0;
+
+/** The synthetic workspace DetectWorkspaces lists first for the whole folder. */
+const WHOLE_FOLDER_WORKSPACE = 'project';
+
+/**
+ * Where a chat lives, as the chip and the list name it: the folder alone for
+ * its whole-folder workspace, "folder · workspace" for any other.
+ */
+export function chatPlace(conversation: ProjectedConversation): string {
+  const { folderLabel } = conversation;
+  if (!folderLabel) return workspaceName(conversation);
+  return conversation.identity.workspaceId === WHOLE_FOLDER_WORKSPACE
+    ? folderLabel
+    : `${folderLabel} · ${workspaceName(conversation)}`;
+}
+
+/** A workspace's chats, newest activity first. */
+export function chatsOf(view: GolemView, workspaceKey: string): ProjectedConversation[] {
+  return Object.values(view.conversations)
+    .filter((c) => chatWorkspaceKey(c.identity.conversationId) === workspaceKey)
+    .sort(
+      (a, b) =>
+        b.lastActivityAt - a.lastActivityAt ||
+        a.identity.conversationId.localeCompare(b.identity.conversationId)
+    );
+}
+
+const CHAT_CLOCK = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+const CHAT_DATE = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
+/** A chat's time: the clock time today, the date before that. */
+export function formatChatTime(at: number, now = Date.now()): string {
+  if (!Number.isFinite(at) || at <= 0) return '';
+  const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return '';
+  const today = new Date(now);
+  const sameDay =
+    when.getFullYear() === today.getFullYear() &&
+    when.getMonth() === today.getMonth() &&
+    when.getDate() === today.getDate();
+  return (sameDay ? CHAT_CLOCK : CHAT_DATE).format(when);
+}
+
+/**
+ * Why a chat cannot take a turn here, for its read-only view: its folder is
+ * no longer the bound one, or it belongs to another workspace of the folder
+ * that is. Null for a chat of the open workspace.
+ */
+export function readOnlyCause(
+  view: GolemView,
+  conversation: ProjectedConversation
+): 'closed' | 'other-workspace' | null {
+  if (isBound(view, conversation)) return null;
+  const hydrated = view.hydratedIdentity;
+  if (hydrated === null) return 'closed';
+  // The repository key outlives a reopen; the epoch does not. If either side's
+  // key is unknown, fall back to the epoch.
+  const sameFolder =
+    conversation.repoKey && view.repoKey
+      ? conversation.repoKey === view.repoKey
+      : hydrated.repoEpoch === conversation.identity.repoEpoch;
+  return sameFolder ? 'other-workspace' : 'closed';
+}
+
+/**
+ * Whether New chat can start a chat from the open one, and the reason it
+ * names when it cannot (#684 board F): every disabled New chat says why, so
+ * it is never refused after a click.
+ */
+export function newChatState(
+  view: GolemView,
+  conversation: ProjectedConversation | null
+): { enabled: boolean; title: string } {
+  const off = (title: string) => ({ enabled: false, title });
+  if (view.bridgePhase === 'binding') return off('Golem is connecting');
+  if (view.bridgePhase === 'error') return off('Golem is not connected to this workspace yet');
+  if (!conversation) return off('Open a workspace to chat with Golem');
+  const cause = readOnlyCause(view, conversation);
+  if (cause === 'closed') {
+    const folder = conversation.folderLabel || chatPlace(conversation);
+    return off(`${folder} is not open: New chat starts chats in the open workspace`);
+  }
+  if (cause === 'other-workspace')
+    return off(`${chatPlace(conversation)} is not the open workspace`);
+  if (conversation.activeRunId !== null || conversation.pendingConsentTurn !== null) {
+    return off('Finish or cancel the current run first');
+  }
+  if (isEmptyChat(conversation)) return off('This chat is already new');
+  return { enabled: true, title: 'New chat' };
+}

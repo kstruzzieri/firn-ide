@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Golem keeps more than one chat per workspace. A chat bar under the panel's
+  header names the open chat and when it was last active, and its Chats button
+  opens the workspace's chats, newest first, each named by its first question.
+  New chat starts another chat and keeps the one you leave, so you can go back
+  to it. The panel follows the open folder and workspace, and a workspace
+  reopens on the chat you last had open there. A chat from a folder or
+  workspace that is no longer open shows read-only, says why, and offers one
+  way back; a reply still running there can still be canceled. Each disabled
+  New chat says why it is off, and screen readers hear when a chat opens, a new
+  one starts or the workspace changes, without hearing an older chat's last
+  answer again. Chats last until Firn quits. (#684)
+
+- The status bar's theme menu is now Appearance. Beside the editor theme it
+  offers a Golem chat choice: Quiet, the default, or Ink, a darker ground with
+  softer text. The choice changes colours only, applies at once to the docked
+  panel and the undocked window, and is kept for the whole app. The command
+  palette has "Golem: Use darker chat" and "Golem: Use default chat". (#684)
+
 - ArcGIS Python toolboxes (`.pyt` files) open as Python: they get Python
   syntax highlighting, the Python language server's diagnostics, hover and
   navigation, a "Python" label in the status bar, and their own toolbox icon in
@@ -33,6 +51,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plain. (#623)
 
 ### Changed
+
+- Golem's header names the folder and workspace the open chat belongs to, and
+  says "Read-only" when you can't continue that chat here. The row of labels
+  under the header is gone: the chat bar takes its place, and a model button
+  beside Send shows the model and where it runs, as a screen and "Local" or a
+  cloud and "Remote". It opens the model, provider, where it runs, the
+  endpoint and what context is sent. The undocked window works the same way,
+  and when the window is narrow it hides the word GOLEM so the workspace name
+  fits. (#684)
+
+- Golem's chat is easier to read for long stretches. It sits on a darker
+  ground with softer text, replies and questions are a size larger, headings
+  and bold text stand out a step, and times, model lines and link addresses
+  sit a step quieter than tool rows and notices. A tool call is one flat row
+  with a wrench, its name and its state in words, and the tool's name is no
+  longer purple. Narrow table columns wrap between words rather than inside
+  them, and a wide undocked window keeps replies in a column of about 76
+  characters. (#381, #291)
 
 - Golem no longer pulses or glows while it works: the icon stays still, and
   the blinking dots beside its name and in the working line are gone. The
@@ -148,6 +184,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   border. (#694)
 
 ### Security
+
+- Every build, test, lint and release job now runs on Go 1.27.5, the `toolchain`
+  line in `go.mod`, fixing six Go standard-library advisories flagged by
+  `govulncheck` in Go 1.27.4 (GO-2026-7037, GO-2026-7038, GO-2026-7039,
+  GO-2026-7049, GO-2026-7051, and GO-2026-7052 in `net/http`, `mime/multipart`,
+  and `encoding/json`).
 
 - API keys added in Golem settings are stored in the system credential store
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On

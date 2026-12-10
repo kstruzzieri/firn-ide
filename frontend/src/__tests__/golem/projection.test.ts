@@ -1,5 +1,13 @@
 import { useDraftStore } from '../../golem/draftStore';
-import { buildGolemView } from '../../golem/projection';
+import {
+  buildGolemView,
+  chatTitle,
+  formatChatTime,
+  isEmptyChat,
+  isLivePhase,
+  newChatState,
+  readOnlyCause,
+} from '../../golem/projection';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
 import { GolemContractError } from '../../types/golem';
 import type {
@@ -11,6 +19,7 @@ import type {
 import { parseGolemView } from '../../types/golemWindow';
 
 beforeEach(() => {
+  localStorage.removeItem('firn.golemChatSurface');
   __resetGolemStore();
   useDraftStore.setState({ drafts: {} });
 });
@@ -58,6 +67,10 @@ it('projects store state without drafts or raw events', () => {
         queuedTurns: [],
         pendingConsentTurn: null,
         lastFailedTurn: null,
+        title: null,
+        lastActivityAt: 0,
+        folderLabel: '',
+        repoKey: '',
       },
     },
   }));
@@ -151,6 +164,10 @@ function seedRichConversation(): ConversationView {
       userEntryId: 'e1',
     },
     lastFailedTurn: { draft: { message: 'owner-only retry', contextRefs: [] }, userEntryId: 'e3' },
+    title: null,
+    lastActivityAt: 0,
+    folderLabel: '',
+    repoKey: '',
   };
   useGolemStore.setState((s) => ({
     selectedConversationId: 'c1',
@@ -167,9 +184,12 @@ function seedRichConversation(): ConversationView {
 
 it('round-trips a rich projection through JSON and its own parser', () => {
   seedRichConversation();
+  useGolemStore.getState().setChatSurface('ink');
   const view = buildGolemView(useGolemStore.getState());
   const wire: unknown = JSON.parse(JSON.stringify(view));
   expect(parseGolemView(wire)).toEqual(view);
+  // The app-wide Quiet or Ink choice reaches the undocked window (#684).
+  expect(view.chatSurface).toBe('ink');
 
   const serialized = JSON.stringify(view);
   expect(serialized).not.toContain('secret typing');
@@ -236,6 +256,7 @@ const corruptions: ReadonlyArray<readonly [string, Mutate]> = [
     'negative processed watermark',
     (w) => ((w as never as { processedThrough: number }).processedThrough = -1),
   ],
+  ['unknown chat surface', (w) => ((w as never as { chatSurface: string }).chatSurface = 'neon')],
   [
     'conversation key that disagrees with its identity',
     (w) => {
@@ -376,6 +397,54 @@ const corruptions: ReadonlyArray<readonly [string, Mutate]> = [
         w as never as { conversations: { c1: { lastFailedTurn: unknown } } }
       ).conversations.c1.lastFailedTurn = { message: 'owner-only retry' }),
   ],
+  [
+    'non-string title',
+    (w) =>
+      ((w as never as { conversations: { c1: { title: unknown } } }).conversations.c1.title = 42),
+  ],
+  [
+    'negative lastActivityAt',
+    (w) =>
+      ((
+        w as never as { conversations: { c1: { lastActivityAt: unknown } } }
+      ).conversations.c1.lastActivityAt = -1),
+  ],
+  [
+    'fractional lastActivityAt',
+    (w) =>
+      ((
+        w as never as { conversations: { c1: { lastActivityAt: unknown } } }
+      ).conversations.c1.lastActivityAt = 1.5),
+  ],
+  [
+    'lastActivityAt past JS Date range',
+    (w) =>
+      ((
+        w as never as { conversations: { c1: { lastActivityAt: unknown } } }
+      ).conversations.c1.lastActivityAt = 8_640_000_000_000_001),
+  ],
+  [
+    'non-string folderLabel on conversation',
+    (w) =>
+      ((
+        w as never as { conversations: { c1: { folderLabel: unknown } } }
+      ).conversations.c1.folderLabel = null),
+  ],
+  [
+    'non-string repoKey on conversation',
+    (w) =>
+      ((w as never as { conversations: { c1: { repoKey: unknown } } }).conversations.c1.repoKey =
+        null),
+  ],
+  [
+    'non-string view folderLabel',
+    (w) => ((w as never as { folderLabel: unknown }).folderLabel = null),
+  ],
+  ['non-string view repoKey', (w) => ((w as never as { repoKey: unknown }).repoKey = null)],
+  [
+    'non-string view homeConversationId',
+    (w) => ((w as never as { homeConversationId: unknown }).homeConversationId = 123),
+  ],
 ];
 
 it.each(corruptions)('rejects a projection with %s', (_label, mutate) => {
@@ -384,4 +453,156 @@ it.each(corruptions)('rejects a projection with %s', (_label, mutate) => {
   expect(parseGolemView(wire)).toBeDefined();
   mutate(wire);
   expect(() => parseGolemView(wire)).toThrow(GolemContractError);
+});
+
+// #684 board F: every disabled New chat names its own cause.
+it('names why New chat is off, cause by cause', () => {
+  const chat = (over: Record<string, unknown> = {}) =>
+    ({
+      identity: { repoEpoch: 1, workspaceId: 'frontend', conversationId: 'c1' },
+      workspaceLabel: 'Frontend',
+      folderLabel: 'firn-ide',
+      available: true,
+      needsConsent: false,
+      warnings: [],
+      initError: null,
+      destination: null,
+      activeRunId: null,
+      queuedTurns: [],
+      transcript: [{ id: 'u1', runId: 'r1', kind: 'user', text: 'q' }],
+      runs: {},
+      pendingConsentTurn: null,
+      lastFailedTurn: false,
+      title: 'q',
+      lastActivityAt: 0,
+      ...over,
+    }) as never;
+  const view = (over: Record<string, unknown> = {}) =>
+    ({
+      bridgePhase: 'ready',
+      bridgeError: null,
+      hydratedIdentity: { repoEpoch: 1, workspaceId: 'frontend', conversationId: 'c1' },
+      selectedConversationId: 'c1',
+      conversations: {},
+      composerFocusRevision: 0,
+      processedThrough: 0,
+      chatSurface: 'quiet',
+      folderLabel: 'firn-ide',
+      homeConversationId: 'c1',
+      ...over,
+    }) as never;
+  const title = (v: never, c: never | null) => newChatState(v, c).title;
+
+  expect(newChatState(view(), chat())).toEqual({ enabled: true, title: 'New chat' });
+  expect(title(view({ bridgePhase: 'binding' }), chat())).toBe('Golem is connecting');
+  expect(title(view({ bridgePhase: 'error' }), chat())).toBe(
+    'Golem is not connected to this workspace yet'
+  );
+  expect(
+    title(
+      view({ hydratedIdentity: { repoEpoch: 2, workspaceId: 'frontend', conversationId: 'c1' } }),
+      chat()
+    )
+  ).toBe('firn-ide is not open: New chat starts chats in the open workspace');
+  expect(
+    title(
+      view({ hydratedIdentity: { repoEpoch: 1, workspaceId: 'go', conversationId: 'c2' } }),
+      chat()
+    )
+  ).toBe('firn-ide · Frontend is not the open workspace');
+  expect(title(view(), chat({ activeRunId: 'r1' }))).toBe('Finish or cancel the current run first');
+  expect(title(view(), chat({ transcript: [], title: null }))).toBe('This chat is already new');
+});
+
+// #684 review: kept chats must not grow every view toward the relay's limit.
+it('ships the transcript and finished runs of the open chat only', () => {
+  const seeded = seedRichConversation();
+  const later = 'c1.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  useGolemStore.setState((s) => ({
+    conversations: {
+      ...s.conversations,
+      [later]: {
+        ...seeded,
+        identity: { ...seeded.identity, conversationId: later },
+        title: 'kept chat',
+      },
+    },
+    selectedConversationId: later,
+  }));
+
+  const view = buildGolemView(useGolemStore.getState());
+  const kept = view.conversations.c1;
+  expect(kept.transcript).toEqual([]);
+  expect(seeded.queuedTurns.length).toBeGreaterThan(0);
+  expect(kept.queuedTurns).toEqual([]);
+  // Only its live runs remain, for the background rows: the failed one goes.
+  expect(Object.keys(seeded.runs)).toContain('r2');
+  expect(Object.keys(kept.runs)).not.toContain('r2');
+  expect(Object.keys(kept.runs).length).toBeGreaterThan(0);
+  for (const run of Object.values(kept.runs)) expect(isLivePhase(run.phase)).toBe(true);
+  expect(kept.title).toBe(seeded.title);
+  expect(view.conversations[later].transcript.length).toBe(seeded.transcript.length);
+  expect(Object.keys(view.conversations[later].runs)).toEqual(Object.keys(seeded.runs));
+});
+
+it('tells a chat of the open folder from one of a closed folder by its repository', () => {
+  const chat = (repoKey: string, repoEpoch: number) =>
+    ({
+      identity: { repoEpoch, workspaceId: 'frontend', conversationId: 'c-frontend' },
+      repoKey,
+    }) as never;
+  const view = {
+    hydratedIdentity: { repoEpoch: 9, workspaceId: 'backend', conversationId: 'c-backend' },
+    repoKey: 'key-open',
+  } as never;
+  // Reopened under a new epoch, same folder: another workspace, not closed.
+  expect(readOnlyCause(view, chat('key-open', 3))).toBe('other-workspace');
+  expect(readOnlyCause(view, chat('key-other', 9))).toBe('closed');
+  // A chat whose key is unknown falls back to the epoch.
+  expect(readOnlyCause(view, chat('', 9))).toBe('other-workspace');
+  expect(readOnlyCause(view, chat('', 3))).toBe('closed');
+  // An unknown view repoKey also falls back to the epoch rather than returning 'closed'.
+  const viewNoKey = {
+    hydratedIdentity: { repoEpoch: 9, workspaceId: 'backend', conversationId: 'c-backend' },
+    repoKey: '',
+  } as never;
+  expect(readOnlyCause(viewNoKey, chat('key-open', 9))).toBe('other-workspace');
+  expect(readOnlyCause(viewNoKey, chat('key-open', 3))).toBe('closed');
+});
+
+it('handles invalid, zero, out-of-range, same-day, and prior-day timestamps in formatChatTime', () => {
+  const now = Date.UTC(2026, 11, 10, 15, 30, 0);
+  expect(formatChatTime(0, now)).toBe('');
+  expect(formatChatTime(-100, now)).toBe('');
+  expect(formatChatTime(Number.NaN, now)).toBe('');
+  expect(formatChatTime(9_000_000_000_000_000, now)).toBe('');
+  expect(formatChatTime(now - 60_000, now)).not.toBe('');
+  expect(formatChatTime(now - 3 * 86_400_000, now)).not.toBe('');
+});
+
+it('does not split a UTF-16 surrogate pair when truncating chatTitle', () => {
+  const withEmoji = `${'a'.repeat(79)}🚀tail`;
+  const title = chatTitle(withEmoji);
+  expect(title.endsWith('…')).toBe(true);
+  // No lone high surrogate left before the ellipsis.
+  const beforeEllipsis = title.charCodeAt(title.length - 2);
+  expect(beforeEllipsis >= 0xd800 && beforeEllipsis <= 0xdbff).toBe(false);
+});
+
+it('treats chats with adopted runs, titles, or failed turns as non-empty in isEmptyChat', () => {
+  const empty = {
+    title: null,
+    transcript: [],
+    queuedTurns: [],
+    activeRunId: null,
+    pendingConsentTurn: null,
+    lastFailedTurn: false,
+    runs: {},
+  } as never;
+  expect(isEmptyChat(empty)).toBe(true);
+  expect(isEmptyChat({ ...(empty as object), title: 'asked' } as never)).toBe(false);
+  expect(isEmptyChat({ ...(empty as object), lastFailedTurn: true } as never)).toBe(false);
+  expect(isEmptyChat({ ...(empty as object), runs: { r1: { phase: 'failed' } } } as never)).toBe(
+    false
+  );
 });

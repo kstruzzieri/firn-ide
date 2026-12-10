@@ -133,7 +133,7 @@ function report(own: Owner | null, value: unknown): void {
   useViewStore.setState({ error: boundedGolemMessage(value) }, false, 'golem/error');
 }
 
-function setPending(own: Owner, conversationId: string, pending: 'send' | 'clear' | null): void {
+function setPending(own: Owner, conversationId: string, pending: 'send' | null): void {
   if (own.cancelled || own !== active) return;
   const current = useViewStore.getState().pendingComposers;
   if (current.get(conversationId) === (pending ?? undefined)) return;
@@ -293,10 +293,11 @@ function installDrafts(own: Owner, map: GolemDraftMap, handoff: number, id: numb
 
 function onAdmission(own: Owner, action: GolemViewAction, ack: GolemAck): void {
   if (own.cancelled || own !== active) return;
-  if (action.type === 'send' || action.type === 'clear') {
-    // Only on acceptance, and only this conversation: a refusal keeps what the
-    // user typed, and a conversation selected since then is untouched.
-    if (ack.ok) useDraftStore.getState().clear(action.conversationId);
+  if (action.type === 'send' || action.type === 'newChat') {
+    // Only a Send's acceptance clears, and only that conversation: a refusal
+    // keeps what the user typed, a conversation selected since then is
+    // untouched, and New chat keeps the draft of the chat it leaves (#684).
+    if (ack.ok && action.type === 'send') useDraftStore.getState().clear(action.conversationId);
     setPending(own, action.conversationId, null);
   }
   if (action.type === 'updateQueued') {
@@ -309,10 +310,10 @@ function onAdmission(own: Owner, action: GolemViewAction, ack: GolemAck): void {
   }
   if (!ack.ok) {
     useViewStore.setState({ error: ack.reason ?? UNEXPLAINED_REFUSAL }, false, 'golem/refused');
-    // New chat disabled itself for the reset, dropping the focus it held. An
-    // accepted clear re-arms the composer from main; a refusal must too, as the
-    // docked adapter's does, and this window has no store of its own to ask.
-    if (action.type === 'clear') {
+    // A New chat click left focus on its button. An accepted one re-arms the
+    // new chat's composer from main; a refusal must too, as the docked
+    // adapter's does, and this window has no store of its own to ask.
+    if (action.type === 'newChat') {
       own.focusRequests += 1;
       paintView(own);
     }
@@ -597,7 +598,7 @@ function dispatch(action: GolemViewAction, lockId?: string): Promise<GolemAck> {
   if (lockId === undefined) return own.core.send(action);
   // The lock goes on before the action is enqueued, so a second Send cannot
   // slip in behind an unacknowledged one.
-  setPending(own, lockId, action.type === 'clear' ? 'clear' : 'send');
+  setPending(own, lockId, 'send');
   return own.core.send(action).catch((error: unknown) => {
     // A definitive refusal never reached the queue, so the lock comes off with
     // it. An *uncertain* outcome never rejects, and keeps both id and lock.
@@ -626,7 +627,9 @@ function run(action: GolemViewAction, lockId?: string): void {
 
 const ACTIONS: GolemSurfaceActions = {
   send: (conversationId, text) => run({ type: 'send', conversationId, text }, conversationId),
-  clear: (conversationId) => run({ type: 'clear', conversationId }, conversationId),
+  // Locked like a Send until main answers: a prompt sent in between would
+  // otherwise reach the chat New chat is leaving (#684).
+  newChat: (conversationId) => run({ type: 'newChat', conversationId }, conversationId),
   allowAndSend: (conversationId, runId, challengeId) =>
     run({ type: 'allowAndSend', conversationId, runId, challengeId }),
   cancelRun: (runId) => run({ type: 'cancelRun', runId }),

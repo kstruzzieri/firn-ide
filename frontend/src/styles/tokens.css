@@ -25,6 +25,15 @@
   --text-secondary: #94a3b8; /* slate-400 */
   --text-muted: #90a0b6; /* AA through selected workspace-accent tints */
   --text-disabled: #475569; /* slate-600 */
+  /* Long-form reading (#381, #291), all from the slate ramp. The Golem
+   * transcript reads them through its own --golem-* set (GolemPanel.module.css),
+   * so the shared --text-primary above, and every surface that uses it, stays
+   * as it is. Contrast pairs are guarded in tokens.test.ts. */
+  --text-reading: #cbd5e1; /* slate-300: body text in a reading column */
+  --text-reading-soft: #b4bfcc; /* a softer body for the darkest ground */
+  --text-emphasis: #e2e8f0; /* slate-200: headings */
+  --text-tertiary: #7c8ba1; /* a step under --text-secondary: times, hints */
+  --border-strong: #64748b; /* slate-500: a 3:1 edge on the dark grounds */
   /* Text painted on a filled --accent control. Per-accent, like --accent-dark:
    * --surface-base clears 4.5:1 on seven accents but not docker (4.27) or
    * general (4.17), where pure white does (4.73 / 4.83). Every [data-accent]
@@ -83,9 +92,9 @@
   --focus-ring: #38bdf8;
 
   /* #271 center-panel identity key for FILES. Deliberately a literal that
-   * duplicates --accent-go (and Golem's local --golem-teal): the FILES bar
-   * must not restyle when a workspace accent is repointed. GOLEM keys on the
-   * pinned project accent. Both are guarded in __tests__/styles/tokens.test.ts. */
+   * duplicates --accent-go: the FILES bar must not restyle when a workspace
+   * accent is repointed. GOLEM keys on the pinned project accent. Both are
+   * guarded in __tests__/styles/tokens.test.ts. */
   --files-key: #12b5cd;
   --files-key-dim: rgba(18, 181, 205, 0.12);
   --files-key-glow: rgba(18, 181, 205, 0.3);

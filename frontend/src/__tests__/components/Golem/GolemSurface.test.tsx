@@ -10,7 +10,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState, type ComponentType, type SVGProps } from 'react';
 import { GolemSurface, type GolemSurfaceActions } from '../../../components/Golem/GolemSurface';
-import { AlertCircleIcon, AlertTriangleIcon } from '../../../components/icons';
+import { AlertCircleIcon, AlertTriangleIcon, WrenchIcon } from '../../../components/icons';
 import { parseGolemView } from '../../../types/golemWindow';
 import type { GolemView } from '../../../types/golemWindow';
 
@@ -56,7 +56,7 @@ const actionsMock = (): jest.Mocked<GolemSurfaceActions> => ({
   updateQueued: jest.fn(),
   removeQueued: jest.fn(),
   select: jest.fn(),
-  clear: jest.fn(),
+  newChat: jest.fn(),
   openConfig: jest.fn(),
 });
 
@@ -69,6 +69,10 @@ function baseView(over: Record<string, unknown> = {}): GolemView {
     selectedConversationId: identity.conversationId,
     composerFocusRevision: 0,
     processedThrough: 0,
+    chatSurface: 'quiet',
+    folderLabel: '',
+    repoKey: '',
+    homeConversationId: null,
     conversations: {
       [identity.conversationId]: {
         identity,
@@ -84,6 +88,10 @@ function baseView(over: Record<string, unknown> = {}): GolemView {
         runs: {},
         pendingConsentTurn: null,
         lastFailedTurn: false,
+        title: null,
+        lastActivityAt: 0,
+        folderLabel: '',
+        repoKey: '',
       },
     },
     ...over,
@@ -295,6 +303,10 @@ describe('GolemSurface dispatch', () => {
           },
           pendingConsentTurn: null,
           lastFailedTurn: false,
+          title: null,
+          lastActivityAt: 0,
+          folderLabel: '',
+          repoKey: '',
         },
       },
     });
@@ -345,6 +357,10 @@ describe('GolemSurface barriers', () => {
           runs: {},
           pendingConsentTurn: null,
           lastFailedTurn: false,
+          title: null,
+          lastActivityAt: 0,
+          folderLabel: '',
+          repoKey: '',
         },
       },
     });
@@ -413,11 +429,11 @@ describe('GolemSurface barriers', () => {
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(actions.send).not.toHaveBeenCalled();
 
-    // Everything that is not this composer stays usable.
-    const switcher = screen.getByRole('button', { name: 'Backend' });
-    expect(switcher).toBeEnabled();
-    fireEvent.click(switcher);
-    expect(actions.select).toHaveBeenCalledWith(other.conversationId);
+    // Everything that is not this composer stays usable, the chat list too.
+    const chats = screen.getByRole('button', { name: /^Chats/ });
+    expect(chats).toBeEnabled();
+    fireEvent.click(chats);
+    expect(chats).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('keeps each conversation own draft across a selection change', () => {
@@ -532,8 +548,11 @@ describe('GolemSurface visibility', () => {
 
   it('prefers a real control over the transcript when the view offers one', () => {
     const actions = actionsMock();
+    // A chat of another workspace in the open folder is read-only (#684): its
+    // composer is off, and its one way back is the control focus lands on.
     const view = baseView({
-      selectedConversationId: null,
+      selectedConversationId: other.conversationId,
+      homeConversationId: identity.conversationId,
       conversations: {
         [identity.conversationId]: baseView().conversations[identity.conversationId],
         [other.conversationId]: {
@@ -546,7 +565,10 @@ describe('GolemSurface visibility', () => {
     const { rerender } = render(<Harness view={view} actions={actions} focusRevision={0} />);
     rerender(<Harness view={view} actions={actions} focusRevision={1} />);
 
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Frontend' }));
+    expect(composer()).toBeDisabled();
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Back to the Frontend chat' })
+    );
   });
 });
 
@@ -599,14 +621,14 @@ describe('GolemSurface status marks', () => {
     expect(error?.innerHTML).toBe(drawing(AlertCircleIcon));
   });
 
-  it('marks a failed tool group, says "running" on a live one, and leaves a finished one bare', () => {
-    const tool = (id: string, activity: string) => ({
+  it('leads every tool row with a wrench and says a failure or a live call in words (#291)', () => {
+    const tool = (id: string, activity?: string, toolName = 'search') => ({
       id,
       runId: RUN_A,
       kind: 'tool',
       text: '',
-      toolName: 'search',
-      activity,
+      toolName,
+      ...(activity !== undefined ? { activity } : {}),
     });
     const reply = (id: string) => ({ id, runId: RUN_A, kind: 'assistant', text: id });
     render(
@@ -615,35 +637,371 @@ describe('GolemSurface status marks', () => {
           transcript: [
             tool('a1', 'done'),
             tool('a2', 'failed'),
+            tool('a3', 'interrupted'),
             reply('first'),
             tool('b1', 'done'),
             tool('b2', 'running'),
             reply('second'),
             tool('c1', 'done'),
             tool('c2', 'done'),
+            reply('third'),
+            tool('m1', 'failed'),
+            tool('m2', 'running'),
+            reply('fourth'),
+            tool('d1', 'failed', 'read_file'),
+            reply('fifth'),
+            tool('d2', 'interrupted', 'glob'),
+            reply('sixth'),
+            tool('d3', 'running', 'grep'),
+            reply('seventh'),
+            tool('d4', 'done', 'list'),
+            reply('eighth'),
+            tool('d5', undefined, 'stat'),
           ],
         })}
         actions={actionsMock()}
       />
     );
     const group = (status: RegExp) => screen.getByRole('button', { name: status });
+    const wrench = (row: HTMLElement) => row.querySelector('svg');
 
-    const failed = group(/2 tool calls, some failed/);
-    expect(failed.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
-    expect(failed.querySelector('svg')?.innerHTML).toBe(drawing(AlertCircleIcon));
-    expect(failed).not.toHaveTextContent('running');
+    // An interrupted call counts as failed, and the header's accessible name
+    // carries the exact failure count that the hidden visual suffix displays.
+    const failed = group(/3 tool calls, 2 failed —/);
+    expect(within(failed).getByText('· 2 failed')).toHaveAttribute('aria-hidden', 'true');
+    expect(wrench(failed)?.getAttribute('data-status')).toBe('failed');
 
-    const running = group(/2 tool calls, in progress/);
-    expect(running.querySelector('svg')).toBeNull();
-    expect(within(running).getByText('running')).toHaveAttribute('aria-hidden', 'true');
+    const running = group(/2 tool calls, in progress —/);
+    expect(within(running).getByText('· running')).toHaveAttribute('aria-hidden', 'true');
+    expect(wrench(running)?.getAttribute('data-status')).toBe('running');
 
-    const done = group(/2 tool calls, all completed/);
-    expect(done.querySelector('svg')).toBeNull();
-    expect(done).not.toHaveTextContent('running');
+    const done = group(/2 tool calls, all completed —/);
+    expect(done).not.toHaveTextContent(/failed|running/);
+    expect(wrench(done)?.getAttribute('data-status')).toBe('done');
 
-    // The old status dot carried its state as data-status; nothing does now.
-    for (const header of [failed, running, done]) {
-      expect(header.querySelector('[data-status]')).toBeNull();
+    // A cluster with both a failed call and a live call preserves both states
+    // visually and in its accessible name.
+    const mixed = group(/2 tool calls, 1 failed, in progress —/);
+    expect(within(mixed).getByText('· 1 failed · running')).toHaveAttribute('aria-hidden', 'true');
+    expect(wrench(mixed)?.getAttribute('data-status')).toBe('failed');
+
+    // Lone calls cover every status and omitted activity.
+    const loneFailed = screen.getByRole('button', { name: 'read_file failed' });
+    expect(wrench(loneFailed)?.getAttribute('data-status')).toBe('failed');
+    expect(within(loneFailed).getByText('failed')).toHaveAttribute('data-status', 'failed');
+
+    const loneInterrupted = screen.getByRole('button', { name: 'glob interrupted' });
+    expect(wrench(loneInterrupted)?.getAttribute('data-status')).toBe('failed');
+    expect(within(loneInterrupted).getByText('interrupted')).toHaveAttribute(
+      'data-status',
+      'failed'
+    );
+
+    const loneRunning = screen.getByRole('button', { name: 'grep running' });
+    expect(wrench(loneRunning)?.getAttribute('data-status')).toBe('running');
+    expect(within(loneRunning).getByText('running')).toHaveAttribute('data-status', 'running');
+
+    const loneDone = screen.getByRole('button', { name: 'list done' });
+    expect(wrench(loneDone)?.getAttribute('data-status')).toBe('done');
+    expect(within(loneDone).getByText('done')).toHaveAttribute('data-status', 'done');
+
+    const loneBare = screen.getByRole('button', { name: 'stat' });
+    expect(wrench(loneBare)?.getAttribute('data-status')).toBe('done');
+    expect(loneBare.querySelectorAll('span')).toHaveLength(1);
+
+    for (const row of [
+      failed,
+      running,
+      done,
+      mixed,
+      loneFailed,
+      loneInterrupted,
+      loneRunning,
+      loneDone,
+      loneBare,
+    ]) {
+      expect(wrench(row)).toHaveAttribute('aria-hidden', 'true');
+      expect(wrench(row)?.innerHTML).toBe(drawing(WrenchIcon));
     }
+  });
+});
+
+// #684 boards E, F and G: a chat that is not the open workspace's reads as
+// read-only, says why and offers one way back; chat events speak in their own
+// region.
+describe('GolemSurface chats', () => {
+  const folderChat = (over: Record<string, unknown> = {}) => ({
+    ...baseView().conversations[identity.conversationId],
+    folderLabel: 'firn-ide',
+    title: 'Why does the tree flicker?',
+    ...over,
+  });
+  const homeId = 'conv-flux';
+  const home = folderChat({
+    identity: { repoEpoch: 8, workspaceId: 'project', conversationId: homeId },
+    folderLabel: 'flux-ml',
+    workspaceLabel: 'Project',
+    title: 'Why does training stall?',
+  });
+
+  it('shows a chat of a closed folder read-only, with its cause and the way back', () => {
+    const actions = actionsMock();
+    const view = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      conversations: { [identity.conversationId]: folderChat(), [homeId]: home },
+    });
+    render(<Harness view={view} actions={actions} />);
+
+    expect(
+      screen.getByText(
+        'firn-ide · Frontend is no longer open. Reopen the folder to continue this chat.'
+      )
+    ).toBeInTheDocument();
+    expect(composer()).toBeDisabled();
+    expect(composer()).toHaveAttribute('placeholder', 'Reopen firn-ide to continue this chat');
+    // Not the open workspace's list, so no list toggle; the chat still names itself.
+    expect(screen.queryByRole('button', { name: /^Chats/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Why does the tree flicker?')).toHaveClass('chatName');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the flux-ml chat' }));
+    expect(actions.select).toHaveBeenCalledWith(homeId);
+  });
+
+  it('keeps a read-only chat queue, approval and Retry out of reach; Cancel stays', () => {
+    const view = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      conversations: {
+        [identity.conversationId]: folderChat({
+          activeRunId: RUN_A,
+          runs: {
+            [RUN_A]: { identity: { ...identity, runId: RUN_A }, phase: 'running', lastSeq: 1 },
+          },
+          queuedTurns: [{ queueId: 'q1', state: 'queued', message: 'later', contextRefs: [] }],
+          lastFailedTurn: true,
+        }),
+        [homeId]: home,
+      },
+    });
+    render(<Harness view={view} actions={actionsMock()} />);
+
+    expect(screen.getByRole('textbox', { name: 'Queued message 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove queued message 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /cancel the current golem run/i })).toBeEnabled();
+  });
+
+  it('announces a chat that becomes writable when its workspace opens', () => {
+    // The chat stays open while the binding moves to its workspace.
+    const readOnly = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      conversations: { [identity.conversationId]: folderChat(), [homeId]: home },
+    });
+    const { rerender } = render(<Harness view={readOnly} actions={actionsMock()} />);
+    const chatRegion = () => document.querySelectorAll('[aria-live="polite"]')[1];
+
+    rerender(
+      <Harness
+        view={{ ...readOnly, hydratedIdentity: identity, homeConversationId: null }}
+        actions={actionsMock()}
+      />
+    );
+    expect(chatRegion()).toHaveTextContent(
+      'Golem: firn-ide · Frontend. Why does the tree flicker?'
+    );
+
+    // Losing the binding on the way to another folder says nothing.
+    rerender(
+      <Harness
+        view={{ ...readOnly, hydratedIdentity: null, homeConversationId: null }}
+        actions={actionsMock()}
+      />
+    );
+    expect(chatRegion()).toHaveTextContent(
+      'Golem: firn-ide · Frontend. Why does the tree flicker?'
+    );
+  });
+
+  it('names the chat a background run belongs to', () => {
+    const view = baseView({
+      selectedConversationId: homeId,
+      hydratedIdentity: home.identity,
+      conversations: {
+        [homeId]: home,
+        [identity.conversationId]: folderChat({
+          activeRunId: RUN_BG,
+          runs: {
+            [RUN_BG]: { identity: { ...identity, runId: RUN_BG }, phase: 'running', lastSeq: 1 },
+          },
+        }),
+      },
+    });
+    render(<Harness view={view} actions={actionsMock()} />);
+    expect(
+      screen.getByRole('button', {
+        name: 'Show the Golem run in firn-ide · Frontend, Why does the tree flicker?: running',
+      })
+    ).toHaveTextContent('firn-ide · Frontend · Why does the tree flicker? · running');
+  });
+
+  it('announces New chat, a workspace switch and a read-only chat once each', () => {
+    const later = `${identity.conversationId}.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
+    const bound = baseView({
+      conversations: { [identity.conversationId]: folderChat() },
+    });
+    const { rerender } = render(<Harness view={bound} actions={actionsMock()} />);
+    const chatRegion = () => document.querySelectorAll('[aria-live="polite"]')[1];
+    expect(chatRegion()).toBeEmptyDOMElement();
+
+    const started = baseView({
+      selectedConversationId: later,
+      conversations: {
+        [identity.conversationId]: folderChat(),
+        [later]: folderChat({
+          identity: { ...identity, conversationId: later },
+          title: null,
+        }),
+      },
+    });
+    rerender(<Harness view={started} actions={actionsMock()} />);
+    expect(chatRegion()).toHaveTextContent('New chat started. The chat you left is in Chats.');
+
+    const flux = baseView({
+      hydratedIdentity: home.identity,
+      selectedConversationId: homeId,
+      conversations: { ...started.conversations, [homeId]: home },
+    });
+    rerender(<Harness view={flux} actions={actionsMock()} />);
+    expect(chatRegion()).toHaveTextContent('Golem: flux-ml. Why does training stall?');
+
+    rerender(<Harness view={{ ...flux, selectedConversationId: later }} actions={actionsMock()} />);
+    expect(chatRegion()).toHaveTextContent('Read-only. firn-ide · Frontend is no longer open.');
+  });
+
+  it('closes the open chat list on workspace switch, chat switch, or read-only transition', () => {
+    const later = `${identity.conversationId}.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
+    const initial = baseView({
+      conversations: {
+        [identity.conversationId]: folderChat(),
+        [later]: folderChat({
+          identity: { ...identity, conversationId: later },
+          title: 'Second chat',
+        }),
+      },
+    });
+    const { rerender } = render(<Harness view={initial} actions={actionsMock()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Chats/ }));
+    expect(screen.getByRole('list', { name: 'Chats in firn-ide · Frontend' })).toBeInTheDocument();
+
+    // Switching to another chat (e.g. via New chat) collapses the open list.
+    rerender(
+      <Harness view={{ ...initial, selectedConversationId: later }} actions={actionsMock()} />
+    );
+    expect(screen.queryByRole('list', { name: /Chats in/ })).toBeNull();
+
+    // Reopen, switch to a read-only chat, then return: list stays closed.
+    fireEvent.click(screen.getByRole('button', { name: /Chats/ }));
+    expect(screen.getByRole('list', { name: 'Chats in firn-ide · Frontend' })).toBeInTheDocument();
+    rerender(
+      <Harness
+        view={{
+          ...initial,
+          hydratedIdentity: home.identity,
+          selectedConversationId: later,
+          conversations: { ...initial.conversations, [homeId]: home },
+        }}
+        actions={actionsMock()}
+      />
+    );
+    expect(screen.queryByRole('list', { name: /Chats in/ })).toBeNull();
+    rerender(
+      <Harness view={{ ...initial, selectedConversationId: later }} actions={actionsMock()} />
+    );
+    expect(screen.queryByRole('list', { name: /Chats in/ })).toBeNull();
+  });
+
+  it('consumes a read-only focus diversion so returning to the workspace does not steal focus', () => {
+    const initial = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      selectedConversationId: homeId,
+      composerFocusRevision: 0,
+      conversations: {
+        [homeId]: home,
+        [identity.conversationId]: folderChat(),
+      },
+    });
+    const { rerender } = render(
+      <>
+        <button type="button">Editor</button>
+        <Harness view={initial} actions={actionsMock()} />
+      </>
+    );
+
+    // Selecting a read-only chat bumps focusRevision; focus diverts to Back.
+    const readOnly = {
+      ...initial,
+      selectedConversationId: identity.conversationId,
+      composerFocusRevision: 1,
+    };
+    rerender(
+      <>
+        <button type="button">Editor</button>
+        <Harness view={readOnly} focusRevision={1} actions={actionsMock()} />
+      </>
+    );
+    expect(screen.getByRole('button', { name: 'Back to the flux-ml chat' })).toHaveFocus();
+
+    // User moves focus elsewhere, then switches workspace back in the header.
+    const editor = screen.getByRole('button', { name: 'Editor' });
+    editor.focus();
+    expect(editor).toHaveFocus();
+
+    const writableAgain = baseView({
+      hydratedIdentity: identity,
+      homeConversationId: identity.conversationId,
+      selectedConversationId: identity.conversationId,
+      composerFocusRevision: 1,
+      conversations: readOnly.conversations,
+    });
+    rerender(
+      <>
+        <button type="button">Editor</button>
+        <Harness view={writableAgain} focusRevision={1} actions={actionsMock()} />
+      </>
+    );
+    expect(editor).toHaveFocus();
+  });
+
+  it('announces an adopted non-empty background chat as Opened rather than New chat started', () => {
+    const adoptedId = `${identity.conversationId}.bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+    const initial = baseView({
+      conversations: { [identity.conversationId]: folderChat() },
+    });
+    const { rerender } = render(<Harness view={initial} actions={actionsMock()} />);
+    const chatRegion = () => document.querySelectorAll('[aria-live="polite"]')[1];
+
+    const withAdopted = baseView({
+      selectedConversationId: adoptedId,
+      conversations: {
+        ...initial.conversations,
+        [adoptedId]: folderChat({
+          identity: { ...identity, conversationId: adoptedId },
+          title: 'Background question',
+          activeRunId: RUN_BG,
+          runs: {
+            [RUN_BG]: {
+              identity: { ...identity, conversationId: adoptedId, runId: RUN_BG },
+              phase: 'running',
+              lastSeq: 1,
+            },
+          },
+        }),
+      },
+    });
+    rerender(<Harness view={withAdopted} actions={actionsMock()} />);
+    expect(chatRegion()).toHaveTextContent('Opened Background question');
   });
 });

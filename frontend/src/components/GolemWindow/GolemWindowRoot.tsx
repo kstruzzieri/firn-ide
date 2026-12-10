@@ -1,11 +1,13 @@
-import { useEffect, type KeyboardEvent } from 'react';
+import { useEffect } from 'react';
 import golemIcon from '../../assets/branding/golem-icon.svg';
 import { useDraftStore } from '../../golem/draftStore';
 import {
   activeRunOf,
+  chatPlace,
+  newChatState,
+  readOnlyCause,
   selectedConversation,
   STATUS_LABEL,
-  workspaceName,
 } from '../../golem/projection';
 import { useViewStore } from '../../golem/viewStore';
 import {
@@ -39,20 +41,7 @@ import styles from './GolemWindowRoot.module.css';
 
 const WINDOW_TITLE = 'Firn — Golem';
 const CONNECTING = 'Connecting to the main window…';
-const BUSY_HINT = 'Finish or cancel the current run first';
 const RETRY_WAIT_HINT = 'Waiting for the main window to give up the transfer';
-
-/**
- * Escape closes the connection disclosure and hands focus back to its summary —
- * the behaviour a dialog-like disclosure owes the keyboard, which `<details>`
- * does not supply on its own.
- */
-function closeDetailsOnEscape(event: KeyboardEvent<HTMLDetailsElement>) {
-  if (event.key !== 'Escape' || !event.currentTarget.open) return;
-  event.preventDefault();
-  event.currentTarget.open = false;
-  event.currentTarget.querySelector<HTMLElement>('summary')?.focus();
-}
 
 /** The platform's window-close / reload chords, and nothing adjacent to them. */
 function isPrimaryModifier(event: globalThis.KeyboardEvent): boolean {
@@ -117,31 +106,25 @@ export function GolemWindowRoot() {
 
   const activeRun = activeRunOf(conversation);
   const statusLabel = activeRun ? STATUS_LABEL[activeRun.phase] : undefined;
-  const destination = conversation?.destination ?? null;
+  const readOnly =
+    view !== null && conversation !== null && readOnlyCause(view, conversation) !== null;
 
   // Only Go's own `ready` makes this window the visible host. While it is
   // bootstrapping or closing, main is still the one announcing.
   const visible = windowState?.phase === 'ready';
   const canRetry = !retryChangesNothing(windowState);
   const composerPending = conversationId !== null && pendingComposers.has(conversationId);
-  const resetting = conversationId !== null && pendingComposers.get(conversationId) === 'clear';
 
-  const clearBusy =
-    conversation !== null &&
-    (conversation.activeRunId !== null || conversation.pendingConsentTurn !== null);
-  const clearEmpty =
-    conversation !== null &&
-    conversation.transcript.length === 0 &&
-    draft === '' &&
-    conversation.queuedTurns.length === 0;
-  const canClear =
-    conversation !== null && !frozen && !composerPending && !clearBusy && !clearEmpty;
+  // As the docked host: New chat says why whenever it is off (#684 board F).
+  // A Send still waiting on main leaves the chat's state unsettled.
+  const newChat = view === null ? null : newChatState(view, conversation);
+  const canNewChat = newChat?.enabled === true && !frozen && !composerPending;
 
   return (
     // data-accent pins the window to the glacier accent the docked panel uses,
     // so the two hosts of the same conversation never differ in hue. `hues`
-    // declares the Golem colors here: the chips row below is a sibling of
-    // `.panel`, so it would not see its declarations.
+    // declares the Golem colors here: the title bar is a sibling of `.panel`,
+    // so it would not see its declarations.
     <div className={`${styles.window} ${panelStyles.hues}`} data-accent="project">
       <header className={styles.titlebar} data-traffic-lights={isMac() ? 'true' : undefined}>
         <span className={styles.wordmark}>
@@ -149,7 +132,14 @@ export function GolemWindowRoot() {
               (its working line, or the approval it waits on), and the sr-only
               status beside it names the phase. */}
           <img src={golemIcon} alt="" draggable={false} />
+          {/* Below 520px the word goes sr-only so the workspace fits (#684). */}
           <span className={styles.name}>GOLEM</span>
+          {conversation && (
+            <span className={panelStyles.hdrContext} title={chatPlace(conversation)}>
+              {chatPlace(conversation)}
+            </span>
+          )}
+          {readOnly && <span className={panelStyles.hdrRo}>· Read-only</span>}
           {statusLabel && <span className={panelStyles.srOnly}>{statusLabel}</span>}
         </span>
         <div className={barStyles.controls}>
@@ -166,11 +156,21 @@ export function GolemWindowRoot() {
             type="button"
             className={barStyles.control}
             aria-label="New chat"
-            title={clearBusy ? BUSY_HINT : 'New chat'}
-            disabled={!canClear}
+            title={
+              composerPending
+                ? 'Waiting for the main window to answer'
+                : frozen && newChat?.enabled
+                  ? windowState?.phase === 'closing'
+                    ? 'Moving Golem back to the main window'
+                    : projectionError !== null
+                      ? 'Dock in main window to continue'
+                      : CONNECTING
+                  : (newChat?.title ?? CONNECTING)
+            }
+            disabled={!canNewChat}
             onClick={() => {
-              if (!canClear || conversationId === null) return;
-              actions.clear(conversationId);
+              if (!canNewChat || conversationId === null) return;
+              actions.newChat(conversationId);
             }}
           >
             <PlusIcon aria-hidden="true" />
@@ -181,36 +181,6 @@ export function GolemWindowRoot() {
           </button>
         </div>
       </header>
-
-      <div className={`${panelStyles.chipsRow} ${styles.chips}`}>
-        <span className={panelStyles.workspace}>
-          {conversation ? workspaceName(conversation) : 'No workspace'}
-        </span>
-        {/* Three states, not two: a projection with no destination knows
-            nothing about where a prompt would go, and saying "Remote" there
-            would be a guess about the one thing that must not be guessed. */}
-        {destination ? (
-          <span className={panelStyles.badge} data-classification={destination.classification}>
-            {destination.classification === 'local' ? 'Local' : 'Remote'}
-          </span>
-        ) : (
-          <span className={panelStyles.badge}>Unknown</span>
-        )}
-        {destination && (
-          <span className={panelStyles.modelChip}>
-            <span className={panelStyles.provider}>{destination.provider}</span>
-            <span aria-hidden="true">·</span>
-            <span className={panelStyles.model}>{destination.model}</span>
-          </span>
-        )}
-        <details className={panelStyles.chipDetails} onKeyDown={closeDetailsOnEscape}>
-          <summary className={panelStyles.chipSummary}>Connection</summary>
-          <div className={panelStyles.chipDetailsBody}>
-            {destination && <span className={panelStyles.endpoint}>{destination.endpoint}</span>}
-            <span>Context: prompt only</span>
-          </div>
-        </details>
-      </div>
 
       {/* Mounted while empty: a region inserted together with its text reaches
           VoiceOver as created, not changed, and is not spoken. */}
@@ -242,7 +212,13 @@ export function GolemWindowRoot() {
         )}
       </div>
 
-      <div className={`${panelStyles.panel} ${styles.body}`} role="region" aria-label="Golem">
+      <div
+        className={`${panelStyles.panel} ${styles.body}`}
+        // The Appearance menu's Golem chat colours, as main last published them.
+        data-surface={view?.chatSurface}
+        role="region"
+        aria-label="Golem"
+      >
         {view === null ? (
           <p className={styles.loading}>{CONNECTING}</p>
         ) : (
@@ -253,7 +229,6 @@ export function GolemWindowRoot() {
             actions={actions}
             frozen={frozen}
             composerPending={composerPending}
-            resetting={resetting}
             focusRevision={view.composerFocusRevision}
             visible={visible}
           />

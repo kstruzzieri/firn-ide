@@ -9,6 +9,7 @@
   align-items: center;
   gap: 4px;
   max-width: 160px;
+  min-height: 24px;
   background: transparent;
   border: none;
   color: var(--text-secondary);
@@ -23,7 +24,7 @@
 }
 
 .trigger:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
   border-radius: 3px;
 }
@@ -40,15 +41,13 @@
 }
 
 /* Opens upward — the status bar sits at the bottom of the window. No max-height,
-   so all themes are always visible (no OS-clipped scrollbar). */
+   so every choice is always visible (no OS-clipped scrollbar). */
 .menu {
   position: absolute;
   bottom: calc(100% + 6px);
   right: 0;
-  margin: 0;
   padding: 4px;
-  min-width: 168px;
-  list-style: none;
+  min-width: 196px;
   background: var(--surface-panel);
   border: 1px solid var(--surface-border);
   border-radius: 8px;
@@ -56,10 +55,38 @@
   z-index: 1000;
 }
 
+.menu:focus {
+  outline: none;
+}
+
+.group + .group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--surface-border-subtle);
+}
+
+/* Lined up with the option text, past the check column. */
+.groupLabel {
+  margin: 0;
+  padding: 6px 10px 4px 24px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .option {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
   padding: 5px 10px 5px 6px;
   font-size: 12px;
   color: var(--text-secondary);
@@ -74,8 +101,8 @@
 }
 
 .option:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .optionSelected {
@@ -87,5 +114,12 @@
   width: 12px;
   text-align: center;
   color: var(--accent);
+  font-size: 11px;
+}
+
+.hint {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--text-muted);
   font-size: 11px;
 }

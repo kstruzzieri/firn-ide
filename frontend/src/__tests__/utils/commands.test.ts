@@ -134,6 +134,8 @@ test('creates the approved command registry with stable metadata', () => {
     'toggle-golem-panel',
     'golem-undock',
     'golem-dock',
+    'golem-chat-ink',
+    'golem-chat-quiet',
     'swap-center-panels',
     'show-structure',
     'navigate-back',
@@ -193,6 +195,18 @@ test('creates the approved command registry with stable metadata', () => {
       id: 'golem-dock',
       title: 'Golem: Dock into the Main Window',
       keywords: ['window', 'attach'],
+      shortcut: undefined,
+    },
+    {
+      id: 'golem-chat-ink',
+      title: 'Golem: Use darker chat',
+      keywords: ['appearance', 'ink', 'dark', 'colors', 'theme'],
+      shortcut: undefined,
+    },
+    {
+      id: 'golem-chat-quiet',
+      title: 'Golem: Use default chat',
+      keywords: ['appearance', 'quiet', 'colors', 'theme'],
       shortcut: undefined,
     },
     {
@@ -288,6 +302,8 @@ describe('showGolem', () => {
     useGolemStore.getState().hydrateStatus(golemStatus('conv-a', 'frontend'));
     useGolemStore.getState().hydrateStatus(golemStatus('conv-b', 'backend'));
     useIDEStore.setState({ activeWorkspaceId: 'frontend' });
+    // The panel follows the bound workspace (#684); open another chat first.
+    useGolemStore.getState().selectConversation('conv-a');
     expect(useGolemStore.getState().selectedConversationId).toBe('conv-a');
 
     showGolem('conv-b');
@@ -662,5 +678,24 @@ describe('toggle-hidden-folders', () => {
     expect(matchCommands(createCommands(jest.fn()), 'dot').map((c) => c.id)).toContain(
       'toggle-hidden-folders'
     );
+  });
+});
+
+describe('Golem chat colour commands (#684)', () => {
+  it('switches between Quiet and Ink, offering only the one that changes something', () => {
+    localStorage.removeItem('firn.golemChatSurface');
+    __resetGolemStore();
+    expect(useGolemStore.getState().chatSurface).toBe('quiet');
+    expect(commandById('golem-chat-quiet').enabled!()).toBe(false);
+    expect(commandById('golem-chat-ink').enabled!()).toBe(true);
+
+    commandById('golem-chat-ink').run();
+    expect(useGolemStore.getState().chatSurface).toBe('ink');
+    expect(localStorage.getItem('firn.golemChatSurface')).toBe('ink');
+    expect(commandById('golem-chat-ink').enabled!()).toBe(false);
+
+    commandById('golem-chat-quiet').run();
+    expect(useGolemStore.getState().chatSurface).toBe('quiet');
+    expect(localStorage.getItem('firn.golemChatSurface')).toBe('quiet');
   });
 });

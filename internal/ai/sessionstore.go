@@ -31,16 +31,18 @@ var ErrSessionLimit = errors.New("golem session memory limit exceeded")
 // serialization boundary: no caller mutation can alias store state, and no
 // on-disk sessions.db is ever opened.
 //
-// There is no eviction, and the only reclamation is Delete on an explicit New
-// chat (Service.ResetConversation): conversations must survive unbind/rebind
-// for the life of the process, so nothing else ever drops a snapshot. Known
-// ceilings: SessionStoreLimit (16 MiB) across all conversations and
-// SessionSnapshotLimit (2 MiB) per snapshot. A Save whose snapshot exceeds the
-// per-snapshot bound is refused and the stored snapshot stays as it was, so
+// There is no eviction, and the only reclamation is Delete
+// (Service.ResetConversation), which no UI calls since #684: New chat keeps
+// the chat it leaves, and conversations must survive unbind/rebind for the
+// life of the process, so in practice nothing drops a snapshot until Firn
+// quits. Known ceilings: SessionStoreLimit (16 MiB) across all conversations
+// and SessionSnapshotLimit (2 MiB) per snapshot. A Save whose snapshot exceeds
+// the per-snapshot bound is refused and the stored snapshot stays as it was, so
 // that turn fails and is not kept — the run surfaces the raw
 // ErrSessionLimit-wrapped cause to the host while the public run.failed event
 // stays generic. A later turn whose snapshot fits still saves, but near the
-// cap most do not, until New chat deletes the conversation. B5 inherits these
+// cap most do not. ponytail: the upgrade path is #264's Delete chat, which
+// calls Delete; until then only quitting reclaims the store. B5 inherits these
 // ceilings as stated instead of rediscovering them.
 type MemorySessionStore struct {
 	mu    sync.Mutex

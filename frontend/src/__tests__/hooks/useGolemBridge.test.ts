@@ -252,6 +252,55 @@ describe('repository binding', () => {
     expect(store().bridgePhase).toBe('ready');
   });
 
+  // #684 review: chats take Go's folder name and repository key, and the path
+  // never stands in for the name.
+  it("stamps Go's folder name and repository key, with only the path's last part before it", async () => {
+    const gate = deferred<Record<string, unknown>>();
+    mockGetWorkspaceInfo.mockImplementation((path: string) =>
+      path === '' ? Promise.resolve({ repoEpoch: 0 }) : gate.promise
+    );
+    renderHook(() => useGolemBridge());
+    act(() => {
+      useIDEStore.setState({
+        workspace: { name: `${REPO_A}/`, path: `${REPO_A}/` },
+        activeWorkspaceId: WS,
+      });
+    });
+    expect(store().folderLabel).toBe(REPO_A.split('/').pop());
+    expect(store().folderLabel).not.toContain('/');
+
+    await act(async () => {
+      gate.resolve({ name: 'alpha', path: REPO_A, repoKey: 'key-a', repoEpoch: 4 });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    expect(store()).toMatchObject({ folderLabel: 'alpha', repoKey: 'key-a' });
+  });
+
+  it('holds sends while a workspace switch in the same folder loads its status', async () => {
+    renderHook(() => useGolemBridge());
+    openRepository();
+    await settle();
+    expect(store().bridgePhase).toBe('ready');
+
+    const status = deferred<Record<string, unknown>>();
+    mockGetGolemStatus.mockReturnValueOnce(status.promise);
+    act(() => {
+      useIDEStore.setState({ activeWorkspaceId: 'backend' });
+    });
+    // Still hydrated for the previous workspace, but nothing may be sent there.
+    expect(store().bridgePhase).toBe('binding');
+    expect(store().submitTurn(CONV, 'too early')).toEqual({
+      ok: false,
+      reason: 'Golem is not connected yet.',
+    });
+
+    await act(async () => {
+      status.resolve(statusPayload());
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    expect(store().bridgePhase).toBe('ready');
+  });
+
   it('reports binding then error when the workspace call is rejected', async () => {
     const gate = deferred<Record<string, unknown>>();
     mockGetWorkspaceInfo.mockReturnValue(gate.promise);

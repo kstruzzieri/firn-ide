@@ -56,6 +56,10 @@ it('names the Golem attention state in the accessible label, never colour alone'
           queuedTurns: [],
           pendingConsentTurn: null,
           lastFailedTurn: null,
+          title: null,
+          lastActivityAt: 0,
+          folderLabel: '',
+          repoKey: '',
         },
       },
     }))
@@ -123,6 +127,10 @@ function attend(attention: 'running' | 'approval') {
               ? ({ draft: { message: 'go', contextRefs: [] } } as unknown as PendingConsentTurn)
               : null,
           lastFailedTurn: null,
+          title: null,
+          lastActivityAt: 0,
+          folderLabel: '',
+          repoKey: '',
         },
       },
     }))

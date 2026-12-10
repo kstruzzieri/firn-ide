@@ -177,6 +177,7 @@ const selectFocused = () => {
 
 const composer = () => screen.getByRole('textbox', { name: /message golem/i });
 const sendButton = () => screen.getByRole('button', { name: 'Send' });
+const transcriptRegion = () => screen.getByRole('region', { name: 'Golem transcript' });
 const liveRegion = (): HTMLElement => {
   const region = document.querySelector('[aria-live="polite"]');
   if (!(region instanceof HTMLElement)) throw new Error('no polite live region');
@@ -196,14 +197,6 @@ const flush = async () => {
     await Promise.resolve();
   });
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
 
 const applyGolemStyles = () => {
   const element = document.createElement('style');
@@ -244,6 +237,7 @@ const fakeScroll = (
 };
 
 beforeEach(() => {
+  localStorage.removeItem('firn.golemChatSurface');
   __resetGolemStore();
   // Composer drafts are host-lifetime now (#271 B4), so they outlive a store
   // reset by design — which is exactly why each test has to clear them.
@@ -272,37 +266,112 @@ beforeEach(() => {
 // ── identity and destination ──────────────────────────────────────────────────
 
 describe('GolemPanel destination', () => {
-  it('shows the backend workspace label, classification, provider, model, and endpoint', async () => {
+  // #684 layout O: the chips row is gone. The header names the chat's place,
+  // and the model button on the Send row says where a prompt goes.
+  const modelButton = () => screen.getByRole('button', { name: /^Model and connection/ });
+
+  it('names the place in the header and the model on the Send row', async () => {
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
 
-    expect(screen.getByText('Frontend')).toBeInTheDocument();
-    expect(screen.getByText('Local')).toBeInTheDocument();
-    expect(screen.getByText('ollama')).toBeInTheDocument();
-    expect(screen.getByText('qwen3')).toBeInTheDocument();
+    const header = screen.getByRole('group', { name: 'Golem panel header' });
+    expect(within(header).getByText('Frontend')).toHaveAttribute('title', 'Frontend');
+    expect(within(header).queryByText('· Read-only')).not.toBeInTheDocument();
+    expect(screen.queryByText('Connection')).not.toBeInTheDocument();
 
-    // The endpoint moved behind the Connection disclosure (#271 D5).
-    await userEvent.click(screen.getByText('Connection'));
-    expect(screen.getByText('http://127.0.0.1:11434')).toBeVisible();
+    expect(modelButton()).toHaveAccessibleName('Model and connection: qwen3 via ollama, Local');
+    expect(modelButton()).toHaveTextContent('qwen3·Local');
+    expect(modelButton()).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(modelButton());
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(modelButton()).toHaveAttribute('aria-controls', details.id);
+    expect(
+      [...details.querySelectorAll('dt')].map((term) => [
+        term.textContent,
+        term.nextElementSibling?.textContent,
+      ])
+    ).toEqual([
+      ['Model', 'qwen3'],
+      ['Provider', 'ollama'],
+      ['Runs on', 'This computer (Local)'],
+      ['Endpoint', 'http://127.0.0.1:11434'],
+      ['Context', 'Prompt only'],
+    ]);
   });
 
-  it('classifies a remote destination as Remote', () => {
+  it('paints the app-wide Golem chat colours and follows a change at once (#684)', () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    const panel = screen.getByRole('region', { name: 'Golem transcript' }).parentElement!;
+    expect(panel).toHaveClass('panel');
+    expect(panel).toHaveAttribute('data-surface', 'quiet');
+
+    act(() => useGolemStore.getState().setChatSurface('ink'));
+    expect(panel).toHaveAttribute('data-surface', 'ink');
+  });
+
+  it('says Remote by its word and a cloud, never by colour alone', async () => {
     hydrate({ destination: remoteDestination });
     selectFocused();
     render(<GolemPanel visible />);
 
-    expect(screen.getByText('Remote')).toBeInTheDocument();
-    expect(screen.queryByText('Local')).not.toBeInTheDocument();
+    expect(modelButton()).toHaveAccessibleName(
+      `Model and connection: ${remoteDestination.model} via ${remoteDestination.provider}, Remote`
+    );
+    expect(modelButton()).toHaveAttribute('data-classification', 'remote');
+    expect(within(modelButton()).getByText('Remote')).toBeInTheDocument();
+    expect(within(modelButton()).queryByText('Local')).not.toBeInTheDocument();
+    // Assert the leading icon explicitly (the trailing chevron also uses <path>).
+    const [leadIcon] = modelButton().querySelectorAll('svg');
+    expect(leadIcon?.querySelector('path')).not.toBeNull();
+    expect(leadIcon?.querySelector('rect')).toBeNull();
+
+    await userEvent.click(modelButton());
+    expect(screen.getByText(`${new URL(remoteDestination.endpoint).host} (Remote)`)).toBeVisible();
   });
 
-  it('states the fixed prompt-only context scope', async () => {
-    hydrate();
+  it('keeps Connection details open on interior click, closes on outside click or toggle, and falls back for non-URL endpoints', async () => {
+    const user = userEvent.setup();
+    hydrate({
+      destination: {
+        ...remoteDestination,
+        endpoint: 'custom-gateway-host',
+      },
+    });
     selectFocused();
-    render(<GolemPanel visible />);
+    const { rerender } = render(<GolemPanel visible />);
 
-    await userEvent.click(screen.getByText('Connection'));
-    expect(screen.getByText('Context: prompt only')).toBeVisible();
+    await user.click(modelButton());
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(within(details).getByText('custom-gateway-host (Remote)')).toBeVisible();
+    // Popover follows the trigger button in DOM order for linear screen-reader reading.
+    expect(modelButton().compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+
+    // Clicking text inside the popover keeps it open (text stays selectable).
+    fireEvent.mouseDown(within(details).getByText('Prompt only'));
+    expect(screen.getByRole('group', { name: 'Connection details' })).toBeInTheDocument();
+
+    // Clicking outside closes it.
+    fireEvent.mouseDown(screen.getByRole('region', { name: 'Golem transcript' }));
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(modelButton()).toHaveAttribute('aria-expanded', 'false');
+
+    // Reopen and toggle closed from the button itself; freezing also closes and disables it.
+    await user.click(modelButton());
+    expect(screen.getByRole('group', { name: 'Connection details' })).toBeInTheDocument();
+    await user.click(modelButton());
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+
+    await user.click(modelButton());
+    expect(screen.getByRole('group', { name: 'Connection details' })).toBeInTheDocument();
+    rerender(<GolemPanel visible frozen />);
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(modelButton()).toBeDisabled();
   });
 });
 
@@ -694,10 +763,37 @@ describe('GolemPanel blocked states', () => {
     });
     selectFocused();
     render(<GolemPanel visible />);
-    type('hello');
 
-    expect(screen.getByText('This workspace is no longer open.')).toBeInTheDocument();
+    // Same folder, another workspace: read-only, and the notice says how to
+    // continue (#684 board F).
+    expect(
+      screen.getByText(
+        'Frontend is not the open workspace. Switch to Frontend in the header to continue this chat.'
+      )
+    ).toBeInTheDocument();
+    expect(composer()).toBeDisabled();
+    expect(composer()).toHaveAttribute('placeholder', 'Switch to Frontend to continue this chat');
+    // The header says so outside the shortened place, so it is never cut off.
+    const header = screen.getByRole('group', { name: 'Golem panel header' });
+    expect(within(header).getByText('· Read-only')).not.toHaveClass('hdrContext');
     expect(sendButton()).toBeDisabled();
+  });
+
+  it('lands focus on the way back when a read-only chat opens, not on the header', () => {
+    hydrate();
+    hydrate({
+      identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+      workspaceLabel: 'Backend',
+    });
+    render(<GolemPanel visible />);
+
+    act(() => {
+      store().selectConversation(CONV);
+    });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Back to the Backend chat' })
+    );
   });
 
   it('reports an unavailable backend and disables send', () => {
@@ -762,7 +858,7 @@ describe('GolemPanel composer', () => {
       consentChallengeId: '',
     });
     expect(composer()).toHaveValue('');
-    expect(screen.getByText('hello there')).toBeInTheDocument();
+    expect(within(transcriptRegion()).getByText('hello there')).toBeInTheDocument();
   });
 
   it('leaves Shift+Enter to the textarea so it inserts a newline', () => {
@@ -879,19 +975,20 @@ describe('GolemPanel draft', () => {
       identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
       workspaceLabel: 'Backend',
     });
-    selectFocused();
     render(<GolemPanel visible />);
-    type('frontend draft');
-
-    act(() => {
-      store().selectConversation(OTHER_CONV);
-    });
-    expect(composer()).toHaveValue('');
+    // The bound workspace's chat takes the draft.
+    expect(store().selectedConversationId).toBe(OTHER_CONV);
+    type('backend draft');
 
     act(() => {
       store().selectConversation(CONV);
     });
-    expect(composer()).toHaveValue('frontend draft');
+    expect(composer()).toHaveValue('');
+
+    act(() => {
+      store().selectConversation(OTHER_CONV);
+    });
+    expect(composer()).toHaveValue('backend draft');
   });
 });
 
@@ -952,202 +1049,6 @@ describe('GolemPanel admission', () => {
     // cleared conversation), so the button is disabled rather than lying.
     expect(newChatButton()).toBeDisabled();
     expect(composer()).toHaveValue('leftover');
-  });
-
-  it('accepts New chat when the only thing to clear is the draft', async () => {
-    render(<GolemPanel visible />);
-
-    // An empty transcript and no queue: only this host knows there is anything
-    // to clear at all, and the store accepts on its idle guard alone.
-    type('just a draft');
-    expect(newChatButton()).toBeEnabled();
-    fireEvent.click(newChatButton());
-    await flush();
-
-    expect(composer()).toHaveValue('');
-    expect(toast()).toBeNull();
-  });
-
-  // #361: the backend conversation is reset before anything local is dropped.
-  it('drops the draft only once the backend reset has landed', async () => {
-    const reset = deferred<undefined>();
-    mockResetGolemConversation.mockReturnValue(reset.promise);
-    render(<GolemPanel visible />);
-    type('old draft');
-
-    fireEvent.click(newChatButton());
-    expect(mockResetGolemConversation).toHaveBeenCalledTimes(1);
-    expect(composer()).toHaveValue('old draft');
-
-    await act(async () => {
-      reset.resolve(undefined);
-      await reset.promise;
-    });
-    expect(composer()).toHaveValue('');
-    expect(toast()).toBeNull();
-  });
-
-  it('keeps the transcript and the draft and says why when the reset is refused', async () => {
-    mockResetGolemConversation.mockRejectedValue(
-      new Error('The Golem request is invalid or stale.')
-    );
-    render(<GolemPanel visible />);
-    type('hello there');
-    pressEnter();
-    await flush();
-    act(() => {
-      store().ingestEvent(eventPayload({ seq: 1, type: 'run.finished', payload: {} }));
-    });
-    type('keep me');
-
-    fireEvent.click(newChatButton());
-    await flush();
-
-    expect(screen.getByText('hello there')).toBeInTheDocument();
-    expect(composer()).toHaveValue('keep me');
-    expect(toast()).toMatchObject({
-      type: 'error',
-      message: 'The Golem request is invalid or stale.',
-    });
-  });
-
-  it('returns keyboard focus to the composer when the reset is refused', async () => {
-    mockResetGolemConversation.mockRejectedValue(
-      new Error('The Golem request is invalid or stale.')
-    );
-    render(<GolemPanel visible />);
-    type('keep me');
-
-    // New chat disables itself while the reset is in flight, which drops the
-    // focus it held; a refusal must put it somewhere deliberate, as success does.
-    newChatButton().focus();
-    fireEvent.click(newChatButton());
-    await flush();
-
-    expect(toast()).toMatchObject({ message: 'The Golem request is invalid or stale.' });
-    expect(composer()).toHaveValue('keep me');
-    expect(document.activeElement).toBe(composer());
-  });
-
-  it('reports a reset that fails outright and returns keyboard focus to the composer', async () => {
-    // Not a refusal the store answers: the promise itself rejects, the way a
-    // throw inside a store update would make it.
-    const clearConversation = store().clearConversation;
-    useGolemStore.setState({
-      clearConversation: () => Promise.reject(new Error('store update failed')),
-    });
-    try {
-      render(<GolemPanel visible />);
-      type('keep me');
-      newChatButton().focus();
-      fireEvent.click(newChatButton());
-      await flush();
-
-      expect(toast()).toMatchObject({ type: 'error', message: 'store update failed' });
-      expect(composer()).toHaveValue('keep me');
-      expect(document.activeElement).toBe(composer());
-    } finally {
-      useGolemStore.setState({ clearConversation });
-    }
-  });
-
-  it('locks the composer while the reset is in flight, so nothing typed then is erased by it', async () => {
-    const reset = deferred<undefined>();
-    mockResetGolemConversation.mockReturnValue(reset.promise);
-    render(<GolemPanel visible />);
-    type('old draft');
-
-    fireEvent.click(newChatButton());
-
-    // The draft is cleared when the reset lands; anything typed in between
-    // would be erased with it, so there is nothing to type into until then.
-    // Read-only rather than disabled, so it keeps keyboard focus (#550).
-    expect(composer()).toHaveAttribute('readonly');
-    expect(sendButton()).toBeDisabled();
-    expect(newChatButton()).toBeDisabled();
-    type('typed while waiting');
-    pressEnter();
-    fireEvent.click(newChatButton());
-    expect(useDraftStore.getState().drafts[CONV]).toBe('old draft');
-    expect(mockRunGolemTurn).not.toHaveBeenCalled();
-    expect(mockResetGolemConversation).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      reset.resolve(undefined);
-      await reset.promise;
-    });
-    expect(composer()).toBeEnabled();
-    expect(composer()).toHaveValue('');
-    type('a fresh start');
-    expect(composer()).toHaveValue('a fresh start');
-  });
-
-  it('locks queued messages while New chat is resetting', async () => {
-    mockRunGolemTurn.mockRejectedValueOnce(new Error('Admission failed'));
-    const reset = deferred<undefined>();
-    mockResetGolemConversation.mockReturnValue(reset.promise);
-    render(<GolemPanel visible />);
-    type('first');
-    pressEnter();
-    type('second');
-    pressEnter();
-    await flush();
-
-    fireEvent.click(newChatButton());
-    const queued = screen.getByRole('textbox', { name: 'Queued message 1' });
-    const remove = screen.getByRole('button', { name: 'Remove queued message 1' });
-    expect(queued).toBeDisabled();
-    expect(remove).toBeDisabled();
-    fireEvent.change(queued, { target: { value: 'typed during reset' } });
-    fireEvent.click(remove);
-    expect(store().conversations[CONV].queuedTurns.map((turn) => turn.message)).toEqual(['second']);
-
-    await act(async () => {
-      reset.resolve(undefined);
-      await reset.promise;
-    });
-    expect(screen.queryByRole('textbox', { name: 'Queued message 1' })).not.toBeInTheDocument();
-  });
-
-  it('stays locked when a rebind holds a queued turn during the reset', async () => {
-    hydrate({ destination: remoteDestination, needsConsent: true });
-    uuidQueue = [RUN_A];
-    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
-    render(<GolemPanel visible />);
-    type('first');
-    pressEnter();
-    await flush();
-    act(() => {
-      store().invalidateBinding();
-      store().hydrateStatus(
-        parseGolemStatus(
-          statusPayload({ identity: { ...identity, repoEpoch: EPOCH + 1 }, available: false })
-        )
-      );
-    });
-    expect(store().conversations[CONV].queuedTurns.map((turn) => turn.message)).toEqual(['first']);
-    const reset = deferred<undefined>();
-    mockResetGolemConversation.mockReturnValue(reset.promise);
-    fireEvent.click(newChatButton());
-
-    // A rebind re-arms the queued turn; the reset holds it ('held' rather than
-    // 'pending'). The lock must cover both, or text typed now is erased when
-    // the reset lands.
-    act(() => {
-      store().invalidateBinding();
-      store().hydrateStatus(
-        parseGolemStatus(statusPayload({ identity: { ...identity, repoEpoch: EPOCH + 2 } }))
-      );
-    });
-    expect(store().conversations[CONV].resetting).toBe('held');
-    expect(composer()).toHaveAttribute('readonly');
-    expect(screen.getByRole('textbox', { name: 'Queued message 1' })).toBeDisabled();
-
-    await act(async () => {
-      reset.resolve(undefined);
-      await reset.promise;
-    });
-    expect(composer()).toBeEnabled();
   });
 
   it('freezes every action the moment a handoff starts', () => {
@@ -1341,7 +1242,7 @@ describe('GolemPanel consent', () => {
     // which for a polite region means the text must not change.
     type('unrelated keystrokes');
     expect(liveRegion().textContent).toBe(announced);
-    expect(document.querySelectorAll('[aria-live]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-live]')).toHaveLength(2); // runs, chat events (#684)
   });
 });
 
@@ -1492,7 +1393,7 @@ describe('GolemPanel transcript', () => {
     await flush();
 
     // Markdown is assistant-only: a user's own **x** is not model output.
-    const prompt = screen.getByText('**x**');
+    const prompt = within(transcriptRegion()).getByText('**x**');
     expect(prompt.tagName).not.toBe('STRONG');
     expect(prompt.querySelector('strong')).toBeNull();
   });
@@ -1500,7 +1401,7 @@ describe('GolemPanel transcript', () => {
   it('keeps exactly one polite live region stable through deltas', async () => {
     await startRun();
 
-    expect(document.querySelectorAll('[aria-live]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-live]')).toHaveLength(2); // runs, chat events (#684)
     const working = liveRegion().textContent;
     expect(working).toBe('Golem is working.');
 
@@ -1595,7 +1496,7 @@ describe('GolemPanel transcript', () => {
     // `log` would carry an implicit aria-live and fight the one deliberate
     // polite region.
     expect(region).not.toHaveAttribute('aria-live');
-    expect(document.querySelectorAll('[aria-live]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-live]')).toHaveLength(2); // runs, chat events (#684)
   });
 
   it('follows the stream while the reader is already at the newest row', async () => {
@@ -1689,26 +1590,124 @@ describe('GolemPanel conversations', () => {
     selectFocused();
   };
 
-  it('lists the focused, background, and failed conversations', () => {
-    withBackground();
+  // #684: the open workspace's chats, as a list of buttons under the chat bar.
+  const LATER = `${CONV}.22222222-2222-4222-8222-222222222222`;
+  const withTwoChats = () => {
+    useGolemStore.setState({ folderLabel: 'firn-ide' });
+    hydrate();
+    act(() => {
+      useGolemStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [CONV]: { ...state.conversations[CONV], title: 'First question', lastActivityAt: 1_000 },
+          [LATER]: {
+            ...state.conversations[CONV],
+            identity: { ...state.conversations[CONV].identity, conversationId: LATER },
+            title: 'Second question',
+            lastActivityAt: 2_000,
+          },
+        },
+        selectedConversationId: CONV,
+      }));
+    });
+  };
+
+  it('lists the open workspace chats newest first, the open one current', async () => {
+    withTwoChats();
     render(<GolemPanel visible />);
 
-    const list = screen.getByRole('group', { name: /conversations/i });
-    expect(within(list).getByRole('button', { name: /Frontend/ })).toBeInTheDocument();
-    expect(within(list).getByRole('button', { name: /Backend/ })).toBeInTheDocument();
-    expect(within(list).getByRole('button', { name: /Infra/ })).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: /^Chats 2/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list', { name: /^Chats in/ })).not.toBeInTheDocument();
+    await userEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const list = screen.getByRole('list', { name: 'Chats in firn-ide · Frontend' });
+    expect(toggle).toHaveAttribute('aria-controls', list.parentElement!.id);
+    const rows = within(list).getAllByRole('button');
+    expect(rows.map((row) => row.querySelector('.rowName')?.textContent)).toEqual([
+      'Second question',
+      'First question',
+    ]);
+    expect(rows[1]).toHaveAttribute('aria-current', 'true');
+    expect(rows[0]).not.toHaveAttribute('aria-current');
   });
 
-  it('selecting another conversation never changes the IDE workspace', () => {
-    withBackground();
+  it('opens a picked chat, closes the list and lands in its composer', async () => {
+    withTwoChats();
     useIDEStore.setState({ activeWorkspaceId: WS });
     render(<GolemPanel visible />);
+    await userEvent.click(screen.getByRole('button', { name: /^Chats/ }));
 
-    const list = screen.getByRole('group', { name: /conversations/i });
-    fireEvent.click(within(list).getByRole('button', { name: /Backend/ }));
+    await userEvent.click(screen.getByRole('button', { name: /^Second question/ }));
 
-    expect(store().selectedConversationId).toBe(OTHER_CONV);
+    expect(store().selectedConversationId).toBe(LATER);
+    expect(store().lastChatByWorkspace[CONV]).toBe(LATER);
+    expect(screen.queryByRole('list', { name: /^Chats in/ })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(composer());
+    // Never the IDE's workspace: a chat is not a workspace.
     expect(useIDEStore.getState().activeWorkspaceId).toBe(WS);
+  });
+
+  it('moves between rows by arrow keys, Home and End, and Escape returns to Chats', async () => {
+    withTwoChats();
+    render(<GolemPanel visible />);
+    const toggle = screen.getByRole('button', { name: /^Chats/ });
+    await userEvent.click(toggle);
+
+    await userEvent.tab();
+    const [second, first] = within(screen.getByRole('list', { name: /^Chats in/ })).getAllByRole(
+      'button'
+    );
+    expect(second).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(first).toHaveFocus();
+    // No wrap at either end.
+    await userEvent.keyboard('{ArrowDown}');
+    expect(first).toHaveFocus();
+    await userEvent.keyboard('{Home}');
+    expect(second).toHaveFocus();
+    await userEvent.keyboard('{End}');
+    expect(first).toHaveFocus();
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('list', { name: /^Chats in/ })).not.toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+  });
+
+  it('announces a chat switch in its own region and keeps the run region silent', async () => {
+    withTwoChats();
+    // The open chat's last run finished with an answer the run region read.
+    act(() => {
+      useGolemStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [LATER]: {
+            ...state.conversations[LATER],
+            transcript: [{ id: 'a1', runId: RUN_B, kind: 'assistant', text: 'older answer' }],
+            runs: {
+              [RUN_B]: {
+                identity: { ...runIdentity(RUN_B), conversationId: LATER },
+                phase: 'done',
+                lastSeq: 3,
+              },
+            },
+          },
+        },
+      }));
+    });
+    render(<GolemPanel visible />);
+    const [runRegion, chatRegion] = [...document.querySelectorAll('[aria-live="polite"]')];
+    expect(chatRegion).toBeEmptyDOMElement();
+
+    act(() => {
+      store().selectConversation(LATER);
+    });
+
+    expect(chatRegion).toHaveTextContent('Opened Second question');
+    // The run region is remounted with the older chat's answer already in it,
+    // which is not read out; the node it was is gone.
+    expect(runRegion.isConnected).toBe(false);
   });
 
   it('keeps the focused conversation own run out of the background strip', () => {
@@ -1751,11 +1750,11 @@ describe('GolemPanel conversations', () => {
     withBackground();
     render(<GolemPanel visible />);
 
-    // The visible row reads "Infra · running"; an aria-label that stopped at
+    // The visible row reads "Infra · New chat · running"; an aria-label that stopped at
     // the workspace would hide the phase from a screen reader entirely, and the
     // status bar only ever reports a count.
     expect(
-      screen.getByRole('button', { name: 'Show the Golem run in Infra: running' })
+      screen.getByRole('button', { name: 'Show the Golem run in Infra, New chat: running' })
     ).toBeInTheDocument();
   });
 
@@ -1791,34 +1790,6 @@ describe('GolemPanel cancel and retry', () => {
 
     expect(mockCancelGolemRun).toHaveBeenCalledTimes(1);
     expect(mockCancelGolemRun.mock.calls[0][0]).toMatchObject(runIdentity(RUN_A));
-  });
-
-  it('disables Retry while New chat is resetting', async () => {
-    hydrate();
-    selectFocused();
-    const reset = deferred<undefined>();
-    mockResetGolemConversation.mockReturnValue(reset.promise);
-    render(<GolemPanel visible />);
-    type('retry me');
-    pressEnter();
-    await flush();
-    act(() => {
-      store().ingestEvent(
-        eventPayload({ seq: 2, type: 'run.failed', payload: { message: 'boom' } })
-      );
-    });
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-    // No run exists to wait for; a Retry now would reach a conversation the
-    // reset is deleting.
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
-
-    await act(async () => {
-      reset.resolve(undefined);
-      await reset.promise;
-    });
-    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 
   it('offers Retry as a real button for a failed turn it still holds the request for', async () => {
@@ -2008,7 +1979,7 @@ describe('GolemPanel tool clustering', () => {
     expect(screen.getByText('glob')).toBeInTheDocument();
     // The running chip, and the header's own word for the group (#697).
     expect(within(screen.getByRole('button', { name: /glob/ })).getByText('running')).toBeVisible();
-    expect(within(header).getByText('running')).toBeInTheDocument();
+    expect(within(header).getByText('· running')).toBeInTheDocument();
   });
 
   it('reveals a tool chip detail as text, rendering markup literally', async () => {
@@ -2092,7 +2063,7 @@ describe('GolemPanel composer auto-grow', () => {
 describe('GolemPanel new chat', () => {
   const newChatButton = () => screen.getByRole('button', { name: /new chat/i });
 
-  it('clears a populated transcript and returns focus to the composer', async () => {
+  it('starts another chat, keeps the one it leaves, and focuses the composer (#684)', async () => {
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
@@ -2112,18 +2083,26 @@ describe('GolemPanel new chat', () => {
     act(() => {
       store().ingestEvent(eventPayload({ seq: 3, type: 'run.finished', payload: {} }));
     });
+    type('half a thought');
 
-    // Idle with content: the reset is available.
-    expect(screen.getByText('hello there')).toBeInTheDocument();
     expect(newChatButton()).toBeEnabled();
-
+    expect(newChatButton()).toHaveAttribute('title', 'New chat');
     fireEvent.click(newChatButton());
     await flush();
 
+    const opened = store().selectedConversationId!;
+    expect(opened).toMatch(new RegExp(`^${CONV}\\.[0-9a-f-]{36}$`));
     expect(screen.queryByText('hello there')).not.toBeInTheDocument();
-    expect(store().conversations[CONV].transcript).toHaveLength(0);
-    // The reset re-arms the composer the same way selecting the panel does.
+    expect(composer()).toHaveValue('');
     expect(document.activeElement).toBe(composer());
+    // The chat it left is kept, history and draft alike, and backend history
+    // is never reset.
+    expect(store().conversations[CONV].transcript.length).toBeGreaterThan(0);
+    expect(useDraftStore.getState().drafts[CONV]).toBe('half a thought');
+    expect(mockResetGolemConversation).not.toHaveBeenCalled();
+    // The new chat is already new: New chat is off and says why.
+    expect(newChatButton()).toBeDisabled();
+    expect(newChatButton()).toHaveAttribute('title', 'This chat is already new');
   });
 
   it('is disabled while a run is live, with a reason', async () => {
@@ -2154,12 +2133,14 @@ describe('GolemPanel new chat', () => {
     expect(newChatButton()).toBeDisabled();
   });
 
-  it('is disabled when the conversation is already empty', () => {
+  it('is disabled on a chat that is already new, a draft included', () => {
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
+    type('a draft stays with its chat');
 
     expect(newChatButton()).toBeDisabled();
+    expect(newChatButton()).toHaveAttribute('title', 'This chat is already new');
   });
 });
 
@@ -2234,9 +2215,9 @@ describe('#271 command bar', () => {
     render(<GolemPanel visible />);
     expect(screen.getByRole('group', { name: 'Golem panel header' })).toBeInTheDocument();
     expect(screen.getByText('GOLEM')).toBeInTheDocument();
-    // No hydrated destination: the chips row still says which machine it is,
-    // honestly, rather than dropping the classification badge entirely.
-    expect(screen.getByText('Unknown')).toBeInTheDocument();
+    // No hydrated destination: no model button, so nothing claims Local or
+    // Remote for a destination nobody knows.
+    expect(screen.queryByRole('button', { name: /^Model and connection/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Configuration' }));
     expect(useGolemStore.getState()).toMatchObject({ configTabOpen: true, configTabFocused: true });
@@ -2252,22 +2233,23 @@ describe('#271 command bar', () => {
     expect(useIDEStore.getState().isGolemPanelCollapsed).toBe(true);
   });
 
-  it('keeps the connection details behind an accessible disclosure closed by Escape', async () => {
+  it('opens the connection details from the model button and closes them on Escape', async () => {
     hydrate();
     render(<GolemPanel visible />);
-    const summary = screen.getByText('Connection');
-    expect(screen.getByText('Context: prompt only')).not.toBeVisible();
-    await userEvent.click(summary);
-    expect(screen.getByText('Context: prompt only')).toBeVisible();
+    const button = screen.getByRole('button', { name: /^Model and connection/ });
+    await userEvent.click(button);
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(within(details).getByText('Prompt only')).toBeVisible();
 
-    // Escape reaches the disclosure from anywhere inside it, so the assertion
-    // starts from focus that is not already on the summary.
-    summary.blur();
-    fireEvent.keyDown(summary.closest('details') as HTMLElement, { key: 'Escape' });
+    // Clicking inside the non-focusable details blurs the button to document.body;
+    // Escape must still dismiss the popover and hand focus back to the button.
+    button.blur();
+    expect(document.activeElement).toBe(document.body);
+    await userEvent.keyboard('{Escape}');
 
-    expect(screen.getByText('Context: prompt only')).not.toBeVisible();
-    // Dismissing a disclosure must hand the keyboard back to the control that
-    // opened it, not drop focus on the document (spec §7).
-    expect(document.activeElement).toBe(summary);
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    // Dismissing them hands the keyboard back to the control that opened them.
+    expect(document.activeElement).toBe(button);
   });
 });

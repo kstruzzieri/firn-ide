@@ -121,7 +121,7 @@ const actions = (): GolemSurfaceActions => ({
   updateQueued: jest.fn(),
   removeQueued: jest.fn(),
   select: jest.fn(),
-  clear: jest.fn(),
+  newChat: jest.fn(),
   openConfig: jest.fn(),
 });
 
@@ -272,9 +272,10 @@ it('never puts a line in a live region or in the status announcement', async () 
   show(undocked());
   const line = screen.getByText('qwen3-coder via ollama');
   expect(line.closest('[aria-live], [role="status"], [role="log"], [role="alert"]')).toBeNull();
-  const status = screen.getByRole('status');
-  expect(status).toHaveTextContent('answer to one');
-  expect(within(status).queryByText(/via/)).toBeNull();
+  // The run region and, since #684, the chat-event region: neither reads it.
+  const statuses = screen.getAllByRole('status');
+  expect(statuses.some((status) => status.textContent?.includes('answer to one'))).toBe(true);
+  for (const status of statuses) expect(within(status).queryByText(/via/)).toBeNull();
   // No endpoint or path reaches the line.
   expect(line.textContent).toBe('qwen3-coder via ollama');
   expect(screen.getByRole('region', { name: 'Golem transcript' })).not.toHaveTextContent(

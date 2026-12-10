@@ -746,6 +746,10 @@ describe('IDEShell center focus', () => {
     queuedTurns: [],
     pendingConsentTurn: null,
     lastFailedTurn: null,
+    title: null,
+    lastActivityAt: 0,
+    folderLabel: '',
+    repoKey: '',
   } as unknown as ConversationView;
 
   const hostedShell = () => (

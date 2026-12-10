@@ -119,6 +119,13 @@ it('parses every action variant and rejects unknown or malformed ones', () => {
     text: 'hi',
   });
   expect(parseGolemViewAction({ type: 'openConfig' })).toEqual({ type: 'openConfig' });
+  expect(parseGolemViewAction({ type: 'newChat', conversationId: 'c1' })).toEqual({
+    type: 'newChat',
+    conversationId: 'c1',
+  });
+  expect(() => parseGolemViewAction({ type: 'clear', conversationId: 'c1' })).toThrow(
+    GolemContractError
+  );
   expect(() => parseGolemViewAction({ type: 'send', conversationId: 'c1' })).toThrow(
     GolemContractError
   );
@@ -142,6 +149,10 @@ const bootstrapView: GolemView = {
   conversations: {},
   composerFocusRevision: 0,
   processedThrough: 0,
+  chatSurface: 'quiet',
+  folderLabel: '',
+  repoKey: '',
+  homeConversationId: null,
 };
 
 it('pairs a bootstrap projection with its revision, both ways', () => {
