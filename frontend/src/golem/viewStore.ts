@@ -25,11 +25,8 @@ export interface ViewStore {
    * complete transferred draft map, and again for the whole of a re-dock.
    */
   frozen: boolean;
-  /**
-   * Conversations whose Send or Clear is waiting on an acknowledgement. Both
-   * lock the composer; Clear also locks queue edits because it discards them.
-   */
-  pendingComposers: ReadonlyMap<string, 'send' | 'clear'>;
+  /** Conversations whose Send is waiting on an acknowledgement; it locks the composer. */
+  pendingComposers: ReadonlyMap<string, 'send'>;
   /** The last failure this window could not hide, or null. */
   error: string | null;
   /** A failed projection stays blocking until a newer complete view arrives. */

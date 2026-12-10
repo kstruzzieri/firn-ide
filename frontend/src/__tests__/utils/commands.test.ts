@@ -302,6 +302,8 @@ describe('showGolem', () => {
     useGolemStore.getState().hydrateStatus(golemStatus('conv-a', 'frontend'));
     useGolemStore.getState().hydrateStatus(golemStatus('conv-b', 'backend'));
     useIDEStore.setState({ activeWorkspaceId: 'frontend' });
+    // The panel follows the bound workspace (#684); open another chat first.
+    useGolemStore.getState().selectConversation('conv-a');
     expect(useGolemStore.getState().selectedConversationId).toBe('conv-a');
 
     showGolem('conv-b');

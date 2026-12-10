@@ -50,6 +50,8 @@
  *   heading     headings, bold, a table header    --text-emphasis
  *   secondary   tool rows, quotes, notices        --text-secondary
  *   tertiary    times, the model line, link addresses  --text-tertiary
+ *   list        the chat list, raised off the chat     --surface-elevated
+ *   edge        the chat list's 3:1 boundary           --border-strong
  */
 .panel {
   --golem-ground: var(--surface-frame);
@@ -59,6 +61,8 @@
   --golem-heading: var(--text-emphasis);
   --golem-secondary: var(--text-secondary);
   --golem-tertiary: var(--text-tertiary);
+  --golem-list: var(--surface-elevated);
+  --golem-edge: var(--border-strong);
   /* 76ch of 13px body text expressed in `.panel`'s 12px `ch` unit so wide
      undocked windows keep a ~76-character column without resizing 12px rows. */
   --golem-column: calc(76ch * 13 / 12);
@@ -240,32 +244,179 @@
   overflow-wrap: anywhere;
 }
 
-.conversations {
+/*
+ * The chat bar (#684): the Chats button with this workspace's count, then the
+ * open chat's name and when it was last active.
+ */
+.chatBar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: none;
 }
 
-.conversationButton {
-  padding: 2px 8px;
-  border: 1px solid var(--surface-border-subtle);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-secondary);
+.chatToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 3px 8px;
+  border: 1px solid var(--golem-edge);
+  border-radius: 5px;
+  background-color: var(--golem-list);
+  color: var(--golem-secondary);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
   transition: background-color var(--transition);
 }
 
-.conversationButton:hover {
+.chatToggle[aria-expanded='true'] {
+  border-color: var(--golem-accent);
+  color: var(--golem-heading);
+}
+
+.chatToggle:hover:not(:disabled) {
   background-color: var(--surface-hover);
 }
 
-.conversationButton[aria-pressed='true'] {
-  border-color: var(--accent);
-  color: var(--text-primary);
+.chatToggleIcon,
+.chatChevron {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.chatToggle[aria-expanded='true'] .chatChevron {
+  transform: rotate(180deg);
+}
+
+.chatToggle:focus-visible,
+.chatRow:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.chatCount,
+.chatTime,
+.rowTime {
+  flex: none;
+  color: var(--golem-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tertiary falls to 4.22:1 on the hover ground: lift the count a step. */
+.chatToggle:hover:not(:disabled) .chatCount {
+  color: var(--golem-secondary);
+}
+
+.chatCurrent {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.chatName,
+.rowName {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chatName {
+  color: var(--golem-heading);
+  font-weight: 600;
+}
+
+.chatName[data-new='true'] {
+  color: var(--golem-secondary);
+  font-weight: 400;
+}
+
+/* The list: raised off the chat with a 3:1 edge, and capped at 40% of the
+   panel so the transcript keeps the rest; the rows scroll and the foot stays. */
+.chatList {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  max-height: min(260px, 40%);
+  border: 1px solid var(--golem-edge);
+  border-radius: 8px;
+  background-color: var(--golem-list);
+}
+
+/* 4px of padding is room for the focus ring, which the scroll box would clip. */
+.chatRows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.chatRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--golem-body);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chatRow:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  color: var(--golem-heading);
+}
+
+/* The open chat: the file tree's selection fill and a semibold name, the
+   weight being the cue that does not rest on colour. No edge bar, and never
+   the focus ring's outline. */
+.chatRow[aria-current='true'] {
   background-color: var(--accent-dim);
+  color: var(--golem-heading);
+  font-weight: 600;
+}
+
+/* Tertiary falls under 4.5:1 on the hover and selected grounds: lift a step. */
+.chatRow:hover:not(:disabled) .rowTime,
+.chatRow[aria-current='true'] .rowTime {
+  color: var(--golem-secondary);
+}
+
+.rowName[data-new='true'] {
+  font-style: italic;
+}
+
+.listFoot {
+  margin: 0 12px 6px;
+  color: var(--golem-tertiary);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+/* A read-only chat's one way back, under its notice. */
+.backRow {
+  display: flex;
+  gap: 6px;
 }
 
 /*
@@ -895,7 +1046,6 @@
 
 .composer:focus-visible,
 .queuedInput:focus-visible,
-.conversationButton:focus-visible,
 .backgroundLabel:focus-visible,
 .toolChip:focus-visible,
 .clusterHeader:focus-visible,
@@ -970,7 +1120,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .conversationButton,
+  .chatToggle,
   .toolChip,
   .clusterHeader,
   .primaryButton,

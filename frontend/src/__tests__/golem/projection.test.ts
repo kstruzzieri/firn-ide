@@ -1,5 +1,5 @@
 import { useDraftStore } from '../../golem/draftStore';
-import { buildGolemView } from '../../golem/projection';
+import { buildGolemView, newChatState } from '../../golem/projection';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
 import { GolemContractError } from '../../types/golem';
 import type {
@@ -59,6 +59,9 @@ it('projects store state without drafts or raw events', () => {
         queuedTurns: [],
         pendingConsentTurn: null,
         lastFailedTurn: null,
+        title: null,
+        lastActivityAt: 0,
+        folderLabel: '',
       },
     },
   }));
@@ -152,6 +155,9 @@ function seedRichConversation(): ConversationView {
       userEntryId: 'e1',
     },
     lastFailedTurn: { draft: { message: 'owner-only retry', contextRefs: [] }, userEntryId: 'e3' },
+    title: null,
+    lastActivityAt: 0,
+    folderLabel: '',
   };
   useGolemStore.setState((s) => ({
     selectedConversationId: 'c1',
@@ -389,4 +395,63 @@ it.each(corruptions)('rejects a projection with %s', (_label, mutate) => {
   expect(parseGolemView(wire)).toBeDefined();
   mutate(wire);
   expect(() => parseGolemView(wire)).toThrow(GolemContractError);
+});
+
+// #684 board F: every disabled New chat names its own cause.
+it('names why New chat is off, cause by cause', () => {
+  const chat = (over: Record<string, unknown> = {}) =>
+    ({
+      identity: { repoEpoch: 1, workspaceId: 'frontend', conversationId: 'c1' },
+      workspaceLabel: 'Frontend',
+      folderLabel: 'firn-ide',
+      available: true,
+      needsConsent: false,
+      warnings: [],
+      initError: null,
+      destination: null,
+      activeRunId: null,
+      queuedTurns: [],
+      transcript: [{ id: 'u1', runId: 'r1', kind: 'user', text: 'q' }],
+      runs: {},
+      pendingConsentTurn: null,
+      lastFailedTurn: false,
+      title: 'q',
+      lastActivityAt: 0,
+      ...over,
+    }) as never;
+  const view = (over: Record<string, unknown> = {}) =>
+    ({
+      bridgePhase: 'ready',
+      bridgeError: null,
+      hydratedIdentity: { repoEpoch: 1, workspaceId: 'frontend', conversationId: 'c1' },
+      selectedConversationId: 'c1',
+      conversations: {},
+      composerFocusRevision: 0,
+      processedThrough: 0,
+      chatSurface: 'quiet',
+      folderLabel: 'firn-ide',
+      homeConversationId: 'c1',
+      ...over,
+    }) as never;
+  const title = (v: never, c: never | null) => newChatState(v, c).title;
+
+  expect(newChatState(view(), chat())).toEqual({ enabled: true, title: 'New chat' });
+  expect(title(view({ bridgePhase: 'binding' }), chat())).toBe('Golem is connecting');
+  expect(title(view({ bridgePhase: 'error' }), chat())).toBe(
+    'Golem is not connected to this workspace yet'
+  );
+  expect(
+    title(
+      view({ hydratedIdentity: { repoEpoch: 2, workspaceId: 'frontend', conversationId: 'c1' } }),
+      chat()
+    )
+  ).toBe('firn-ide is not open: New chat starts chats in the open workspace');
+  expect(
+    title(
+      view({ hydratedIdentity: { repoEpoch: 1, workspaceId: 'go', conversationId: 'c2' } }),
+      chat()
+    )
+  ).toBe('firn-ide · Frontend is not the open workspace');
+  expect(title(view(), chat({ activeRunId: 'r1' }))).toBe('Finish or cancel the current run first');
+  expect(title(view(), chat({ transcript: [], title: null }))).toBe('This chat is already new');
 });

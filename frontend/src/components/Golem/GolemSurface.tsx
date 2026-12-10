@@ -1,6 +1,7 @@
 import {
   memo,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,9 +12,15 @@ import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   activeRunOf,
+  chatName,
+  chatPlace,
+  chatsOf,
+  chatWorkspaceKey,
+  formatChatTime,
   GOLEM_UNAVAILABLE,
   isBound,
   isLivePhase,
+  readOnlyCause,
   selectedConversation,
   STATUS_LABEL,
   turnReceipts,
@@ -27,7 +34,13 @@ import type {
   ProjectedTranscript,
 } from '../../types/golemWindow';
 import { endpointScope } from '../../utils/golemConsentScope';
-import { AlertCircleIcon, AlertTriangleIcon, WrenchIcon } from '../icons';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  ChevronDownIcon,
+  ListIcon,
+  WrenchIcon,
+} from '../icons';
 import styles from './GolemPanel.module.css';
 
 /**
@@ -48,8 +61,105 @@ import styles from './GolemPanel.module.css';
 
 const NO_WORKSPACE = 'Open a workspace to chat with Golem.';
 const BINDING = 'Connecting to Golem…';
-const STALE = 'This workspace is no longer open.';
 const UNAVAILABLE = 'Golem is unavailable in this workspace.';
+const LIST_FOOT = 'Newest first. Chats stay with this workspace until Firn quits.';
+const FIRST_CHAT_FOOT =
+  'Your first question names this chat. Chats stay with this workspace until Firn quits.';
+
+/** A chat name read as a sentence: "New chat." but never "…restored?." */
+const sentence = (text: string): string => (/[.?!…]$/.test(text) ? text : `${text}.`);
+
+/** What the chat-event region says when the open chat changes (#684 board G). */
+function chatEventText(
+  view: GolemView,
+  conversation: ProjectedConversation,
+  switchedWorkspace: boolean,
+  isNew: boolean
+): string {
+  const place = chatPlace(conversation);
+  const name = chatName(conversation);
+  const cause = readOnlyCause(view, conversation);
+  if (cause === 'closed') return `Read-only. ${place} is no longer open.`;
+  if (cause === 'other-workspace') return `Read-only. ${place} is not the open workspace.`;
+  if (switchedWorkspace) return `Golem: ${place}. ${sentence(name)}`;
+  if (isNew) return 'New chat started. The chat you left is in Chats.';
+  return `Opened ${name}`;
+}
+
+/**
+ * A workspace's chats as a list of plain buttons (#684 board G): Tab reaches
+ * every row, the arrows, Home and End move between them, Escape closes the
+ * list. The open chat is `aria-current`, filled like the file tree's selection.
+ */
+function ChatList({
+  id,
+  chats,
+  currentId,
+  place,
+  disabled,
+  onPick,
+  onClose,
+}: {
+  id: string;
+  chats: ProjectedConversation[];
+  currentId: string;
+  place: string;
+  disabled: boolean;
+  onPick(conversationId: string): void;
+  onClose(): void;
+}) {
+  const rows = useRef<Array<HTMLButtonElement | null>>([]);
+  const focusRow = (index: number) =>
+    rows.current[Math.max(0, Math.min(index, chats.length - 1))]?.focus();
+  const onlyNew = chats.length === 1 && chats[0].title === null;
+  return (
+    <div className={styles.chatList} id={id}>
+      <ul className={styles.chatRows} aria-label={`Chats in ${place}`}>
+        {chats.map((chat, index) => {
+          const chatId = chat.identity.conversationId;
+          return (
+            <li key={chatId}>
+              <button
+                type="button"
+                ref={(element) => {
+                  rows.current[index] = element;
+                }}
+                className={styles.chatRow}
+                aria-current={chatId === currentId ? 'true' : undefined}
+                disabled={disabled}
+                onClick={() => onPick(chatId)}
+                onKeyDown={(event) => {
+                  const target = {
+                    ArrowDown: index + 1,
+                    ArrowUp: index - 1,
+                    Home: 0,
+                    End: chats.length - 1,
+                  }[event.key];
+                  if (target !== undefined) {
+                    event.preventDefault();
+                    focusRow(target);
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    onClose();
+                  }
+                }}
+              >
+                <span
+                  className={styles.rowName}
+                  data-new={chat.title === null ? 'true' : undefined}
+                >
+                  {chatName(chat)}
+                </span>
+                <span className={styles.rowTime}>{formatChatTime(chat.lastActivityAt)}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <p className={styles.listFoot}>{onlyNew ? FIRST_CHAT_FOOT : LIST_FOOT}</p>
+    </div>
+  );
+}
 const CONSENT_REQUIRED = 'This workspace asks for approval before sending anything to a provider.';
 
 /** The backend has accepted these phases, so a cancellation can name a run it owns. */
@@ -447,10 +557,10 @@ const COMPOSER_MAX_HEIGHT = 160;
  * the `GolemViewAction` vocabulary the relay carries, so a satellite window can
  * post any of them and the docked host can call the store directly.
  *
- * `clear` and `openConfig` are dispatched by the host's own chrome (the docked
- * command bar's New chat and Configuration buttons); `openConfig` is also
- * reachable from this surface's unavailable notice. Every other member is
- * dispatched from here.
+ * `newChat` and `openConfig` are dispatched by the host's own chrome (the
+ * New chat and Configuration buttons); `openConfig` is also reachable from
+ * this surface's unavailable notice. Every other member is dispatched from
+ * here.
  */
 export interface GolemSurfaceActions {
   send(conversationId: string, text: string): void;
@@ -460,7 +570,7 @@ export interface GolemSurfaceActions {
   updateQueued(conversationId: string, queueId: string, text: string): void;
   removeQueued(conversationId: string, queueId: string): void;
   select(conversationId: string): void;
-  clear(conversationId: string): void;
+  newChat(conversationId: string): void;
   openConfig(): void;
 }
 
@@ -479,13 +589,10 @@ export interface GolemSurfaceProps {
    */
   frozen: boolean;
   /**
-   * One selected-conversation Send or Clear is awaiting acknowledgement. It
-   * locks that composer and its Send. Queue edits stay usable during Send;
-   * a pending Clear also sets `resetting` to protect text it would erase.
+   * One selected-conversation Send is awaiting acknowledgement. It locks that
+   * composer and its Send; queue edits stay usable.
    */
   composerPending: boolean;
-  /** New chat will discard the queue once its backend reset is acknowledged. */
-  resetting?: boolean;
   /** The armed composer-focus request; only a *changed* value focuses. */
   focusRevision: number;
   /**
@@ -503,7 +610,6 @@ export function GolemSurface({
   actions,
   frozen,
   composerPending,
-  resetting = false,
   focusRevision,
   visible,
 }: GolemSurfaceProps) {
@@ -524,14 +630,31 @@ export function GolemSurface({
   const conversation = selectedConversation(view);
   const conversationId = conversation?.identity.conversationId ?? null;
 
+  // Why the open chat is read-only, if it is (#684): its folder closed, or it
+  // belongs to another workspace of the open folder.
+  const cause = conversation ? readOnlyCause(view, conversation) : null;
+
+  // Each notice names its own cause (#684 board F).
   const notice = useMemo(() => {
     if (view.bridgePhase === 'binding') return BINDING;
-    if (view.bridgePhase === 'error') return view.bridgeError ?? GOLEM_UNAVAILABLE;
+    if (view.bridgePhase === 'error') {
+      const reason = view.bridgeError ?? GOLEM_UNAVAILABLE;
+      return view.folderLabel
+        ? `Golem is not connected to ${view.folderLabel} yet. ${reason}`
+        : reason;
+    }
     if (!conversation) return NO_WORKSPACE;
-    if (!isBound(view, conversation)) return STALE;
+    if (cause === 'closed') {
+      return `${chatPlace(conversation)} is no longer open. Reopen the folder to continue this chat.`;
+    }
+    if (cause === 'other-workspace') {
+      return `${chatPlace(conversation)} is not the open workspace. Switch to ${workspaceName(
+        conversation
+      )} in the header to continue this chat.`;
+    }
     if (!conversation.available) return conversation.initError ?? UNAVAILABLE;
     return null;
-  }, [view, conversation]);
+  }, [view, conversation, cause]);
 
   // True only for the notice's "Golem is unavailable" branch above — not the
   // no-workspace, still-binding, or stale-identity cases, none of which have a
@@ -555,22 +678,75 @@ export function GolemSurface({
   }, [conversation, notice]);
 
   const backgroundRuns = useMemo(() => {
-    const rows: { run: ProjectedRun; label: string }[] = [];
+    const rows: { run: ProjectedRun; place: string; name: string }[] = [];
     for (const [id, projected] of Object.entries(conversations)) {
       if (id === selectedConversationId) continue;
       for (const run of Object.values(projected.runs)) {
-        if (isLivePhase(run.phase)) rows.push({ run, label: workspaceName(projected) });
+        // The chat as well as its place: one workspace can run several (#684).
+        if (isLivePhase(run.phase)) {
+          rows.push({ run, place: chatPlace(projected), name: chatName(projected) });
+        }
       }
     }
     return rows;
   }, [conversations, selectedConversationId]);
 
-  const conversationList = Object.entries(conversations);
+  // The open workspace's chats, for the chat bar's list (#684). A read-only
+  // chat has no list: it is not the open workspace's.
+  const [listOpen, setListOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  // A read-only chat's one way back (#684): where a focus request it cannot
+  // answer with its composer lands, ahead of the host's header controls.
+  const backRef = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const chats = useMemo(
+    () =>
+      conversationId !== null && cause === null
+        ? chatsOf(view, chatWorkspaceKey(conversationId))
+        : [],
+    [view, conversationId, cause]
+  );
+  const showList = listOpen && chats.length > 0;
+  const home =
+    cause !== null && view.homeConversationId !== null && view.homeConversationId !== conversationId
+      ? (conversations[view.homeConversationId] ?? null)
+      : null;
+
+  // Chat events get their own polite region (#684 board G), derived by
+  // comparing with the last render's selection: the store never says why it
+  // changed. Adjusted during render, React's pattern for state that follows
+  // props, so the words are there in the same commit as the chat they name.
+  const hydratedKey = view.hydratedIdentity
+    ? `${view.hydratedIdentity.repoEpoch}:${view.hydratedIdentity.conversationId}`
+    : null;
+  const [seen, setSeen] = useState(() => ({
+    selected: selectedConversationId,
+    hydrated: hydratedKey,
+    known: new Set(Object.keys(conversations)),
+  }));
+  const [chatEvent, setChatEvent] = useState({ text: '', key: 0 });
+  if (seen.selected !== selectedConversationId || seen.hydrated !== hydratedKey) {
+    const text =
+      conversation && seen.selected !== selectedConversationId
+        ? chatEventText(
+            view,
+            conversation,
+            seen.hydrated !== hydratedKey,
+            !seen.known.has(conversation.identity.conversationId)
+          )
+        : '';
+    setSeen({
+      selected: selectedConversationId,
+      hydrated: hydratedKey,
+      known: new Set(Object.keys(conversations)),
+    });
+    if (text) setChatEvent((previous) => ({ text, key: previous.key + 1 }));
+  }
 
   const activeRun = activeRunOf(conversation);
   const pending = conversation?.pendingConsentTurn ?? null;
   const statusLabel = activeRun ? STATUS_LABEL[activeRun.phase] : undefined;
-  const composerLocked = frozen || composerPending || conversationId === null;
+  const composerLocked = frozen || composerPending || conversationId === null || cause !== null;
   const canSend = notice === null && !composerLocked && draft.trim() !== '';
 
   /**
@@ -679,7 +855,9 @@ export function GolemSurface({
     // fragment, so every row it draws is a sibling of the transcript, in the
     // order they are read.
     const fallback =
-      transcriptRef.current?.parentElement?.querySelector<HTMLElement>(SURFACE_FOCUSABLE) ?? null;
+      backRef.current ??
+      transcriptRef.current?.parentElement?.querySelector<HTMLElement>(SURFACE_FOCUSABLE) ??
+      null;
     if (!fallback) return;
     fallback.focus();
     if (document.activeElement === fallback) divertedFocusRevision.current = focusRevision;
@@ -734,6 +912,13 @@ export function GolemSurface({
     element.style.height = `${Math.min(element.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
   }, [draft]);
 
+  const composerPlaceholder =
+    conversation === null || cause === null
+      ? 'Ask Golem…'
+      : cause === 'closed'
+        ? `Reopen ${conversation.folderLabel || chatPlace(conversation)} to continue this chat`
+        : `Switch to ${workspaceName(conversation)} to continue this chat`;
+
   const send = () => {
     // The frozen check is repeated here rather than trusted to `disabled`: a
     // keydown or a click can already be in flight when the barrier goes up.
@@ -763,27 +948,6 @@ export function GolemSurface({
 
   return (
     <>
-      {/* A switcher for one conversation is just a label repeated. */}
-      {conversationList.length > 1 && (
-        <div className={styles.conversations} role="group" aria-label="Golem conversations">
-          {conversationList.map(([id, projected]) => (
-            <button
-              key={id}
-              type="button"
-              className={styles.conversationButton}
-              aria-pressed={id === selectedConversationId}
-              disabled={frozen}
-              onClick={() => {
-                if (frozen) return;
-                actions.select(id);
-              }}
-            >
-              {workspaceName(projected)}
-            </button>
-          ))}
-        </div>
-      )}
-
       {notice && (
         <p className={styles.notice}>
           {notice}
@@ -801,6 +965,77 @@ export function GolemSurface({
             </button>
           )}
         </p>
+      )}
+      {/* One way back from a read-only chat: the open workspace's chat. */}
+      {home && (
+        <div className={styles.backRow}>
+          <button
+            ref={backRef}
+            type="button"
+            className={styles.secondaryButton}
+            disabled={frozen}
+            onClick={() => {
+              if (frozen) return;
+              actions.select(home.identity.conversationId);
+            }}
+          >
+            Back to the {chatPlace(home)} chat
+          </button>
+        </div>
+      )}
+
+      {conversation && (
+        <div className={styles.chatBar}>
+          {cause === null && (
+            <button
+              ref={toggleRef}
+              type="button"
+              className={styles.chatToggle}
+              aria-expanded={showList}
+              aria-controls={showList ? listId : undefined}
+              disabled={frozen}
+              onClick={() => setListOpen((open) => !open)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape' || !showList) return;
+                event.preventDefault();
+                setListOpen(false);
+              }}
+            >
+              <ListIcon className={styles.chatToggleIcon} aria-hidden="true" />
+              <span>Chats</span>
+              <span className={styles.chatCount}>{chats.length}</span>
+              <ChevronDownIcon className={styles.chatChevron} aria-hidden="true" />
+            </button>
+          )}
+          <p className={styles.chatCurrent}>
+            <span
+              className={styles.chatName}
+              data-new={conversation.title === null ? 'true' : undefined}
+            >
+              {chatName(conversation)}
+            </span>
+            <span className={styles.chatTime}>{formatChatTime(conversation.lastActivityAt)}</span>
+          </p>
+        </div>
+      )}
+      {showList && conversationId !== null && (
+        <ChatList
+          id={listId}
+          chats={chats}
+          currentId={conversationId}
+          place={chatPlace(conversation!)}
+          disabled={frozen}
+          onPick={(id) => {
+            if (frozen) return;
+            setListOpen(false);
+            // Selecting arms the composer's focus, so the pick lands there.
+            actions.select(id);
+          }}
+          onClose={() => {
+            setListOpen(false);
+            toggleRef.current?.focus();
+          }}
+        />
       )}
       {/* Provider-supplied strings: two identical warnings are still two rows.
           Such a string need not say it is a warning, so the glyph is named (#697). */}
@@ -874,14 +1109,14 @@ export function GolemSurface({
 
       {backgroundRuns.length > 0 && (
         <div className={styles.background}>
-          {backgroundRuns.map(({ run, label }) => (
+          {backgroundRuns.map(({ run, place, name }) => (
             <div key={run.identity.runId} className={styles.backgroundRow}>
               <button
                 type="button"
                 className={styles.backgroundLabel}
                 // The phase is in the name because this strip is the only
                 // surface that reports a background run's phase at all.
-                aria-label={`Show the Golem run in ${label}: ${run.phase}`}
+                aria-label={`Show the Golem run in ${place}, ${name}: ${run.phase}`}
                 disabled={frozen}
                 // That run's own conversation, never the focused one: a
                 // background run may belong to a workspace the IDE is not on.
@@ -890,13 +1125,13 @@ export function GolemSurface({
                   actions.select(run.identity.conversationId);
                 }}
               >
-                {label} · {run.phase}
+                {place} · {name} · {run.phase}
               </button>
               {isCancelablePhase(run.phase) && (
                 <button
                   type="button"
                   className={styles.secondaryButton}
-                  aria-label={`Cancel the Golem run in ${label}`}
+                  aria-label={`Cancel the Golem run in ${place}, ${name}`}
                   disabled={frozen}
                   onClick={() => cancel(run.identity.runId)}
                 >
@@ -965,9 +1200,9 @@ export function GolemSurface({
             className={styles.queuedInput}
             aria-label={`Queued message ${index + 1}`}
             value={turn.message}
-            disabled={frozen || resetting}
+            disabled={frozen}
             onChange={(event) => {
-              if (frozen || resetting || conversationId === null) return;
+              if (frozen || conversationId === null) return;
               actions.updateQueued(conversationId, turn.queueId, event.target.value);
             }}
           />
@@ -978,9 +1213,9 @@ export function GolemSurface({
             type="button"
             className={styles.secondaryButton}
             aria-label={`Remove queued message ${index + 1}`}
-            disabled={frozen || resetting}
+            disabled={frozen}
             onClick={() => {
-              if (frozen || resetting || conversationId === null) return;
+              if (frozen || conversationId === null) return;
               actions.removeQueued(conversationId, turn.queueId);
             }}
           >
@@ -994,12 +1229,12 @@ export function GolemSurface({
           ref={composerRef}
           className={styles.composer}
           aria-label="Message Golem"
-          placeholder="Ask Golem…"
+          placeholder={composerPlaceholder}
           rows={3}
           value={draft}
           // [#550] Read-only, not disabled, while a send or clear is pending:
           // a disabled control loses keyboard focus in WebKit for good.
-          disabled={frozen || conversationId === null}
+          disabled={frozen || conversationId === null || cause !== null}
           readOnly={composerPending}
           onChange={(event) => {
             if (composerLocked) return;
@@ -1026,9 +1261,9 @@ export function GolemSurface({
             <button
               type="button"
               className={styles.secondaryButton}
-              disabled={frozen || resetting}
+              disabled={frozen}
               onClick={() => {
-                if (frozen || resetting || conversationId === null) return;
+                if (frozen || conversationId === null) return;
                 actions.retry(conversationId);
               }}
             >
@@ -1043,8 +1278,17 @@ export function GolemSurface({
           rather than emptied while hidden — a live region that is mounted with
           content already in it is not announced, so leaving the last reply
           parked here would make expanding or re-docking read it out again. */}
+      {/* Keyed by the open chat: a switch remounts it with that chat's last run
+          already inside, and a region mounted with its content is not read, so
+          opening an older chat never reads out its last answer (#684). */}
       {visible && (
-        <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="false">
+        <div
+          key={conversationId ?? ''}
+          className={styles.srOnly}
+          role="status"
+          aria-live="polite"
+          aria-atomic="false"
+        >
           {announcement.text && <span key={announcement.key}>{announcement.text}</span>}
           {activeRun && activeAnnouncement && (
             <span key={activeRun.identity.runId}>
@@ -1052,6 +1296,14 @@ export function GolemSurface({
               {activeAnnouncement}
             </span>
           )}
+        </div>
+      )}
+      {/* Chat events (#684 board G): opening a chat, New chat, a workspace
+          switch, a read-only chat. Apart from the run region above, which
+          speaks only of runs. */}
+      {visible && (
+        <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
+          {chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
         </div>
       )}
     </>

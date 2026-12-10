@@ -3,6 +3,7 @@ import golemIcon from '../../assets/branding/golem-icon.svg';
 import { useDraftStore } from '../../golem/draftStore';
 import {
   activeRunOf,
+  newChatState,
   selectedConversation,
   STATUS_LABEL,
   workspaceName,
@@ -39,7 +40,6 @@ import styles from './GolemWindowRoot.module.css';
 
 const WINDOW_TITLE = 'Firn — Golem';
 const CONNECTING = 'Connecting to the main window…';
-const BUSY_HINT = 'Finish or cancel the current run first';
 const RETRY_WAIT_HINT = 'Waiting for the main window to give up the transfer';
 
 /**
@@ -124,18 +124,11 @@ export function GolemWindowRoot() {
   const visible = windowState?.phase === 'ready';
   const canRetry = !retryChangesNothing(windowState);
   const composerPending = conversationId !== null && pendingComposers.has(conversationId);
-  const resetting = conversationId !== null && pendingComposers.get(conversationId) === 'clear';
 
-  const clearBusy =
-    conversation !== null &&
-    (conversation.activeRunId !== null || conversation.pendingConsentTurn !== null);
-  const clearEmpty =
-    conversation !== null &&
-    conversation.transcript.length === 0 &&
-    draft === '' &&
-    conversation.queuedTurns.length === 0;
-  const canClear =
-    conversation !== null && !frozen && !composerPending && !clearBusy && !clearEmpty;
+  // As the docked host: New chat says why whenever it is off (#684 board F).
+  // A Send still waiting on main leaves the chat's state unsettled.
+  const newChat = view === null ? null : newChatState(view, conversation);
+  const canNewChat = newChat?.enabled === true && !frozen && !composerPending;
 
   return (
     // data-accent pins the window to the glacier accent the docked panel uses,
@@ -166,11 +159,11 @@ export function GolemWindowRoot() {
             type="button"
             className={barStyles.control}
             aria-label="New chat"
-            title={clearBusy ? BUSY_HINT : 'New chat'}
-            disabled={!canClear}
+            title={newChat?.title ?? CONNECTING}
+            disabled={!canNewChat}
             onClick={() => {
-              if (!canClear || conversationId === null) return;
-              actions.clear(conversationId);
+              if (!canNewChat || conversationId === null) return;
+              actions.newChat(conversationId);
             }}
           >
             <PlusIcon aria-hidden="true" />
@@ -259,7 +252,6 @@ export function GolemWindowRoot() {
             actions={actions}
             frozen={frozen}
             composerPending={composerPending}
-            resetting={resetting}
             focusRevision={view.composerFocusRevision}
             visible={visible}
           />

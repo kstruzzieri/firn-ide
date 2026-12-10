@@ -33,6 +33,7 @@
   --text-reading-soft: #b4bfcc; /* a softer body for the darkest ground */
   --text-emphasis: #e2e8f0; /* slate-200: headings */
   --text-tertiary: #7c8ba1; /* a step under --text-secondary: times, hints */
+  --border-strong: #64748b; /* slate-500: a 3:1 edge on the dark grounds */
   /* Text painted on a filled --accent control. Per-accent, like --accent-dark:
    * --surface-base clears 4.5:1 on seven accents but not docker (4.27) or
    * general (4.17), where pure white does (4.73 / 4.83). Every [data-accent]

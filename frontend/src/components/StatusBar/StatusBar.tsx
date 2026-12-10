@@ -4,6 +4,7 @@ import { StatusBranchIcon, CheckIcon, AlertCircleIcon } from '../icons';
 import { useActiveFile, useCursorPosition } from '../../stores/ideStore';
 import { useGitBranchInfo, useGitStore } from '../../stores/gitStore';
 import { useGolemStore } from '../../stores/golemStore';
+import { chatWorkspaceKey } from '../../golem/projection';
 import { computeProblemsSeverityTotals } from '../../stores/lspStore';
 import { useProblemsProjection } from '../../hooks/useProblemsProjection';
 import { showGolem } from '../../utils/commands';
@@ -102,8 +103,14 @@ function GolemIndicator() {
   const lastFailureConversationId = useGolemStore((state) => state.lastFailureConversationId);
   const failureRevision = useGolemStore((state) => state.failureRevision);
   const selectedConversationId = useGolemStore((state) => state.selectedConversationId);
+  const lastChatByWorkspace = useGolemStore((state) => state.lastChatByWorkspace);
 
   const { label, state, conversationId } = useMemo(() => {
+    // A workspace's current chat: the one last open there, else its first.
+    const isCurrentChat = (id: string) => {
+      const key = chatWorkspaceKey(id);
+      return (lastChatByWorkspace[key] ?? key) === id;
+    };
     let canceling = 0;
     let live = 0;
     let cancelingOwner: string | null = null;
@@ -135,6 +142,10 @@ function GolemIndicator() {
       // reading only that field would report Idle over a dead run.
       // ponytail: a status-hydrated failure carries no retryable request, so it
       // clears from here only when the workspace itself recovers.
+      // #684: a chat the user left for another keeps its history, failures
+      // included; leaving it is taken as having seen them, so only each
+      // workspace's current chat can ask for attention.
+      if (!isCurrentChat(id)) continue;
       if (
         !conversation.available ||
         conversation.initError !== null ||
@@ -186,6 +197,7 @@ function GolemIndicator() {
     lastFailureConversationId,
     failureRevision,
     selectedConversationId,
+    lastChatByWorkspace,
   ]);
 
   return (

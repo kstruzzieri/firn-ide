@@ -170,13 +170,14 @@ export interface ConversationView {
   pendingConsentTurn: PendingConsentTurn | null;
   lastFailedTurn: RetryTurn | null;
   /**
-   * Set while New chat waits for the backend to drop this conversation (#361).
-   * No turn may start in it meanwhile, so nothing reaches a backend
-   * conversation that is about to be deleted or a view about to be cleared.
-   * `held` records that the queue dispatcher was stopped by the reset, so a
-   * refused reset releases exactly that dispatch and nothing it never held.
+   * The chat's name in the chat list (#684): its first question, cut at a word
+   * near 80 characters. Null until a question is sent ("New chat").
    */
-  resetting?: 'pending' | 'held';
+  title: string | null;
+  /** When a question was last sent here, or the chat started, in ms: orders the list. */
+  lastActivityAt: number;
+  /** The folder the chat's workspace is in, as the IDE names it; '' when unknown. */
+  folderLabel: string;
 }
 
 /**
@@ -246,6 +247,16 @@ export interface GolemStoreState {
    */
   chatSurface: GolemChatSurface;
   setChatSurface(surface: GolemChatSurface): void;
+  /**
+   * The open folder's name, as the IDE names it, stamped when the bridge starts
+   * binding it; '' while none is open. Chats take it as their `folderLabel`.
+   */
+  folderLabel: string;
+  /**
+   * The chat last open in each workspace, keyed by the workspace's first chat
+   * ID (#684): a workspace reopens on it.
+   */
+  lastChatByWorkspace: Record<string, string>;
   setWindowState(state: GolemWindowState): void;
   setHostFrozen(frozen: boolean): void;
   setWindowError(error: string | null): void;
@@ -262,12 +273,11 @@ export interface GolemStoreState {
    * exactly as before — a rejected provider promise is not a refusal, because
    * admission already took ownership of that prompt.
    *
-   * `clearConversation` is the one asynchronous answer: New chat must delete
-   * the backend conversation first (#361), and it keeps the view when that
-   * reset is refused.
+   * `newChat` starts another chat in the workspace of the one named and opens
+   * it, keeping the one it leaves (#684).
    */
   selectConversation(conversationId: string): GolemActionResult;
-  clearConversation(conversationId: string): Promise<GolemActionResult>;
+  newChat(conversationId: string): GolemActionResult;
   submitTurn(conversationId: string, text: string): GolemActionResult;
   allowAndSend(conversationId: string, runId: string, challengeId: string): GolemActionResult;
   retryLastFailed(conversationId: string): GolemActionResult;

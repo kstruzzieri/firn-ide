@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { CancelGolemRun, ResetGolemConversation, RunGolemTurn } from '../wails/bindings';
+import { CancelGolemRun, RunGolemTurn } from '../wails/bindings';
+import { chatTitle, chatWorkspaceKey, isBoundTo, isEmptyChat } from '../golem/projection';
 import {
   boundedGolemMessage as boundedMessage,
   GOLEM_UNAVAILABLE,
@@ -9,7 +10,6 @@ import {
   parseRunStatus,
   parseTurnAdmission,
   toCancelRequest,
-  toConversationIdentity,
   toTurnRequest,
 } from '../types/golem';
 import type {
@@ -91,8 +91,9 @@ const NOT_CONNECTED_ERROR = 'Golem is not connected yet.';
 const STALE_CONVERSATION_ERROR = 'This workspace is no longer open.';
 const EMPTY_MESSAGE_ERROR = 'There is nothing to send.';
 const BUSY_ERROR = 'Golem is still working on the current run.';
-/** A New chat is waiting on its backend reset; no run exists to wait for. */
-export const RESET_IN_FLIGHT_ERROR = 'Golem is still starting a new chat. Try again in a moment.';
+const ALREADY_NEW_ERROR = 'This chat is already new.';
+const NO_SECURE_CHAT_ID_ERROR =
+  'This window cannot generate a secure chat ID, so no chat was started.';
 const NO_PENDING_CONSENT_ERROR = 'There is no approval waiting in this conversation.';
 const CONSENT_MISMATCH_ERROR = 'That approval was for a different request.';
 const NOTHING_TO_RETRY_ERROR = 'There is no failed message to retry.';
@@ -173,16 +174,34 @@ const sameConversationIdentity = (
 const sameRunIdentity = (a: RunIdentity, b: RunIdentity): boolean =>
   sameConversationIdentity(a, b) && a.runId === b.runId;
 
+/** The record of each workspace's last open chat, with this one as its own (#684). */
+const rememberChat = (
+  state: Pick<GolemStoreState, 'lastChatByWorkspace'>,
+  conversationId: string
+): Record<string, string> => {
+  const key = chatWorkspaceKey(conversationId);
+  return state.lastChatByWorkspace[key] === conversationId
+    ? state.lastChatByWorkspace
+    : { ...state.lastChatByWorkspace, [key]: conversationId };
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value !== '';
 
-function newConversation(identity: ConversationIdentity, workspaceLabel = ''): ConversationView {
+function newConversation(
+  identity: ConversationIdentity,
+  workspaceLabel = '',
+  folderLabel = ''
+): ConversationView {
   return {
     identity,
     workspaceLabel,
+    folderLabel,
+    title: null,
+    lastActivityAt: Date.now(),
     available: false,
     needsConsent: false,
     warnings: [],
@@ -488,14 +507,6 @@ function dispatchQueued(
 
   const index = conversation.queuedTurns.findIndex((turn) => turn.state === 'queued');
   if (index < 0) return null;
-
-  // A conversation mid-reset holds its queue: the turn would reach a backend
-  // conversation New chat is deleting. The hold is recorded, so a refused
-  // reset releases this dispatch and not a turn that was idle before it.
-  if (conversation.resetting) {
-    conversation.resetting = 'held';
-    return null;
-  }
 
   const current = context.hydratedIdentity;
   const epochCurrent =
@@ -809,6 +820,8 @@ const initialState = () => ({
   hostFrozen: false,
   windowError: null as string | null,
   chatSurface: loadInitialChatSurface(),
+  folderLabel: '',
+  lastChatByWorkspace: {} as Record<string, string>,
 });
 
 /**
@@ -837,9 +850,9 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     const state = get();
     const conversation = state.conversations[conversationId];
     if (!conversation) return NO_CONVERSATION_ERROR;
-    if (conversation.resetting) return RESET_IN_FLIGHT_ERROR;
     if (state.bridgePhase !== 'ready') return NOT_CONNECTED_ERROR;
-    if (!sameConversationIdentity(state.hydratedIdentity, conversation.identity)) {
+    // Any chat of the hydrated workspace (#684), never one of another.
+    if (!isBoundTo(state.hydratedIdentity, conversation.identity)) {
       return STALE_CONVERSATION_ERROR;
     }
     if (!conversation.available) return conversation.initError ?? GOLEM_UNAVAILABLE;
@@ -1096,9 +1109,11 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       if (status.identity.repoEpoch < hydratedEpochFloor) return;
       hydratedEpochFloor = Math.max(hydratedEpochFloor, status.identity.repoEpoch);
 
-      let reissued = false;
+      const reissued: string[] = [];
       set((state) => {
         const mutation = beginMutation(state);
+        // The status names the workspace's first chat; every chat of the
+        // workspace shares what it reports (#684).
         const conversationId = status.identity.conversationId;
         const known = mutation.conversations[conversationId];
         // A conversation that has never been hydrated is not "previously
@@ -1107,28 +1122,37 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         if (!known) {
           mutation.conversations[conversationId] = newConversation(
             status.identity,
-            status.workspaceLabel
+            status.workspaceLabel,
+            state.folderLabel
           );
         }
-        const conversation = draftConversation(mutation, conversationId)!;
 
-        conversation.identity = status.identity;
-        conversation.workspaceLabel = status.workspaceLabel;
-        conversation.available = status.available;
-        conversation.needsConsent = status.needsConsent;
-        conversation.warnings = [...(status.warnings ?? [])];
-        conversation.initError = status.initError ?? null;
-        conversation.destination = status.destination ?? null;
+        for (const chatId of Object.keys(mutation.conversations)) {
+          if (chatWorkspaceKey(chatId) !== conversationId) continue;
+          const chat = draftConversation(mutation, chatId)!;
+          // The epoch is the binding's; the chat keeps its own ID.
+          chat.identity = { ...status.identity, conversationId: chatId };
+          chat.workspaceLabel = status.workspaceLabel;
+          if (state.folderLabel) chat.folderLabel = state.folderLabel;
+          chat.available = status.available;
+          chat.needsConsent = status.needsConsent;
+          chat.warnings = [...(status.warnings ?? [])];
+          chat.initError = status.initError ?? null;
+          chat.destination = status.destination ?? null;
 
+          // Reopening the same repository re-arms turns staged while it was closed.
+          let rearmed = false;
+          chat.queuedTurns = chat.queuedTurns.map((turn) => {
+            if (turn.state !== 'reopen-required') return turn;
+            rearmed = true;
+            return { ...turn, state: 'queued' as const };
+          });
+          if (rearmed) reissued.push(chatId);
+        }
+
+        const conversation = mutation.conversations[conversationId];
         const degraded = !status.available || conversation.initError !== null;
         if (degraded && !wasDegraded) markFailure(mutation, conversationId);
-
-        // Reopening the same repository re-arms turns staged while it was closed.
-        conversation.queuedTurns = conversation.queuedTurns.map((turn) => {
-          if (turn.state !== 'reopen-required') return turn;
-          reissued = true;
-          return { ...turn, state: 'queued' as const };
-        });
 
         for (const active of status.activeRuns) {
           const runConversationId = active.identity.conversationId;
@@ -1182,26 +1206,44 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         }
         unknownTerminals.clear();
 
+        // A newly bound workspace or folder opens on the chat last open there
+        // (#684); a refresh of the same binding leaves the selection alone, so
+        // a background chat the user opened stays open.
+        const previous = state.hydratedIdentity;
+        const switched =
+          previous === null ||
+          previous.repoEpoch !== status.identity.repoEpoch ||
+          previous.conversationId !== conversationId;
+        const remembered = state.lastChatByWorkspace[conversationId];
+        const selectedConversationId = switched
+          ? remembered && remembered in mutation.conversations
+            ? remembered
+            : conversationId
+          : (state.selectedConversationId ?? conversationId);
+
         return {
           ...toState(mutation),
           hydratedIdentity: status.identity,
           bridgePhase: 'ready' as const,
           bridgeError: null,
-          selectedConversationId: state.selectedConversationId ?? conversationId,
+          selectedConversationId,
+          lastChatByWorkspace: rememberChat(state, selectedConversationId),
         };
       });
 
-      if (!reissued) return;
-      let dispatch: PendingDispatch | null = null;
-      set((state) => {
-        const mutation = beginMutation(state);
-        dispatch = dispatchQueued(mutation, status.identity.conversationId, {
-          hydratedIdentity: state.hydratedIdentity,
-          bridgePhase: state.bridgePhase,
+      const dispatches: PendingDispatch[] = [];
+      for (const chatId of reissued) {
+        set((state) => {
+          const mutation = beginMutation(state);
+          const dispatch = dispatchQueued(mutation, chatId, {
+            hydratedIdentity: state.hydratedIdentity,
+            bridgePhase: state.bridgePhase,
+          });
+          if (dispatch) dispatches.push(dispatch);
+          return toState(mutation);
         });
-        return toState(mutation);
-      });
-      runDispatch(dispatch);
+      }
+      for (const dispatch of dispatches) runDispatch(dispatch);
     },
 
     invalidateBinding() {
@@ -1237,6 +1279,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           hydratedIdentity: null,
           bridgePhase: 'unbound' as const,
           bridgeError: null,
+          folderLabel: '',
         };
       });
     },
@@ -1296,133 +1339,59 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       if (!get().conversations[conversationId]) return refuse(NO_CONVERSATION_ERROR);
       set((state) => ({
         selectedConversationId: conversationId,
+        lastChatByWorkspace: rememberChat(state, conversationId),
         composerFocusRevision: state.composerFocusRevision + 1,
       }));
       return OK;
     },
 
-    async clearConversation(conversationId: string): Promise<GolemActionResult> {
-      // Decided here rather than inferred from a before/after comparison: an
-      // already-empty conversation resets to exactly itself, and the host's own
-      // draft — which this store no longer holds — is reason enough to clear.
-      const { conversations, hydratedIdentity } = get();
-      const existing = conversations[conversationId];
-      if (!existing) return refuse(NO_CONVERSATION_ERROR);
-      if (existing.resetting) return refuse(RESET_IN_FLIGHT_ERROR);
-      if (existing.activeRunId !== null || existing.pendingConsentTurn !== null) {
-        return refuse(BUSY_ERROR);
-      }
-      // The backend resets only within the current binding's epoch. A
-      // conversation from a retired one keeps its backend history for the
-      // reopen (the conversation ID excludes the epoch), so clearing this view
-      // alone would bring that history back into the "new" chat. Reopening the
-      // workspace rehydrates it under the current epoch, and then it resets.
-      if (hydratedIdentity?.repoEpoch !== existing.identity.repoEpoch) {
+    newChat(conversationId: string): GolemActionResult {
+      const state = get();
+      const current = state.conversations[conversationId];
+      if (!current) return refuse(NO_CONVERSATION_ERROR);
+      if (state.bridgePhase !== 'ready') return refuse(NOT_CONNECTED_ERROR);
+      // New chat starts chats in the open workspace only.
+      if (!isBoundTo(state.hydratedIdentity, current.identity)) {
         return refuse(STALE_CONVERSATION_ERROR);
       }
-
-      // Ends the reset without clearing the view. Only a dispatch the reset
-      // itself held back (a turn a rebind re-armed meanwhile) goes out now, as
-      // it would have then; a turn already idle stays idle.
-      const endResetKeepingView = () => {
-        let dispatch: PendingDispatch | null = null;
-        try {
-          set((state) => {
-            const mutation = beginMutation(state);
-            const draft = draftConversation(mutation, conversationId);
-            if (!draft?.resetting) return state;
-            const held = draft.resetting === 'held';
-            delete draft.resetting;
-            if (held) dispatch = dispatchQueued(mutation, conversationId, state);
-            return toState(mutation);
-          });
-        } finally {
-          // set commits before it notifies subscribers, so a subscriber that
-          // throws must not strand the admitting run the dispatch installed.
-          runDispatch(dispatch);
-        }
-      };
-
-      try {
-        set((state) => {
-          const mutation = beginMutation(state);
-          const draft = draftConversation(mutation, conversationId);
-          if (!draft) return state;
-          draft.resetting = 'pending';
-          return toState(mutation);
-        });
-
-        try {
-          // Backend first (#361): a view cleared over a surviving backend
-          // conversation sends its whole history with the next "fresh" turn.
-          await ResetGolemConversation(toConversationIdentity(existing.identity));
-        } catch (err) {
-          // Refused, so the view stays — queue included.
-          endResetKeepingView();
-          return refuse(boundedMessage(err));
-        }
-
-        let cleared = false;
-        set((state) => {
-          const mutation = beginMutation(state);
-          // Draft through the copy-on-write path so every subscriber sees a new
-          // reference; writing the published object in place leaves the data
-          // correct but the panel frozen.
-          const draft = draftConversation(mutation, conversationId);
-          if (!draft) return state;
-          delete draft.resetting;
-          // Idle guard (the load-bearing safety rule): clearing while a run is
-          // live would drop a conversation whose backend run is still emitting
-          // events, and a GetGolemStatus snapshot could still list that live run
-          // and re-hydrate it. When idle there is no live run — finished runs
-          // never appear in backend ActiveRuns, and the backend emits exactly one
-          // terminal per run — so a full reset cannot be repopulated by a stray
-          // event. The button is disabled in this state and `resetting` admits
-          // no turn across the await; the guard is defense in depth.
-          if (draft.activeRunId !== null || draft.pendingConsentTurn !== null) {
-            return toState(mutation);
-          }
-          cleared = true;
-
-          // Reset content to the fresh shape; the backend-derived status fields
-          // (identity, workspaceLabel, available, needsConsent, warnings,
-          // initError, destination) reflect the workspace, not chat content, and
-          // stay as they are.
-          draft.rawEvents = [];
-          draft.transcript = [];
-          draft.runs = {};
-          draft.activeRunId = null;
-          draft.queuedTurns = [];
-          draft.pendingConsentTurn = null;
-          draft.lastFailedTurn = null;
-
-          // Purge this conversation's run routing. No live run exists, so this is
-          // safe, and it keeps the map from growing unbounded across clears.
-          // Iterate a key snapshot; delete from the mutation's own copy.
-          for (const runId of Object.keys(mutation.runToConversation)) {
-            if (mutation.runToConversation[runId] === conversationId) {
-              delete mutation.runToConversation[runId];
-            }
-          }
-
-          // The failure that drove a StatusBar "Attention" is gone. Leave the
-          // monotonic counters and lastActiveConversationId alone.
-          if (mutation.lastFailureConversationId === conversationId) {
-            mutation.lastFailureConversationId = null;
-          }
-
-          return {
-            ...toState(mutation),
-            composerFocusRevision: state.composerFocusRevision + 1,
-          };
-        });
-        return cleared ? OK : refuse(BUSY_ERROR);
-      } finally {
-        // Every path above ends the reset itself. A throw that skipped that (a
-        // store subscriber failing inside set) must not leave the conversation
-        // refusing Send, Retry, New chat and undock until restart.
-        if (get().conversations[conversationId]?.resetting) endResetKeepingView();
+      if (current.activeRunId !== null || current.pendingConsentTurn !== null) {
+        return refuse(BUSY_ERROR);
       }
+      if (isEmptyChat(current)) return refuse(ALREADY_NEW_ERROR);
+
+      // At most one empty chat per workspace: one already waiting is reopened.
+      const workspaceKey = chatWorkspaceKey(conversationId);
+      const waiting = Object.keys(state.conversations).find(
+        (id) => chatWorkspaceKey(id) === workspaceKey && isEmptyChat(state.conversations[id])
+      );
+      if (waiting) return get().selectConversation(waiting);
+
+      // Minted here like a run ID; the backend accepts exactly this shape
+      // (internal/ai/identity.go ConversationInWorkspace).
+      const chat = secureRandomUUID();
+      if (!chat) return refuse(NO_SECURE_CHAT_ID_ERROR);
+      const id = `${workspaceKey}.${chat}`;
+      set((latest) => {
+        // The workspace's status, as the chat it starts from has it; the
+        // transcript, runs and queue start empty.
+        const fresh = newConversation(
+          { ...current.identity, conversationId: id },
+          current.workspaceLabel,
+          current.folderLabel
+        );
+        fresh.available = current.available;
+        fresh.needsConsent = current.needsConsent;
+        fresh.warnings = [...current.warnings];
+        fresh.initError = current.initError;
+        fresh.destination = current.destination;
+        return {
+          conversations: { ...latest.conversations, [id]: fresh },
+          selectedConversationId: id,
+          lastChatByWorkspace: { ...latest.lastChatByWorkspace, [workspaceKey]: id },
+          composerFocusRevision: latest.composerFocusRevision + 1,
+        };
+      });
+      return OK;
     },
 
     requestComposerFocus() {
@@ -1516,6 +1485,9 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       set((state) => {
         const mutation = beginMutation(state);
         const draft = draftConversation(mutation, conversationId)!;
+        // The first question names the chat (#684); a send is its activity.
+        draft.title ??= chatTitle(message);
+        draft.lastActivityAt = Date.now();
         const userEntryId = nextLocalId('user');
         draft.transcript.push({ id: userEntryId, runId, kind: 'user', text: message });
         draft.runs[runId] = {
@@ -1610,6 +1582,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         };
         draft.activeRunId = runId;
         draft.lastFailedTurn = null;
+        draft.lastActivityAt = Date.now();
         mutation.runToConversation[runId] = conversationId;
         return toState(mutation);
       });
@@ -1624,7 +1597,6 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     updateQueuedTurn(conversationId: string, queueId: string, message: string): GolemActionResult {
       const conversation = get().conversations[conversationId];
       if (!conversation) return refuse(NO_CONVERSATION_ERROR);
-      if (conversation.resetting) return refuse(RESET_IN_FLIGHT_ERROR);
       if (!conversation.queuedTurns.some((turn) => turn.queueId === queueId)) {
         return refuse(NO_QUEUED_TURN_ERROR);
       }
@@ -1647,7 +1619,6 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     removeQueuedTurn(conversationId: string, queueId: string): GolemActionResult {
       const conversation = get().conversations[conversationId];
       if (!conversation) return refuse(NO_CONVERSATION_ERROR);
-      if (conversation.resetting) return refuse(RESET_IN_FLIGHT_ERROR);
       if (!conversation.queuedTurns.some((turn) => turn.queueId === queueId)) {
         return refuse(NO_QUEUED_TURN_ERROR);
       }

@@ -115,6 +115,9 @@ export type ProjectedConversation = Pick<
   | 'destination'
   | 'activeRunId'
   | 'queuedTurns'
+  | 'title'
+  | 'lastActivityAt'
+  | 'folderLabel'
 > & {
   transcript: ProjectedTranscript[];
   runs: Record<string, ProjectedRun>;
@@ -131,6 +134,8 @@ export interface GolemView {
   composerFocusRevision: number;
   processedThrough: number; // highest settled satellite action id in this snapshot
   chatSurface: GolemChatSurface; // the app-wide Quiet or Ink choice (#684)
+  folderLabel: string; // the open folder's name, '' while none is open (#684)
+  homeConversationId: string | null; // the open workspace's current chat, for "Back to" (#684)
 }
 
 export type GolemDraftMap = Record<string, string>;
@@ -143,7 +148,7 @@ export type GolemViewAction =
   | { type: 'updateQueued'; conversationId: string; queueId: string; text: string }
   | { type: 'removeQueued'; conversationId: string; queueId: string }
   | { type: 'select'; conversationId: string }
-  | { type: 'clear'; conversationId: string }
+  | { type: 'newChat'; conversationId: string }
   | { type: 'openConfig' };
 
 export interface GolemAck {
@@ -346,6 +351,8 @@ function parseConversation(conversationId: string, value: unknown): ProjectedCon
     return fail();
   if (!isStringArray(value.warnings)) return fail();
   if (typeof value.lastFailedTurn !== 'boolean') return fail();
+  if (value.title !== null && !isString(value.title)) return fail();
+  if (!isUint(value.lastActivityAt) || !isString(value.folderLabel)) return fail();
   if (!Array.isArray(value.transcript) || !Array.isArray(value.queuedTurns)) return fail();
   if (!isRecord(value.runs)) return fail();
 
@@ -369,6 +376,9 @@ function parseConversation(conversationId: string, value: unknown): ProjectedCon
     runs,
     pendingConsentTurn: parsePendingConsentTurn(value.pendingConsentTurn),
     lastFailedTurn: value.lastFailedTurn,
+    title: value.title,
+    lastActivityAt: value.lastActivityAt,
+    folderLabel: value.folderLabel,
   };
 }
 
@@ -376,7 +386,7 @@ export function parseGolemView(value: unknown): GolemView {
   if (!isRecord(value)) return fail();
   if (!oneOf(BRIDGE_PHASES, value.bridgePhase)) return fail();
   if (!isUint(value.composerFocusRevision) || !isUint(value.processedThrough)) return fail();
-  if (!isGolemChatSurface(value.chatSurface)) return fail();
+  if (!isGolemChatSurface(value.chatSurface) || !isString(value.folderLabel)) return fail();
   if (!isRecord(value.conversations)) return fail();
 
   const conversations: Record<string, ProjectedConversation> = Object.create(null) as Record<
@@ -395,6 +405,8 @@ export function parseGolemView(value: unknown): GolemView {
     composerFocusRevision: value.composerFocusRevision,
     processedThrough: value.processedThrough,
     chatSurface: value.chatSurface,
+    folderLabel: value.folderLabel,
+    homeConversationId: readNullableString(value.homeConversationId),
   };
 }
 
@@ -450,7 +462,7 @@ export function parseGolemViewAction(value: unknown): GolemViewAction {
         : fail();
     case 'retry':
     case 'select':
-    case 'clear':
+    case 'newChat':
       return isString(cid) ? { type: value.type, conversationId: cid } : fail();
     case 'cancelRun':
       return isString(value.runId) ? { type: 'cancelRun', runId: value.runId } : fail();

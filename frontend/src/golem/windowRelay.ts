@@ -1,8 +1,4 @@
-import {
-  DEFAULT_GOLEM_WINDOW_STATE,
-  RESET_IN_FLIGHT_ERROR,
-  useGolemStore,
-} from '../stores/golemStore';
+import { DEFAULT_GOLEM_WINDOW_STATE, useGolemStore } from '../stores/golemStore';
 import { useIDEStore } from '../stores/ideStore';
 import { boundedGolemMessage, isRecord, type GolemActionResult } from '../types/golem';
 import {
@@ -165,9 +161,8 @@ export function reportGolemWindowError(error: unknown): void {
  * methods the docked host calls. Deliberately NOT `GolemPanel`'s adapter: that
  * one clears the composer draft on acceptance, and main's draft map is the
  * inactive copy of a window whose user is typing somewhere else. Every branch
- * answers with the store's own `GolemActionResult` — for `clear`, a promise
- * that settles once the backend reset has — which the core awaits, in order,
- * and stamps onto the acknowledgement.
+ * answers with the store's own `GolemActionResult`, which the core awaits, in
+ * order, and stamps onto the acknowledgement.
  */
 function execute(action: GolemViewAction): GolemActionResult | Promise<GolemActionResult> {
   const s = useGolemStore.getState();
@@ -186,8 +181,8 @@ function execute(action: GolemViewAction): GolemActionResult | Promise<GolemActi
       return s.removeQueuedTurn(action.conversationId, action.queueId);
     case 'select':
       return s.selectConversation(action.conversationId);
-    case 'clear':
-      return s.clearConversation(action.conversationId);
+    case 'newChat':
+      return s.newChat(action.conversationId);
     case 'openConfig':
       // Go has already brought main forward for this intent; main owns the tab.
       showGolemConfiguration();
@@ -354,6 +349,8 @@ const projectionSlices = (): ProjectionSlices => {
     s.selectedConversationId,
     s.composerFocusRevision,
     s.chatSurface,
+    s.folderLabel,
+    s.lastChatByWorkspace,
   ];
 };
 
@@ -742,14 +739,10 @@ function startUndock(own: Owner, restore: boolean): Promise<void> {
   // happened. Same intent, honest call: bring the window forward.
   if (own.state.phase === 'ready') return focusGolemWindow();
   // Synchronous, before any snapshot is taken: local admission and draft
-  // clearing are synchronous, so the barrier and the map the transfer will
-  // read cannot disagree about what the user typed. New chat is the one
-  // exception — it drops its draft only once the backend reset lands, which
-  // can be after the transfer read the map — so no window opens meanwhile.
+  // clearing are synchronous (New chat too, since #684 keeps the chat it
+  // leaves), so the barrier and the map the transfer will read cannot disagree
+  // about what the user typed.
   const golem = useGolemStore.getState();
-  if (Object.values(golem.conversations).some((c) => c.resetting)) {
-    return Promise.reject(new Error(RESET_IN_FLIGHT_ERROR));
-  }
   golem.setHostFrozen(true);
   golem.setWindowError(null);
   own.failure = null;

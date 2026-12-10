@@ -185,3 +185,22 @@ func ConversationID(repoKey, workspaceID string) string {
 	sum := sha256.Sum256([]byte(repoKey + "\x00" + workspaceID))
 	return "golem-" + hex.EncodeToString(sum[:])
 }
+
+// chatSeparator joins a workspace's conversation ID to the ID of one of its
+// later chats.
+const chatSeparator = "."
+
+// ConversationInWorkspace reports whether id names one of the workspace's chats
+// (#684). The first chat is ConversationID itself; New chat makes each later
+// one that ID, a dot and a canonical v4 UUID, minted by the frontend the way
+// it mints run IDs. So every chat ID names its own workspace, needs no
+// registry, and, like ConversationID, leaves out the epoch: a reopened folder
+// gets all of its chats back.
+func ConversationInWorkspace(id, repoKey, workspaceID string) bool {
+	base := ConversationID(repoKey, workspaceID)
+	if id == base {
+		return true
+	}
+	chat, ok := strings.CutPrefix(id, base+chatSeparator)
+	return ok && isCanonicalV4RunID(chat)
+}

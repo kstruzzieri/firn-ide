@@ -135,7 +135,12 @@ export function useGolemBridge(): void {
     const generation = ++bindGenerationRef.current;
     if (!repoPath) return;
 
-    useGolemStore.setState({ bridgePhase: 'binding', bridgeError: null });
+    // The folder's name as the header shows it: chats take it as theirs (#684).
+    useGolemStore.setState({
+      bridgePhase: 'binding',
+      bridgeError: null,
+      folderLabel: useIDEStore.getState().workspace?.name ?? '',
+    });
 
     const bind = async () => {
       try {

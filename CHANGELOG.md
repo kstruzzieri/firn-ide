@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Golem keeps more than one chat per workspace. A chat bar under the panel's
+  header names the open chat and when it was last active, and its Chats button
+  opens the workspace's chats, newest first, each named by its first question.
+  New chat starts another chat and keeps the one you leave, so you can go back
+  to it. The panel follows the open folder and workspace, and a workspace
+  reopens on the chat you last had open there. A chat from a folder or
+  workspace that is no longer open shows read-only, says why, and offers one
+  way back; a reply still running there can still be canceled. Each disabled
+  New chat says why it is off, and screen readers hear when a chat opens, a new
+  one starts or the workspace changes, without hearing an older chat's last
+  answer again. Chats last until Firn quits. (#684)
+
 - The status bar's theme menu is now Appearance. Beside the editor theme it
   offers a Golem chat choice: Quiet, the default, or Ink, a darker ground with
   softer text. The choice changes colours only, applies at once to the docked

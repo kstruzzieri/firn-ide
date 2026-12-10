@@ -873,13 +873,13 @@ func (s *Service) retireBinding(b *serviceBinding) []*runnerRecord {
 }
 
 // resolveTurnIdentity validates a request identity against the current
-// binding and recomputes the deterministic conversation ID.
+// binding and checks that the conversation is one of that workspace's chats.
 func (s *Service) resolveTurnIdentity(id RunIdentity) (ResolvedWorkspace, error) {
 	resolved, err := s.bindings.Resolve(id.RepoEpoch, id.WorkspaceID)
 	if err != nil {
 		return ResolvedWorkspace{}, err
 	}
-	if ConversationID(resolved.RepoKey, resolved.WorkspaceID) != id.ConversationID {
+	if !ConversationInWorkspace(id.ConversationID, resolved.RepoKey, resolved.WorkspaceID) {
 		return ResolvedWorkspace{}, fmt.Errorf("%w: conversation ID does not match its workspace", ErrRequestRejected)
 	}
 	return resolved, nil
@@ -1718,8 +1718,11 @@ func (s *Service) Cancel(id RunIdentity) (bool, error) {
 }
 
 // ResetConversation deletes the stored conversation behind id so its next turn
-// starts a fresh thread: New chat (#361). Unbind and rebind never delete, so
-// this explicit reset is the only way a conversation's history is dropped.
+// starts a fresh thread. New chat used it until #684 (#361); New chat now
+// starts another chat and keeps the one it leaves, so no UI calls this. It
+// stays as the deletion #264's Delete chat needs. Unbind and rebind never
+// delete, so this explicit reset is the only way a conversation's history is
+// dropped.
 //
 // It takes StartTurn's admission locks in StartTurn's order (the bindingGate
 // read lock, then, after the same identity resolution, the conversation mutex)

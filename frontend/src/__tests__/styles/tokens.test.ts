@@ -301,8 +301,21 @@ it.each([
   // Every name a pair below reads; a literal or a missing one fails here
   // rather than as a TypeError inside contrast().
   expect(Object.keys(golem)).toEqual(
-    expect.arrayContaining(['ground', 'raised', 'code', 'body', 'heading', 'secondary', 'tertiary'])
+    expect.arrayContaining([
+      'ground',
+      'raised',
+      'code',
+      'body',
+      'heading',
+      'secondary',
+      'tertiary',
+      'list',
+      'edge',
+    ])
   );
+  const hover = parseHex(token('surface-hover'));
+  const focusRing = parseHex(token('focus-ring'));
+  const openRow = composite(parseHex(token('accent-project')), golem.list, 0.12);
   const pairs: [string, RGB, RGB, number][] = [
     ['answer text', golem.body, golem.ground, 7],
     ['your question', golem.body, golem.raised, 7],
@@ -319,6 +332,17 @@ it.each([
     ['running tool mark', golemAccent, golem.ground, 3],
     ['failed tool and error marks', parseHex(token('status-error')), golem.ground, 3],
     ['warning mark', parseHex(token('status-warning')), golem.ground, 3],
+    // The chat list (#684): rows on its raised ground, the open row on the
+    // tree's 12% accent fill, the hover on --surface-hover.
+    ['chat names in the list', golem.body, golem.list, 7],
+    ['times in the list', golem.tertiary, golem.list, 4.5],
+    ['open chat', golem.heading, openRow, 7],
+    ['time on the open chat', golem.secondary, openRow, 4.5],
+    ['count and time when hovered', golem.secondary, hover, 4.5],
+    ['list edge', golem.edge, golem.ground, 3],
+    ['focus ring on the list', focusRing, golem.list, 3],
+    ['focus ring on a hovered row', focusRing, hover, 3],
+    ['focus ring on the open chat', focusRing, openRow, 3],
   ];
   for (const [pair, foreground, background, floor] of pairs) {
     expect({ pair, passes: contrast(foreground, background) >= floor }).toEqual({

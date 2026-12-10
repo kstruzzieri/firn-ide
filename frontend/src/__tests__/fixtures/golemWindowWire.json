@@ -18,7 +18,9 @@
           "conversations": {},
           "composerFocusRevision": 0,
           "processedThrough": 0,
-          "chatSurface": "quiet"
+          "chatSurface": "quiet",
+          "folderLabel": "",
+          "homeConversationId": null
         }
       },
       {
@@ -35,7 +37,9 @@
           "conversations": {},
           "composerFocusRevision": 0,
           "processedThrough": 0,
-          "chatSurface": "quiet"
+          "chatSurface": "quiet",
+          "folderLabel": "",
+          "homeConversationId": null
         }
       }
     ],

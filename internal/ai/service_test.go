@@ -799,6 +799,21 @@ func TestServiceStartTurnAdmissionValidation(t *testing.T) {
 			t.Fatalf("code = %q", code)
 		}
 	})
+	// #684: a later chat must name its own workspace and a canonical v4 UUID.
+	for name, chat := range map[string]string{
+		"other_workspaces_chat": ConversationID(repoID.RepoKey, "frontend") + "." + uuid.NewString(),
+		"non_uuid_chat":         ConversationID(repoID.RepoKey, "project") + ".chat-2",
+		"uppercase_chat":        ConversationID(repoID.RepoKey, "project") + "." + strings.ToUpper(uuid.NewString()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := runIdentityFor(repoID, "project")
+			id.ConversationID = chat
+			_, err := h.svc.StartTurn(ctx, turnFor(id))
+			if code := publicCode(t, err); code != "request_rejected" {
+				t.Fatalf("code = %q for chat %q", code, chat)
+			}
+		})
+	}
 	t.Run("context_refs", func(t *testing.T) {
 		req := turnFor(runIdentityFor(repoID, "project"))
 		req.ContextRefs = []string{"ref-1"}
@@ -811,6 +826,66 @@ func TestServiceStartTurnAdmissionValidation(t *testing.T) {
 	if got := h.factory.callCount(); got != 0 {
 		t.Fatalf("runner factory called %d times; every rejection must precede construction", got)
 	}
+}
+
+// TestServiceChatsOfOneWorkspace pins #684's per-workspace chats: a later chat
+// of a workspace is admitted beside its first one, runs at the same time, keeps
+// its own history, and survives a rebind under a new epoch like the first.
+func TestServiceChatsOfOneWorkspace(t *testing.T) {
+	h := newServiceHarness(t, "http://127.0.0.1:1")
+	repoID, repo := h.bind(t)
+	ctx := context.Background()
+
+	release := make(chan struct{})
+	releaseOnce := onceClose(release)
+	t.Cleanup(releaseOnce)
+	h.factory.setRun(func(runCtx context.Context, _ golem.Turn, _ golem.EventSink) (agent.Result, error) {
+		select {
+		case <-release:
+			return agent.Result{}, nil
+		case <-runCtx.Done():
+			return agent.Result{}, runCtx.Err()
+		}
+	})
+
+	first := runIdentityFor(repoID, "project")
+	later := runIdentityFor(repoID, "project")
+	later.ConversationID = first.ConversationID + "." + uuid.NewString()
+	for _, id := range []RunIdentity{first, later} {
+		adm, err := h.svc.StartTurn(ctx, turnFor(id))
+		if err != nil || adm.State != "accepted" {
+			t.Fatalf("StartTurn(%s) = %+v, %v", id.ConversationID, adm, err)
+		}
+	}
+	if ok, err := h.svc.Cancel(later); err != nil || !ok {
+		t.Fatalf("Cancel(later chat) = %v, %v", ok, err)
+	}
+	releaseOnce()
+	drainRuns(t, h.svc)
+
+	// Each chat keeps its own history, and resetting one leaves the other.
+	mustSave(t, h.svc.sessions, conversation.Conversation{ID: first.ConversationID})
+	mustSave(t, h.svc.sessions, conversation.Conversation{ID: later.ConversationID})
+	if err := h.svc.ResetConversation(conversationOf(later)); err != nil {
+		t.Fatalf("ResetConversation(later chat) = %v", err)
+	}
+	assertSnapshotDeleted(t, h.svc, later.ConversationID, "the later chat")
+	assertSnapshotStored(t, h.svc, first.ConversationID, "the first chat")
+
+	// The chat ID leaves out the epoch, so a rebind admits it again.
+	h.svc.UnbindRepository()
+	rebound, _, err := h.svc.BindRepository(repo)
+	if err != nil {
+		t.Fatalf("BindRepository = %v", err)
+	}
+	again := later
+	again.RepoEpoch = rebound.RepoEpoch
+	again.RunID = uuid.NewString()
+	adm, err := h.svc.StartTurn(ctx, turnFor(again))
+	if err != nil || adm.State != "accepted" {
+		t.Fatalf("StartTurn(later chat after rebind) = %+v, %v", adm, err)
+	}
+	drainRuns(t, h.svc)
 }
 
 func TestServiceStartTurnDuplicateConversationAndClaims(t *testing.T) {

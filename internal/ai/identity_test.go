@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"firn/internal/filesystem"
+
+	"github.com/google/uuid"
 )
 
 // newRepo creates a real on-disk repo dir with a root go.mod and a nested
@@ -431,6 +433,35 @@ func TestConversationID(t *testing.T) {
 	}
 	if ConversationID("ab", "c") == ConversationID("a", "bc") {
 		t.Error("repoKey/workspaceID boundary is ambiguous")
+	}
+}
+
+// TestConversationInWorkspace pins the #684 chat ID shape: a workspace's first
+// chat is ConversationID, a later one is that ID, a dot and a canonical v4
+// UUID; nothing else, and nothing from another workspace, is its chat.
+func TestConversationInWorkspace(t *testing.T) {
+	base := ConversationID("key", "ws")
+	chat := uuid.NewString()
+	for _, c := range []struct {
+		name string
+		id   string
+		want bool
+	}{
+		{"first chat", base, true},
+		{"later chat", base + "." + chat, true},
+		{"another workspace", ConversationID("key", "other"), false},
+		{"another workspace's chat", ConversationID("key", "other") + "." + chat, false},
+		{"another repository's chat", ConversationID("other", "ws") + "." + chat, false},
+		{"uppercase chat", base + "." + strings.ToUpper(chat), false},
+		{"non-v4 chat", base + "." + chat[:14] + "1" + chat[15:], false},
+		{"empty chat", base + ".", false},
+		{"other separator", base + "-" + chat, false},
+		{"nested chat", base + "." + chat + "." + uuid.NewString(), false},
+		{"empty", "", false},
+	} {
+		if got := ConversationInWorkspace(c.id, "key", "ws"); got != c.want {
+			t.Errorf("%s: ConversationInWorkspace(%q) = %v, want %v", c.name, c.id, got, c.want)
+		}
 	}
 }
 

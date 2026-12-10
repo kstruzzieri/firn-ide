@@ -429,8 +429,9 @@ describe('StatusBar Golem segment', () => {
     expect(conversation.lastFailedTurn).toBeNull();
     expect(golemSegment()).toHaveTextContent(`Golem: ${label}`);
 
-    await act(async () => {
-      await useGolemStore.getState().clearConversation('conv-frontend');
+    // Leaving the chat for a new one takes its outcome as seen (#684).
+    act(() => {
+      expect(useGolemStore.getState().newChat('conv-frontend')).toEqual({ ok: true });
     });
     expect(golemSegment()).toHaveTextContent('Golem: Idle');
   });

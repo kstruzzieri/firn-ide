@@ -79,6 +79,9 @@ function conversation(conversationId: string, label: string): ProjectedConversat
     runs: {},
     pendingConsentTurn: null,
     lastFailedTurn: false,
+    title: null,
+    lastActivityAt: 0,
+    folderLabel: '',
   };
 }
 
@@ -91,6 +94,8 @@ function viewOf(overrides: Partial<GolemView> = {}): GolemView {
     composerFocusRevision: 0,
     processedThrough: 0,
     chatSurface: 'quiet',
+    folderLabel: '',
+    homeConversationId: null,
     conversations: {
       'conv-a': conversation('conv-a', 'Frontend'),
       'conv-b': conversation('conv-b', 'Backend'),
@@ -501,49 +506,46 @@ describe('StrictMode double start', () => {
 });
 
 describe('acknowledged actions', () => {
-  it.each(['Send', 'New chat'])(
-    'locks queued messages only for pending New chat (%s)',
-    async (label) => {
-      const view = viewOf();
-      view.conversations['conv-a'].queuedTurns = [
-        { queueId: 'q1', state: 'queued', message: 'waiting', contextRefs: [] },
-      ];
-      bootstrapMock.mockResolvedValue(bootstrapOf({ view, revision: 4 }));
-      render(createElement(GolemWindowRoot));
-      await act(flush);
-      await act(async () => {
-        emitMessage(draftsMessage(9, 1, { 'conv-a': 'draft' }));
-        emitMode(stateOf({ phase: 'ready', stateRevision: 3 }));
-        await flush();
-      });
+  it.each(['Send'])('leaves queued messages editable while a %s is pending', async (label) => {
+    const view = viewOf();
+    view.conversations['conv-a'].queuedTurns = [
+      { queueId: 'q1', state: 'queued', message: 'waiting', contextRefs: [] },
+    ];
+    bootstrapMock.mockResolvedValue(bootstrapOf({ view, revision: 4 }));
+    render(createElement(GolemWindowRoot));
+    await act(flush);
+    await act(async () => {
+      emitMessage(draftsMessage(9, 1, { 'conv-a': 'draft' }));
+      emitMode(stateOf({ phase: 'ready', stateRevision: 3 }));
+      await flush();
+    });
 
-      fireEvent.click(screen.getByRole('button', { name: label }));
-      const queued = screen.getByRole('textbox', { name: 'Queued message 1' });
-      const remove = screen.getByRole('button', { name: 'Remove queued message 1' });
-      if (label === 'New chat') {
-        expect(queued).toBeDisabled();
-        expect(remove).toBeDisabled();
-        fireEvent.change(queued, { target: { value: 'typed during reset' } });
-        fireEvent.click(remove);
-        expect(queued).toHaveValue('waiting');
-      } else {
-        expect(queued).toBeEnabled();
-        expect(remove).toBeEnabled();
-        fireEvent.change(queued, { target: { value: 'edited' } });
-        expect(queued).toHaveValue('edited');
-      }
-
-      await act(async () => {
-        emitMessage(ackMessage(posted('action')[0].id, false, 'Action refused'));
-        await flush();
-      });
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    const queued = screen.getByRole('textbox', { name: 'Queued message 1' });
+    const remove = screen.getByRole('button', { name: 'Remove queued message 1' });
+    if (label === 'New chat') {
+      expect(queued).toBeDisabled();
+      expect(remove).toBeDisabled();
+      fireEvent.change(queued, { target: { value: 'typed during reset' } });
+      fireEvent.click(remove);
+      expect(queued).toHaveValue('waiting');
+    } else {
       expect(queued).toBeEnabled();
       expect(remove).toBeEnabled();
-      expect(posted('action').map((message) => (message.payload as { type: string }).type)).toEqual(
-        label === 'New chat' ? ['clear'] : ['send', 'updateQueued']
-      );
+      fireEvent.change(queued, { target: { value: 'edited' } });
+      expect(queued).toHaveValue('edited');
     }
-  );
+
+    await act(async () => {
+      emitMessage(ackMessage(posted('action')[0].id, false, 'Action refused'));
+      await flush();
+    });
+    expect(queued).toBeEnabled();
+    expect(remove).toBeEnabled();
+    expect(posted('action').map((message) => (message.payload as { type: string }).type)).toEqual(
+      label === 'New chat' ? ['clear'] : ['send', 'updateQueued']
+    );
+  });
 
   it('clears only the accepted conversation draft', async () => {
     const stop = await startReady();
@@ -577,15 +579,16 @@ describe('acknowledged actions', () => {
     stop();
   });
 
-  // #361: New chat disables itself while main awaits the backend reset, which
-  // drops the focus it held. An accepted clear re-arms the composer from main;
-  // a refusal has to re-arm it here, or a keyboard user is left on <body>.
-  it('re-arms composer focus when a deferred New chat is refused', async () => {
+  // A refused New chat must re-arm the composer here, as the docked adapter's
+  // refusal does: this window has no store of its own to ask. New chat holds
+  // no composer lock (#684): it keeps the chat it leaves, draft and all.
+  it('re-arms composer focus when New chat is refused, and never locks the composer', async () => {
     const stop = await startReady();
     useDraftStore.getState().setDraft('conv-a', 'keep me');
-    actions.clear('conv-a');
+    actions.newChat('conv-a');
     await flush();
-    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(true);
+    expect(posted('action')[0].payload).toEqual({ type: 'newChat', conversationId: 'conv-a' });
+    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
     expect(useViewStore.getState().view?.composerFocusRevision).toBe(0);
 
     const reason = 'The Golem request is invalid or stale.';
@@ -593,7 +596,6 @@ describe('acknowledged actions', () => {
     await flush();
 
     expect(useViewStore.getState()).toMatchObject({ error: reason });
-    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
     expect(useDraftStore.getState().drafts['conv-a']).toBe('keep me');
     expect(useViewStore.getState().view?.composerFocusRevision).toBe(1);
     // Main's next view must not walk the request back and re-arm it again.

@@ -48,7 +48,7 @@ const relayActions = {
   updateQueued: jest.fn(),
   removeQueued: jest.fn(),
   select: jest.fn(),
-  clear: jest.fn(),
+  newChat: jest.fn(),
   openConfig: jest.fn(),
 };
 
@@ -85,6 +85,9 @@ function conversation(overrides: Partial<ProjectedConversation> = {}): Projected
     runs: {},
     pendingConsentTurn: null,
     lastFailedTurn: false,
+    title: null,
+    lastActivityAt: 0,
+    folderLabel: '',
     ...overrides,
   };
 }
@@ -98,6 +101,8 @@ function viewOf(conv: ProjectedConversation = conversation()): GolemView {
     composerFocusRevision: 0,
     processedThrough: 0,
     chatSurface: 'quiet',
+    folderLabel: '',
+    homeConversationId: null,
     conversations: { [conv.identity.conversationId]: conv },
   };
 }
@@ -119,7 +124,7 @@ const set = (partial: {
   view?: GolemView | null;
   state?: GolemWindowState | null;
   frozen?: boolean;
-  pendingComposers?: ReadonlyMap<string, 'send' | 'clear'>;
+  pendingComposers?: ReadonlyMap<string, 'send'>;
   error?: string | null;
   projectionError?: string | null;
 }) => useViewStore.setState(partial);
@@ -308,20 +313,25 @@ describe('window chrome', () => {
     expect(summary.closest('details')).not.toHaveAttribute('open');
   });
 
-  it('gates New chat on the projected idle state and the local draft', () => {
+  it('gates New chat on the projected chat and says why it is off (#684)', () => {
     install(viewOf());
     render(<GolemWindowRoot />);
-    // Nothing to clear: no transcript, no queue, no draft.
-    expect(screen.getByRole('button', { name: 'New chat' })).toBeDisabled();
-
+    // Nothing asked yet: already new, whatever draft this window holds.
     act(() => useDraftStore.getState().setDraft('conv-a', 'typed'));
-    const newChat = screen.getByRole('button', { name: 'New chat' });
-    expect(newChat).toBeEnabled();
-    fireEvent.click(newChat);
-    expect(relayActions.clear).toHaveBeenCalledWith('conv-a');
+    const newChat = () => screen.getByRole('button', { name: 'New chat' });
+    expect(newChat()).toBeDisabled();
+    expect(newChat()).toHaveAttribute('title', 'This chat is already new');
 
-    act(() => install(viewOf(conversation({ activeRunId: 'run-1' }))));
-    expect(screen.getByRole('button', { name: 'New chat' })).toBeDisabled();
+    const asked = { id: 'u1', runId: 'r0', kind: 'user' as const, text: 'a question' };
+    act(() => install(viewOf(conversation({ transcript: [asked] }))));
+    expect(newChat()).toBeEnabled();
+    expect(newChat()).toHaveAttribute('title', 'New chat');
+    fireEvent.click(newChat());
+    expect(relayActions.newChat).toHaveBeenCalledWith('conv-a');
+
+    act(() => install(viewOf(conversation({ transcript: [asked], activeRunId: 'run-1' }))));
+    expect(newChat()).toBeDisabled();
+    expect(newChat()).toHaveAttribute('title', 'Finish or cancel the current run first');
   });
 
   it('opens the configuration through the relay, never through the IDE', () => {
@@ -490,7 +500,7 @@ describe('ownership phases', () => {
         frozen: false,
       })
     );
-    expect(screen.getAllByRole('status')).toHaveLength(1);
+    expect(screen.getAllByRole('status')).toHaveLength(2); // runs, chat events (#684)
     expect(announcer()).toHaveTextContent('answered');
     expect(document.activeElement).toBe(composer());
   });
@@ -529,6 +539,8 @@ describe('ownership phases', () => {
       composerFocusRevision: 0,
       processedThrough: 0,
       chatSurface: 'quiet',
+      folderLabel: '',
+      homeConversationId: null,
       conversations: {},
     };
     install(empty, { frozen: false });
