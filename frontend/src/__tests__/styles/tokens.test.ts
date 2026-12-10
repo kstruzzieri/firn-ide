@@ -255,6 +255,67 @@ it('holds AA contrast for bar names on the tinted command-bar gradient', () => {
   }
 });
 
+// #381 / #291: the Golem transcript reads its own --golem-* set, declared on
+// GolemPanel.module.css's `.panel` as references to tokens here. Each pair is
+// one the transcript paints, resolved through the stylesheet rather than
+// restated, so repointing a --golem-* name re-runs the floors #381 set:
+// body text 7:1, secondary and tertiary text 4.5:1, marks and boundaries 3:1.
+const golemPanelCss = readFileSync(
+  resolve(__dirname, '../../components/Golem/GolemPanel.module.css'),
+  'utf8'
+);
+
+function golemSet(selector: string): Record<string, RGB> {
+  const set: Record<string, RGB> = {};
+  for (const [, name, ref] of cssRule(golemPanelCss, selector).matchAll(
+    /--golem-([\w-]+):\s*var\(--([\w-]+)\)/g
+  )) {
+    set[name] = parseHex(token(ref));
+  }
+  return set;
+}
+
+it.each([['Quiet', '.panel']])(
+  'holds the %s Golem transcript to its contrast floors',
+  (_, selector) => {
+    const golem = golemSet(selector);
+    // Every name a pair below reads; a literal or a missing one fails here
+    // rather than as a TypeError inside contrast().
+    expect(Object.keys(golem)).toEqual(
+      expect.arrayContaining([
+        'ground',
+        'raised',
+        'code',
+        'body',
+        'heading',
+        'secondary',
+        'tertiary',
+      ])
+    );
+    const pairs: [string, RGB, RGB, number][] = [
+      ['answer text', golem.body, golem.ground, 7],
+      ['your question', golem.body, golem.raised, 7],
+      ['inline code, code blocks', golem.body, golem.code, 7],
+      ['headings', golem.heading, golem.ground, 7],
+      ['table header row', golem.heading, golem.raised, 7],
+      ['links', parseHex(token('accent-project')), golem.ground, 7],
+      ['tool rows, quotes, notices, error rows', golem.secondary, golem.ground, 4.5],
+      ['model line, link address, struck text', golem.tertiary, golem.ground, 4.5],
+      ['opened tool call: labels', golem.tertiary, golem.code, 4.5],
+      ['opened tool call: values', golem.secondary, golem.code, 4.5],
+      ['focus ring', parseHex(token('focus-ring')), golem.ground, 3],
+      ['failed tool and error marks', parseHex(token('status-error')), golem.ground, 3],
+      ['warning mark', parseHex(token('status-warning')), golem.ground, 3],
+    ];
+    for (const [pair, foreground, background, floor] of pairs) {
+      expect({ pair, passes: contrast(foreground, background) >= floor }).toEqual({
+        pair,
+        passes: true,
+      });
+    }
+  }
+);
+
 it('defines the #271 layout tokens', () => {
   expect(css).toMatch(/--panel-golem-width:\s*420px/);
   expect(css).toMatch(/--panel-rail-width:\s*40px/);

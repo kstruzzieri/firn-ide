@@ -14,15 +14,13 @@
  * the 12% tint over --surface-elevated, --accent-general lands at 2.98:1 and
  * --accent-docker at 3.06:1, both under the 4.5:1 text floor.
  *
- * Three hues are held locally rather than added to tokens.css, which carries
+ * Two hues are held locally rather than added to tokens.css, which carries
  * its own reviewed contrast contract:
  *   --golem-teal    the mockups' --go. A literal duplicating --accent-go
  *                   (tokens.css), deliberately invisible to that token's
  *                   dE-10 drift guard: repointing a workspace accent must
  *                   never restyle the workspace chip. If --accent-go moves,
  *                   this stays the mockups' color.
- *   --golem-purple  the mockups' --purple; the generic hue ramp already carries
- *                   that exact value with no workspace meaning attached.
  *   --golem-red     the mockups' cancel uses --err (#ef4444), which lands at
  *                   3.90:1 on its own 12% tint — under AA. Lifted to the ramp's
  *                   lighter red: same idiom, 5.00:1 (hover tint 18%, 4.53:1).
@@ -36,18 +34,39 @@
 .hues {
   --golem-accent: var(--accent);
   --golem-teal: #12b5cd;
-  --golem-purple: var(--palette-purple);
   --golem-red: var(--palette-red);
 }
 
+/*
+ * The transcript's own colour set, Quiet (#381, #291): one step darker than the
+ * other panels, with softer body text. Declared here, on the surface both hosts
+ * wrap the chat in, so the docked panel and the undocked window change together
+ * and tokens.css's shared --surface-panel / --text-primary stay as every other
+ * panel uses them. Each value is a named token; contrast lives in tokens.test.ts.
+ *   ground      what the chat sits on             --surface-frame
+ *   raised      your question, a table header     --surface-elevated
+ *   code        inline code, code blocks, an opened tool call  --surface-base
+ *   body        replies and questions             --text-reading, 12.7:1
+ *   heading     headings, bold, a table header    --text-emphasis
+ *   secondary   tool rows, quotes, notices        --text-secondary
+ *   tertiary    the model line, link addresses    --text-tertiary
+ */
 .panel {
+  --golem-ground: var(--surface-frame);
+  --golem-raised: var(--surface-elevated);
+  --golem-code: var(--surface-base);
+  --golem-body: var(--text-reading);
+  --golem-heading: var(--text-emphasis);
+  --golem-secondary: var(--text-secondary);
+  --golem-tertiary: var(--text-tertiary);
+
   display: flex;
   flex-direction: column;
   gap: 8px;
   height: 100%;
   min-height: 0;
   padding: 8px;
-  background-color: var(--surface-panel);
+  background-color: var(--golem-ground);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12px;
@@ -192,7 +211,7 @@
   align-items: center;
   gap: 6px;
   padding: 4px 2px;
-  color: var(--text-muted);
+  color: var(--golem-secondary);
   font-size: 11px;
 }
 
@@ -244,7 +263,7 @@
 .warning {
   margin: 0;
   padding: 2px 0;
-  color: var(--text-secondary);
+  color: var(--golem-secondary);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -309,8 +328,12 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   min-height: 0;
+  /* A wide undocked window reads in a centred column of about 76 characters,
+     so lines stay short and a question sits near its answer. At the docked
+     width the calc is negative and this is no padding at all. */
+  padding-inline: max(0px, calc((100% - 76ch) / 2));
   overflow-y: auto;
 }
 
@@ -338,7 +361,7 @@
   flex-direction: row;
   align-items: flex-start;
   gap: 6px;
-  color: var(--text-secondary);
+  color: var(--golem-secondary);
 }
 
 .entry.error .rowMark {
@@ -348,7 +371,7 @@
 /* #492: the model a turn went to, closing that turn as one quiet line. */
 .receipt {
   margin: 0;
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -358,7 +381,7 @@
   min-width: 0;
 }
 
-/* `.usr`: the prompt as a right-aligned chip on an elevated surface. */
+/* `.usr`: the prompt as a right-aligned chip on a raised surface. */
 .entry.user {
   align-items: flex-end;
 }
@@ -366,22 +389,25 @@
 .entry.user .bubble {
   max-width: 85%;
   padding: 7px 10px;
-  border: 1px solid var(--surface-border-subtle);
+  border: 1px solid var(--surface-border);
   border-radius: 8px;
-  background-color: var(--surface-hover);
+  background-color: var(--golem-raised);
+  color: var(--golem-body);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 /* `.asst`: flat text, no container at all. */
 .entry.assistant .bubble {
-  line-height: 1.5;
+  color: var(--golem-body);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 /*
  * Sanitized assistant markdown, scoped under `.markdown` so nothing here leaks
- * to the plain user/error rows. Kept compact for the ~280px dock. Contrast on
- * --surface-panel unless noted: --text-primary 16.30:1, --text-muted 6.71:1,
- * table --text-secondary 6.96:1, .mdLink --golem-accent 8.33:1; inline and
- * fenced code use --text-primary on --surface-frame at 17.19:1.
+ * to the plain user/error rows. Every colour is one of the panel's --golem-*
+ * set above; tokens.test.ts holds each pair to its floor.
  */
 .markdown {
   overflow-wrap: anywhere;
@@ -396,7 +422,7 @@
 }
 
 .markdown p {
-  margin: 6px 0;
+  margin: 8px 0;
 }
 
 .markdown h1,
@@ -405,29 +431,31 @@
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  margin: 8px 0 4px;
-  color: var(--text-primary);
-  font-weight: 700;
+  margin: 10px 0 6px;
+  color: var(--golem-heading);
+  font-weight: 600;
   line-height: 1.3;
 }
 
 .markdown h1 {
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .markdown h2 {
-  font-size: 13px;
+  font-size: 14px;
 }
 
+/* The body's size: the weight and the brighter tone set them apart. */
 .markdown h3,
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .markdown strong {
-  font-weight: 700;
+  color: var(--golem-heading);
+  font-weight: 600;
 }
 
 .markdown em {
@@ -435,36 +463,41 @@
 }
 
 .markdown del {
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   text-decoration: line-through;
 }
 
+/* Inline code and paths: the editor's mono face on its own inset, in the body
+   tone rather than a muted one. */
 .markdown code {
-  padding: 1px 4px;
-  border-radius: 3px;
-  background-color: var(--surface-frame);
-  color: var(--text-primary);
+  padding: 1px 5px;
+  border: 1px solid var(--surface-border-subtle);
+  border-radius: 4px;
+  background-color: var(--golem-code);
+  color: var(--golem-body);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* The fenced block scrolls inside its own box so the panel body never scrolls
    horizontally. */
 .markdown pre {
-  margin: 6px 0;
-  padding: 8px 10px;
-  border-radius: 5px;
-  background-color: var(--surface-frame);
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-border-subtle);
+  border-radius: 6px;
+  background-color: var(--golem-code);
   overflow-x: auto;
 }
 
 .markdown pre code {
   display: block;
   padding: 0;
+  border: 0;
   border-radius: 0;
   background: none;
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.6;
 }
 
 .markdown ul,
@@ -488,7 +521,11 @@
 }
 
 .markdown li {
-  margin: 2px 0;
+  margin: 4px 0;
+}
+
+.markdown li::marker {
+  color: var(--golem-tertiary);
 }
 
 /* A loose or task-list item wraps its text in a <p>; don't double its spacing. */
@@ -500,7 +537,7 @@
   margin: 6px 0;
   padding: 2px 0 2px 8px;
   border-left: 2px solid color-mix(in srgb, var(--golem-accent) 40%, transparent);
-  color: var(--text-muted);
+  color: var(--golem-secondary);
 }
 
 /* Links are our own inert span (never an <a>); style it as a link but with a
@@ -513,12 +550,12 @@
 }
 
 .mdLinkDestination {
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
 }
 
 /* Dropped image, shown as its alt text so the reply still reads. */
 .mdImage {
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   font-style: italic;
 }
 
@@ -528,105 +565,104 @@
   display: block;
   width: max-content;
   max-width: 100%;
-  margin: 6px 0;
+  margin: 8px 0;
   border-collapse: collapse;
   overflow-x: auto;
-  font-size: 11px;
+  font-size: 12px;
 }
 
+/* #381 item 6: `.markdown`'s `anywhere` lowers a cell's min-content width, so a
+   narrow column split words mid-word ("Workspa|ce"). `break-word` still breaks
+   a token too long for any column, but sizes each column to its longest word;
+   the table already scrolls on its own. */
 .markdown th,
 .markdown td {
-  padding: 3px 6px;
-  border: 1px solid var(--surface-border);
+  padding: 5px 9px;
+  border: 1px solid var(--surface-border-subtle);
+  overflow-wrap: break-word;
   text-align: left;
+  vertical-align: top;
 }
 
 .markdown th {
-  color: var(--text-primary);
-  font-weight: 700;
+  background-color: var(--golem-raised);
+  color: var(--golem-heading);
+  font-weight: 600;
 }
 
 .markdown td {
-  color: var(--text-secondary);
+  color: var(--golem-body);
 }
 
-/* `.tool`: a compact bordered chip, the tool's name in the mockups' purple.
-   The chip is a button now — clicking it reveals the operation detail below. */
+/* `.tool`: a tool call as one flat row, a wrench, the name and its state in
+   words (#291). No chip box and no hue of its own: the row is metadata beside
+   the answer. The row is a button that reveals the call's detail below it. */
 .entry.tool {
   align-items: flex-start;
-  color: var(--text-secondary);
+  color: var(--golem-secondary);
 }
 
-.toolChip {
+.toolChip,
+.clusterHeader {
   display: inline-flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: baseline;
+  align-items: center;
+  gap: 7px;
   max-width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--surface-border-subtle);
-  border-radius: 5px;
-  background-color: var(--surface-frame);
-  color: var(--text-secondary);
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--golem-secondary);
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--transition);
+  transition: color var(--transition);
 }
 
-.toolChip:hover {
-  background-color: var(--surface-hover);
+.toolChip:hover,
+.clusterHeader:hover {
+  color: var(--golem-heading);
 }
 
-.toolName {
-  color: var(--golem-purple);
+.toolChip:focus-visible,
+.clusterHeader:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The wrench. Its colour repeats what the words already say: red when a call
+   failed, the accent while one runs, quiet otherwise. */
+.toolIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--golem-tertiary);
+}
+
+.toolIcon[data-status='running'] {
+  color: var(--golem-accent);
+}
+
+.toolIcon[data-status='failed'] {
+  color: var(--status-error);
+}
+
+.toolName,
+.toolState {
   font-family: var(--font-mono);
 }
 
-.toolActivity {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
+/* A failure is said in the body tone, a step above the row, so it is read. */
+.toolState[data-status='failed'] {
+  color: var(--golem-body);
 }
 
-/*
- * A collapsed run of tool calls. The header carries the summary; since #697 a
- * failed group leads with a red circle, a running one ends with the word
- * "running", and a finished one carries nothing more. --text-secondary summary
- * text holds 6.96:1 on --surface-panel.
- */
+/* A collapsed run of tool calls: the same row, with the count and the names. */
 .cluster {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-}
-
-.clusterHeader {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--surface-border-subtle);
-  border-radius: 5px;
-  background-color: var(--surface-frame);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 10px;
-  cursor: pointer;
-  transition: background-color var(--transition);
-}
-
-.clusterHeader:hover {
-  background-color: var(--surface-hover);
-}
-
-.clusterMarker {
-  flex: none;
-  width: 11px;
-  height: 11px;
-  color: var(--status-error);
 }
 
 .clusterSummary {
@@ -637,34 +673,34 @@
   font-family: var(--font-mono);
 }
 
-.clusterRunning,
 .clusterChevron {
   flex: none;
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
 }
 
 .clusterBody {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: 2px;
+  padding-left: 20px;
 }
 
 /*
- * Chip detail: the honest fields plus the raw payload JSON as text. Labels in
- * --text-muted (6.71:1), values in --text-secondary (7.35:1) on --surface-frame;
- * the raw <pre> sits on --surface-base where --text-secondary holds 7.87:1.
+ * An opened tool call: the honest fields on the code inset, indented under the
+ * row, so the box survives on the transcript's ground (frame on frame would be
+ * 1.00:1). Labels on the tertiary step, values on the secondary.
  */
 .toolDetail {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  margin: 0;
+  margin: 0 0 0 20px;
   max-width: 100%;
   padding: 6px 8px;
   border: 1px solid var(--surface-border-subtle);
   border-radius: 5px;
-  background-color: var(--surface-frame);
+  background-color: var(--golem-code);
   font-size: 10px;
 }
 
@@ -676,14 +712,14 @@
 .detailPair dt {
   flex: none;
   min-width: 54px;
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   font-family: var(--font-mono);
 }
 
 .detailPair dd {
   min-width: 0;
   margin: 0;
-  color: var(--text-secondary);
+  color: var(--golem-secondary);
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
@@ -694,7 +730,7 @@
 
 .detailNote {
   margin: 0;
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   font-size: 10px;
 }
 

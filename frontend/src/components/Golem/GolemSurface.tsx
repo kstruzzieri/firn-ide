@@ -27,7 +27,7 @@ import type {
   ProjectedTranscript,
 } from '../../types/golemWindow';
 import { endpointScope } from '../../utils/golemConsentScope';
-import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
+import { AlertCircleIcon, AlertTriangleIcon, WrenchIcon } from '../icons';
 import styles from './GolemPanel.module.css';
 
 /**
@@ -240,6 +240,10 @@ function clusterStatus(entries: ProjectedTranscript[]): ToolStatus {
   return running ? 'running' : 'done';
 }
 
+/** Calls that ended abnormally; an interrupted call counts, as in `clusterStatus`. */
+const failedCount = (entries: ProjectedTranscript[]): number =>
+  entries.filter((entry) => entry.activity === 'failed' || entry.activity === 'interrupted').length;
+
 /** `search ×3, glob` — distinct tool names in first-seen order, counted. */
 function toolNameSummary(entries: ProjectedTranscript[]): string {
   const order: string[] = [];
@@ -280,9 +284,17 @@ const ToolChip = memo(function ToolChip(entry: ProjectedTranscript) {
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        {/* Two-tone like the mockups' `.k`: purple verb, neutral detail. */}
+        <WrenchIcon
+          className={styles.toolIcon}
+          data-status={clusterStatus([entry])}
+          aria-hidden="true"
+        />
         <span className={styles.toolName}>{entry.toolName || 'tool'}</span>
-        {entry.activity && <span className={styles.toolActivity}>{entry.activity}</span>}
+        {entry.activity && (
+          <span className={styles.toolState} data-status={clusterStatus([entry])}>
+            {entry.activity}
+          </span>
+        )}
       </button>
       {open && (
         <dl className={styles.toolDetail}>
@@ -344,17 +356,15 @@ function ToolCluster({
         aria-label={label}
         onClick={onToggle}
       >
-        {/* #697: only a failure is marked, and a live group says so in words.
-            Both hidden: the header's name already states the status. */}
-        {status === 'failed' && (
-          <AlertCircleIcon className={styles.clusterMarker} aria-hidden="true" />
-        )}
+        {/* #291: the status is in words, and the wrench's colour only repeats
+            it. Hidden: the header's name already states the status. */}
+        <WrenchIcon className={styles.toolIcon} data-status={status} aria-hidden="true" />
         <span className={styles.clusterSummary}>
           {entries.length} tools · {toolNameSummary(entries)}
         </span>
-        {status === 'running' && (
-          <span className={styles.clusterRunning} aria-hidden="true">
-            running
+        {status !== 'done' && (
+          <span className={styles.toolState} data-status={status} aria-hidden="true">
+            · {status === 'failed' ? `${failedCount(entries)} failed` : 'running'}
           </span>
         )}
         <span className={styles.clusterChevron} aria-hidden="true">

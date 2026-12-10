@@ -34,6 +34,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Golem's chat is easier to read for long stretches. It sits on a darker
+  ground with softer text, replies and questions are a size larger, headings
+  and bold text stand out a step, and times, model lines and link addresses
+  sit a step quieter than tool rows and notices. A tool call is one flat row
+  with a wrench, its name and its state in words, and the tool's name is no
+  longer purple. Narrow table columns wrap between words rather than inside
+  them, and a wide undocked window keeps replies in a column of about 76
+  characters. (#381, #291)
+
 - Golem no longer pulses or glows while it works: the icon stays still, and
   the blinking dots beside its name and in the working line are gone. The
   working line's words and timer show that a run is live, and the cursor at

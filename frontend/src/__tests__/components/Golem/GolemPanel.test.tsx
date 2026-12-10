@@ -2008,7 +2008,7 @@ describe('GolemPanel tool clustering', () => {
     expect(screen.getByText('glob')).toBeInTheDocument();
     // The running chip, and the header's own word for the group (#697).
     expect(within(screen.getByRole('button', { name: /glob/ })).getByText('running')).toBeVisible();
-    expect(within(header).getByText('running')).toBeInTheDocument();
+    expect(within(header).getByText('· running')).toBeInTheDocument();
   });
 
   it('reveals a tool chip detail as text, rendering markup literally', async () => {

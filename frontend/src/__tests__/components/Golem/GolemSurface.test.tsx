@@ -10,7 +10,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState, type ComponentType, type SVGProps } from 'react';
 import { GolemSurface, type GolemSurfaceActions } from '../../../components/Golem/GolemSurface';
-import { AlertCircleIcon, AlertTriangleIcon } from '../../../components/icons';
+import { AlertCircleIcon, AlertTriangleIcon, WrenchIcon } from '../../../components/icons';
 import { parseGolemView } from '../../../types/golemWindow';
 import type { GolemView } from '../../../types/golemWindow';
 
@@ -599,7 +599,7 @@ describe('GolemSurface status marks', () => {
     expect(error?.innerHTML).toBe(drawing(AlertCircleIcon));
   });
 
-  it('marks a failed tool group, says "running" on a live one, and leaves a finished one bare', () => {
+  it('leads every tool row with a wrench and says a failure or a live call in words (#291)', () => {
     const tool = (id: string, activity: string) => ({
       id,
       runId: RUN_A,
@@ -615,35 +615,43 @@ describe('GolemSurface status marks', () => {
           transcript: [
             tool('a1', 'done'),
             tool('a2', 'failed'),
+            tool('a3', 'interrupted'),
             reply('first'),
             tool('b1', 'done'),
             tool('b2', 'running'),
             reply('second'),
             tool('c1', 'done'),
             tool('c2', 'done'),
+            reply('third'),
+            tool('d1', 'failed'),
           ],
         })}
         actions={actionsMock()}
       />
     );
     const group = (status: RegExp) => screen.getByRole('button', { name: status });
+    const wrench = (row: HTMLElement) => row.querySelector('svg');
 
-    const failed = group(/2 tool calls, some failed/);
-    expect(failed.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
-    expect(failed.querySelector('svg')?.innerHTML).toBe(drawing(AlertCircleIcon));
-    expect(failed).not.toHaveTextContent('running');
+    // An interrupted call counts as failed, as the header's name already says.
+    const failed = group(/3 tool calls, some failed/);
+    expect(within(failed).getByText('· 2 failed')).toHaveAttribute('aria-hidden', 'true');
+    expect(wrench(failed)?.getAttribute('data-status')).toBe('failed');
 
     const running = group(/2 tool calls, in progress/);
-    expect(running.querySelector('svg')).toBeNull();
-    expect(within(running).getByText('running')).toHaveAttribute('aria-hidden', 'true');
+    expect(within(running).getByText('· running')).toHaveAttribute('aria-hidden', 'true');
+    expect(wrench(running)?.getAttribute('data-status')).toBe('running');
 
     const done = group(/2 tool calls, all completed/);
-    expect(done.querySelector('svg')).toBeNull();
-    expect(done).not.toHaveTextContent('running');
+    expect(done).not.toHaveTextContent(/failed|running/);
+    expect(wrench(done)?.getAttribute('data-status')).toBe('done');
 
-    // The old status dot carried its state as data-status; nothing does now.
-    for (const header of [failed, running, done]) {
-      expect(header.querySelector('[data-status]')).toBeNull();
+    // A lone call is the same row: its wrench, its name and its state.
+    const lone = screen.getByRole('button', { name: 'search failed' });
+    expect(wrench(lone)?.getAttribute('data-status')).toBe('failed');
+
+    for (const row of [failed, running, done, lone]) {
+      expect(wrench(row)).toHaveAttribute('aria-hidden', 'true');
+      expect(wrench(row)?.innerHTML).toBe(drawing(WrenchIcon));
     }
   });
 });
