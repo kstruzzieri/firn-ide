@@ -477,6 +477,8 @@ it('ships the transcript and finished runs of the open chat only', () => {
   const view = buildGolemView(useGolemStore.getState());
   const kept = view.conversations.c1;
   expect(kept.transcript).toEqual([]);
+  expect(seeded.queuedTurns.length).toBeGreaterThan(0);
+  expect(kept.queuedTurns).toEqual([]);
   // Only its live runs remain, for the background rows: the failed one goes.
   expect(Object.keys(seeded.runs)).toContain('r2');
   expect(Object.keys(kept.runs)).not.toContain('r2');

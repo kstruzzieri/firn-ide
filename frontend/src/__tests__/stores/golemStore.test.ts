@@ -2745,6 +2745,74 @@ describe('chats per workspace: review fixes (#684)', () => {
   });
 });
 
+describe('chats per workspace: review round 2 (#684)', () => {
+  const OTHER_LATER = `${OTHER_CONV}.bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+  const backendStatus = (over: Record<string, unknown> = {}) =>
+    statusPayload({
+      identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+      workspaceLabel: 'Backend',
+      ...over,
+    });
+
+  it('sends a follow-up a workspace switch held back once the next workspace loads', async () => {
+    hydrateReady();
+    uuidQueue = [RUN_A];
+    mockRunGolemTurn.mockResolvedValueOnce(admissionPayload(RUN_A));
+    store().submitTurn(CONV, 'first');
+    await flush();
+    store().submitTurn(CONV, 'follow-up');
+
+    // A switch to Backend is loading when Frontend's run ends.
+    useGolemStore.setState({ bridgePhase: 'binding' });
+    store().ingestEvent(eventPayload({ seq: 1, type: 'run.finished', payload: {} }));
+    expect(conv().queuedTurns[0].state).toBe('reopen-required');
+
+    uuidQueue = [RUN_B];
+    store().hydrateStatus(parseGolemStatus(backendStatus()));
+    await flush();
+    expect(conv().queuedTurns).toEqual([]);
+    expect(mockRunGolemTurn.mock.calls.at(-1)[0].identity).toMatchObject({
+      conversationId: CONV,
+      runId: RUN_B,
+    });
+  });
+
+  it("gives a chat adopted from another workspace's run the open folder's name and key", () => {
+    useGolemStore.setState({ folderLabel: 'firn-ide', repoKey: 'key-1' });
+    store().hydrateStatus(
+      parseGolemStatus(
+        statusPayload({
+          activeRuns: [
+            {
+              identity: runIdentity(RUN_A, {
+                workspaceId: OTHER_WS,
+                conversationId: OTHER_LATER,
+              }),
+              workspaceLabel: 'Backend',
+              state: 'running',
+            },
+          ],
+        })
+      )
+    );
+    expect(conv(OTHER_LATER)).toMatchObject({ folderLabel: 'firn-ide', repoKey: 'key-1' });
+  });
+
+  it('refuses queue edits while a workspace switch is loading', async () => {
+    hydrateReady();
+    uuidQueue = [RUN_A];
+    mockRunGolemTurn.mockReturnValueOnce(deferred<Record<string, unknown>>().promise);
+    store().submitTurn(CONV, 'first');
+    store().submitTurn(CONV, 'queued');
+    const queueId = conv().queuedTurns[0].queueId;
+    useGolemStore.setState({ bridgePhase: 'binding' });
+
+    const notReady = { ok: false, reason: 'Golem is not connected yet.' };
+    expect(store().updateQueuedTurn(CONV, queueId, 'edited')).toEqual(notReady);
+    expect(store().removeQueuedTurn(CONV, queueId)).toEqual(notReady);
+  });
+});
+
 describe('chat titles (#684)', () => {
   it('keeps a short question whole and cuts a long one at a word', () => {
     expect(chatTitle('  short   one ')).toBe('short one');

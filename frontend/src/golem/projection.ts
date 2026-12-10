@@ -47,8 +47,8 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     ProjectedConversation
   >;
   for (const [id, c] of Object.entries(state.conversations)) {
-    // Only the open chat ships its transcript and finished runs (#684): kept
-    // chats would otherwise grow every view toward the relay's size limit.
+    // Only the open chat ships its transcript, queue and finished runs (#684):
+    // kept chats would otherwise grow every view toward the relay's size limit.
     // Any other chat needs only its name, its time and its live runs, for the
     // list and the background rows.
     const open = id === state.selectedConversationId;
@@ -63,7 +63,10 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
       initError: c.initError,
       destination: c.destination,
       activeRunId: c.activeRunId,
-      queuedTurns: c.queuedTurns.map((turn) => ({ ...turn, contextRefs: [...turn.contextRefs] })),
+      queuedTurns: (open ? c.queuedTurns : []).map((turn) => ({
+        ...turn,
+        contextRefs: [...turn.contextRefs],
+      })),
       transcript: (open ? c.transcript : []).map((entry) => ({
         id: entry.id,
         runId: entry.runId,

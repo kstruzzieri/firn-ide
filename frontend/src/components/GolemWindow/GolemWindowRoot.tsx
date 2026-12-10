@@ -159,7 +159,11 @@ export function GolemWindowRoot() {
             type="button"
             className={barStyles.control}
             aria-label="New chat"
-            title={newChat?.title ?? CONNECTING}
+            title={
+              composerPending
+                ? 'Waiting for the main window to answer'
+                : (newChat?.title ?? CONNECTING)
+            }
             disabled={!canNewChat}
             onClick={() => {
               if (!canNewChat || conversationId === null) return;
