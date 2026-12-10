@@ -1,14 +1,15 @@
-import { useMemo, type KeyboardEvent } from 'react';
+import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useDraftStore } from '../../golem/draftStore';
 import { reportGolemWindowError, undockGolem } from '../../golem/windowRelay';
 import {
   activeRunOf,
   buildGolemView,
+  chatPlace,
   newChatState,
+  readOnlyCause,
   selectedConversation,
   STATUS_LABEL,
-  workspaceName,
 } from '../../golem/projection';
 import { useGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
@@ -47,18 +48,6 @@ const reportRefusal = (result: GolemActionResult): void => {
   if (result.ok) return;
   useIDEStore.getState().showToast(result.reason ?? UNEXPLAINED_REFUSAL, 'error');
 };
-
-/**
- * Escape closes the connection disclosure and hands focus back to its summary —
- * the behaviour a dialog-like disclosure owes the keyboard, which `<details>`
- * does not supply on its own.
- */
-function closeDetailsOnEscape(event: KeyboardEvent<HTMLDetailsElement>) {
-  if (event.key !== 'Escape' || !event.currentTarget.open) return;
-  event.preventDefault();
-  event.currentTarget.open = false;
-  event.currentTarget.querySelector<HTMLElement>('summary')?.focus();
-}
 
 interface GolemPanelProps {
   /**
@@ -148,7 +137,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
 
   const activeRun = activeRunOf(conversation);
   const statusLabel = activeRun ? STATUS_LABEL[activeRun.phase] : undefined;
-  const destination = conversation?.destination ?? null;
+  const readOnly = conversation !== null && readOnlyCause(view, conversation) !== null;
 
   // New chat starts another chat and keeps this one (#684). Whenever it is off
   // its tooltip names why (board F), so it is never refused after a click.
@@ -173,7 +162,20 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
             // status in `meta` names its phase.
             <img src={golemIcon} alt="" draggable={false} />
           }
-          meta={statusLabel ? <span className={styles.srOnly}>{statusLabel}</span> : undefined}
+          meta={
+            <>
+              {/* Layout O (#684): the chat's folder and workspace, shortened
+                  with an ellipsis (the tooltip has it all), and a read-only
+                  chat's state outside that span, so it is never cut off. */}
+              {conversation && (
+                <span className={styles.hdrContext} title={chatPlace(conversation)}>
+                  {chatPlace(conversation)}
+                </span>
+              )}
+              {readOnly && <span className={styles.hdrRo}>· Read-only</span>}
+              {statusLabel && <span className={styles.srOnly}>{statusLabel}</span>}
+            </>
+          }
           controls={
             <>
               <PanelBarButton label="Configuration" onClick={actions.openConfig}>
@@ -209,35 +211,6 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
           }
           onCollapse={() => useIDEStore.getState().setGolemPanelCollapsed(true)}
         />
-        <div className={styles.chipsRow}>
-          <span className={styles.workspace}>
-            {conversation ? workspaceName(conversation) : 'No workspace'}
-          </span>
-          {destination && (
-            <span className={styles.badge} data-classification={destination.classification}>
-              {destination.classification === 'local' ? 'Local' : 'Remote'}
-            </span>
-          )}
-          {!destination && <span className={styles.badge}>Unknown</span>}
-          {destination && (
-            <span className={styles.modelChip}>
-              <span className={styles.provider}>{destination.provider}</span>
-              <span aria-hidden="true">·</span>
-              <span className={styles.model}>{destination.model}</span>
-            </span>
-          )}
-          {/* D5: the exact endpoint stays reachable — it is the only place the
-              machine a prompt would reach is spelled out — but behind a native
-              disclosure instead of a permanent third row. Escape closes it and
-              returns focus to the summary. */}
-          <details className={styles.chipDetails} onKeyDown={closeDetailsOnEscape}>
-            <summary className={styles.chipSummary}>Connection</summary>
-            <div className={styles.chipDetailsBody}>
-              {destination && <span className={styles.endpoint}>{destination.endpoint}</span>}
-              <span>Context: prompt only</span>
-            </div>
-          </details>
-        </div>
       </div>
 
       {/* Spec §5.3: the frozen host says why its composer is disabled. */}

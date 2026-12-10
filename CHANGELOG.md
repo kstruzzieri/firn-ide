@@ -52,6 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Golem's header names the folder and workspace the open chat belongs to, and
+  says "Read-only" when you can't continue that chat here. The row of labels
+  under the header is gone: the chat bar takes its place, and a model button
+  beside Send shows the model and where it runs, as a screen and "Local" or a
+  cloud and "Remote". It opens the model, provider, where it runs, the
+  endpoint and what context is sent. The undocked window works the same way,
+  and when the window is narrow it hides the word GOLEM so the workspace name
+  fits. (#684)
+
 - Golem's chat is easier to read for long stretches. It sits on a darker
   ground with softer text, replies and questions are a size larger, headings
   and bold text stand out a step, and times, model lines and link addresses

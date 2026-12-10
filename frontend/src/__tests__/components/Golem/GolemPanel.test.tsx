@@ -266,19 +266,39 @@ beforeEach(() => {
 // ── identity and destination ──────────────────────────────────────────────────
 
 describe('GolemPanel destination', () => {
-  it('shows the backend workspace label, classification, provider, model, and endpoint', async () => {
+  // #684 layout O: the chips row is gone. The header names the chat's place,
+  // and the model button on the Send row says where a prompt goes.
+  const modelButton = () => screen.getByRole('button', { name: /^Model and connection/ });
+
+  it('names the place in the header and the model on the Send row', async () => {
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
 
-    expect(screen.getByText('Frontend')).toBeInTheDocument();
-    expect(screen.getByText('Local')).toBeInTheDocument();
-    expect(screen.getByText('ollama')).toBeInTheDocument();
-    expect(screen.getByText('qwen3')).toBeInTheDocument();
+    const header = screen.getByRole('group', { name: 'Golem panel header' });
+    expect(within(header).getByText('Frontend')).toHaveAttribute('title', 'Frontend');
+    expect(within(header).queryByText('· Read-only')).not.toBeInTheDocument();
+    expect(screen.queryByText('Connection')).not.toBeInTheDocument();
 
-    // The endpoint moved behind the Connection disclosure (#271 D5).
-    await userEvent.click(screen.getByText('Connection'));
-    expect(screen.getByText('http://127.0.0.1:11434')).toBeVisible();
+    expect(modelButton()).toHaveAccessibleName('Model and connection: qwen3 via ollama, Local');
+    expect(modelButton()).toHaveTextContent('qwen3·Local');
+    expect(modelButton()).toHaveAttribute('aria-expanded', 'false');
+
+    await userEvent.click(modelButton());
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(modelButton()).toHaveAttribute('aria-controls', details.id);
+    expect(
+      [...details.querySelectorAll('dt')].map((term) => [
+        term.textContent,
+        term.nextElementSibling?.textContent,
+      ])
+    ).toEqual([
+      ['Model', 'qwen3'],
+      ['Provider', 'ollama'],
+      ['Runs on', 'This computer (Local)'],
+      ['Endpoint', 'http://127.0.0.1:11434'],
+      ['Context', 'Prompt only'],
+    ]);
   });
 
   it('paints the app-wide Golem chat colours and follows a change at once (#684)', () => {
@@ -293,22 +313,21 @@ describe('GolemPanel destination', () => {
     expect(panel).toHaveAttribute('data-surface', 'ink');
   });
 
-  it('classifies a remote destination as Remote', () => {
+  it('says Remote by its word and a cloud, never by colour alone', async () => {
     hydrate({ destination: remoteDestination });
     selectFocused();
     render(<GolemPanel visible />);
 
-    expect(screen.getByText('Remote')).toBeInTheDocument();
-    expect(screen.queryByText('Local')).not.toBeInTheDocument();
-  });
+    expect(modelButton()).toHaveAccessibleName(
+      `Model and connection: ${remoteDestination.model} via ${remoteDestination.provider}, Remote`
+    );
+    expect(modelButton()).toHaveAttribute('data-classification', 'remote');
+    expect(within(modelButton()).getByText('Remote')).toBeInTheDocument();
+    expect(within(modelButton()).queryByText('Local')).not.toBeInTheDocument();
+    expect(modelButton().querySelector('svg path')).not.toBeNull(); // the cloud, not the screen's rect
 
-  it('states the fixed prompt-only context scope', async () => {
-    hydrate();
-    selectFocused();
-    render(<GolemPanel visible />);
-
-    await userEvent.click(screen.getByText('Connection'));
-    expect(screen.getByText('Context: prompt only')).toBeVisible();
+    await userEvent.click(modelButton());
+    expect(screen.getByText(`${new URL(remoteDestination.endpoint).host} (Remote)`)).toBeVisible();
   });
 });
 
@@ -710,6 +729,9 @@ describe('GolemPanel blocked states', () => {
     ).toBeInTheDocument();
     expect(composer()).toBeDisabled();
     expect(composer()).toHaveAttribute('placeholder', 'Switch to Frontend to continue this chat');
+    // The header says so outside the shortened place, so it is never cut off.
+    const header = screen.getByRole('group', { name: 'Golem panel header' });
+    expect(within(header).getByText('· Read-only')).not.toHaveClass('hdrContext');
     expect(sendButton()).toBeDisabled();
   });
 
@@ -2149,9 +2171,9 @@ describe('#271 command bar', () => {
     render(<GolemPanel visible />);
     expect(screen.getByRole('group', { name: 'Golem panel header' })).toBeInTheDocument();
     expect(screen.getByText('GOLEM')).toBeInTheDocument();
-    // No hydrated destination: the chips row still says which machine it is,
-    // honestly, rather than dropping the classification badge entirely.
-    expect(screen.getByText('Unknown')).toBeInTheDocument();
+    // No hydrated destination: no model button, so nothing claims Local or
+    // Remote for a destination nobody knows.
+    expect(screen.queryByRole('button', { name: /^Model and connection/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Configuration' }));
     expect(useGolemStore.getState()).toMatchObject({ configTabOpen: true, configTabFocused: true });
@@ -2167,22 +2189,22 @@ describe('#271 command bar', () => {
     expect(useIDEStore.getState().isGolemPanelCollapsed).toBe(true);
   });
 
-  it('keeps the connection details behind an accessible disclosure closed by Escape', async () => {
+  it('opens the connection details from the model button and closes them on Escape', async () => {
     hydrate();
     render(<GolemPanel visible />);
-    const summary = screen.getByText('Connection');
-    expect(screen.getByText('Context: prompt only')).not.toBeVisible();
-    await userEvent.click(summary);
-    expect(screen.getByText('Context: prompt only')).toBeVisible();
+    const button = screen.getByRole('button', { name: /^Model and connection/ });
+    await userEvent.click(button);
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(within(details).getByText('Prompt only')).toBeVisible();
 
-    // Escape reaches the disclosure from anywhere inside it, so the assertion
-    // starts from focus that is not already on the summary.
-    summary.blur();
-    fireEvent.keyDown(summary.closest('details') as HTMLElement, { key: 'Escape' });
+    // Escape reaches the details from anywhere inside them, so the assertion
+    // starts from focus that is not already on the button.
+    button.blur();
+    fireEvent.keyDown(details, { key: 'Escape' });
 
-    expect(screen.getByText('Context: prompt only')).not.toBeVisible();
-    // Dismissing a disclosure must hand the keyboard back to the control that
-    // opened it, not drop focus on the document (spec §7).
-    expect(document.activeElement).toBe(summary);
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    // Dismissing them hands the keyboard back to the control that opened them.
+    expect(document.activeElement).toBe(button);
   });
 });

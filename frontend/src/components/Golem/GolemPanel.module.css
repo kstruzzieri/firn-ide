@@ -14,26 +14,20 @@
  * the 12% tint over --surface-elevated, --accent-general lands at 2.98:1 and
  * --accent-docker at 3.06:1, both under the 4.5:1 text floor.
  *
- * Two hues are held locally rather than added to tokens.css, which carries
+ * One hue is held locally rather than added to tokens.css, which carries
  * its own reviewed contrast contract:
- *   --golem-teal    the mockups' --go. A literal duplicating --accent-go
- *                   (tokens.css), deliberately invisible to that token's
- *                   dE-10 drift guard: repointing a workspace accent must
- *                   never restyle the workspace chip. If --accent-go moves,
- *                   this stays the mockups' color.
  *   --golem-red     the mockups' cancel uses --err (#ef4444), which lands at
  *                   3.90:1 on its own 12% tint — under AA. Lifted to the ramp's
  *                   lighter red: same idiom, 5.00:1 (hover tint 18%, 4.53:1).
  *
  * `.hues` carries them for a host whose Golem chrome sits outside `.panel`:
- * the undocked window draws its chips row as a sibling of it, so
- * the window root wears `.hues` too. That root also carries
+ * the undocked window draws its title bar as a sibling of it, so the window
+ * root wears `.hues` too. That root also carries
  * data-accent="project", so --golem-accent resolves to the same blue there.
  */
 .panel,
 .hues {
   --golem-accent: var(--accent);
-  --golem-teal: #12b5cd;
   --golem-red: var(--palette-red);
 }
 
@@ -89,7 +83,7 @@
   --golem-body: var(--text-reading-soft);
 }
 
-/* Full-bleed chrome: the bar and chips row sit above the padded chat body
+/* Full-bleed chrome: the command bar sits above the padded chat body
    (the same negative-margin idiom the retired header used). */
 .chrome {
   display: flex;
@@ -106,54 +100,32 @@
   line-height: 1;
 }
 
-.chipsRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  background-color: var(--surface-elevated);
-  border-bottom: 1px solid var(--surface-border-subtle);
-}
-
-.chipDetails {
+/*
+ * Layout O (#684): the header names the chat's folder and workspace after
+ * GOLEM, in secondary text that shortens with an ellipsis (the title carries
+ * the whole name). A read-only chat says so outside the shortened span, so the
+ * words are never cut off. Both sit in the command bar's meta slot.
+ */
+.hdrContext {
   min-width: 0;
-  font-size: 10px;
-  color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
-.chipSummary {
-  display: inline-block;
-  padding: 2px 7px;
-  border: 1px solid var(--surface-border);
-  border-radius: 5px;
-  font-family: var(--font-mono);
-  line-height: 1.6;
-  cursor: pointer;
-  list-style: none;
-}
-
-.chipSummary::-webkit-details-marker {
-  display: none;
-}
-
-.chipSummary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.chipDetails[open] .chipSummary {
+.hdrRo {
+  flex: none;
   color: var(--text-primary);
-  border-color: var(--golem-accent);
-}
-
-.chipDetailsBody {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin-top: 6px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 /* The streaming caret's blink: the one thing a run animates. */
@@ -161,63 +133,6 @@
   50% {
     opacity: 0.4;
   }
-}
-
-.workspace,
-.badge,
-.modelChip {
-  flex: none;
-  padding: 2px 7px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.6;
-}
-
-/* `.chip.ws` */
-.workspace {
-  min-width: 0;
-  max-width: 100%;
-  border-color: color-mix(in srgb, var(--golem-teal) 35%, transparent);
-  background-color: color-mix(in srgb, var(--golem-teal) 12%, transparent);
-  color: var(--golem-teal);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* Not in the mockups, and not droppable: which machine the prompt would reach
-   is the panel's whole safety story. Given chip geometry so it sits in the row. */
-.badge {
-  border-color: var(--surface-border);
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.badge[data-classification='remote'] {
-  border-color: var(--status-warning);
-  color: var(--status-warning);
-}
-
-/* `.chip.model` — truncation lives on the provider/model children:
-   text-overflow is inert on a flex container itself. */
-.modelChip {
-  display: inline-flex;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-  background-color: var(--surface-hover);
-  color: var(--text-secondary);
-}
-
-.provider,
-.model {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* The working line under the transcript: an obvious "agent is running" notice,
@@ -238,10 +153,118 @@
   font-variant-numeric: tabular-nums;
 }
 
-.endpoint {
+/*
+ * The chat band (#684 layout O): the chat bar joins the header block, on the
+ * tab-bar ground with a --border-strong line beneath (3.96:1 against Quiet's
+ * ground; the ground step alone is 1.16:1). Full bleed like `.chrome`: the
+ * negative margins cancel the panel's padding and its gap above.
+ */
+.chatBand {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  margin: -8px -8px 0;
+  padding: 6px 10px;
+  border-top: 1px solid var(--surface-border-subtle);
+  border-bottom: 1px solid var(--golem-edge);
+  background-color: var(--surface-elevated);
+}
+
+/*
+ * The model button (#684 layout O), on the Send row and pushed right. Where a
+ * prompt goes is the panel's safety signal, so Local and Remote differ by
+ * shape and word (screen or cloud icon; "Remote" in amber), never colour
+ * alone. It opens the connection details upward, right-aligned.
+ */
+.destAnchor {
+  position: relative;
+  display: flex;
   min-width: 0;
+  margin-left: auto;
+}
+
+.destButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--golem-edge);
+  border-radius: 5px;
+  background-color: var(--golem-list);
+  color: var(--golem-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.destButton:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  color: var(--golem-heading);
+}
+
+.destButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.destButton svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.destButton[aria-expanded='true'] .destChevron {
+  transform: rotate(180deg);
+}
+
+.destModel {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--golem-heading);
   font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.destButton[data-classification='remote'] .destWhereWord {
+  color: var(--status-warning);
+}
+
+.destPop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  width: 300px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 10px;
+  border: 1px solid var(--golem-edge);
+  border-radius: 8px;
+  background-color: var(--golem-list);
+}
+
+.destPop dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 11px;
+}
+
+.destPop dt {
+  color: var(--golem-tertiary);
+}
+
+.destPop dd {
+  min-width: 0;
+  margin: 0;
   overflow-wrap: anywhere;
+  color: var(--golem-body);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
 }
 
 /*

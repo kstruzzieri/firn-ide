@@ -27,7 +27,7 @@ import {
   turnReceipts,
   workspaceName,
 } from '../../golem/projection';
-import type { RunPhase } from '../../types/golem';
+import type { ProviderDestination, RunPhase } from '../../types/golem';
 import type {
   GolemView,
   ProjectedConversation,
@@ -39,7 +39,9 @@ import {
   AlertCircleIcon,
   AlertTriangleIcon,
   ChevronDownIcon,
+  CloudIcon,
   ListIcon,
+  MonitorIcon,
   WrenchIcon,
 } from '../icons';
 import styles from './GolemPanel.module.css';
@@ -85,6 +87,96 @@ function chatEventText(
   if (switchedWorkspace) return `Golem: ${place}. ${sentence(name)}`;
   if (isNew) return 'New chat started. The chat you left is in Chats.';
   return `Opened ${name}`;
+}
+
+/** Where a remote endpoint runs, for the details: its host, or the whole value. */
+function endpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).host || endpoint;
+  } catch {
+    return endpoint;
+  }
+}
+
+/**
+ * The model button on the Send row (#684 layout O), replacing the chips row.
+ * Which machine a prompt reaches is the panel's safety signal, so the button
+ * names it by shape and word: a screen and "Local", or a cloud and "Remote".
+ * It opens the connection details upward; Escape closes them and returns
+ * focus to the button, as the Connection disclosure did.
+ */
+function ModelButton({
+  destination,
+  disabled,
+}: {
+  destination: ProviderDestination;
+  disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const detailsId = useId();
+  const local = destination.classification === 'local';
+  const where = local ? 'Local' : 'Remote';
+
+  // A click anywhere else closes the details; text inside them stays selectable.
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: MouseEvent) => {
+      if (!anchorRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    return () => document.removeEventListener('mousedown', onPointer);
+  }, [open]);
+
+  return (
+    <span
+      ref={anchorRef}
+      className={styles.destAnchor}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open) return;
+        event.preventDefault();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }}
+    >
+      {open && (
+        <div className={styles.destPop} id={detailsId} role="group" aria-label="Connection details">
+          <dl>
+            <dt>Model</dt>
+            <dd>{destination.model}</dd>
+            <dt>Provider</dt>
+            <dd>{destination.provider}</dd>
+            <dt>Runs on</dt>
+            <dd>
+              {local ? 'This computer' : endpointHost(destination.endpoint)} ({where})
+            </dd>
+            <dt>Endpoint</dt>
+            <dd>{destination.endpoint}</dd>
+            <dt>Context</dt>
+            <dd>Prompt only</dd>
+          </dl>
+        </div>
+      )}
+      <button
+        ref={buttonRef}
+        type="button"
+        className={styles.destButton}
+        data-classification={destination.classification}
+        aria-expanded={open}
+        aria-controls={open ? detailsId : undefined}
+        aria-label={`Model and connection: ${destination.model} via ${destination.provider}, ${where}`}
+        disabled={disabled}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {local ? <MonitorIcon aria-hidden="true" /> : <CloudIcon aria-hidden="true" />}
+        <span className={styles.destModel}>{destination.model}</span>
+        <span aria-hidden="true">·</span>
+        <span className={styles.destWhereWord}>{where}</span>
+        <ChevronDownIcon className={styles.destChevron} aria-hidden="true" />
+      </button>
+    </span>
+  );
 }
 
 /**
@@ -965,6 +1057,65 @@ export function GolemSurface({
 
   return (
     <>
+      {/* The chat band (#684 layout O): part of the header block, under the
+          host's bar; the list opens inline beneath it. */}
+      {conversation && (
+        <div className={styles.chatBand}>
+          <div className={styles.chatBar}>
+            {cause === null && (
+              <button
+                ref={toggleRef}
+                type="button"
+                className={styles.chatToggle}
+                aria-expanded={showList}
+                aria-controls={showList ? listId : undefined}
+                disabled={frozen}
+                onClick={() => setListOpen((open) => !open)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || !showList) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setListOpen(false);
+                }}
+              >
+                <ListIcon className={styles.chatToggleIcon} aria-hidden="true" />
+                <span>Chats</span>
+                <span className={styles.chatCount}>{chats.length}</span>
+                <ChevronDownIcon className={styles.chatChevron} aria-hidden="true" />
+              </button>
+            )}
+            <p className={styles.chatCurrent}>
+              <span
+                className={styles.chatName}
+                data-new={conversation.title === null ? 'true' : undefined}
+              >
+                {chatName(conversation)}
+              </span>
+              <span className={styles.chatTime}>{formatChatTime(conversation.lastActivityAt)}</span>
+            </p>
+          </div>
+        </div>
+      )}
+      {showList && conversationId !== null && (
+        <ChatList
+          id={listId}
+          chats={chats}
+          currentId={conversationId}
+          place={chatPlace(conversation!)}
+          disabled={frozen}
+          onPick={(id) => {
+            if (frozen) return;
+            setListOpen(false);
+            // Selecting arms the composer's focus, so the pick lands there.
+            actions.select(id);
+          }}
+          onClose={() => {
+            setListOpen(false);
+            toggleRef.current?.focus();
+          }}
+        />
+      )}
+
       {notice && (
         <p className={styles.notice}>
           {notice}
@@ -1001,60 +1152,6 @@ export function GolemSurface({
         </div>
       )}
 
-      {conversation && (
-        <div className={styles.chatBar}>
-          {cause === null && (
-            <button
-              ref={toggleRef}
-              type="button"
-              className={styles.chatToggle}
-              aria-expanded={showList}
-              aria-controls={showList ? listId : undefined}
-              disabled={frozen}
-              onClick={() => setListOpen((open) => !open)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape' || !showList) return;
-                event.preventDefault();
-                event.stopPropagation();
-                setListOpen(false);
-              }}
-            >
-              <ListIcon className={styles.chatToggleIcon} aria-hidden="true" />
-              <span>Chats</span>
-              <span className={styles.chatCount}>{chats.length}</span>
-              <ChevronDownIcon className={styles.chatChevron} aria-hidden="true" />
-            </button>
-          )}
-          <p className={styles.chatCurrent}>
-            <span
-              className={styles.chatName}
-              data-new={conversation.title === null ? 'true' : undefined}
-            >
-              {chatName(conversation)}
-            </span>
-            <span className={styles.chatTime}>{formatChatTime(conversation.lastActivityAt)}</span>
-          </p>
-        </div>
-      )}
-      {showList && conversationId !== null && (
-        <ChatList
-          id={listId}
-          chats={chats}
-          currentId={conversationId}
-          place={chatPlace(conversation!)}
-          disabled={frozen}
-          onPick={(id) => {
-            if (frozen) return;
-            setListOpen(false);
-            // Selecting arms the composer's focus, so the pick lands there.
-            actions.select(id);
-          }}
-          onClose={() => {
-            setListOpen(false);
-            toggleRef.current?.focus();
-          }}
-        />
-      )}
       {/* Provider-supplied strings: two identical warnings are still two rows.
           Such a string need not say it is a warning, so the glyph is named (#697). */}
       {inlineWarnings.map((warning, index) => (
@@ -1291,6 +1388,9 @@ export function GolemSurface({
             >
               Retry
             </button>
+          )}
+          {conversation?.destination && (
+            <ModelButton destination={conversation.destination} disabled={frozen} />
           )}
         </div>
       </div>

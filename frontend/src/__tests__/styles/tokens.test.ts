@@ -314,6 +314,7 @@ it.each([
     ])
   );
   const hover = parseHex(token('surface-hover'));
+  const band = parseHex(token('surface-elevated'));
   const focusRing = parseHex(token('focus-ring'));
   const openRow = composite(parseHex(token('accent-project')), golem.list, 0.12);
   const pairs: [string, RGB, RGB, number][] = [
@@ -344,6 +345,16 @@ it.each([
     ['focus ring on the list', focusRing, golem.list, 3],
     ['focus ring on a hovered row', focusRing, hover, 3],
     ['focus ring on the open chat', focusRing, openRow, 3],
+    // Layout O (#684): the chat band on the tab-bar ground, its line against
+    // the chat, and the model button with its details.
+    ['open chat name in the band', golem.heading, band, 7],
+    ['time in the band', golem.tertiary, band, 4.5],
+    ['line under the band', golem.edge, golem.ground, 3],
+    ['model button', golem.secondary, golem.list, 4.5],
+    ['model name on the button', golem.heading, golem.list, 7],
+    ['the word Remote', parseHex(token('status-warning')), golem.list, 4.5],
+    ['connection details: labels', golem.tertiary, golem.list, 4.5],
+    ['connection details: values', golem.body, golem.list, 7],
   ];
   for (const [pair, foreground, background, floor] of pairs) {
     expect({ pair, passes: contrast(foreground, background) >= floor }).toEqual({

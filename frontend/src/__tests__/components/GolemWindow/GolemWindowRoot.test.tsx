@@ -8,7 +8,7 @@
  * the whole suite fail on import rather than on some later assertion.
  */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isMac } from '../../../utils/platform';
@@ -280,12 +280,39 @@ describe('window chrome', () => {
     expect(requestReDockMock).toHaveBeenCalledTimes(1);
   });
 
-  it('classifies a missing destination as Unknown, never as Remote', () => {
+  // #684 layout O: no chips row; the title bar names the place and the model
+  // button by Send says where a prompt goes.
+  it('claims no destination it does not know', () => {
     install(viewOf());
     render(<GolemWindowRoot />);
-    expect(screen.getByText('Unknown')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Model and connection/ })).toBeNull();
     expect(screen.queryByText('Remote')).not.toBeInTheDocument();
     expect(screen.queryByText('Local')).not.toBeInTheDocument();
+  });
+
+  it('names the place in the title bar, and a read-only chat says so', () => {
+    install(viewOf(conversation({ folderLabel: 'firn-ide' })));
+    render(<GolemWindowRoot />);
+    const titlebar = screen.getByRole('banner');
+    expect(within(titlebar).getByText('firn-ide · Frontend')).toHaveAttribute(
+      'title',
+      'firn-ide · Frontend'
+    );
+    expect(within(titlebar).queryByText('· Read-only')).not.toBeInTheDocument();
+
+    act(() =>
+      install({
+        ...viewOf(conversation({ folderLabel: 'firn-ide' })),
+        hydratedIdentity: { ...identity('conv-a'), repoEpoch: 99 },
+      })
+    );
+    expect(within(titlebar).getByText('· Read-only')).toBeInTheDocument();
+    // Below 520px the word GOLEM is read but not shown, so the place fits.
+    const css = readFileSync(
+      resolve(__dirname, '../../../components/GolemWindow/GolemWindowRoot.module.css'),
+      'utf8'
+    );
+    expect(css).toMatch(/@media \(max-width: 519px\) \{\s*\.name \{[^}]*clip: rect\(0, 0, 0, 0\)/);
   });
 
   it('keeps the endpoint and context reachable from the keyboard', () => {
@@ -303,16 +330,19 @@ describe('window chrome', () => {
       )
     );
     render(<GolemWindowRoot />);
-    expect(screen.getByText('Remote')).toBeInTheDocument();
+    const button = screen.getByRole('button', {
+      name: 'Model and connection: claude via anthropic, Remote',
+    });
 
-    const summary = screen.getByText('Connection');
-    fireEvent.click(summary);
-    expect(screen.getByText('https://api.example.test/v1')).toBeVisible();
-    expect(screen.getByText(/context/i)).toBeVisible();
+    fireEvent.click(button);
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(within(details).getByText('https://api.example.test/v1')).toBeVisible();
+    expect(within(details).getByText('Prompt only')).toBeVisible();
 
-    // Escape closes the disclosure and hands focus back to its summary.
-    fireEvent.keyDown(summary, { key: 'Escape' });
-    expect(summary.closest('details')).not.toHaveAttribute('open');
+    // Escape closes the details and hands focus back to the button.
+    fireEvent.keyDown(details, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(document.activeElement).toBe(button);
   });
 
   it('gates New chat on the projected chat and says why it is off (#684)', () => {
@@ -628,7 +658,7 @@ describe('window chrome contract', () => {
     expect(block(css, '.titlebar {')).toContain('--wails-draggable: drag');
     const noDrag = block(css, '.titlebar button');
     expect(noDrag).toContain('--wails-draggable: no-drag');
-    for (const selector of ['.titlebar a', ".titlebar [role='button']", '.chips', '.error']) {
+    for (const selector of ['.titlebar a', ".titlebar [role='button']", '.error']) {
       expect(noDrag).toContain(selector);
     }
   });
@@ -678,12 +708,19 @@ describe('window chrome contract', () => {
           runs: {
             r1: { identity: { ...identity('conv-a'), runId: 'r1' }, phase: 'running', lastSeq: 0 },
           },
+          destination: {
+            provider: 'anthropic',
+            model: 'claude',
+            endpoint: 'https://api.example.test/v1',
+            classification: 'remote',
+            digest: 'abc',
+          },
         })
       )
     );
     render(<GolemWindowRoot />);
-    // Each state a hue is drawn in: the run is live and the disclosure open.
-    screen.getByText('Connection').closest('details')!.open = true;
+    // Each state a hue is drawn in: the run is live and the details open.
+    fireEvent.click(screen.getByRole('button', { name: /^Model and connection/ }));
 
     const rules = [
       ...(panelCss + css).replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g),
@@ -715,11 +752,10 @@ describe('window chrome contract', () => {
           })
     );
 
-    // The two the window draws outside `.panel`: without them in the match
-    // set this would pass on a render that never reached its chrome.
-    expect(matched).toEqual(
-      expect.arrayContaining(['.workspace', '.chipDetails[open] .chipSummary'])
-    );
+    // Since #684 layout O nothing outside `.panel` reads a Golem hue; the
+    // band and the Send row's model button do, inside it. Without them in the
+    // match set this would pass on a render that never reached them.
+    expect(matched).toEqual(expect.arrayContaining(['.chatToggle', '.destButton']));
     expect([...new Set(unscoped)]).toEqual([]);
   });
 

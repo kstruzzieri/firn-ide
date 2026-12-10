@@ -44,7 +44,6 @@
 .titlebar button,
 .titlebar a,
 .titlebar [role='button'],
-.chips,
 .error {
   --wails-draggable: no-drag;
 }
@@ -68,6 +67,19 @@
   letter-spacing: 0.08em;
   color: var(--text-primary);
   white-space: nowrap;
+}
+
+/* Below 520px the word GOLEM is read but not shown, so the workspace's name
+   fits beside the icon (#684 layout O). */
+@media (max-width: 519px) {
+  .name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
 }
 
 .wordmark img {
