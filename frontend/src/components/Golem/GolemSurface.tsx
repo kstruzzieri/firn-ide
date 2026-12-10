@@ -108,9 +108,11 @@ function endpointHost(endpoint: string): string {
 function ModelButton({
   destination,
   disabled,
+  visible,
 }: {
   destination: ProviderDestination;
   disabled: boolean;
+  visible: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLSpanElement>(null);
@@ -119,28 +121,63 @@ function ModelButton({
   const local = destination.classification === 'local';
   const where = local ? 'Local' : 'Remote';
 
-  // A click anywhere else closes the details; text inside them stays selectable.
+  if (open && (disabled || !visible)) setOpen(false);
+  const isOpen = open && !disabled && visible;
+
+  // Close on outside click, focus leaving the anchor (Tab), or Escape anywhere
+  // (clicking non-focusable details text to copy blurs the button to body).
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     const onPointer = (event: MouseEvent) => {
       if (!anchorRef.current?.contains(event.target as Node)) setOpen(false);
     };
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Node && !anchorRef.current?.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent | globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const active = document.activeElement;
+      const shouldRestoreFocus =
+        active === null || active === document.body || anchorRef.current?.contains(active);
+      setOpen(false);
+      if (shouldRestoreFocus) buttonRef.current?.focus();
+    };
     document.addEventListener('mousedown', onPointer);
-    return () => document.removeEventListener('mousedown', onPointer);
-  }, [open]);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen]);
 
   return (
-    <span
-      ref={anchorRef}
-      className={styles.destAnchor}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !open) return;
-        event.preventDefault();
-        setOpen(false);
-        buttonRef.current?.focus();
-      }}
-    >
-      {open && (
+    <span ref={anchorRef} className={styles.destAnchor}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={styles.destButton}
+        data-classification={destination.classification}
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? detailsId : undefined}
+        aria-label={`Model and connection: ${destination.model} via ${destination.provider}, ${where}`}
+        disabled={disabled}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {local ? <MonitorIcon aria-hidden="true" /> : <CloudIcon aria-hidden="true" />}
+        <span className={styles.destModel}>{destination.model}</span>
+        <span className={styles.destDot} aria-hidden="true">
+          ·
+        </span>
+        <span className={styles.destWhereWord}>{where}</span>
+        <ChevronDownIcon className={styles.destChevron} aria-hidden="true" />
+      </button>
+      {isOpen && (
         <div className={styles.destPop} id={detailsId} role="group" aria-label="Connection details">
           <dl>
             <dt>Model</dt>
@@ -158,23 +195,6 @@ function ModelButton({
           </dl>
         </div>
       )}
-      <button
-        ref={buttonRef}
-        type="button"
-        className={styles.destButton}
-        data-classification={destination.classification}
-        aria-expanded={open}
-        aria-controls={open ? detailsId : undefined}
-        aria-label={`Model and connection: ${destination.model} via ${destination.provider}, ${where}`}
-        disabled={disabled}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {local ? <MonitorIcon aria-hidden="true" /> : <CloudIcon aria-hidden="true" />}
-        <span className={styles.destModel}>{destination.model}</span>
-        <span aria-hidden="true">·</span>
-        <span className={styles.destWhereWord}>{where}</span>
-        <ChevronDownIcon className={styles.destChevron} aria-hidden="true" />
-      </button>
     </span>
   );
 }
@@ -695,6 +715,8 @@ export interface GolemSurfaceProps {
    * announces — otherwise both windows would speak at once.
    */
   visible: boolean;
+  /** Optional host-level handoff notice shown below the chat band when frozen. */
+  frozenNotice?: string;
 }
 
 export function GolemSurface({
@@ -706,6 +728,7 @@ export function GolemSurface({
   composerPending,
   focusRevision,
   visible,
+  frozenNotice,
 }: GolemSurfaceProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -1116,6 +1139,7 @@ export function GolemSurface({
         />
       )}
 
+      {frozenNotice && <p className={styles.notice}>{frozenNotice}</p>}
       {notice && (
         <p className={styles.notice}>
           {notice}
@@ -1390,7 +1414,12 @@ export function GolemSurface({
             </button>
           )}
           {conversation?.destination && (
-            <ModelButton destination={conversation.destination} disabled={frozen} />
+            <ModelButton
+              key={conversationId ?? ''}
+              destination={conversation.destination}
+              disabled={frozen}
+              visible={visible}
+            />
           )}
         </div>
       </div>

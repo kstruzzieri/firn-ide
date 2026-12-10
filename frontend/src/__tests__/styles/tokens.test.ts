@@ -353,6 +353,8 @@ it.each([
     ['model button', golem.secondary, golem.list, 4.5],
     ['model name on the button', golem.heading, golem.list, 7],
     ['the word Remote', parseHex(token('status-warning')), golem.list, 4.5],
+    ['the word Remote when hovered', parseHex(token('status-warning')), hover, 4.5],
+    ['header place on tinted bar', golem.secondary, openRow, 4.5],
     ['connection details: labels', golem.tertiary, golem.list, 4.5],
     ['connection details: values', golem.body, golem.list, 7],
   ];

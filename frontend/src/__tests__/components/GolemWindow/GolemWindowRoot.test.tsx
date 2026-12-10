@@ -339,8 +339,10 @@ describe('window chrome', () => {
     expect(within(details).getByText('https://api.example.test/v1')).toBeVisible();
     expect(within(details).getByText('Prompt only')).toBeVisible();
 
-    // Escape closes the details and hands focus back to the button.
-    fireEvent.keyDown(details, { key: 'Escape' });
+    // Escape closes the details even after focus leaves the button to body,
+    // and hands focus back to the button.
+    button.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
     expect(document.activeElement).toBe(button);
   });

@@ -92,9 +92,9 @@
   --focus-ring: #38bdf8;
 
   /* #271 center-panel identity key for FILES. Deliberately a literal that
-   * duplicates --accent-go (and Golem's local --golem-teal): the FILES bar
-   * must not restyle when a workspace accent is repointed. GOLEM keys on the
-   * pinned project accent. Both are guarded in __tests__/styles/tokens.test.ts. */
+   * duplicates --accent-go: the FILES bar must not restyle when a workspace
+   * accent is repointed. GOLEM keys on the pinned project accent. Both are
+   * guarded in __tests__/styles/tokens.test.ts. */
   --files-key: #12b5cd;
   --files-key-dim: rgba(18, 181, 205, 0.12);
   --files-key-glow: rgba(18, 181, 205, 0.3);

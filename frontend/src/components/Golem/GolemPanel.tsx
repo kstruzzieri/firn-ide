@@ -24,7 +24,7 @@ import styles from './GolemPanel.module.css';
 /**
  * The docked host for the Golem chat (#226; docked half of #271 §5.1).
  *
- * Two jobs, and only two: the command bar and connection chips that belong to
+ * Two jobs, and only two: the command bar and header context that belong to
  * the IDE's panel chrome, and the *adapter* that turns the passive
  * `GolemSurface`'s callbacks into store calls. The chat tree itself lives in
  * `GolemSurface`, which the undocked window renders with the same projection
@@ -163,18 +163,20 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
             <img src={golemIcon} alt="" draggable={false} />
           }
           meta={
-            <>
-              {/* Layout O (#684): the chat's folder and workspace, shortened
-                  with an ellipsis (the tooltip has it all), and a read-only
-                  chat's state outside that span, so it is never cut off. */}
-              {conversation && (
-                <span className={styles.hdrContext} title={chatPlace(conversation)}>
-                  {chatPlace(conversation)}
-                </span>
-              )}
-              {readOnly && <span className={styles.hdrRo}>· Read-only</span>}
-              {statusLabel && <span className={styles.srOnly}>{statusLabel}</span>}
-            </>
+            conversation || statusLabel ? (
+              <>
+                {/* Layout O (#684): the chat's folder and workspace, shortened
+                    with an ellipsis (the tooltip has it all), and a read-only
+                    chat's state outside that span, so it is never cut off. */}
+                {conversation && (
+                  <span className={styles.hdrContext} title={chatPlace(conversation)}>
+                    {chatPlace(conversation)}
+                  </span>
+                )}
+                {readOnly && <span className={styles.hdrRo}>· Read-only</span>}
+                {statusLabel && <span className={styles.srOnly}>{statusLabel}</span>}
+              </>
+            ) : undefined
           }
           controls={
             <>
@@ -213,15 +215,15 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
         />
       </div>
 
-      {/* Spec §5.3: the frozen host says why its composer is disabled. */}
-      {frozen && <p className={styles.notice}>Moving Golem to its own window…</p>}
-
       <GolemSurface
         view={view}
         draft={draft}
         onDraftChange={onDraftChange}
         actions={actions}
         frozen={frozen}
+        // Spec §5.3: the frozen host says why its composer is disabled, placed
+        // beneath the chat band so it never splits the header block.
+        frozenNotice={frozen ? 'Moving Golem to its own window…' : undefined}
         // Docked admission settles inside the handler, so nothing is pending.
         composerPending={false}
         focusRevision={view.composerFocusRevision}

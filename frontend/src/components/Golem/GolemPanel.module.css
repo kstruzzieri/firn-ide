@@ -165,7 +165,6 @@
   flex: none;
   margin: -8px -8px 0;
   padding: 6px 10px;
-  border-top: 1px solid var(--surface-border-subtle);
   border-bottom: 1px solid var(--golem-edge);
   background-color: var(--surface-elevated);
 }
@@ -189,6 +188,7 @@
   gap: 4px;
   min-width: 0;
   max-width: 100%;
+  min-height: 24px;
   padding: 2px 7px;
   border: 1px solid var(--golem-edge);
   border-radius: 5px;
@@ -196,12 +196,23 @@
   color: var(--golem-secondary);
   font: inherit;
   font-size: 11px;
+  overflow: hidden;
   cursor: pointer;
 }
 
 .destButton:hover:not(:disabled) {
   background-color: var(--surface-hover);
   color: var(--golem-heading);
+}
+
+.destButton:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.destButton:disabled .destModel,
+.destButton:disabled .destWhereWord {
+  color: var(--text-disabled);
 }
 
 .destButton:focus-visible {
@@ -229,6 +240,12 @@
   font-size: 10.5px;
 }
 
+.destDot,
+.destWhereWord {
+  flex: none;
+  white-space: nowrap;
+}
+
 .destButton[data-classification='remote'] .destWhereWord {
   color: var(--status-warning);
 }
@@ -238,8 +255,7 @@
   right: 0;
   bottom: calc(100% + 6px);
   z-index: 2;
-  width: 300px;
-  max-width: calc(100vw - 32px);
+  width: min(300px, calc(100cqi - 20px));
   padding: 8px 10px;
   border: 1px solid var(--golem-edge);
   border-radius: 8px;
@@ -1034,6 +1050,7 @@
 .consentActions,
 .composerActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1058,6 +1075,7 @@
    panel surface inside it. Ours stays a column — the field is a 3-row textarea
    and the actions are three buttons, not the mockup's single line plus Cancel. */
 .composerRow {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 6px;

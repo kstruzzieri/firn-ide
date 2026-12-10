@@ -324,10 +324,54 @@ describe('GolemPanel destination', () => {
     expect(modelButton()).toHaveAttribute('data-classification', 'remote');
     expect(within(modelButton()).getByText('Remote')).toBeInTheDocument();
     expect(within(modelButton()).queryByText('Local')).not.toBeInTheDocument();
-    expect(modelButton().querySelector('svg path')).not.toBeNull(); // the cloud, not the screen's rect
+    // Assert the leading icon explicitly (the trailing chevron also uses <path>).
+    const [leadIcon] = modelButton().querySelectorAll('svg');
+    expect(leadIcon?.querySelector('path')).not.toBeNull();
+    expect(leadIcon?.querySelector('rect')).toBeNull();
 
     await userEvent.click(modelButton());
     expect(screen.getByText(`${new URL(remoteDestination.endpoint).host} (Remote)`)).toBeVisible();
+  });
+
+  it('keeps Connection details open on interior click, closes on outside click or toggle, and falls back for non-URL endpoints', async () => {
+    const user = userEvent.setup();
+    hydrate({
+      destination: {
+        ...remoteDestination,
+        endpoint: 'custom-gateway-host',
+      },
+    });
+    selectFocused();
+    const { rerender } = render(<GolemPanel visible />);
+
+    await user.click(modelButton());
+    const details = screen.getByRole('group', { name: 'Connection details' });
+    expect(within(details).getByText('custom-gateway-host (Remote)')).toBeVisible();
+    // Popover follows the trigger button in DOM order for linear screen-reader reading.
+    expect(modelButton().compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+
+    // Clicking text inside the popover keeps it open (text stays selectable).
+    fireEvent.mouseDown(within(details).getByText('Prompt only'));
+    expect(screen.getByRole('group', { name: 'Connection details' })).toBeInTheDocument();
+
+    // Clicking outside closes it.
+    fireEvent.mouseDown(screen.getByRole('region', { name: 'Golem transcript' }));
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(modelButton()).toHaveAttribute('aria-expanded', 'false');
+
+    // Reopen and toggle closed from the button itself; freezing also closes and disables it.
+    await user.click(modelButton());
+    expect(screen.getByRole('group', { name: 'Connection details' })).toBeInTheDocument();
+    await user.click(modelButton());
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+
+    await user.click(modelButton());
+    expect(screen.getByRole('group', { name: 'Connection details' })).toBeInTheDocument();
+    rerender(<GolemPanel visible frozen />);
+    expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
+    expect(modelButton()).toBeDisabled();
   });
 });
 
@@ -2197,10 +2241,11 @@ describe('#271 command bar', () => {
     const details = screen.getByRole('group', { name: 'Connection details' });
     expect(within(details).getByText('Prompt only')).toBeVisible();
 
-    // Escape reaches the details from anywhere inside them, so the assertion
-    // starts from focus that is not already on the button.
+    // Clicking inside the non-focusable details blurs the button to document.body;
+    // Escape must still dismiss the popover and hand focus back to the button.
     button.blur();
-    fireEvent.keyDown(details, { key: 'Escape' });
+    expect(document.activeElement).toBe(document.body);
+    await userEvent.keyboard('{Escape}');
 
     expect(screen.queryByRole('group', { name: 'Connection details' })).toBeNull();
     expect(button).toHaveAttribute('aria-expanded', 'false');
