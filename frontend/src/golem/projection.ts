@@ -18,7 +18,7 @@ import type { GolemView, ProjectedConversation, ProjectedRun } from '../types/go
  */
 /**
  * Exactly the slices the projection reads. Narrower than `GolemStoreState` on
- * purpose: it lets a host memoize on those six subscriptions instead of on a
+ * purpose: it lets a host memoize on those seven subscriptions instead of on a
  * whole-store `getState()` read the dependency checker cannot see through.
  */
 export type GolemProjectionSource = Pick<

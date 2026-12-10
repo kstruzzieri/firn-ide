@@ -3315,4 +3315,22 @@ describe('Golem chat colours (#684)', () => {
     useGolemStore.getState().invalidateBinding();
     expect(useGolemStore.getState().chatSurface).toBe('ink');
   });
+
+  it('falls back to Quiet and still updates memory when localStorage throws', () => {
+    const getSpy = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError');
+    });
+    const setSpy = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    try {
+      __resetGolemStore();
+      expect(useGolemStore.getState().chatSurface).toBe('quiet');
+      expect(() => useGolemStore.getState().setChatSurface('ink')).not.toThrow();
+      expect(useGolemStore.getState().chatSurface).toBe('ink');
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+    }
+  });
 });

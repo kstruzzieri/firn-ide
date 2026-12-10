@@ -854,7 +854,7 @@
   padding: 4px 6px;
   border: 1px solid var(--surface-border-subtle);
   border-radius: 4px;
-  background-color: var(--surface-base);
+  background-color: var(--golem-code);
   color: var(--text-primary);
   font: inherit;
   font-size: 11px;

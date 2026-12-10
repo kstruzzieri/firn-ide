@@ -244,6 +244,7 @@ const fakeScroll = (
 };
 
 beforeEach(() => {
+  localStorage.removeItem('firn.golemChatSurface');
   __resetGolemStore();
   // Composer drafts are host-lifetime now (#271 B4), so they outlive a store
   // reset by design — which is exactly why each test has to clear them.
@@ -297,8 +298,6 @@ describe('GolemPanel destination', () => {
 
     act(() => useGolemStore.getState().setChatSurface('ink'));
     expect(panel).toHaveAttribute('data-surface', 'ink');
-    // The choice is saved; leave the next test the default.
-    act(() => useGolemStore.getState().setChatSurface('quiet'));
   });
 
   it('classifies a remote destination as Remote', () => {

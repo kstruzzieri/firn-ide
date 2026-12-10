@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import styles from './AppearanceMenu.module.css';
 import { useEditorSyntaxTheme, useIDEStore } from '../../stores/ideStore';
 import { useGolemStore } from '../../stores/golemStore';
@@ -42,7 +42,9 @@ export function AppearanceMenu() {
   const chatSurface = useGolemStore((state) => state.chatSurface);
   const setChatSurface = useGolemStore((state) => state.setChatSurface);
   const editorLabel = SYNTAX_THEME_BY_ID.get(editorTheme)?.label ?? editorTheme;
-  const chatLabel = CHAT_SURFACES.find((surface) => surface.id === chatSurface)?.label;
+  const chatLabel =
+    CHAT_SURFACES.find((surface) => surface.id === chatSurface)?.label ?? chatSurface;
+  const dialogId = useId();
 
   const groups: Group[] = [
     {
@@ -109,6 +111,7 @@ export function AppearanceMenu() {
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !open) return;
         event.preventDefault();
+        event.stopPropagation();
         close(true);
       }}
       onBlur={(event) => {
@@ -126,12 +129,19 @@ export function AppearanceMenu() {
         aria-label={`Appearance, ${editorLabel}`}
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-controls={open ? dialogId : undefined}
         title={`${editorLabel} · Golem chat: ${chatLabel}`}
+        // Prevent macOS WebKit from blurring the open listbox with
+        // relatedTarget=null before click toggles the button closed.
+        onMouseDown={(event) => {
+          if (open) event.preventDefault();
+        }}
         onClick={() => setOpen((value) => !value)}
         onKeyDown={(event) => {
           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
             event.preventDefault();
-            setOpen(true);
+            if (open) focusChosen(0);
+            else setOpen(true);
           }
         }}
       >
@@ -142,8 +152,16 @@ export function AppearanceMenu() {
       </button>
 
       {open && (
-        // A dialog, not a listbox: it holds two of them.
-        <div className={styles.menu} role="dialog" aria-label="Appearance">
+        // A dialog, not a listbox: it holds two of them. `tabIndex={-1}` keeps
+        // clicks on headings or padding inside the container so blur doesn't
+        // dismiss the popup.
+        <div
+          id={dialogId}
+          className={styles.menu}
+          role="dialog"
+          aria-label="Appearance"
+          tabIndex={-1}
+        >
           {groups.map((group, groupIndex) => (
             <div key={group.label} className={styles.group}>
               {/* Seen, not read: the list below carries the same name. */}
@@ -180,6 +198,14 @@ export function AppearanceMenu() {
                         } else if (event.key === 'ArrowUp') {
                           event.preventDefault();
                           moveFocus(groupIndex, index, -1);
+                        } else if (event.key === 'Home') {
+                          event.preventDefault();
+                          optionRefs.current[groupIndex]?.[0]?.focus();
+                        } else if (event.key === 'End') {
+                          event.preventDefault();
+                          optionRefs.current[groupIndex]?.[
+                            groups[groupIndex].choices.length - 1
+                          ]?.focus();
                         } else if (event.key === 'Tab') {
                           // The tab stop follows the list, not the option the
                           // arrows reached. Past the last list Tab leaves the
@@ -191,6 +217,13 @@ export function AppearanceMenu() {
                           } else if (next < groups.length) {
                             event.preventDefault();
                             focusChosen(next);
+                          } else {
+                            // Clear tabIndex on the last list's options so a
+                            // later selected option (e.g. Ink after Quiet)
+                            // cannot intercept native Tab leaving the dialog.
+                            for (const el of optionRefs.current[groupIndex] ?? []) {
+                              if (el) el.tabIndex = -1;
+                            }
                           }
                         }
                       }}

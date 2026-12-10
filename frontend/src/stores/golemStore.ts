@@ -803,7 +803,7 @@ const initialState = () => ({
   configTabFocused: false,
   composerFocusRevision: 0,
   // App-scoped (#271 §5): `invalidateBinding` and `hydrateStatus` write named
-  // fields only, so a repository switch never touches these three. They are
+  // fields only, so a repository switch never touches these four. They are
   // here so a fresh store — and the test reset — starts docked.
   windowState: DEFAULT_GOLEM_WINDOW_STATE,
   hostFrozen: false,

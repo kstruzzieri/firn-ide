@@ -196,6 +196,7 @@ let stop: (() => void) | null = null;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  localStorage.removeItem('firn.golemChatSurface');
   installEventsOn();
   useIDEStore.setState(useIDEStore.getInitialState());
   __resetGolemStore();
@@ -307,6 +308,20 @@ describe('lifecycle installation', () => {
     expect(posted('view').length).toBeGreaterThan(before);
     const latest = posted('view').at(-1)!.payload as { selectedConversationId: string };
     expect(latest.selectedConversationId).toBe(CONV);
+  });
+
+  it('publishes a fresh projection when the app-wide chatSurface changes (#684)', async () => {
+    await start();
+    emit(MODE_EVENT, phase('bootstrapped', 2));
+    await flush();
+    const before = posted('view').length;
+
+    useGolemStore.getState().setChatSurface('ink');
+    await flush();
+
+    expect(posted('view').length).toBeGreaterThan(before);
+    const latest = posted('view').at(-1)!.payload as { chatSurface: string };
+    expect(latest.chatSurface).toBe('ink');
   });
 });
 

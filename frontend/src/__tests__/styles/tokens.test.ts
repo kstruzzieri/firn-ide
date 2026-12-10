@@ -342,6 +342,7 @@ it.each([
   ['.workingElapsed', /color:\s*var\(--golem-tertiary\)/],
   ['.destinationPair dt', /color:\s*var\(--golem-tertiary\)/],
   ['.destinationPair dd', /color:\s*var\(--golem-secondary\)/],
+  ['.queuedInput', /background-color:\s*var\(--golem-code\)/],
   ['.queuedState', /color:\s*var\(--golem-tertiary\)/],
   [".toolIcon[data-status='running']", /color:\s*var\(--golem-accent\)/],
   [".toolIcon[data-status='failed']", /color:\s*var\(--status-error\)/],

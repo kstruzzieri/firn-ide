@@ -154,4 +154,90 @@ describe('AppearanceMenu', () => {
     expect(screen.getByRole('button', { name: 'After menu' })).toHaveFocus();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('exits the menu on forward Tab even when Ink is active and focus arrowed to Quiet', async () => {
+    const user = userEvent.setup();
+    useGolemStore.getState().setChatSurface('ink');
+    render(
+      <>
+        <AppearanceMenu />
+        <button type="button">After menu</button>
+      </>
+    );
+    await user.click(trigger());
+    await user.tab();
+    const ink = within(list('Golem chat')).getByRole('option', { name: 'Ink, darker' });
+    const quiet = within(list('Golem chat')).getByRole('option', { name: 'Quiet, default' });
+    expect(ink).toHaveFocus();
+
+    await user.keyboard('{ArrowUp}');
+    expect(quiet).toHaveFocus();
+
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'After menu' })).toHaveFocus();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('supports Home/End, re-entering from the open button with ArrowDown, and stopping Escape propagation', async () => {
+    const user = userEvent.setup();
+    const parentEscape = jest.fn();
+    render(
+      <div
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') parentEscape();
+        }}
+      >
+        <AppearanceMenu />
+      </div>
+    );
+    await user.click(trigger());
+    const dialog = screen.getByRole('dialog', { name: 'Appearance' });
+    expect(trigger()).toHaveAttribute('aria-controls', dialog.id);
+
+    const themes = within(list('Editor theme')).getAllByRole('option');
+    await user.keyboard('{End}');
+    expect(themes[themes.length - 1]).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(themes[0]).toHaveFocus();
+
+    // Shift+Tab lands on the trigger with the menu open; ArrowDown re-enters the first list.
+    await user.tab({ shift: true });
+    expect(trigger()).toHaveFocus();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.keyboard('{ArrowDown}');
+    expect(within(list('Editor theme')).getByRole('option', { selected: true })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(parentEscape).not.toHaveBeenCalled();
+  });
+
+  it('keeps the menu open when clicking interior headings, closes on outside click, and guards open-trigger mousedown', async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <AppearanceMenu />
+        <button type="button">Outside</button>
+      </div>
+    );
+    await user.click(trigger());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    // Clicking a non-option heading inside the dialog must not dismiss it.
+    await user.click(screen.getByText('Golem chat'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    // Clicking the trigger while open toggles it closed cleanly (and prevents blur-reopen).
+    const mousedown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    trigger().dispatchEvent(mousedown);
+    expect(mousedown.defaultPrevented).toBe(true);
+    await user.click(trigger());
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Reopen and dismiss via outside click.
+    await user.click(trigger());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Outside' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });

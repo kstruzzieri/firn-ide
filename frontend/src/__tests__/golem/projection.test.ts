@@ -11,6 +11,7 @@ import type {
 import { parseGolemView } from '../../types/golemWindow';
 
 beforeEach(() => {
+  localStorage.removeItem('firn.golemChatSurface');
   __resetGolemStore();
   useDraftStore.setState({ drafts: {} });
 });
