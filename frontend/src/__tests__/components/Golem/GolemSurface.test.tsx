@@ -600,13 +600,13 @@ describe('GolemSurface status marks', () => {
   });
 
   it('leads every tool row with a wrench and says a failure or a live call in words (#291)', () => {
-    const tool = (id: string, activity: string) => ({
+    const tool = (id: string, activity?: string, toolName = 'search') => ({
       id,
       runId: RUN_A,
       kind: 'tool',
       text: '',
-      toolName: 'search',
-      activity,
+      toolName,
+      ...(activity !== undefined ? { activity } : {}),
     });
     const reply = (id: string) => ({ id, runId: RUN_A, kind: 'assistant', text: id });
     render(
@@ -623,7 +623,18 @@ describe('GolemSurface status marks', () => {
             tool('c1', 'done'),
             tool('c2', 'done'),
             reply('third'),
-            tool('d1', 'failed'),
+            tool('m1', 'failed'),
+            tool('m2', 'running'),
+            reply('fourth'),
+            tool('d1', 'failed', 'read_file'),
+            reply('fifth'),
+            tool('d2', 'interrupted', 'glob'),
+            reply('sixth'),
+            tool('d3', 'running', 'grep'),
+            reply('seventh'),
+            tool('d4', 'done', 'list'),
+            reply('eighth'),
+            tool('d5', undefined, 'stat'),
           ],
         })}
         actions={actionsMock()}
@@ -632,24 +643,61 @@ describe('GolemSurface status marks', () => {
     const group = (status: RegExp) => screen.getByRole('button', { name: status });
     const wrench = (row: HTMLElement) => row.querySelector('svg');
 
-    // An interrupted call counts as failed, as the header's name already says.
-    const failed = group(/3 tool calls, some failed/);
+    // An interrupted call counts as failed, and the header's accessible name
+    // carries the exact failure count that the hidden visual suffix displays.
+    const failed = group(/3 tool calls, 2 failed —/);
     expect(within(failed).getByText('· 2 failed')).toHaveAttribute('aria-hidden', 'true');
     expect(wrench(failed)?.getAttribute('data-status')).toBe('failed');
 
-    const running = group(/2 tool calls, in progress/);
+    const running = group(/2 tool calls, in progress —/);
     expect(within(running).getByText('· running')).toHaveAttribute('aria-hidden', 'true');
     expect(wrench(running)?.getAttribute('data-status')).toBe('running');
 
-    const done = group(/2 tool calls, all completed/);
+    const done = group(/2 tool calls, all completed —/);
     expect(done).not.toHaveTextContent(/failed|running/);
     expect(wrench(done)?.getAttribute('data-status')).toBe('done');
 
-    // A lone call is the same row: its wrench, its name and its state.
-    const lone = screen.getByRole('button', { name: 'search failed' });
-    expect(wrench(lone)?.getAttribute('data-status')).toBe('failed');
+    // A cluster with both a failed call and a live call preserves both states
+    // visually and in its accessible name.
+    const mixed = group(/2 tool calls, 1 failed, in progress —/);
+    expect(within(mixed).getByText('· 1 failed · running')).toHaveAttribute('aria-hidden', 'true');
+    expect(wrench(mixed)?.getAttribute('data-status')).toBe('failed');
 
-    for (const row of [failed, running, done, lone]) {
+    // Lone calls cover every status and omitted activity.
+    const loneFailed = screen.getByRole('button', { name: 'read_file failed' });
+    expect(wrench(loneFailed)?.getAttribute('data-status')).toBe('failed');
+    expect(within(loneFailed).getByText('failed')).toHaveAttribute('data-status', 'failed');
+
+    const loneInterrupted = screen.getByRole('button', { name: 'glob interrupted' });
+    expect(wrench(loneInterrupted)?.getAttribute('data-status')).toBe('failed');
+    expect(within(loneInterrupted).getByText('interrupted')).toHaveAttribute(
+      'data-status',
+      'failed'
+    );
+
+    const loneRunning = screen.getByRole('button', { name: 'grep running' });
+    expect(wrench(loneRunning)?.getAttribute('data-status')).toBe('running');
+    expect(within(loneRunning).getByText('running')).toHaveAttribute('data-status', 'running');
+
+    const loneDone = screen.getByRole('button', { name: 'list done' });
+    expect(wrench(loneDone)?.getAttribute('data-status')).toBe('done');
+    expect(within(loneDone).getByText('done')).toHaveAttribute('data-status', 'done');
+
+    const loneBare = screen.getByRole('button', { name: 'stat' });
+    expect(wrench(loneBare)?.getAttribute('data-status')).toBe('done');
+    expect(loneBare.querySelectorAll('span')).toHaveLength(1);
+
+    for (const row of [
+      failed,
+      running,
+      done,
+      mixed,
+      loneFailed,
+      loneInterrupted,
+      loneRunning,
+      loneDone,
+      loneBare,
+    ]) {
       expect(wrench(row)).toHaveAttribute('aria-hidden', 'true');
       expect(wrench(row)?.innerHTML).toBe(drawing(WrenchIcon));
     }

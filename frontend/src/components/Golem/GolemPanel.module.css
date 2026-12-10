@@ -49,7 +49,7 @@
  *   body        replies and questions             --text-reading, 12.7:1
  *   heading     headings, bold, a table header    --text-emphasis
  *   secondary   tool rows, quotes, notices        --text-secondary
- *   tertiary    the model line, link addresses    --text-tertiary
+ *   tertiary    times, the model line, link addresses  --text-tertiary
  */
 .panel {
   --golem-ground: var(--surface-frame);
@@ -59,6 +59,9 @@
   --golem-heading: var(--text-emphasis);
   --golem-secondary: var(--text-secondary);
   --golem-tertiary: var(--text-tertiary);
+  /* 76ch of 13px body text expressed in `.panel`'s 12px `ch` unit so wide
+     undocked windows keep a ~76-character column without resizing 12px rows. */
+  --golem-column: calc(76ch * 13 / 12);
 
   display: flex;
   flex-direction: column;
@@ -210,12 +213,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 2px;
+  padding: 4px max(2px, calc((100% - var(--golem-column)) / 2));
   color: var(--golem-secondary);
   font-size: 11px;
 }
 
 .workingElapsed {
+  color: var(--golem-tertiary);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
@@ -262,7 +266,7 @@
 .notice,
 .warning {
   margin: 0;
-  padding: 2px 0;
+  padding: 2px max(0px, calc((100% - var(--golem-column)) / 2));
   color: var(--golem-secondary);
   font-size: 11px;
   line-height: 1.5;
@@ -330,10 +334,12 @@
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  /* A wide undocked window reads in a centred column of about 76 characters,
-     so lines stay short and a question sits near its answer. At the docked
-     width the calc is negative and this is no padding at all. */
-  padding-inline: max(0px, calc((100% - 76ch) / 2));
+  /* A wide undocked window reads in a centred column of about 76 characters at
+     13px body size, so lines stay short and a question sits near its answer.
+     The 4px margin/padding pair leaves docked content at the exact same x
+     position while giving outward focus rings room inside the scrollport. */
+  margin-inline: -4px;
+  padding-inline: max(4px, calc((100% - var(--golem-column)) / 2));
   overflow-y: auto;
 }
 
@@ -572,9 +578,9 @@
 }
 
 /* #381 item 6: `.markdown`'s `anywhere` lowers a cell's min-content width, so a
-   narrow column split words mid-word ("Workspa|ce"). `break-word` still breaks
-   a token too long for any column, but sizes each column to its longest word;
-   the table already scrolls on its own. */
+   narrow column split words mid-word ("Workspa|ce"). `break-word` sizes each
+   column to its longest word so ordinary words stay whole; an over-wide
+   unbroken token widens the table, which already scrolls horizontally. */
 .markdown th,
 .markdown td {
   padding: 5px 9px;
@@ -599,6 +605,7 @@
    the answer. The row is a button that reveals the call's detail below it. */
 .entry.tool {
   align-items: flex-start;
+  max-width: 100%;
   color: var(--golem-secondary);
 }
 
@@ -608,6 +615,7 @@
   align-items: center;
   gap: 7px;
   max-width: 100%;
+  min-height: 24px;
   padding: 2px 0;
   border: 0;
   background: transparent;
@@ -622,12 +630,6 @@
 .toolChip:hover,
 .clusterHeader:hover {
   color: var(--golem-heading);
-}
-
-.toolChip:focus-visible,
-.clusterHeader:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 
 /* The wrench. Its colour repeats what the words already say: red when a call
@@ -647,8 +649,17 @@
   color: var(--status-error);
 }
 
-.toolName,
+.toolName {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+
 .toolState {
+  flex: none;
+  white-space: nowrap;
   font-family: var(--font-mono);
 }
 
@@ -663,6 +674,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
+  max-width: 100%;
 }
 
 .clusterSummary {
@@ -683,6 +695,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+  max-width: 100%;
   padding-left: 20px;
 }
 
@@ -696,7 +709,7 @@
   flex-direction: column;
   gap: 3px;
   margin: 0 0 0 20px;
-  max-width: 100%;
+  max-width: calc(100% - 20px);
   padding: 6px 8px;
   border: 1px solid var(--surface-border-subtle);
   border-radius: 5px;
@@ -745,6 +758,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: min(100%, var(--golem-column));
+  align-self: center;
   padding: 6px 8px;
   border: 1px solid var(--surface-border-subtle);
   border-radius: 6px;
@@ -807,13 +822,13 @@
 }
 
 .destinationPair dt {
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   min-width: 58px;
 }
 
 .destinationPair dd {
   margin: 0;
-  color: var(--text-secondary);
+  color: var(--golem-secondary);
   overflow-wrap: anywhere;
 }
 
@@ -836,7 +851,7 @@
 }
 
 .queuedState {
-  color: var(--text-muted);
+  color: var(--golem-tertiary);
   font-size: 10px;
 }
 

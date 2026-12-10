@@ -223,12 +223,6 @@ function RunningNotice({ activity }: { activity: string }) {
 /** Worst-first status of a run of tool calls: failed dominates running dominates done. */
 type ToolStatus = 'failed' | 'running' | 'done';
 
-const STATUS_PHRASE: Record<ToolStatus, string> = {
-  failed: 'some failed',
-  running: 'in progress',
-  done: 'all completed',
-};
-
 function clusterStatus(entries: ProjectedTranscript[]): ToolStatus {
   let running = false;
   for (const entry of entries) {
@@ -243,6 +237,20 @@ function clusterStatus(entries: ProjectedTranscript[]): ToolStatus {
 /** Calls that ended abnormally; an interrupted call counts, as in `clusterStatus`. */
 const failedCount = (entries: ProjectedTranscript[]): number =>
   entries.filter((entry) => entry.activity === 'failed' || entry.activity === 'interrupted').length;
+
+/** Accessible status phrase for a cluster header, matching the visible count and live state. */
+function clusterStatusPhrase(failed: number, running: boolean): string {
+  if (failed > 0 && running) return `${failed} failed, in progress`;
+  if (failed > 0) return `${failed} failed`;
+  return running ? 'in progress' : 'all completed';
+}
+
+/** Visible status suffix for a cluster header; omitted once every call finished cleanly. */
+function clusterStatusText(failed: number, running: boolean): string | null {
+  if (failed > 0 && running) return `· ${failed} failed · running`;
+  if (failed > 0) return `· ${failed} failed`;
+  return running ? '· running' : null;
+}
 
 /** `search ×3, glob` — distinct tool names in first-seen order, counted. */
 function toolNameSummary(entries: ProjectedTranscript[]): string {
@@ -275,6 +283,7 @@ function toolNameSummary(entries: ProjectedTranscript[]): string {
  */
 const ToolChip = memo(function ToolChip(entry: ProjectedTranscript) {
   const [open, setOpen] = useState(false);
+  const status = clusterStatus([entry]);
   const preview = entry.text;
   return (
     <div className={`${styles.entry} ${styles.tool}`}>
@@ -284,14 +293,10 @@ const ToolChip = memo(function ToolChip(entry: ProjectedTranscript) {
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <WrenchIcon
-          className={styles.toolIcon}
-          data-status={clusterStatus([entry])}
-          aria-hidden="true"
-        />
+        <WrenchIcon className={styles.toolIcon} data-status={status} aria-hidden="true" />
         <span className={styles.toolName}>{entry.toolName || 'tool'}</span>
         {entry.activity && (
-          <span className={styles.toolState} data-status={clusterStatus([entry])}>
+          <span className={styles.toolState} data-status={status}>
             {entry.activity}
           </span>
         )}
@@ -344,7 +349,10 @@ function ToolCluster({
   onToggle: () => void;
 }) {
   const status = clusterStatus(entries);
-  const label = `${entries.length} tool calls, ${STATUS_PHRASE[status]} — ${
+  const failed = failedCount(entries);
+  const running = entries.some((entry) => entry.activity === 'running');
+  const statusText = clusterStatusText(failed, running);
+  const label = `${entries.length} tool calls, ${clusterStatusPhrase(failed, running)} — ${
     expanded ? 'hide' : 'show'
   } details`;
   return (
@@ -362,9 +370,9 @@ function ToolCluster({
         <span className={styles.clusterSummary}>
           {entries.length} tools · {toolNameSummary(entries)}
         </span>
-        {status !== 'done' && (
+        {statusText && (
           <span className={styles.toolState} data-status={status} aria-hidden="true">
-            · {status === 'failed' ? `${failedCount(entries)} failed` : 'running'}
+            {statusText}
           </span>
         )}
         <span className={styles.clusterChevron} aria-hidden="true">
