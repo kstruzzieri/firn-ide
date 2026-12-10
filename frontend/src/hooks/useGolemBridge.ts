@@ -144,7 +144,7 @@ export function useGolemBridge(): void {
         repoPath
           .replace(/[\\/]+$/, '')
           .split(/[\\/]/)
-          .pop() ?? '',
+          .pop() || (repoPath.startsWith('/') ? '/' : ''),
       repoKey: '',
     });
 
@@ -202,6 +202,7 @@ export function useGolemBridge(): void {
             return;
           }
           useGolemStore.setState({
+            hydratedIdentity: null,
             bridgePhase: 'error',
             bridgeError: boundedGolemMessage(err),
           });

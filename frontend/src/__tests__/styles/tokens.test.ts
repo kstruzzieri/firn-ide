@@ -340,6 +340,7 @@ it.each([
     ['time on the open chat', golem.secondary, openRow, 4.5],
     ['count and time when hovered', golem.secondary, hover, 4.5],
     ['list edge', golem.edge, golem.ground, 3],
+    ['toggle edge on hover', golem.edge, hover, 3],
     ['focus ring on the list', focusRing, golem.list, 3],
     ['focus ring on a hovered row', focusRing, hover, 3],
     ['focus ring on the open chat', focusRing, openRow, 3],

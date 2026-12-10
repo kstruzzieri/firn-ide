@@ -162,7 +162,13 @@ export function GolemWindowRoot() {
             title={
               composerPending
                 ? 'Waiting for the main window to answer'
-                : (newChat?.title ?? CONNECTING)
+                : frozen && newChat?.enabled
+                  ? windowState?.phase === 'closing'
+                    ? 'Moving Golem back to the main window'
+                    : projectionError !== null
+                      ? 'Dock in main window to continue'
+                      : CONNECTING
+                  : (newChat?.title ?? CONNECTING)
             }
             disabled={!canNewChat}
             onClick={() => {

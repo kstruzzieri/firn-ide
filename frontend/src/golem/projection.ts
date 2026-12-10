@@ -243,7 +243,13 @@ export function chatTitle(message: string): string {
   const text = message.replace(/\s+/g, ' ').trim();
   if (text.length <= CHAT_TITLE_LIMIT) return text;
   const space = text.lastIndexOf(' ', CHAT_TITLE_LIMIT);
-  return `${text.slice(0, space > 0 ? space : CHAT_TITLE_LIMIT).trimEnd()}…`;
+  let cut = space > 0 ? space : CHAT_TITLE_LIMIT;
+  // Never split a UTF-16 surrogate pair (e.g. an emoji) at the cut boundary.
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  }
+  return `${text.slice(0, cut).trimEnd()}…`;
 }
 
 /** The name a chat shows: its first question, or "New chat" before one. */
@@ -254,12 +260,18 @@ export const chatName = (conversation: Pick<ProjectedConversation, 'title'>): st
  * Nothing asked and nothing waiting: a workspace keeps at most one such chat,
  * and New chat is off while it is open. A draft does not count; it stays with
  * the chat it was typed in.
+ *
+ * On `ProjectedConversation`, only valid for the selected conversation because
+ * `buildGolemView` strips transcripts, queues, and finished runs from other chats.
  */
 export const isEmptyChat = (conversation: ConversationView | ProjectedConversation): boolean =>
+  conversation.title === null &&
   conversation.transcript.length === 0 &&
   conversation.queuedTurns.length === 0 &&
   conversation.activeRunId === null &&
-  conversation.pendingConsentTurn === null;
+  conversation.pendingConsentTurn === null &&
+  !conversation.lastFailedTurn &&
+  Object.keys(conversation.runs).length === 0;
 
 /** The synthetic workspace DetectWorkspaces lists first for the whole folder. */
 const WHOLE_FOLDER_WORKSPACE = 'project';
@@ -292,7 +304,9 @@ const CHAT_DATE = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'num
 
 /** A chat's time: the clock time today, the date before that. */
 export function formatChatTime(at: number, now = Date.now()): string {
+  if (!Number.isFinite(at) || at <= 0) return '';
   const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return '';
   const today = new Date(now);
   const sameDay =
     when.getFullYear() === today.getFullYear() &&
@@ -313,11 +327,12 @@ export function readOnlyCause(
   if (isBound(view, conversation)) return null;
   const hydrated = view.hydratedIdentity;
   if (hydrated === null) return 'closed';
-  // The repository key outlives a reopen; the epoch does not. A chat whose key
-  // is unknown falls back to the epoch.
-  const sameFolder = conversation.repoKey
-    ? conversation.repoKey === view.repoKey
-    : hydrated.repoEpoch === conversation.identity.repoEpoch;
+  // The repository key outlives a reopen; the epoch does not. If either side's
+  // key is unknown, fall back to the epoch.
+  const sameFolder =
+    conversation.repoKey && view.repoKey
+      ? conversation.repoKey === view.repoKey
+      : hydrated.repoEpoch === conversation.identity.repoEpoch;
   return sameFolder ? 'other-workspace' : 'closed';
 }
 

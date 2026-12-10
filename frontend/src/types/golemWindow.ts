@@ -354,7 +354,12 @@ function parseConversation(conversationId: string, value: unknown): ProjectedCon
   if (!isStringArray(value.warnings)) return fail();
   if (typeof value.lastFailedTurn !== 'boolean') return fail();
   if (value.title !== null && !isString(value.title)) return fail();
-  if (!isUint(value.lastActivityAt) || !isString(value.folderLabel)) return fail();
+  if (
+    !isUint(value.lastActivityAt) ||
+    value.lastActivityAt > 8_640_000_000_000_000 ||
+    !isString(value.folderLabel)
+  )
+    return fail();
   if (!isString(value.repoKey)) return fail();
   if (!Array.isArray(value.transcript) || !Array.isArray(value.queuedTurns)) return fail();
   if (!isRecord(value.runs)) return fail();

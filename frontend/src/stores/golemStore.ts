@@ -562,6 +562,8 @@ function dispatchQueued(
     userEntryId,
   };
   conversation.activeRunId = runId;
+  conversation.title ??= chatTitle(draft.message);
+  conversation.lastActivityAt = Date.now();
   mutation.runToConversation[runId] = conversationId;
   return { identity, draft };
 }
@@ -1186,17 +1188,20 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           if (!known || known.phase !== active.state) markActive(mutation, runConversationId);
         }
         // A follow-up a workspace switch held back in another workspace of
-        // this folder goes out now: its chat is still under this epoch (#684).
-        for (const chatId of Object.keys(mutation.conversations)) {
-          if (chatWorkspaceKey(chatId) === conversationId) continue;
-          const other = mutation.conversations[chatId];
-          if (other.identity.repoEpoch !== status.identity.repoEpoch) continue;
-          if (!other.queuedTurns.some((turn) => turn.state === 'reopen-required')) continue;
-          const chat = draftConversation(mutation, chatId)!;
-          chat.queuedTurns = chat.queuedTurns.map((turn) =>
-            turn.state === 'reopen-required' ? { ...turn, state: 'queued' as const } : turn
-          );
-          reissued.push(chatId);
+        // this folder goes out now if Golem is available: its chat is still
+        // under this epoch (#684).
+        if (status.available) {
+          for (const chatId of Object.keys(mutation.conversations)) {
+            if (chatWorkspaceKey(chatId) === conversationId) continue;
+            const other = mutation.conversations[chatId];
+            if (other.identity.repoEpoch !== status.identity.repoEpoch) continue;
+            if (!other.queuedTurns.some((turn) => turn.state === 'reopen-required')) continue;
+            const chat = draftConversation(mutation, chatId)!;
+            chat.queuedTurns = chat.queuedTurns.map((turn) =>
+              turn.state === 'reopen-required' ? { ...turn, state: 'queued' as const } : turn
+            );
+            reissued.push(chatId);
+          }
         }
 
         // After the active runs, so a later chat first seen there is hydrated too.
@@ -1224,9 +1229,12 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           if (rearmed) reissued.push(chatId);
         }
 
+        const remembered = state.lastChatByWorkspace[conversationId];
+        const currentWorkspaceChat =
+          remembered && remembered in mutation.conversations ? remembered : conversationId;
         const conversation = mutation.conversations[conversationId];
         const degraded = !status.available || conversation.initError !== null;
-        if (degraded && !wasDegraded) markFailure(mutation, conversationId);
+        if (degraded && !wasDegraded) markFailure(mutation, currentWorkspaceChat);
 
         unknownTerminals.clear();
 
@@ -1238,11 +1246,8 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           previous === null ||
           previous.repoEpoch !== status.identity.repoEpoch ||
           previous.conversationId !== conversationId;
-        const remembered = state.lastChatByWorkspace[conversationId];
         const selectedConversationId = switched
-          ? remembered && remembered in mutation.conversations
-            ? remembered
-            : conversationId
+          ? currentWorkspaceChat
           : (state.selectedConversationId ?? conversationId);
 
         return {
@@ -1256,14 +1261,17 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       });
 
       const dispatches: PendingDispatch[] = [];
-      for (const chatId of reissued) {
+      if (reissued.length > 0) {
         set((state) => {
           const mutation = beginMutation(state);
-          const dispatch = dispatchQueued(mutation, chatId, {
+          const context = {
             hydratedIdentity: state.hydratedIdentity,
             bridgePhase: state.bridgePhase,
-          });
-          if (dispatch) dispatches.push(dispatch);
+          };
+          for (const chatId of reissued) {
+            const dispatch = dispatchQueued(mutation, chatId, context);
+            if (dispatch) dispatches.push(dispatch);
+          }
           return toState(mutation);
         });
       }
@@ -1388,15 +1396,19 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       if (!isBoundTo(state.hydratedIdentity, current.identity)) {
         return refuse(STALE_CONVERSATION_ERROR);
       }
-      if (current.activeRunId !== null || current.pendingConsentTurn !== null) {
+      dropExpiredConsent(conversationId);
+      const freshState = get();
+      const settled = freshState.conversations[conversationId];
+      if (!settled) return refuse(NO_CONVERSATION_ERROR);
+      if (settled.activeRunId !== null || settled.pendingConsentTurn !== null) {
         return refuse(BUSY_ERROR);
       }
-      if (isEmptyChat(current)) return refuse(ALREADY_NEW_ERROR);
+      if (isEmptyChat(settled)) return refuse(ALREADY_NEW_ERROR);
 
       // At most one empty chat per workspace: one already waiting is reopened.
       const workspaceKey = chatWorkspaceKey(conversationId);
-      const waiting = Object.keys(state.conversations).find(
-        (id) => chatWorkspaceKey(id) === workspaceKey && isEmptyChat(state.conversations[id])
+      const waiting = Object.keys(freshState.conversations).find(
+        (id) => chatWorkspaceKey(id) === workspaceKey && isEmptyChat(freshState.conversations[id])
       );
       if (waiting) return get().selectConversation(waiting);
 
@@ -1409,16 +1421,16 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         // The workspace's status, as the chat it starts from has it; the
         // transcript, runs and queue start empty.
         const fresh = newConversation(
-          { ...current.identity, conversationId: id },
-          current.workspaceLabel,
-          current.folderLabel,
-          current.repoKey
+          { ...settled.identity, conversationId: id },
+          settled.workspaceLabel,
+          settled.folderLabel,
+          settled.repoKey
         );
-        fresh.available = current.available;
-        fresh.needsConsent = current.needsConsent;
-        fresh.warnings = [...current.warnings];
-        fresh.initError = current.initError;
-        fresh.destination = current.destination;
+        fresh.available = settled.available;
+        fresh.needsConsent = settled.needsConsent;
+        fresh.warnings = [...settled.warnings];
+        fresh.initError = settled.initError;
+        fresh.destination = settled.destination;
         return {
           conversations: { ...latest.conversations, [id]: fresh },
           selectedConversationId: id,
@@ -1619,6 +1631,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         };
         draft.activeRunId = runId;
         draft.lastFailedTurn = null;
+        draft.title ??= chatTitle(failed.draft.message);
         draft.lastActivityAt = Date.now();
         mutation.runToConversation[runId] = conversationId;
         return toState(mutation);

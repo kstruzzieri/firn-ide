@@ -196,7 +196,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
               </PanelBarButton>
               <PanelBarButton
                 label="New chat"
-                title={newChat.title}
+                title={frozen ? 'Golem is moving windows' : newChat.title}
                 disabled={!newChat.enabled || frozen}
                 onClick={() => {
                   if (frozen || !newChat.enabled || conversationId === null) return;

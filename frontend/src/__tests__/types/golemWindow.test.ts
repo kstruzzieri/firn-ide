@@ -119,6 +119,13 @@ it('parses every action variant and rejects unknown or malformed ones', () => {
     text: 'hi',
   });
   expect(parseGolemViewAction({ type: 'openConfig' })).toEqual({ type: 'openConfig' });
+  expect(parseGolemViewAction({ type: 'newChat', conversationId: 'c1' })).toEqual({
+    type: 'newChat',
+    conversationId: 'c1',
+  });
+  expect(() => parseGolemViewAction({ type: 'clear', conversationId: 'c1' })).toThrow(
+    GolemContractError
+  );
   expect(() => parseGolemViewAction({ type: 'send', conversationId: 'c1' })).toThrow(
     GolemContractError
   );

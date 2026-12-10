@@ -19,6 +19,7 @@ import {
   formatChatTime,
   GOLEM_UNAVAILABLE,
   isBound,
+  isEmptyChat,
   isLivePhase,
   readOnlyCause,
   selectedConversation,
@@ -140,6 +141,7 @@ function ChatList({
                     focusRow(target);
                   } else if (event.key === 'Escape') {
                     event.preventDefault();
+                    event.stopPropagation();
                     onClose();
                   }
                 }}
@@ -735,20 +737,20 @@ export function GolemSurface({
     const speaks =
       seen.selected !== selectedConversationId ||
       (seen.hydrated !== hydratedKey && hydratedKey !== null);
+    const isNew =
+      conversation !== null &&
+      !seen.known.has(conversation.identity.conversationId) &&
+      isEmptyChat(conversation);
     const text =
       conversation && speaks
-        ? chatEventText(
-            view,
-            conversation,
-            seen.hydrated !== hydratedKey,
-            !seen.known.has(conversation.identity.conversationId)
-          )
+        ? chatEventText(view, conversation, seen.hydrated !== hydratedKey, isNew)
         : '';
     setSeen({
       selected: selectedConversationId,
       hydrated: hydratedKey,
       known: new Set(Object.keys(conversations)),
     });
+    if (listOpen) setListOpen(false);
     if (text) setChatEvent((previous) => ({ text, key: previous.key + 1 }));
   }
 
@@ -869,8 +871,14 @@ export function GolemSurface({
       null;
     if (!fallback) return;
     fallback.focus();
-    if (document.activeElement === fallback) divertedFocusRevision.current = focusRevision;
-  }, [focusRevision, visible, frozen, composerPending, composerLocked]);
+    if (document.activeElement === fallback) {
+      divertedFocusRevision.current = focusRevision;
+      // On a read-only chat, diverting focus to Back answers the request in
+      // full; keeping it armed would steal focus into the composer later when
+      // the user switches back to this workspace in the header.
+      if (cause !== null) consumedFocusRevision.current = focusRevision;
+    }
+  }, [focusRevision, visible, frozen, composerPending, composerLocked, cause]);
 
   // A hidden pane cannot be measured or scrolled, so becoming visible re-pins
   // the transcript to the newest row and re-fits the composer — without focus.
@@ -1007,6 +1015,7 @@ export function GolemSurface({
               onKeyDown={(event) => {
                 if (event.key !== 'Escape' || !showList) return;
                 event.preventDefault();
+                event.stopPropagation();
                 setListOpen(false);
               }}
             >

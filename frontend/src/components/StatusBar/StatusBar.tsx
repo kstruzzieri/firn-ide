@@ -145,12 +145,26 @@ function GolemIndicator() {
       // #684: a chat the user left for another keeps its history, failures
       // included; leaving it is taken as having seen them, so only each
       // workspace's current chat can ask for attention.
-      if (!isCurrentChat(id)) continue;
+      const key = chatWorkspaceKey(id);
+      const adoptedOnly = !(key in lastChatByWorkspace) && !(key in conversations);
+      const hasRunFailure = Object.values(conversation.runs).some(
+        (run) => run.phase === 'failed' || run.unanswered
+      );
+      if (!isCurrentChat(id)) {
+        // An adopted later-chat run from an unhydrated workspace has no base
+        // chat in `conversations` yet: surface its run failure without treating
+        // its unhydrated `available: false` stub as a failure.
+        if (adoptedOnly && hasRunFailure) {
+          failureOwner = failureOwner ?? id;
+          failureOwners.add(id);
+        }
+        continue;
+      }
       if (
         !conversation.available ||
         conversation.initError !== null ||
         conversation.lastFailedTurn ||
-        Object.values(conversation.runs).some((run) => run.phase === 'failed' || run.unanswered)
+        hasRunFailure
       ) {
         failureOwner = failureOwner ?? id;
         failureOwners.add(id);

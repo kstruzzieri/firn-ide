@@ -261,6 +261,7 @@
   align-items: center;
   gap: 6px;
   flex: none;
+  min-height: 24px;
   padding: 3px 8px;
   border: 1px solid var(--golem-edge);
   border-radius: 5px;
@@ -279,6 +280,12 @@
 
 .chatToggle:hover:not(:disabled) {
   background-color: var(--surface-hover);
+}
+
+.chatToggle:disabled,
+.chatRow:disabled {
+  color: var(--text-disabled);
+  cursor: default;
 }
 
 .chatToggleIcon,
@@ -417,6 +424,14 @@
 .backRow {
   display: flex;
   gap: 6px;
+}
+
+.backRow .secondaryButton {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /*

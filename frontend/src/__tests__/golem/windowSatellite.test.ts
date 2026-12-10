@@ -508,7 +508,7 @@ describe('StrictMode double start', () => {
 });
 
 describe('acknowledged actions', () => {
-  it.each(['Send'])('leaves queued messages editable while a %s is pending', async (label) => {
+  it('leaves queued messages editable while a Send is pending', async () => {
     const view = viewOf();
     view.conversations['conv-a'].queuedTurns = [
       { queueId: 'q1', state: 'queued', message: 'waiting', contextRefs: [] },
@@ -522,21 +522,13 @@ describe('acknowledged actions', () => {
       await flush();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: label }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     const queued = screen.getByRole('textbox', { name: 'Queued message 1' });
     const remove = screen.getByRole('button', { name: 'Remove queued message 1' });
-    if (label === 'New chat') {
-      expect(queued).toBeDisabled();
-      expect(remove).toBeDisabled();
-      fireEvent.change(queued, { target: { value: 'typed during reset' } });
-      fireEvent.click(remove);
-      expect(queued).toHaveValue('waiting');
-    } else {
-      expect(queued).toBeEnabled();
-      expect(remove).toBeEnabled();
-      fireEvent.change(queued, { target: { value: 'edited' } });
-      expect(queued).toHaveValue('edited');
-    }
+    expect(queued).toBeEnabled();
+    expect(remove).toBeEnabled();
+    fireEvent.change(queued, { target: { value: 'edited' } });
+    expect(queued).toHaveValue('edited');
 
     await act(async () => {
       emitMessage(ackMessage(posted('action')[0].id, false, 'Action refused'));
@@ -544,9 +536,10 @@ describe('acknowledged actions', () => {
     });
     expect(queued).toBeEnabled();
     expect(remove).toBeEnabled();
-    expect(posted('action').map((message) => (message.payload as { type: string }).type)).toEqual(
-      label === 'New chat' ? ['clear'] : ['send', 'updateQueued']
-    );
+    expect(posted('action').map((message) => (message.payload as { type: string }).type)).toEqual([
+      'send',
+      'updateQueued',
+    ]);
   });
 
   it('clears only the accepted conversation draft', async () => {

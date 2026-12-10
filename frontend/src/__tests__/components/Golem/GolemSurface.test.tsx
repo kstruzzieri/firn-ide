@@ -879,4 +879,129 @@ describe('GolemSurface chats', () => {
     rerender(<Harness view={{ ...flux, selectedConversationId: later }} actions={actionsMock()} />);
     expect(chatRegion()).toHaveTextContent('Read-only. firn-ide · Frontend is no longer open.');
   });
+
+  it('closes the open chat list on workspace switch, chat switch, or read-only transition', () => {
+    const later = `${identity.conversationId}.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
+    const initial = baseView({
+      conversations: {
+        [identity.conversationId]: folderChat(),
+        [later]: folderChat({
+          identity: { ...identity, conversationId: later },
+          title: 'Second chat',
+        }),
+      },
+    });
+    const { rerender } = render(<Harness view={initial} actions={actionsMock()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Chats/ }));
+    expect(screen.getByRole('list', { name: 'Chats in firn-ide · Frontend' })).toBeInTheDocument();
+
+    // Switching to another chat (e.g. via New chat) collapses the open list.
+    rerender(
+      <Harness view={{ ...initial, selectedConversationId: later }} actions={actionsMock()} />
+    );
+    expect(screen.queryByRole('list', { name: /Chats in/ })).toBeNull();
+
+    // Reopen, switch to a read-only chat, then return: list stays closed.
+    fireEvent.click(screen.getByRole('button', { name: /Chats/ }));
+    expect(screen.getByRole('list', { name: 'Chats in firn-ide · Frontend' })).toBeInTheDocument();
+    rerender(
+      <Harness
+        view={{
+          ...initial,
+          hydratedIdentity: home.identity,
+          selectedConversationId: later,
+          conversations: { ...initial.conversations, [homeId]: home },
+        }}
+        actions={actionsMock()}
+      />
+    );
+    expect(screen.queryByRole('list', { name: /Chats in/ })).toBeNull();
+    rerender(
+      <Harness view={{ ...initial, selectedConversationId: later }} actions={actionsMock()} />
+    );
+    expect(screen.queryByRole('list', { name: /Chats in/ })).toBeNull();
+  });
+
+  it('consumes a read-only focus diversion so returning to the workspace does not steal focus', () => {
+    const initial = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      selectedConversationId: homeId,
+      composerFocusRevision: 0,
+      conversations: {
+        [homeId]: home,
+        [identity.conversationId]: folderChat(),
+      },
+    });
+    const { rerender } = render(
+      <>
+        <button type="button">Editor</button>
+        <Harness view={initial} actions={actionsMock()} />
+      </>
+    );
+
+    // Selecting a read-only chat bumps focusRevision; focus diverts to Back.
+    const readOnly = {
+      ...initial,
+      selectedConversationId: identity.conversationId,
+      composerFocusRevision: 1,
+    };
+    rerender(
+      <>
+        <button type="button">Editor</button>
+        <Harness view={readOnly} focusRevision={1} actions={actionsMock()} />
+      </>
+    );
+    expect(screen.getByRole('button', { name: 'Back to the flux-ml chat' })).toHaveFocus();
+
+    // User moves focus elsewhere, then switches workspace back in the header.
+    const editor = screen.getByRole('button', { name: 'Editor' });
+    editor.focus();
+    expect(editor).toHaveFocus();
+
+    const writableAgain = baseView({
+      hydratedIdentity: identity,
+      homeConversationId: identity.conversationId,
+      selectedConversationId: identity.conversationId,
+      composerFocusRevision: 1,
+      conversations: readOnly.conversations,
+    });
+    rerender(
+      <>
+        <button type="button">Editor</button>
+        <Harness view={writableAgain} focusRevision={1} actions={actionsMock()} />
+      </>
+    );
+    expect(editor).toHaveFocus();
+  });
+
+  it('announces an adopted non-empty background chat as Opened rather than New chat started', () => {
+    const adoptedId = `${identity.conversationId}.bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+    const initial = baseView({
+      conversations: { [identity.conversationId]: folderChat() },
+    });
+    const { rerender } = render(<Harness view={initial} actions={actionsMock()} />);
+    const chatRegion = () => document.querySelectorAll('[aria-live="polite"]')[1];
+
+    const withAdopted = baseView({
+      selectedConversationId: adoptedId,
+      conversations: {
+        ...initial.conversations,
+        [adoptedId]: folderChat({
+          identity: { ...identity, conversationId: adoptedId },
+          title: 'Background question',
+          activeRunId: RUN_BG,
+          runs: {
+            [RUN_BG]: {
+              identity: { ...identity, conversationId: adoptedId, runId: RUN_BG },
+              phase: 'running',
+              lastSeq: 1,
+            },
+          },
+        }),
+      },
+    });
+    rerender(<Harness view={withAdopted} actions={actionsMock()} />);
+    expect(chatRegion()).toHaveTextContent('Opened Background question');
+  });
 });
