@@ -88,6 +88,7 @@ function conversation(overrides: Partial<ProjectedConversation> = {}): Projected
     title: null,
     lastActivityAt: 0,
     folderLabel: '',
+    repoKey: '',
     ...overrides,
   };
 }
@@ -102,6 +103,7 @@ function viewOf(conv: ProjectedConversation = conversation()): GolemView {
     processedThrough: 0,
     chatSurface: 'quiet',
     folderLabel: '',
+    repoKey: '',
     homeConversationId: null,
     conversations: { [conv.identity.conversationId]: conv },
   };
@@ -540,6 +542,7 @@ describe('ownership phases', () => {
       processedThrough: 0,
       chatSurface: 'quiet',
       folderLabel: '',
+      repoKey: '',
       homeConversationId: null,
       conversations: {},
     };

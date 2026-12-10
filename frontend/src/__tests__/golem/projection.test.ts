@@ -1,5 +1,5 @@
 import { useDraftStore } from '../../golem/draftStore';
-import { buildGolemView, newChatState } from '../../golem/projection';
+import { buildGolemView, isLivePhase, newChatState, readOnlyCause } from '../../golem/projection';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
 import { GolemContractError } from '../../types/golem';
 import type {
@@ -62,6 +62,7 @@ it('projects store state without drafts or raw events', () => {
         title: null,
         lastActivityAt: 0,
         folderLabel: '',
+        repoKey: '',
       },
     },
   }));
@@ -158,6 +159,7 @@ function seedRichConversation(): ConversationView {
     title: null,
     lastActivityAt: 0,
     folderLabel: '',
+    repoKey: '',
   };
   useGolemStore.setState((s) => ({
     selectedConversationId: 'c1',
@@ -454,4 +456,51 @@ it('names why New chat is off, cause by cause', () => {
   ).toBe('firn-ide · Frontend is not the open workspace');
   expect(title(view(), chat({ activeRunId: 'r1' }))).toBe('Finish or cancel the current run first');
   expect(title(view(), chat({ transcript: [], title: null }))).toBe('This chat is already new');
+});
+
+// #684 review: kept chats must not grow every view toward the relay's limit.
+it('ships the transcript and finished runs of the open chat only', () => {
+  const seeded = seedRichConversation();
+  const later = 'c1.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  useGolemStore.setState((s) => ({
+    conversations: {
+      ...s.conversations,
+      [later]: {
+        ...seeded,
+        identity: { ...seeded.identity, conversationId: later },
+        title: 'kept chat',
+      },
+    },
+    selectedConversationId: later,
+  }));
+
+  const view = buildGolemView(useGolemStore.getState());
+  const kept = view.conversations.c1;
+  expect(kept.transcript).toEqual([]);
+  // Only its live runs remain, for the background rows: the failed one goes.
+  expect(Object.keys(seeded.runs)).toContain('r2');
+  expect(Object.keys(kept.runs)).not.toContain('r2');
+  expect(Object.keys(kept.runs).length).toBeGreaterThan(0);
+  for (const run of Object.values(kept.runs)) expect(isLivePhase(run.phase)).toBe(true);
+  expect(kept.title).toBe(seeded.title);
+  expect(view.conversations[later].transcript.length).toBe(seeded.transcript.length);
+  expect(Object.keys(view.conversations[later].runs)).toEqual(Object.keys(seeded.runs));
+});
+
+it('tells a chat of the open folder from one of a closed folder by its repository', () => {
+  const chat = (repoKey: string, repoEpoch: number) =>
+    ({
+      identity: { repoEpoch, workspaceId: 'frontend', conversationId: 'c-frontend' },
+      repoKey,
+    }) as never;
+  const view = {
+    hydratedIdentity: { repoEpoch: 9, workspaceId: 'backend', conversationId: 'c-backend' },
+    repoKey: 'key-open',
+  } as never;
+  // Reopened under a new epoch, same folder: another workspace, not closed.
+  expect(readOnlyCause(view, chat('key-open', 3))).toBe('other-workspace');
+  expect(readOnlyCause(view, chat('key-other', 9))).toBe('closed');
+  // A chat whose key is unknown falls back to the epoch.
+  expect(readOnlyCause(view, chat('', 9))).toBe('other-workspace');
+  expect(readOnlyCause(view, chat('', 3))).toBe('closed');
 });

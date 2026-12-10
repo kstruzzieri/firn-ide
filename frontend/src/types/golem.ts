@@ -178,6 +178,12 @@ export interface ConversationView {
   lastActivityAt: number;
   /** The folder the chat's workspace is in, as the IDE names it; '' when unknown. */
   folderLabel: string;
+  /**
+   * That folder's repository key (a hash of its canonical path, never the
+   * path); '' when unknown. Unlike the epoch it survives a reopen, so a chat
+   * of the open folder is never taken for one of a closed folder.
+   */
+  repoKey: string;
 }
 
 /**
@@ -252,6 +258,8 @@ export interface GolemStoreState {
    * binding it; '' while none is open. Chats take it as their `folderLabel`.
    */
   folderLabel: string;
+  /** The open folder's repository key, set with `folderLabel`; '' while none is open. */
+  repoKey: string;
   /**
    * The chat last open in each workspace, keyed by the workspace's first chat
    * ID (#684): a workspace reopens on it.

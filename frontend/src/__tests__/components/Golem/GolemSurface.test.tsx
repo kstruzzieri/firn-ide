@@ -71,6 +71,7 @@ function baseView(over: Record<string, unknown> = {}): GolemView {
     processedThrough: 0,
     chatSurface: 'quiet',
     folderLabel: '',
+    repoKey: '',
     homeConversationId: null,
     conversations: {
       [identity.conversationId]: {
@@ -90,6 +91,7 @@ function baseView(over: Record<string, unknown> = {}): GolemView {
         title: null,
         lastActivityAt: 0,
         folderLabel: '',
+        repoKey: '',
       },
     },
     ...over,
@@ -304,6 +306,7 @@ describe('GolemSurface dispatch', () => {
           title: null,
           lastActivityAt: 0,
           folderLabel: '',
+          repoKey: '',
         },
       },
     });
@@ -357,6 +360,7 @@ describe('GolemSurface barriers', () => {
           title: null,
           lastActivityAt: 0,
           folderLabel: '',
+          repoKey: '',
         },
       },
     });
@@ -762,6 +766,62 @@ describe('GolemSurface chats', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to the flux-ml chat' }));
     expect(actions.select).toHaveBeenCalledWith(homeId);
+  });
+
+  it('keeps a read-only chat queue, approval and Retry out of reach; Cancel stays', () => {
+    const view = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      conversations: {
+        [identity.conversationId]: folderChat({
+          activeRunId: RUN_A,
+          runs: {
+            [RUN_A]: { identity: { ...identity, runId: RUN_A }, phase: 'running', lastSeq: 1 },
+          },
+          queuedTurns: [{ queueId: 'q1', state: 'queued', message: 'later', contextRefs: [] }],
+          lastFailedTurn: true,
+        }),
+        [homeId]: home,
+      },
+    });
+    render(<Harness view={view} actions={actionsMock()} />);
+
+    expect(screen.getByRole('textbox', { name: 'Queued message 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove queued message 1' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /cancel the current golem run/i })).toBeEnabled();
+  });
+
+  it('announces a chat that becomes writable when its workspace opens', () => {
+    // The chat stays open while the binding moves to its workspace.
+    const readOnly = baseView({
+      hydratedIdentity: home.identity,
+      homeConversationId: homeId,
+      conversations: { [identity.conversationId]: folderChat(), [homeId]: home },
+    });
+    const { rerender } = render(<Harness view={readOnly} actions={actionsMock()} />);
+    const chatRegion = () => document.querySelectorAll('[aria-live="polite"]')[1];
+
+    rerender(
+      <Harness
+        view={{ ...readOnly, hydratedIdentity: identity, homeConversationId: null }}
+        actions={actionsMock()}
+      />
+    );
+    expect(chatRegion()).toHaveTextContent(
+      'Golem: firn-ide · Frontend. Why does the tree flicker?'
+    );
+
+    // Losing the binding on the way to another folder says nothing.
+    rerender(
+      <Harness
+        view={{ ...readOnly, hydratedIdentity: null, homeConversationId: null }}
+        actions={actionsMock()}
+      />
+    );
+    expect(chatRegion()).toHaveTextContent(
+      'Golem: firn-ide · Frontend. Why does the tree flicker?'
+    );
   });
 
   it('names the chat a background run belongs to', () => {

@@ -350,6 +350,7 @@ const projectionSlices = (): ProjectionSlices => {
     s.composerFocusRevision,
     s.chatSurface,
     s.folderLabel,
+    s.repoKey,
     s.lastChatByWorkspace,
   ];
 };

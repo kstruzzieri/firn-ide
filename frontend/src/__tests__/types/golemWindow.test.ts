@@ -144,6 +144,7 @@ const bootstrapView: GolemView = {
   processedThrough: 0,
   chatSurface: 'quiet',
   folderLabel: '',
+  repoKey: '',
   homeConversationId: null,
 };
 

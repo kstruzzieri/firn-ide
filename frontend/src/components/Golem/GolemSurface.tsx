@@ -726,8 +726,14 @@ export function GolemSurface({
   }));
   const [chatEvent, setChatEvent] = useState({ text: '', key: 0 });
   if (seen.selected !== selectedConversationId || seen.hydrated !== hydratedKey) {
+    // A new binding speaks even when the open chat stays the same, so a chat
+    // that becomes writable says so. Losing the binding does not: a folder
+    // switch passes through it on the way to the next one.
+    const speaks =
+      seen.selected !== selectedConversationId ||
+      (seen.hydrated !== hydratedKey && hydratedKey !== null);
     const text =
-      conversation && seen.selected !== selectedConversationId
+      conversation && speaks
         ? chatEventText(
             view,
             conversation,
@@ -1167,11 +1173,14 @@ export function GolemSurface({
             <button
               type="button"
               className={styles.primaryButton}
+              // Read-only: approving would send from a chat that cannot send.
               disabled={
-                frozen || conversation?.runs[pending.identity.runId]?.phase !== 'needs-consent'
+                frozen ||
+                cause !== null ||
+                conversation?.runs[pending.identity.runId]?.phase !== 'needs-consent'
               }
               onClick={() => {
-                if (frozen || conversationId === null) return;
+                if (frozen || cause !== null || conversationId === null) return;
                 // The visible challenge, named explicitly: a grant dispatched
                 // from a stale view must not approve a different destination.
                 actions.allowAndSend(conversationId, pending.identity.runId, pending.challenge.id);
@@ -1200,9 +1209,10 @@ export function GolemSurface({
             className={styles.queuedInput}
             aria-label={`Queued message ${index + 1}`}
             value={turn.message}
-            disabled={frozen}
+            // A read-only chat keeps its queue as it is (#684).
+            disabled={frozen || cause !== null}
             onChange={(event) => {
-              if (frozen || conversationId === null) return;
+              if (frozen || cause !== null || conversationId === null) return;
               actions.updateQueued(conversationId, turn.queueId, event.target.value);
             }}
           />
@@ -1213,9 +1223,9 @@ export function GolemSurface({
             type="button"
             className={styles.secondaryButton}
             aria-label={`Remove queued message ${index + 1}`}
-            disabled={frozen}
+            disabled={frozen || cause !== null}
             onClick={() => {
-              if (frozen || conversationId === null) return;
+              if (frozen || cause !== null || conversationId === null) return;
               actions.removeQueued(conversationId, turn.queueId);
             }}
           >
@@ -1261,9 +1271,9 @@ export function GolemSurface({
             <button
               type="button"
               className={styles.secondaryButton}
-              disabled={frozen}
+              disabled={frozen || cause !== null}
               onClick={() => {
-                if (frozen || conversationId === null) return;
+                if (frozen || cause !== null || conversationId === null) return;
                 actions.retry(conversationId);
               }}
             >

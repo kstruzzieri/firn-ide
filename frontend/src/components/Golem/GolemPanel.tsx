@@ -93,6 +93,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       composerFocusRevision: state.composerFocusRevision,
       chatSurface: state.chatSurface,
       folderLabel: state.folderLabel,
+      repoKey: state.repoKey,
       lastChatByWorkspace: state.lastChatByWorkspace,
     }))
   );

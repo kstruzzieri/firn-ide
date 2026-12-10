@@ -749,6 +749,7 @@ describe('IDEShell center focus', () => {
     title: null,
     lastActivityAt: 0,
     folderLabel: '',
+    repoKey: '',
   } as unknown as ConversationView;
 
   const hostedShell = () => (

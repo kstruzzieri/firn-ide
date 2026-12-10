@@ -61,6 +61,7 @@ const view: GolemView = {
   processedThrough: 0,
   chatSurface: 'quiet',
   folderLabel: '',
+  repoKey: '',
   homeConversationId: null,
   conversations: {
     [identity.conversationId]: {
@@ -80,6 +81,7 @@ const view: GolemView = {
       title: null,
       lastActivityAt: 0,
       folderLabel: '',
+      repoKey: '',
     },
   },
 };

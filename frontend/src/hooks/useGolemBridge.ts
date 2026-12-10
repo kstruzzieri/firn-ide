@@ -135,17 +135,28 @@ export function useGolemBridge(): void {
     const generation = ++bindGenerationRef.current;
     if (!repoPath) return;
 
-    // The folder's name as the header shows it: chats take it as theirs (#684).
+    // Until Go names it, the path's last part: never the whole path, even one
+    // that ends in a separator (#684).
     useGolemStore.setState({
       bridgePhase: 'binding',
       bridgeError: null,
-      folderLabel: useIDEStore.getState().workspace?.name ?? '',
+      folderLabel:
+        repoPath
+          .replace(/[\\/]+$/, '')
+          .split(/[\\/]/)
+          .pop() ?? '',
+      repoKey: '',
     });
 
     const bind = async () => {
       try {
         const info = await GetWorkspaceInfo(repoPath);
         if (generation !== bindGenerationRef.current) return; // superseded
+        // Go's canonical folder name and repository key: chats take both (#684).
+        useGolemStore.setState((state) => ({
+          folderLabel: typeof info?.name === 'string' && info.name ? info.name : state.folderLabel,
+          repoKey: typeof info?.repoKey === 'string' ? info.repoKey : '',
+        }));
         setRepoEpoch(typeof info?.repoEpoch === 'number' ? info.repoEpoch : null);
       } catch (err) {
         if (generation !== bindGenerationRef.current) return;
@@ -170,6 +181,10 @@ export function useGolemBridge(): void {
     const generation = ++statusGenerationRef.current;
     refreshRef.current = NOOP;
     if (repoEpoch === null) return;
+    // A workspace switch is a new binding to the panel (#684): nothing may be
+    // sent into the previous workspace's chats while its status loads. A plain
+    // refresh of the same workspace does not run this effect.
+    useGolemStore.setState({ bridgePhase: 'binding', bridgeError: null });
 
     const load = () => {
       const request = ++statusRequestRef.current;

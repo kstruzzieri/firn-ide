@@ -82,6 +82,7 @@ function conversation(conversationId: string, label: string): ProjectedConversat
     title: null,
     lastActivityAt: 0,
     folderLabel: '',
+    repoKey: '',
   };
 }
 
@@ -95,6 +96,7 @@ function viewOf(overrides: Partial<GolemView> = {}): GolemView {
     processedThrough: 0,
     chatSurface: 'quiet',
     folderLabel: '',
+    repoKey: '',
     homeConversationId: null,
     conversations: {
       'conv-a': conversation('conv-a', 'Frontend'),
@@ -579,16 +581,17 @@ describe('acknowledged actions', () => {
     stop();
   });
 
-  // A refused New chat must re-arm the composer here, as the docked adapter's
-  // refusal does: this window has no store of its own to ask. New chat holds
-  // no composer lock (#684): it keeps the chat it leaves, draft and all.
-  it('re-arms composer focus when New chat is refused, and never locks the composer', async () => {
+  // New chat locks the composer of the chat it leaves until main answers, as a
+  // Send does: a prompt typed in between would otherwise reach that chat
+  // (#684). It keeps the draft either way. A refusal re-arms the composer
+  // here, as the docked adapter's does: this window has no store to ask.
+  it('locks the composer through New chat, keeps the draft, and re-arms focus on a refusal', async () => {
     const stop = await startReady();
     useDraftStore.getState().setDraft('conv-a', 'keep me');
     actions.newChat('conv-a');
     await flush();
     expect(posted('action')[0].payload).toEqual({ type: 'newChat', conversationId: 'conv-a' });
-    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
+    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(true);
     expect(useViewStore.getState().view?.composerFocusRevision).toBe(0);
 
     const reason = 'The Golem request is invalid or stale.';
@@ -596,11 +599,24 @@ describe('acknowledged actions', () => {
     await flush();
 
     expect(useViewStore.getState()).toMatchObject({ error: reason });
+    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
     expect(useDraftStore.getState().drafts['conv-a']).toBe('keep me');
     expect(useViewStore.getState().view?.composerFocusRevision).toBe(1);
     // Main's next view must not walk the request back and re-arm it again.
     emitMessage(viewMessage(5));
     expect(useViewStore.getState().view?.composerFocusRevision).toBe(1);
+    stop();
+  });
+
+  it('keeps the draft of the chat New chat leaves when main accepts it', async () => {
+    const stop = await startReady();
+    useDraftStore.getState().setDraft('conv-a', 'half a thought');
+    actions.newChat('conv-a');
+    await flush();
+    emitMessage(ackMessage(posted('action')[0].id, true));
+    await flush();
+    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
+    expect(useDraftStore.getState().drafts['conv-a']).toBe('half a thought');
     stop();
   });
 

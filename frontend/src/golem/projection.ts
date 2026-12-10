@@ -37,6 +37,7 @@ export type GolemProjectionSource = Pick<
   | 'composerFocusRevision'
   | 'chatSurface'
   | 'folderLabel'
+  | 'repoKey'
   | 'lastChatByWorkspace'
 >;
 
@@ -46,6 +47,11 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     ProjectedConversation
   >;
   for (const [id, c] of Object.entries(state.conversations)) {
+    // Only the open chat ships its transcript and finished runs (#684): kept
+    // chats would otherwise grow every view toward the relay's size limit.
+    // Any other chat needs only its name, its time and its live runs, for the
+    // list and the background rows.
+    const open = id === state.selectedConversationId;
     conversations[id] = {
       identity: c.identity,
       workspaceLabel: c.workspaceLabel,
@@ -58,7 +64,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
       destination: c.destination,
       activeRunId: c.activeRunId,
       queuedTurns: c.queuedTurns.map((turn) => ({ ...turn, contextRefs: [...turn.contextRefs] })),
-      transcript: c.transcript.map((entry) => ({
+      transcript: (open ? c.transcript : []).map((entry) => ({
         id: entry.id,
         runId: entry.runId,
         kind: entry.kind,
@@ -68,16 +74,18 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
         ...(entry.activity === undefined ? {} : { activity: entry.activity }),
       })),
       runs: Object.fromEntries(
-        Object.entries(c.runs).map(([runId, run]): [string, ProjectedRun] => [
-          runId,
-          {
-            identity: run.identity,
-            phase: run.phase,
-            lastSeq: run.lastSeq,
-            ...(run.error === undefined ? {} : { error: run.error }),
-            ...(run.destination === undefined ? {} : { destination: run.destination }),
-          },
-        ])
+        Object.entries(c.runs)
+          .filter(([, run]) => open || isLivePhase(run.phase))
+          .map(([runId, run]): [string, ProjectedRun] => [
+            runId,
+            {
+              identity: run.identity,
+              phase: run.phase,
+              lastSeq: run.lastSeq,
+              ...(run.error === undefined ? {} : { error: run.error }),
+              ...(run.destination === undefined ? {} : { destination: run.destination }),
+            },
+          ])
       ),
       pendingConsentTurn:
         c.pendingConsentTurn === null
@@ -90,6 +98,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
       title: c.title,
       lastActivityAt: c.lastActivityAt,
       folderLabel: c.folderLabel,
+      repoKey: c.repoKey,
     };
   }
   // The chat the open workspace is on, for a read-only view's way back.
@@ -105,6 +114,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     conversations,
     chatSurface: state.chatSurface,
     folderLabel: state.folderLabel,
+    repoKey: state.repoKey,
     homeConversationId:
       home === null ? null : homeChat && homeChat in conversations ? homeChat : home,
   };
@@ -299,9 +309,13 @@ export function readOnlyCause(
 ): 'closed' | 'other-workspace' | null {
   if (isBound(view, conversation)) return null;
   const hydrated = view.hydratedIdentity;
-  return hydrated !== null && hydrated.repoEpoch === conversation.identity.repoEpoch
-    ? 'other-workspace'
-    : 'closed';
+  if (hydrated === null) return 'closed';
+  // The repository key outlives a reopen; the epoch does not. A chat whose key
+  // is unknown falls back to the epoch.
+  const sameFolder = conversation.repoKey
+    ? conversation.repoKey === view.repoKey
+    : hydrated.repoEpoch === conversation.identity.repoEpoch;
+  return sameFolder ? 'other-workspace' : 'closed';
 }
 
 /**

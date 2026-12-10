@@ -293,10 +293,11 @@ function installDrafts(own: Owner, map: GolemDraftMap, handoff: number, id: numb
 
 function onAdmission(own: Owner, action: GolemViewAction, ack: GolemAck): void {
   if (own.cancelled || own !== active) return;
-  if (action.type === 'send') {
-    // Only on acceptance, and only this conversation: a refusal keeps what the
-    // user typed, and a conversation selected since then is untouched.
-    if (ack.ok) useDraftStore.getState().clear(action.conversationId);
+  if (action.type === 'send' || action.type === 'newChat') {
+    // Only a Send's acceptance clears, and only that conversation: a refusal
+    // keeps what the user typed, a conversation selected since then is
+    // untouched, and New chat keeps the draft of the chat it leaves (#684).
+    if (ack.ok && action.type === 'send') useDraftStore.getState().clear(action.conversationId);
     setPending(own, action.conversationId, null);
   }
   if (action.type === 'updateQueued') {
@@ -626,8 +627,9 @@ function run(action: GolemViewAction, lockId?: string): void {
 
 const ACTIONS: GolemSurfaceActions = {
   send: (conversationId, text) => run({ type: 'send', conversationId, text }, conversationId),
-  // No composer lock: New chat keeps the chat it leaves, draft and all (#684).
-  newChat: (conversationId) => run({ type: 'newChat', conversationId }),
+  // Locked like a Send until main answers: a prompt sent in between would
+  // otherwise reach the chat New chat is leaving (#684).
+  newChat: (conversationId) => run({ type: 'newChat', conversationId }, conversationId),
   allowAndSend: (conversationId, runId, challengeId) =>
     run({ type: 'allowAndSend', conversationId, runId, challengeId }),
   cancelRun: (runId) => run({ type: 'cancelRun', runId }),

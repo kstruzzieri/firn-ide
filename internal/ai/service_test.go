@@ -839,7 +839,13 @@ func TestServiceChatsOfOneWorkspace(t *testing.T) {
 	release := make(chan struct{})
 	releaseOnce := onceClose(release)
 	t.Cleanup(releaseOnce)
-	h.factory.setRun(func(runCtx context.Context, _ golem.Turn, _ golem.EventSink) (agent.Result, error) {
+	// The thread each run is given: golem loads and saves its history by it.
+	var threadsMu sync.Mutex
+	threads := map[string]string{} // run ID -> thread ID
+	h.factory.setRun(func(runCtx context.Context, turn golem.Turn, _ golem.EventSink) (agent.Result, error) {
+		threadsMu.Lock()
+		threads[turn.RunID] = turn.ThreadID
+		threadsMu.Unlock()
 		select {
 		case <-release:
 			return agent.Result{}, nil
@@ -847,6 +853,11 @@ func TestServiceChatsOfOneWorkspace(t *testing.T) {
 			return agent.Result{}, runCtx.Err()
 		}
 	})
+	threadOf := func(runID string) string {
+		threadsMu.Lock()
+		defer threadsMu.Unlock()
+		return threads[runID]
+	}
 
 	first := runIdentityFor(repoID, "project")
 	later := runIdentityFor(repoID, "project")
@@ -862,6 +873,13 @@ func TestServiceChatsOfOneWorkspace(t *testing.T) {
 	}
 	releaseOnce()
 	drainRuns(t, h.svc)
+	// Each run reached its own chat's thread, never the other chat's.
+	if got := threadOf(first.RunID); got != first.ConversationID {
+		t.Fatalf("first chat's run got thread %q, want %q", got, first.ConversationID)
+	}
+	if got := threadOf(later.RunID); got != later.ConversationID {
+		t.Fatalf("later chat's run got thread %q, want %q", got, later.ConversationID)
+	}
 
 	// Each chat keeps its own history, and resetting one leaves the other.
 	mustSave(t, h.svc.sessions, conversation.Conversation{ID: first.ConversationID})
@@ -886,6 +904,9 @@ func TestServiceChatsOfOneWorkspace(t *testing.T) {
 		t.Fatalf("StartTurn(later chat after rebind) = %+v, %v", adm, err)
 	}
 	drainRuns(t, h.svc)
+	if got := threadOf(again.RunID); got != later.ConversationID {
+		t.Fatalf("later chat's run after rebind got thread %q, want %q", got, later.ConversationID)
+	}
 }
 
 func TestServiceStartTurnDuplicateConversationAndClaims(t *testing.T) {

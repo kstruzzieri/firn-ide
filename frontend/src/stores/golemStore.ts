@@ -194,12 +194,14 @@ const isNonEmptyString = (value: unknown): value is string =>
 function newConversation(
   identity: ConversationIdentity,
   workspaceLabel = '',
-  folderLabel = ''
+  folderLabel = '',
+  repoKey = ''
 ): ConversationView {
   return {
     identity,
     workspaceLabel,
     folderLabel,
+    repoKey,
     title: null,
     lastActivityAt: Date.now(),
     available: false,
@@ -821,6 +823,7 @@ const initialState = () => ({
   windowError: null as string | null,
   chatSurface: loadInitialChatSurface(),
   folderLabel: '',
+  repoKey: '',
   lastChatByWorkspace: {} as Record<string, string>,
 });
 
@@ -1123,36 +1126,10 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           mutation.conversations[conversationId] = newConversation(
             status.identity,
             status.workspaceLabel,
-            state.folderLabel
+            state.folderLabel,
+            state.repoKey
           );
         }
-
-        for (const chatId of Object.keys(mutation.conversations)) {
-          if (chatWorkspaceKey(chatId) !== conversationId) continue;
-          const chat = draftConversation(mutation, chatId)!;
-          // The epoch is the binding's; the chat keeps its own ID.
-          chat.identity = { ...status.identity, conversationId: chatId };
-          chat.workspaceLabel = status.workspaceLabel;
-          if (state.folderLabel) chat.folderLabel = state.folderLabel;
-          chat.available = status.available;
-          chat.needsConsent = status.needsConsent;
-          chat.warnings = [...(status.warnings ?? [])];
-          chat.initError = status.initError ?? null;
-          chat.destination = status.destination ?? null;
-
-          // Reopening the same repository re-arms turns staged while it was closed.
-          let rearmed = false;
-          chat.queuedTurns = chat.queuedTurns.map((turn) => {
-            if (turn.state !== 'reopen-required') return turn;
-            rearmed = true;
-            return { ...turn, state: 'queued' as const };
-          });
-          if (rearmed) reissued.push(chatId);
-        }
-
-        const conversation = mutation.conversations[conversationId];
-        const degraded = !status.available || conversation.initError !== null;
-        if (degraded && !wasDegraded) markFailure(mutation, conversationId);
 
         for (const active of status.activeRuns) {
           const runConversationId = active.identity.conversationId;
@@ -1204,6 +1181,35 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           // an unchanged one is not, or every status refresh would re-alert.
           if (!known || known.phase !== active.state) markActive(mutation, runConversationId);
         }
+        // After the active runs, so a later chat first seen there is hydrated too.
+        for (const chatId of Object.keys(mutation.conversations)) {
+          if (chatWorkspaceKey(chatId) !== conversationId) continue;
+          const chat = draftConversation(mutation, chatId)!;
+          // The epoch is the binding's; the chat keeps its own ID.
+          chat.identity = { ...status.identity, conversationId: chatId };
+          chat.workspaceLabel = status.workspaceLabel;
+          if (state.folderLabel) chat.folderLabel = state.folderLabel;
+          if (state.repoKey) chat.repoKey = state.repoKey;
+          chat.available = status.available;
+          chat.needsConsent = status.needsConsent;
+          chat.warnings = [...(status.warnings ?? [])];
+          chat.initError = status.initError ?? null;
+          chat.destination = status.destination ?? null;
+
+          // Reopening the same repository re-arms turns staged while it was closed.
+          let rearmed = false;
+          chat.queuedTurns = chat.queuedTurns.map((turn) => {
+            if (turn.state !== 'reopen-required') return turn;
+            rearmed = true;
+            return { ...turn, state: 'queued' as const };
+          });
+          if (rearmed) reissued.push(chatId);
+        }
+
+        const conversation = mutation.conversations[conversationId];
+        const degraded = !status.available || conversation.initError !== null;
+        if (degraded && !wasDegraded) markFailure(mutation, conversationId);
+
         unknownTerminals.clear();
 
         // A newly bound workspace or folder opens on the chat last open there
@@ -1280,6 +1286,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           bridgePhase: 'unbound' as const,
           bridgeError: null,
           folderLabel: '',
+          repoKey: '',
         };
       });
     },
@@ -1297,12 +1304,21 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       const conversationId = mappedConversationId ?? status.identity.conversationId;
       const conversation = state.conversations[conversationId];
       const run = conversation?.runs[status.identity.runId];
-      if (conversation && !sameConversationIdentity(conversation.identity, status.identity)) {
+      // A run this store knows answers to its own identity: a reopened folder
+      // moves its chat to a new epoch while the run keeps the one it started
+      // under, and its terminal must still land (#684).
+      const knownRun =
+        mappedConversationId !== undefined &&
+        run !== undefined &&
+        sameRunIdentity(run.identity, status.identity);
+      if (
+        conversation &&
+        !knownRun &&
+        !sameConversationIdentity(conversation.identity, status.identity)
+      ) {
         return;
       }
-      if (mappedConversationId && (!run || !sameRunIdentity(run.identity, status.identity))) {
-        return;
-      }
+      if (mappedConversationId && !knownRun) return;
       if (!conversation) {
         if (!unknownTerminals.has(status.identity.runId)) {
           unknownTerminals.set(status.identity.runId, {
@@ -1377,7 +1393,8 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         const fresh = newConversation(
           { ...current.identity, conversationId: id },
           current.workspaceLabel,
-          current.folderLabel
+          current.folderLabel,
+          current.repoKey
         );
         fresh.available = current.available;
         fresh.needsConsent = current.needsConsent;
@@ -1463,6 +1480,8 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         set((state) => {
           const mutation = beginMutation(state);
           const draft = draftConversation(mutation, conversationId)!;
+          // A queued question is activity too: it orders the list (#684).
+          draft.lastActivityAt = Date.now();
           draft.queuedTurns.push({
             message,
             contextRefs: [],
@@ -1597,6 +1616,10 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     updateQueuedTurn(conversationId: string, queueId: string, message: string): GolemActionResult {
       const conversation = get().conversations[conversationId];
       if (!conversation) return refuse(NO_CONVERSATION_ERROR);
+      // A read-only chat's queue is kept as it is until its workspace is open.
+      if (!isBoundTo(get().hydratedIdentity, conversation.identity)) {
+        return refuse(STALE_CONVERSATION_ERROR);
+      }
       if (!conversation.queuedTurns.some((turn) => turn.queueId === queueId)) {
         return refuse(NO_QUEUED_TURN_ERROR);
       }
@@ -1619,6 +1642,9 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     removeQueuedTurn(conversationId: string, queueId: string): GolemActionResult {
       const conversation = get().conversations[conversationId];
       if (!conversation) return refuse(NO_CONVERSATION_ERROR);
+      if (!isBoundTo(get().hydratedIdentity, conversation.identity)) {
+        return refuse(STALE_CONVERSATION_ERROR);
+      }
       if (!conversation.queuedTurns.some((turn) => turn.queueId === queueId)) {
         return refuse(NO_QUEUED_TURN_ERROR);
       }

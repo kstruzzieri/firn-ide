@@ -2657,6 +2657,94 @@ describe('chats per workspace (#684)', () => {
   });
 });
 
+describe('chats per workspace: review fixes (#684)', () => {
+  const CHAT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const LATER = `${CONV}.${CHAT}`;
+
+  it('lands a run status under the epoch the run started in, after a reopen', async () => {
+    hydrateReady();
+    uuidQueue = [RUN_A];
+    mockRunGolemTurn.mockResolvedValueOnce(admissionPayload(RUN_A));
+    store().submitTurn(CONV, 'first');
+    await flush();
+    expect(conv().runs[RUN_A].phase).toBe('running');
+
+    // The folder closes and reopens under a new epoch while the run is live.
+    store().invalidateBinding();
+    store().hydrateStatus(
+      parseGolemStatus(statusPayload({ identity: { ...identity, repoEpoch: EPOCH + 1 } }))
+    );
+    expect(conv().identity.repoEpoch).toBe(EPOCH + 1);
+
+    store().ingestRunStatus({ identity: runIdentity(RUN_A), state: 'failed', message: 'died' });
+    expect(conv().runs[RUN_A].phase).toBe('failed');
+    expect(conv().activeRunId).toBeNull();
+  });
+
+  it('hydrates a later chat first seen as a live run in the status', () => {
+    useGolemStore.setState({ folderLabel: 'firn-ide', repoKey: 'key-1' });
+    store().hydrateStatus(
+      parseGolemStatus(
+        statusPayload({
+          activeRuns: [
+            {
+              identity: runIdentity(RUN_A, { conversationId: LATER }),
+              workspaceLabel: 'Frontend',
+              state: 'running',
+            },
+          ],
+        })
+      )
+    );
+    expect(conv(LATER)).toMatchObject({
+      available: true,
+      destination: localDestination,
+      folderLabel: 'firn-ide',
+      repoKey: 'key-1',
+      identity: { ...identity, conversationId: LATER },
+    });
+  });
+
+  it('keeps a read-only chat queue as it is', async () => {
+    hydrateReady();
+    uuidQueue = [RUN_A];
+    mockRunGolemTurn.mockReturnValueOnce(deferred<Record<string, unknown>>().promise);
+    store().submitTurn(CONV, 'first');
+    store().submitTurn(CONV, 'queued');
+    const queueId = conv().queuedTurns[0].queueId;
+    store().hydrateStatus(
+      parseGolemStatus(
+        statusPayload({
+          identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+        })
+      )
+    );
+
+    const stale = { ok: false, reason: 'This workspace is no longer open.' };
+    expect(store().updateQueuedTurn(CONV, queueId, 'edited')).toEqual(stale);
+    expect(store().removeQueuedTurn(CONV, queueId)).toEqual(stale);
+    expect(conv().queuedTurns[0].message).toBe('queued');
+  });
+
+  it('counts a queued question as activity, so its chat moves up the list', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      hydrateReady();
+      uuidQueue = [RUN_A];
+      mockRunGolemTurn.mockReturnValueOnce(deferred<Record<string, unknown>>().promise);
+      store().submitTurn(CONV, 'first');
+      expect(conv().lastActivityAt).toBe(1_000);
+
+      now.mockReturnValue(5_000);
+      store().submitTurn(CONV, 'a follow-up, queued behind the live run');
+      expect(conv().queuedTurns).toHaveLength(1);
+      expect(conv().lastActivityAt).toBe(5_000);
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
+
 describe('chat titles (#684)', () => {
   it('keeps a short question whole and cuts a long one at a word', () => {
     expect(chatTitle('  short   one ')).toBe('short one');

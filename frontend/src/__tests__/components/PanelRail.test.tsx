@@ -59,6 +59,7 @@ it('names the Golem attention state in the accessible label, never colour alone'
           title: null,
           lastActivityAt: 0,
           folderLabel: '',
+          repoKey: '',
         },
       },
     }))
@@ -129,6 +130,7 @@ function attend(attention: 'running' | 'approval') {
           title: null,
           lastActivityAt: 0,
           folderLabel: '',
+          repoKey: '',
         },
       },
     }))

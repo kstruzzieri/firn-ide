@@ -118,6 +118,7 @@ export type ProjectedConversation = Pick<
   | 'title'
   | 'lastActivityAt'
   | 'folderLabel'
+  | 'repoKey'
 > & {
   transcript: ProjectedTranscript[];
   runs: Record<string, ProjectedRun>;
@@ -135,6 +136,7 @@ export interface GolemView {
   processedThrough: number; // highest settled satellite action id in this snapshot
   chatSurface: GolemChatSurface; // the app-wide Quiet or Ink choice (#684)
   folderLabel: string; // the open folder's name, '' while none is open (#684)
+  repoKey: string; // the open folder's repository key, '' while none is open (#684)
   homeConversationId: string | null; // the open workspace's current chat, for "Back to" (#684)
 }
 
@@ -353,6 +355,7 @@ function parseConversation(conversationId: string, value: unknown): ProjectedCon
   if (typeof value.lastFailedTurn !== 'boolean') return fail();
   if (value.title !== null && !isString(value.title)) return fail();
   if (!isUint(value.lastActivityAt) || !isString(value.folderLabel)) return fail();
+  if (!isString(value.repoKey)) return fail();
   if (!Array.isArray(value.transcript) || !Array.isArray(value.queuedTurns)) return fail();
   if (!isRecord(value.runs)) return fail();
 
@@ -379,6 +382,7 @@ function parseConversation(conversationId: string, value: unknown): ProjectedCon
     title: value.title,
     lastActivityAt: value.lastActivityAt,
     folderLabel: value.folderLabel,
+    repoKey: value.repoKey,
   };
 }
 
@@ -387,6 +391,7 @@ export function parseGolemView(value: unknown): GolemView {
   if (!oneOf(BRIDGE_PHASES, value.bridgePhase)) return fail();
   if (!isUint(value.composerFocusRevision) || !isUint(value.processedThrough)) return fail();
   if (!isGolemChatSurface(value.chatSurface) || !isString(value.folderLabel)) return fail();
+  if (!isString(value.repoKey)) return fail();
   if (!isRecord(value.conversations)) return fail();
 
   const conversations: Record<string, ProjectedConversation> = Object.create(null) as Record<
@@ -406,6 +411,7 @@ export function parseGolemView(value: unknown): GolemView {
     processedThrough: value.processedThrough,
     chatSurface: value.chatSurface,
     folderLabel: value.folderLabel,
+    repoKey: value.repoKey,
     homeConversationId: readNullableString(value.homeConversationId),
   };
 }

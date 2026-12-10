@@ -20,6 +20,7 @@
           "processedThrough": 0,
           "chatSurface": "quiet",
           "folderLabel": "",
+          "repoKey": "",
           "homeConversationId": null
         }
       },
@@ -39,6 +40,7 @@
           "processedThrough": 0,
           "chatSurface": "quiet",
           "folderLabel": "",
+          "repoKey": "",
           "homeConversationId": null
         }
       }
