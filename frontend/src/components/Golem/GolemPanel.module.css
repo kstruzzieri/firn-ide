@@ -260,6 +260,12 @@
   color: var(--status-warning);
 }
 
+.warningText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* The leading glyph of a warning or an error row. 2px down centres it on a
    first line of 16.5px (11px at 1.5) or 16.8px (12px at the body's 1.4). */
 .rowMark {

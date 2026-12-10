@@ -568,7 +568,7 @@ describe('GolemSurface status marks', () => {
       },
     });
 
-  it('leaves a notice bare, names a warning glyph and hides an error glyph', () => {
+  it('leaves a notice bare and names warning and error glyphs', () => {
     render(
       <Harness
         view={withConversation({
@@ -584,14 +584,18 @@ describe('GolemSurface status marks', () => {
       screen.getByText('Golem is unavailable in this workspace.').querySelector('svg')
     ).toBeNull();
 
-    // A provider's warning need not say it is one, so the glyph says it (#697).
-    const warning = screen.getByText('No API key is configured.').querySelector('svg');
+    // Provider warnings and errors need not say their severity in copy, so both
+    // glyphs are named (#697).
+    const warningText = screen.getByText('No API key is configured.');
+    expect(warningText).toHaveClass('warningText');
+    const warning = warningText.closest('.warning')?.querySelector('svg');
     expect(warning).toHaveAttribute('role', 'img');
     expect(warning).toHaveAccessibleName('Warning');
     expect(warning?.innerHTML).toBe(drawing(AlertTriangleIcon));
 
     const error = screen.getByText('The provider refused.').closest('.error')?.querySelector('svg');
-    expect(error).toHaveAttribute('aria-hidden', 'true');
+    expect(error).toHaveAttribute('role', 'img');
+    expect(error).toHaveAccessibleName('Error');
     expect(error?.innerHTML).toBe(drawing(AlertCircleIcon));
   });
 

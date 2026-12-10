@@ -147,8 +147,10 @@ const TranscriptRow = memo(function TranscriptRow({
 }: ProjectedTranscript & { live: boolean }) {
   return (
     <div className={`${styles.entry} ${styles[entry.kind]}`}>
-      {/* The words say it is an error; the glyph only repeats it (#697). */}
-      {entry.kind === 'error' && <AlertCircleIcon className={styles.rowMark} aria-hidden="true" />}
+      {/* Provider/backend error copy need not say "error", so the glyph names it (#697). */}
+      {entry.kind === 'error' && (
+        <AlertCircleIcon className={styles.rowMark} role="img" aria-label="Error" />
+      )}
       <div className={styles.bubble}>
         {entry.kind === 'assistant' ? (
           live ? (
@@ -787,7 +789,7 @@ export function GolemSurface({
       {inlineWarnings.map((warning, index) => (
         <p key={`${index}-${warning}`} className={styles.warning}>
           <AlertTriangleIcon className={styles.rowMark} role="img" aria-label="Warning" />
-          {warning}
+          <span className={styles.warningText}>{warning}</span>
         </p>
       ))}
 

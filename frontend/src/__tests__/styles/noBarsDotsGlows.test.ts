@@ -18,9 +18,11 @@
  * same pseudo-element, so those are merged. The editor theme is read from the
  * object CodeMirror receives.
  *
- * Ceiling: CSS nesting syntax is not read, a `{` or `}` inside a string or
- * url() would confuse the brace walk (the stylesheets carry none today), and
- * class composition is found only in array and template literals.
+ * Ceiling: CSS nesting syntax is not read, and a `{` or `}` inside a string or
+ * url() would confuse the brace walk (the stylesheets carry none today). Class
+ * composition is read from `className={...}` expressions, `const`/`let`
+ * assignments (excluding object lookup maps), array literals and template
+ * literals.
  */
 import { readdirSync, readFileSync } from 'fs';
 import { join, relative, resolve, sep } from 'path';
@@ -140,7 +142,13 @@ function parseDecls(body: string): Map<string, string> {
     const colon = part.indexOf(':');
     if (colon < 0) continue;
     const prop = part.slice(0, colon).trim().toLowerCase();
-    if (prop) decls.set(prop, part.slice(colon + 1).trim());
+    if (prop) {
+      const value = part
+        .slice(colon + 1)
+        .replace(/\s*!important\s*$/i, '')
+        .trim();
+      decls.set(prop, value);
+    }
   }
   return decls;
 }
@@ -226,7 +234,7 @@ function classNameSpans(source: string): string[] {
  */
 function assignmentSpans(source: string): string[] {
   const spans: string[] = [];
-  for (const m of source.matchAll(/\b(?:const|let)\s+\w+\s*=/g)) {
+  for (const m of source.matchAll(/\b(?:const|let)\s+\w+(?:\s*:\s*[^=]+)?\s*=/g)) {
     let depth = 0;
     let i = m.index + m[0].length;
     for (; i < source.length; i++) {
@@ -236,6 +244,9 @@ function assignmentSpans(source: string): string[] {
       else if (c === ';' && depth === 0) break;
       if (depth < 0) break;
     }
+    const rhs = source.slice(m.index + m[0].length, i).trim();
+    // Skip object lookup maps ({ a: styles.a, b: styles.b }): mutually exclusive values.
+    if (rhs.startsWith('{')) continue;
     const span = source.slice(m.index, i);
     if (!span.includes('=>') && !/\bfunction\b/.test(span)) spans.push(span);
   }
@@ -307,6 +318,37 @@ function leftCornersRounded(decls: Map<string, string>): string | null {
   return rounded ? (decls.get('border-radius') ?? corners.join(' ')) : null;
 }
 
+/** The radius, when the top-right or bottom-right corner is rounded. */
+function rightCornersRounded(decls: Map<string, string>): string | null {
+  const corners: string[] = [];
+  const short = decls.get('border-radius')?.split('/')[0];
+  if (short) {
+    // 1 value: all; 2: tl/br, tr/bl; 3: tl, tr/bl, br; 4: tl, tr, br, bl.
+    const v = tokens(short);
+    corners.push(v[1] ?? v[0], v[2] ?? v[0]);
+  }
+  for (const prop of ['border-top-right-radius', 'border-bottom-right-radius']) {
+    const v = decls.get(prop);
+    if (v) corners.push(tokens(v)[0]);
+  }
+  const rounded = corners.some((c) => c !== undefined && px(c) !== 0 && c !== '0%');
+  return rounded ? (decls.get('border-radius') ?? corners.join(' ')) : null;
+}
+
+/** True when a square element of side `size` is rounded into a circle/dot. */
+function isRoundDot(decls: Map<string, string>, size: number): boolean {
+  const raw = decls.get('border-radius')?.split('/')[0]?.trim();
+  if (!raw) return false;
+  const parts = tokens(raw);
+  if (parts.length === 0) return false;
+  return parts.every((part) => {
+    const pct = part.match(/^(\d*\.?\d+)%$/);
+    if (pct) return Number(pct[1]) >= 50;
+    const len = px(part);
+    return len !== null && len > 0 && len >= size / 2;
+  });
+}
+
 /** The radius, when any corner is rounded: a stripe rounded anywhere is itself curved. */
 function anyCornerRounded(decls: Map<string, string>): string | null {
   const radius = [
@@ -360,31 +402,37 @@ function effective(rule: Rule, rules: Rule[], partners: Set<string>): Map<string
   return merged;
 }
 
-/** A coloured left edge of at least 2px that the right edge does not share. */
-function edgeBar(d: Map<string, string>, pseudo: boolean): string | null {
+/** A coloured edge bar of at least 2px that the opposite edge does not share. */
+function edgeBar(
+  d: Map<string, string>,
+  pseudo: boolean
+): { detail: string; side: 'left' | 'right' | 'any' } | null {
   const all = parseBorder(d.get('border'));
   const left = parseBorder(d.get('border-left') ?? d.get('border-inline-start')) ?? all;
   const leftWidth = px(d.get('border-left-width')) ?? left?.width ?? 0;
   const leftColor = d.get('border-left-color') ?? left?.color ?? '';
   if (leftWidth >= 2 && !isTransparent(leftColor)) {
-    const right =
-      px(d.get('border-right-width')) ??
-      parseBorder(d.get('border-right') ?? d.get('border-inline-end'))?.width ??
-      all?.width ??
-      0;
-    if (right !== leftWidth) return `border-left ${leftWidth}px ${leftColor}`;
+    const rightBorder = parseBorder(d.get('border-right') ?? d.get('border-inline-end')) ?? all;
+    const rightWidth = px(d.get('border-right-width')) ?? rightBorder?.width ?? 0;
+    const rightColor = d.get('border-right-color') ?? rightBorder?.color ?? '';
+    const rightMatches = rightWidth === leftWidth && !isTransparent(rightColor);
+    if (!rightMatches) return { detail: `border-left ${leftWidth}px ${leftColor}`, side: 'left' };
   }
   for (const shadow of splitTop(d.get('box-shadow') ?? '')) {
     const t = tokens(shadow);
-    if (t[0] !== 'inset') continue;
-    const lengths = t.slice(1).map(px);
-    const [x, y, blur] = lengths;
-    const color = t
-      .slice(1)
-      .filter((_, i) => lengths[i] === null)
-      .join(' ');
-    if (x !== null && Math.abs(x) >= 2 && y === 0 && (blur ?? 0) === 0 && !isTransparent(color)) {
-      return `box-shadow: ${shadow}`;
+    if (!t.includes('inset')) continue;
+    const rest = t.filter((tok) => tok !== 'inset');
+    const lengths = rest.map(px);
+    const [x, y, blur] = lengths.filter((l): l is number => l !== null);
+    const color = rest.filter((_, i) => lengths[i] === null).join(' ');
+    if (
+      x !== undefined &&
+      Math.abs(x) >= 2 &&
+      y === 0 &&
+      (blur ?? 0) === 0 &&
+      !isTransparent(color)
+    ) {
+      return { detail: `box-shadow: ${shadow}`, side: x > 0 ? 'left' : 'right' };
     }
   }
   if (pseudo) {
@@ -404,7 +452,7 @@ function edgeBar(d: Map<string, string>, pseudo: boolean): string | null {
       .map((prop) => d.get(prop))
       .find((value) => value !== undefined && !isTransparent(value));
     if (width !== null && width >= 2 && width <= 4 && tall && atLeft && fill) {
-      return `${width}px stripe`;
+      return { detail: `${width}px stripe`, side: 'any' };
     }
   }
   return null;
@@ -445,6 +493,8 @@ function scan(rules: Rule[], composition: Composition, kept: Kept[] = KEPT): Hit
     kept.some((k) => k.check === check && k.file === file && k.where === where);
   const hits: Hit[] = [];
   const stripes = new Set<string>();
+  const bars = new Set<string>();
+  const dots = new Set<string>();
   for (const rule of rules) {
     const where = rule.at.find((a) => a.startsWith('@keyframes')) ?? rule.selector;
     const report = (check: Check, detail: string) => {
@@ -466,30 +516,55 @@ function scan(rules: Rule[], composition: Composition, kept: Kept[] = KEPT): Hit
     const base = baseClass(rule.selector);
     const partners = composition.get(rule.file)?.get(base ?? '') ?? new Set<string>();
     const layered = effective(rule, rules, partners);
+    const ctx = contextOf(rule.selector);
     if (pseudo) {
       // One report per stripe, from whichever rule completes it.
-      const group = `${rule.file} ${contextOf(rule.selector)} ${base}::${pseudo}`;
+      const group = `${rule.file} ${ctx} ${base}::${pseudo}`;
       const bar = edgeBar(layered, true);
       const radius = bar ? anyCornerRounded(layered) : null;
       if (bar && radius && !stripes.has(group)) {
         stripes.add(group);
-        report('curved bar', `${bar}; radius ${radius}`);
+        report('curved bar', `${bar.detail}; radius ${radius}`);
       }
     } else if (
-      [...d.keys()].some((k) => /^(border|border-(left|inline-start)(-\w+)?|box-shadow)$/.test(k))
+      [...d.keys()].some((k) =>
+        /^(border|border-(left|inline-start)(-\w+)?|border-((top|bottom)-(left|right)-)?radius|box-shadow)$/.test(
+          k
+        )
+      )
     ) {
-      // A rule that touches the left edge is judged on what the cascade layers:
-      // a coloured left border over a transparent base one, or a border every
-      // side shares, both depend on the rules beneath.
+      // Any rule that touches the edge or corners is judged on the layered
+      // cascade so split border/radius rules and transparent base borders count.
       const bar = edgeBar(layered, false);
-      const radius = bar ? leftCornersRounded(layered) : null;
-      if (bar && radius) report('curved bar', `${bar}; radius ${radius}`);
+      const radius =
+        bar === null
+          ? null
+          : bar.side === 'right'
+            ? rightCornersRounded(layered)
+            : leftCornersRounded(layered);
+      const barGroup = bar ? `${rule.file} ${ctx} ${bar.detail}` : '';
+      if (bar && radius && !bars.has(barGroup)) {
+        bars.add(barGroup);
+        report('curved bar', `${bar.detail}; radius ${radius}`);
+      }
     }
 
-    const w = px(d.get('width'));
-    const h = px(d.get('height'));
-    const round = /^50%$|^\d{3,}px$/.test(d.get('border-radius') ?? '');
-    if (round && w !== null && w === h && w <= 11) report('status dot', `${w}px circle`);
+    if ([...d.keys()].some((k) => /^(width|height|border-radius)$/.test(k))) {
+      const w = px(layered.get('width'));
+      const h = px(layered.get('height'));
+      const dotGroup = `${rule.file} ${ctx} ${base ?? rule.selector}::${pseudo ?? ''}`;
+      if (
+        w !== null &&
+        w === h &&
+        w >= 3 &&
+        w <= 11 &&
+        isRoundDot(layered, w) &&
+        !dots.has(dotGroup)
+      ) {
+        dots.add(dotGroup);
+        report('status dot', `${w}px circle`);
+      }
+    }
   }
   return hits;
 }
@@ -558,6 +633,25 @@ describe('#697 no curved edge bars, status dots or glows', () => {
           '.justRan': ['.card'],
         })
       ).toEqual(['curved bar']);
+      // Alternative inset box-shadow token orders, directional right-edge bars,
+      // transparent full base borders, and modifier rules adding border-radius.
+      expect(check('.t { border-radius: 4px; }\n.t.on { box-shadow: 3px 0 0 red inset; }')).toEqual(
+        ['curved bar']
+      );
+      expect(check('.t { border-radius: 4px; }\n.t.on { box-shadow: inset red 3px 0 0; }')).toEqual(
+        ['curved bar']
+      );
+      expect(
+        check('.t { border-radius: 0 6px 6px 0; }\n.t.on { box-shadow: inset -3px 0 0 red; }')
+      ).toEqual(['curved bar']);
+      expect(
+        check(
+          '.a { border: 2px solid transparent; border-radius: 8px; }\n.a.on { border-left-color: red; }'
+        )
+      ).toEqual(['curved bar']);
+      expect(
+        check('.bar { border-left: 3px solid red; }\n.bar.round { border-radius: 6px; }')
+      ).toEqual(['curved bar']);
     });
 
     it('flags a bar on a :global() element and over a transparent base border', () => {
@@ -614,6 +708,10 @@ describe('#697 no curved edge bars, status dots or glows', () => {
         check('.a { border-left: 2px solid red; border-right: 2px solid red; border-radius: 4px; }')
       ).toEqual([]);
       expect(check('.a { border-left: 3px solid red; border-radius: 0 6px 6px 0; }')).toEqual([]);
+      // Straight right-edge inset bar (only left corners are rounded).
+      expect(check('.a { box-shadow: inset -3px 0 0 red; border-radius: 6px 0 0 6px; }')).toEqual(
+        []
+      );
       expect(
         check(
           '.t { border-radius: 4px; }\n' +
@@ -644,9 +742,17 @@ describe('#697 no curved edge bars, status dots or glows', () => {
       ).toEqual([]);
     });
 
-    it('flags a small circle but not a spinner or a capsule', () => {
+    it('flags a small circle (own, layered, 100%, half-width px, !important) but not a spinner or capsule', () => {
       expect(check('.d { width: 6px; height: 6px; border-radius: 50%; }')).toEqual(['status dot']);
       expect(check('.d { width: 11px; height: 11px; border-radius: 50%; }')).toEqual([
+        'status dot',
+      ]);
+      expect(check('.d { width: 8px; height: 8px; border-radius: 100%; }')).toEqual(['status dot']);
+      expect(check('.d { width: 8px; height: 8px; border-radius: 4px; }')).toEqual(['status dot']);
+      expect(check('.d { width: 8px; height: 8px; border-radius: 50% !important; }')).toEqual([
+        'status dot',
+      ]);
+      expect(check('.d { width: 8px; height: 8px; }\n.d.on { border-radius: 50%; }')).toEqual([
         'status dot',
       ]);
       expect(check('.s { width: 12px; height: 12px; border-radius: 50%; }')).toEqual([]);
