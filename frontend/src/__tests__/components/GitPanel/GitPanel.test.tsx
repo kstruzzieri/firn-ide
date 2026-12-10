@@ -21,6 +21,8 @@ jest.mock('../../../utils/editorNavigation', () => ({
   ensureEditorFileOpen: (...args: unknown[]) => mockEnsureEditorFileOpen(...args),
 }));
 
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { render, screen, fireEvent, act, within, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GitPanel } from '../../../components/GitPanel';
@@ -707,6 +709,20 @@ describe('GitPanel AI message generation', () => {
 
     fireEvent.click(within(suggestion).getByRole('button', { name: /use/i }));
     expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('feat: generated');
+  });
+
+  // #697: grid column 2 must shrink below min-content so long unbroken tokens
+  // (URLs, paths, SHAs) wrap inside the narrow sidebar instead of overflowing.
+  it('allows the AI suggestion text column to shrink and wrap long tokens', () => {
+    const css = readFileSync(
+      resolve(__dirname, '../../../components/GitPanel/GitPanel.module.css'),
+      'utf8'
+    );
+    const box = css.match(/^\.aiSuggestion \{[^}]*\}/m)?.[0] ?? '';
+    expect(box).toMatch(/grid-template-columns:\s*auto minmax\(0,\s*1fr\)/);
+    const text = css.match(/^\.aiSuggestionText \{[^}]*\}/m)?.[0] ?? '';
+    expect(text).toMatch(/min-width:\s*0/);
+    expect(text).toMatch(/overflow-wrap:\s*anywhere/);
   });
 });
 

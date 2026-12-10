@@ -224,7 +224,7 @@
    sit in the text's column. */
 .aiSuggestion {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   column-gap: 6px;
   padding: 6px 8px;
   border: 1px solid var(--surface-border);
@@ -241,7 +241,9 @@
 }
 
 .aiSuggestionText {
+  min-width: 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin-bottom: 6px;
 }
 

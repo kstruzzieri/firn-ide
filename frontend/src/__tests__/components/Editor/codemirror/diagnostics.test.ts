@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { EditorState } from '@codemirror/state';
 import type { Diagnostic } from '@codemirror/lint';
 import type { EditorView } from '@codemirror/view';
@@ -337,5 +339,28 @@ describe('lspToCMDiagnostics severity icon (#697)', () => {
     const host = render(toCM(message, UNLOADED_TSX, { severity: 2 }));
     expect(icon(host)).toHaveAttribute('aria-label', 'Warning');
     expect(host.textContent).toBe(message);
+  });
+
+  // Keep raw-DOM severity icons aligned with icons/index.tsx (AlertCircleIcon
+  // and AlertTriangleIcon) so the tooltip/lint panel never drifts from React.
+  it('draws the same Feather geometry as AlertCircleIcon and AlertTriangleIcon', () => {
+    const iconsSource = readFileSync(
+      resolve(__dirname, '../../../../components/icons/index.tsx'),
+      'utf8'
+    );
+    const trianglePath = iconsSource.match(
+      /function AlertTriangleIcon[\s\S]*?<path d="([^"]+)"/
+    )?.[1];
+    expect(trianglePath).toBeDefined();
+
+    const errSvg = icon(render(toCM('err', PY, { severity: 1 })))!;
+    const warnSvg = icon(render(toCM('warn', PY, { severity: 2 })))!;
+    for (const svg of [errSvg, warnSvg]) {
+      expect(svg).toHaveAttribute('viewBox', '0 0 24 24');
+      expect(svg).toHaveAttribute('stroke-linecap', 'round');
+      expect(svg).toHaveAttribute('stroke-linejoin', 'round');
+    }
+    expect(warnSvg.querySelector('path')?.getAttribute('d')).toContain(trianglePath!);
+    expect(errSvg.querySelector('path')?.getAttribute('d')).toContain('M12 8v4M12 16h.01');
   });
 });

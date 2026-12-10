@@ -144,9 +144,12 @@ describe('GolemConfig stylesheet', () => {
     expect(glyph).toMatch(/content: ''/);
     expect(glyph).toMatch(/width: 12px;\s*height: 12px/);
     expect(glyph).toMatch(/background-color: var\(--status-warning\)/);
-    // The shared glyph token (tokens.css), prefixed for older WebKit too.
+    // The shared glyph token (tokens.css), with -webkit-mask-* longhands
+    // because older WebKit rejects `/ contain` in the `-webkit-mask` shorthand.
     expect(glyph).toMatch(/(?:^|[\s;])mask: var\(--glyph-warning\)/);
-    expect(glyph).toMatch(/-webkit-mask: var\(--glyph-warning\)/);
+    expect(glyph).toMatch(/-webkit-mask-image: var\(--glyph-warning\)/);
+    expect(glyph).toMatch(/-webkit-mask-size: contain/);
+    expect(glyph).not.toMatch(/-webkit-mask:\s*[^;]*\//);
     expect(glyph).not.toMatch(/border-radius/);
   });
 
@@ -182,7 +185,7 @@ describe('GolemConfig stylesheet', () => {
   // diff, so there they always sit on the amber reach tint, where
   // --surface-border-subtle measured 1.12:1 — no outline at all. --palette-cyan,
   // the band's chosen-card colour, was Keith's pick over --text-muted (which
-  // read white against the amber) and --palette-sky (the card's Affected mark):
+  // read white against the amber) and the retired --palette-sky Affected mark:
   // 6.4:1 on the edited tint over --surface-panel. Since #345 the Apply bar
   // prints the same pills on its plain, darker panel (cyan about 7.4:1 there).
   it('outlines capability pills in --palette-cyan', () => {

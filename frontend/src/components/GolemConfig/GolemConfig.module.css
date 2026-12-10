@@ -955,7 +955,10 @@
   margin-right: 5px;
   vertical-align: -2px;
   background-color: var(--status-warning);
-  -webkit-mask: var(--glyph-warning) center / contain no-repeat;
+  -webkit-mask-image: var(--glyph-warning);
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
   mask: var(--glyph-warning) center / contain no-repeat;
 }
 
