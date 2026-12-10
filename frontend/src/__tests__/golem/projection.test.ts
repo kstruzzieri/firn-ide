@@ -167,9 +167,12 @@ function seedRichConversation(): ConversationView {
 
 it('round-trips a rich projection through JSON and its own parser', () => {
   seedRichConversation();
+  useGolemStore.getState().setChatSurface('ink');
   const view = buildGolemView(useGolemStore.getState());
   const wire: unknown = JSON.parse(JSON.stringify(view));
   expect(parseGolemView(wire)).toEqual(view);
+  // The app-wide Quiet or Ink choice reaches the undocked window (#684).
+  expect(view.chatSurface).toBe('ink');
 
   const serialized = JSON.stringify(view);
   expect(serialized).not.toContain('secret typing');
@@ -236,6 +239,7 @@ const corruptions: ReadonlyArray<readonly [string, Mutate]> = [
     'negative processed watermark',
     (w) => ((w as never as { processedThrough: number }).processedThrough = -1),
   ],
+  ['unknown chat surface', (w) => ((w as never as { chatSurface: string }).chatSurface = 'neon')],
   [
     'conversation key that disagrees with its identity',
     (w) => {

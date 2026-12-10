@@ -265,12 +265,15 @@ const golemPanelCss = readFileSync(
   'utf8'
 );
 
-function golemSet(selector: string): Record<string, RGB> {
+/** The --golem-* set the selectors paint, later rules overriding earlier ones. */
+function golemSet(...selectors: string[]): Record<string, RGB> {
   const set: Record<string, RGB> = {};
-  for (const [, name, ref] of cssRule(golemPanelCss, selector).matchAll(
-    /--golem-([\w-]+):\s*var\(--([\w-]+)\)/g
-  )) {
-    set[name] = parseHex(token(ref));
+  for (const selector of selectors) {
+    for (const [, name, ref] of cssRule(golemPanelCss, selector).matchAll(
+      /--golem-([\w-]+):\s*var\(--([\w-]+)\)/g
+    )) {
+      set[name] = parseHex(token(ref));
+    }
   }
   return set;
 }
@@ -288,49 +291,42 @@ function golemAccentColor(): RGB {
   return parseHex(token(projectAccentRef!));
 }
 
-it.each([['Quiet', '.panel']])(
-  'holds the %s Golem transcript to its contrast floors',
-  (_, selector) => {
-    const golem = golemSet(selector);
-    const golemAccent = golemAccentColor();
-    // Every name a pair below reads; a literal or a missing one fails here
-    // rather than as a TypeError inside contrast().
-    expect(Object.keys(golem)).toEqual(
-      expect.arrayContaining([
-        'ground',
-        'raised',
-        'code',
-        'body',
-        'heading',
-        'secondary',
-        'tertiary',
-      ])
-    );
-    const pairs: [string, RGB, RGB, number][] = [
-      ['answer text', golem.body, golem.ground, 7],
-      ['your question', golem.body, golem.raised, 7],
-      ['inline code, code blocks', golem.body, golem.code, 7],
-      ['headings', golem.heading, golem.ground, 7],
-      ['table header row', golem.heading, golem.raised, 7],
-      ['links', golemAccent, golem.ground, 7],
-      ['tool rows, quotes, notices, error rows', golem.secondary, golem.ground, 4.5],
-      ['times, model line, link address, struck text', golem.tertiary, golem.ground, 4.5],
-      ['tertiary text on raised (table header)', golem.tertiary, golem.raised, 4.5],
-      ['opened tool call: labels', golem.tertiary, golem.code, 4.5],
-      ['opened tool call: values', golem.secondary, golem.code, 4.5],
-      ['focus ring', parseHex(token('focus-ring')), golem.ground, 3],
-      ['running tool mark', golemAccent, golem.ground, 3],
-      ['failed tool and error marks', parseHex(token('status-error')), golem.ground, 3],
-      ['warning mark', parseHex(token('status-warning')), golem.ground, 3],
-    ];
-    for (const [pair, foreground, background, floor] of pairs) {
-      expect({ pair, passes: contrast(foreground, background) >= floor }).toEqual({
-        pair,
-        passes: true,
-      });
-    }
+// Ink (#684) overrides some of Quiet's names on the same panel.
+it.each([
+  ['Quiet', ['.panel']],
+  ['Ink', ['.panel', ".panel[data-surface='ink']"]],
+])('holds the %s Golem transcript to its contrast floors', (_, selectors) => {
+  const golem = golemSet(...selectors);
+  const golemAccent = golemAccentColor();
+  // Every name a pair below reads; a literal or a missing one fails here
+  // rather than as a TypeError inside contrast().
+  expect(Object.keys(golem)).toEqual(
+    expect.arrayContaining(['ground', 'raised', 'code', 'body', 'heading', 'secondary', 'tertiary'])
+  );
+  const pairs: [string, RGB, RGB, number][] = [
+    ['answer text', golem.body, golem.ground, 7],
+    ['your question', golem.body, golem.raised, 7],
+    ['inline code, code blocks', golem.body, golem.code, 7],
+    ['headings', golem.heading, golem.ground, 7],
+    ['table header row', golem.heading, golem.raised, 7],
+    ['links', golemAccent, golem.ground, 7],
+    ['tool rows, quotes, notices, error rows', golem.secondary, golem.ground, 4.5],
+    ['times, model line, link address, struck text', golem.tertiary, golem.ground, 4.5],
+    ['tertiary text on raised (table header)', golem.tertiary, golem.raised, 4.5],
+    ['opened tool call: labels', golem.tertiary, golem.code, 4.5],
+    ['opened tool call: values', golem.secondary, golem.code, 4.5],
+    ['focus ring', parseHex(token('focus-ring')), golem.ground, 3],
+    ['running tool mark', golemAccent, golem.ground, 3],
+    ['failed tool and error marks', parseHex(token('status-error')), golem.ground, 3],
+    ['warning mark', parseHex(token('status-warning')), golem.ground, 3],
+  ];
+  for (const [pair, foreground, background, floor] of pairs) {
+    expect({ pair, passes: contrast(foreground, background) >= floor }).toEqual({
+      pair,
+      passes: true,
+    });
   }
-);
+});
 
 it.each([
   ['.panel', /background-color:\s*var\(--golem-ground\)/],

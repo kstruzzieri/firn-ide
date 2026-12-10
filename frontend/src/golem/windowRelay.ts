@@ -353,6 +353,7 @@ const projectionSlices = (): ProjectionSlices => {
     s.hydratedIdentity,
     s.selectedConversationId,
     s.composerFocusRevision,
+    s.chatSurface,
   ];
 };
 

@@ -26,6 +26,7 @@ const emptyView: GolemView = {
   conversations: {},
   composerFocusRevision: 0,
   processedThrough: 0,
+  chatSurface: 'quiet',
 };
 
 it('admits concurrent duplicate and lost-ack retries exactly once', async () => {
@@ -43,6 +44,7 @@ it('admits concurrent duplicate and lost-ack retries exactly once', async () => 
     conversations: {},
     composerFocusRevision: 0,
     processedThrough: 0,
+    chatSurface: 'quiet',
   };
   const core = createMainRelayCore({
     instance: 1,

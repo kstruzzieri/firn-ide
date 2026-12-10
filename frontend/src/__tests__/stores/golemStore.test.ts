@@ -3283,3 +3283,36 @@ describe('configuration tab flags (#263 Slice B)', () => {
     expect(useGolemStore.getState().configTabFocused).toBe(false);
   });
 });
+
+describe('Golem chat colours (#684)', () => {
+  afterEach(() => localStorage.removeItem('firn.golemChatSurface'));
+
+  it('starts on the saved choice, and on Quiet when none or an unknown one is saved', () => {
+    localStorage.setItem('firn.golemChatSurface', 'ink');
+    __resetGolemStore();
+    expect(useGolemStore.getState().chatSurface).toBe('ink');
+
+    localStorage.setItem('firn.golemChatSurface', 'neon');
+    __resetGolemStore();
+    expect(useGolemStore.getState().chatSurface).toBe('quiet');
+
+    localStorage.removeItem('firn.golemChatSurface');
+    __resetGolemStore();
+    expect(useGolemStore.getState().chatSurface).toBe('quiet');
+  });
+
+  it('saves a choice and ignores a value it does not know', () => {
+    useGolemStore.getState().setChatSurface('ink');
+    expect(localStorage.getItem('firn.golemChatSurface')).toBe('ink');
+
+    useGolemStore.getState().setChatSurface('neon' as never);
+    expect(useGolemStore.getState().chatSurface).toBe('ink');
+    expect(localStorage.getItem('firn.golemChatSurface')).toBe('ink');
+  });
+
+  it('keeps the choice across a binding change: it is app-wide, never per workspace', () => {
+    useGolemStore.getState().setChatSurface('ink');
+    useGolemStore.getState().invalidateBinding();
+    expect(useGolemStore.getState().chatSurface).toBe('ink');
+  });
+});

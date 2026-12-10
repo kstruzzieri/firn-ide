@@ -69,6 +69,7 @@ function baseView(over: Record<string, unknown> = {}): GolemView {
     selectedConversationId: identity.conversationId,
     composerFocusRevision: 0,
     processedThrough: 0,
+    chatSurface: 'quiet',
     conversations: {
       [identity.conversationId]: {
         identity,

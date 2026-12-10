@@ -75,6 +75,16 @@
   font-size: 12px;
 }
 
+/* Ink (#684), the Appearance menu's darker Golem chat: the app's own backdrop
+   as the ground and the softest body text, 10.8:1. Colours only: every size
+   and shape above stays Quiet's, so your question keeps its bubble. */
+.panel[data-surface='ink'] {
+  --golem-ground: var(--surface-base);
+  --golem-raised: var(--surface-panel);
+  --golem-code: var(--surface-frame);
+  --golem-body: var(--text-reading-soft);
+}
+
 /* Full-bleed chrome: the bar and chips row sit above the padded chat body
    (the same negative-margin idiom the retired header used). */
 .chrome {

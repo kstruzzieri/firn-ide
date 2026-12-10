@@ -29,6 +29,7 @@ export type GolemProjectionSource = Pick<
   | 'hydratedIdentity'
   | 'selectedConversationId'
   | 'composerFocusRevision'
+  | 'chatSurface'
 >;
 
 export function buildGolemView(state: GolemProjectionSource): GolemView {
@@ -88,6 +89,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     composerFocusRevision: state.composerFocusRevision,
     processedThrough: 0, // stamped by the instance's main relay at flush time
     conversations,
+    chatSurface: state.chatSurface,
   };
 }
 

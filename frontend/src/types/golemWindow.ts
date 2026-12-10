@@ -1,6 +1,7 @@
 import {
   boundedGolemMessage,
   GolemContractError,
+  isGolemChatSurface,
   isRecord,
   readConsentChallenge,
   readConversationIdentity,
@@ -8,6 +9,7 @@ import {
   readRunIdentity,
   type ConversationIdentity,
   type ConversationView,
+  type GolemChatSurface,
   type GolemStoreState,
   type PendingConsentTurn,
   type QueuedTurn,
@@ -128,6 +130,7 @@ export interface GolemView {
   conversations: Record<string, ProjectedConversation>;
   composerFocusRevision: number;
   processedThrough: number; // highest settled satellite action id in this snapshot
+  chatSurface: GolemChatSurface; // the app-wide Quiet or Ink choice (#684)
 }
 
 export type GolemDraftMap = Record<string, string>;
@@ -373,6 +376,7 @@ export function parseGolemView(value: unknown): GolemView {
   if (!isRecord(value)) return fail();
   if (!oneOf(BRIDGE_PHASES, value.bridgePhase)) return fail();
   if (!isUint(value.composerFocusRevision) || !isUint(value.processedThrough)) return fail();
+  if (!isGolemChatSurface(value.chatSurface)) return fail();
   if (!isRecord(value.conversations)) return fail();
 
   const conversations: Record<string, ProjectedConversation> = Object.create(null) as Record<
@@ -390,6 +394,7 @@ export function parseGolemView(value: unknown): GolemView {
     conversations,
     composerFocusRevision: value.composerFocusRevision,
     processedThrough: value.processedThrough,
+    chatSurface: value.chatSurface,
   };
 }
 

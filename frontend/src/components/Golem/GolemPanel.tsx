@@ -90,6 +90,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       hydratedIdentity: state.hydratedIdentity,
       selectedConversationId: state.selectedConversationId,
       composerFocusRevision: state.composerFocusRevision,
+      chatSurface: state.chatSurface,
     }))
   );
   const view = useMemo(() => buildGolemView(slices), [slices]);
@@ -193,7 +194,8 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
     // data-accent pins the whole panel to the glacier accent the way
     // Terminal.tsx does, so Send, focus rings, and the Golem chrome share one
     // accent regardless of the workspace.
-    <div className={styles.panel} data-accent="project">
+    // data-surface is the Appearance menu's Golem chat colours (#684).
+    <div className={styles.panel} data-accent="project" data-surface={view.chatSurface}>
       <div className={styles.chrome}>
         <PanelCommandBar
           panel="golem"

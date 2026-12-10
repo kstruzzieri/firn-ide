@@ -90,6 +90,7 @@ function viewOf(overrides: Partial<GolemView> = {}): GolemView {
     selectedConversationId: 'conv-a',
     composerFocusRevision: 0,
     processedThrough: 0,
+    chatSurface: 'quiet',
     conversations: {
       'conv-a': conversation('conv-a', 'Frontend'),
       'conv-b': conversation('conv-b', 'Backend'),

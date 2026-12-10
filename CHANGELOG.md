@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The status bar's theme menu is now Appearance. Beside the editor theme it
+  offers a Golem chat choice: Quiet, the default, or Ink, a darker ground with
+  softer text. The choice changes colours only, applies at once to the docked
+  panel and the undocked window, and is kept for the whole app. The command
+  palette has "Golem: Use darker chat" and "Golem: Use default chat". (#684)
+
 - ArcGIS Python toolboxes (`.pyt` files) open as Python: they get Python
   syntax highlighting, the Python language server's diagnostics, hover and
   navigation, a "Python" label in the status bar, and their own toolbox icon in

@@ -4,6 +4,7 @@ import {
   boundedGolemMessage as boundedMessage,
   GOLEM_UNAVAILABLE,
   GolemContractError,
+  isGolemChatSurface,
   parseGolemEvent,
   parseRunStatus,
   parseTurnAdmission,
@@ -15,6 +16,7 @@ import type {
   ConversationIdentity,
   ConversationView,
   GolemActionResult,
+  GolemChatSurface,
   GolemEvent,
   GolemStatus,
   GolemStoreState,
@@ -770,6 +772,22 @@ export const selectGolemUndocked = (s: { windowState: GolemWindowState }): boole
   s.windowState.mode === 'undocked' &&
   (s.windowState.phase === 'ready' || s.windowState.phase === 'closing');
 
+/**
+ * The Golem chat's colours, saved for the whole app beside the editor theme
+ * (`firn.editorSyntaxTheme`, ideStore) and read once at startup.
+ */
+const CHAT_SURFACE_STORAGE_KEY = 'firn.golemChatSurface';
+
+function loadInitialChatSurface(): GolemChatSurface {
+  try {
+    const raw =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(CHAT_SURFACE_STORAGE_KEY) : null;
+    return isGolemChatSurface(raw) ? raw : 'quiet';
+  } catch {
+    return 'quiet';
+  }
+}
+
 const initialState = () => ({
   conversations: {} as Record<string, ConversationView>,
   runToConversation: {} as Record<string, string>,
@@ -790,6 +808,7 @@ const initialState = () => ({
   windowState: DEFAULT_GOLEM_WINDOW_STATE,
   hostFrozen: false,
   windowError: null as string | null,
+  chatSurface: loadInitialChatSurface(),
 });
 
 /**
@@ -1423,6 +1442,19 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
 
     setWindowError(windowError) {
       set({ windowError });
+    },
+
+    setChatSurface(surface) {
+      if (!isGolemChatSurface(surface)) return;
+      set({ chatSurface: surface });
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(CHAT_SURFACE_STORAGE_KEY, surface);
+        }
+      } catch {
+        // localStorage may be unavailable (private mode / WebView quirks); the
+        // choice still applies for this session.
+      }
     },
 
     // One app-global tab: opening an already-open tab only re-focuses it.

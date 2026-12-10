@@ -97,6 +97,7 @@ function viewOf(conv: ProjectedConversation = conversation()): GolemView {
     selectedConversationId: conv.identity.conversationId,
     composerFocusRevision: 0,
     processedThrough: 0,
+    chatSurface: 'quiet',
     conversations: { [conv.identity.conversationId]: conv },
   };
 }
@@ -172,6 +173,12 @@ describe('lifecycle', () => {
     install(viewOf());
     render(<GolemWindowRoot />);
     expect(screen.getByRole('textbox', { name: /message golem/i })).toBeEnabled();
+  });
+
+  it('paints the Golem chat colours main published (#684)', () => {
+    install({ ...viewOf(), chatSurface: 'ink' });
+    render(<GolemWindowRoot />);
+    expect(screen.getByRole('region', { name: 'Golem' })).toHaveAttribute('data-surface', 'ink');
   });
 
   // WebKit posts AXLiveRegionCreated, not AXLiveRegionChanged, for a live
@@ -521,6 +528,7 @@ describe('ownership phases', () => {
       selectedConversationId: null,
       composerFocusRevision: 0,
       processedThrough: 0,
+      chatSurface: 'quiet',
       conversations: {},
     };
     install(empty, { frozen: false });

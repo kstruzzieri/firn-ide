@@ -242,7 +242,13 @@ export function GolemWindowRoot() {
         )}
       </div>
 
-      <div className={`${panelStyles.panel} ${styles.body}`} role="region" aria-label="Golem">
+      <div
+        className={`${panelStyles.panel} ${styles.body}`}
+        // The Appearance menu's Golem chat colours, as main last published them.
+        data-surface={view?.chatSurface}
+        role="region"
+        aria-label="Golem"
+      >
         {view === null ? (
           <p className={styles.loading}>{CONNECTING}</p>
         ) : (

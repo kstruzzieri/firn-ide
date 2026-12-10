@@ -142,6 +142,7 @@ const bootstrapView: GolemView = {
   conversations: {},
   composerFocusRevision: 0,
   processedThrough: 0,
+  chatSurface: 'quiet',
 };
 
 it('pairs a bootstrap projection with its revision, both ways', () => {

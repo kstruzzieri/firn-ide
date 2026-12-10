@@ -7,7 +7,7 @@ import { useGolemStore } from '../../stores/golemStore';
 import { computeProblemsSeverityTotals } from '../../stores/lspStore';
 import { useProblemsProjection } from '../../hooks/useProblemsProjection';
 import { showGolem } from '../../utils/commands';
-import { EditorThemePicker } from './EditorThemePicker';
+import { AppearanceMenu } from './AppearanceMenu';
 
 export function StatusBar() {
   const { branch, ahead, behind } = useGitBranchInfo();
@@ -73,7 +73,7 @@ export function StatusBar() {
       <div className={styles.spacer} />
       <div className={styles.right}>
         <GolemIndicator />
-        <EditorThemePicker />
+        <AppearanceMenu />
         {activeFile && (
           <>
             <span className={styles.item}>{activeFile.language || 'Plain Text'}</span>

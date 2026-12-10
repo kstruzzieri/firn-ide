@@ -287,6 +287,20 @@ describe('GolemPanel destination', () => {
     expect(screen.getByText('http://127.0.0.1:11434')).toBeVisible();
   });
 
+  it('paints the app-wide Golem chat colours and follows a change at once (#684)', () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    const panel = screen.getByRole('region', { name: 'Golem transcript' }).parentElement!;
+    expect(panel).toHaveClass('panel');
+    expect(panel).toHaveAttribute('data-surface', 'quiet');
+
+    act(() => useGolemStore.getState().setChatSurface('ink'));
+    expect(panel).toHaveAttribute('data-surface', 'ink');
+    // The choice is saved; leave the next test the default.
+    act(() => useGolemStore.getState().setChatSurface('quiet'));
+  });
+
   it('classifies a remote destination as Remote', () => {
     hydrate({ destination: remoteDestination });
     selectFocused();

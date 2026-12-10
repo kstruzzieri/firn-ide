@@ -179,6 +179,17 @@ export interface ConversationView {
   resetting?: 'pending' | 'held';
 }
 
+/**
+ * The Golem chat's colours (#684 board M): Quiet, the default, or Ink, the
+ * darker ground. Colours only; type, shapes and layout are the same in both.
+ */
+export type GolemChatSurface = 'quiet' | 'ink';
+
+export const GOLEM_CHAT_SURFACES: readonly GolemChatSurface[] = ['quiet', 'ink'];
+
+export const isGolemChatSurface = (value: unknown): value is GolemChatSurface =>
+  GOLEM_CHAT_SURFACES.includes(value as GolemChatSurface);
+
 export interface GolemStoreState {
   conversations: Record<string, ConversationView>;
   runToConversation: Record<string, string>;
@@ -227,6 +238,14 @@ export interface GolemStoreState {
    * working docked AI look broken.
    */
   windowError: string | null;
+  /**
+   * App-wide like the window lifecycle above, and saved beside the editor
+   * theme: never per workspace, so no binding change touches it. It lives
+   * here rather than in the IDE store because the projection carries it to
+   * the undocked window, which cannot read the IDE store.
+   */
+  chatSurface: GolemChatSurface;
+  setChatSurface(surface: GolemChatSurface): void;
   setWindowState(state: GolemWindowState): void;
   setHostFrozen(frozen: boolean): void;
   setWindowError(error: string | null): void;
