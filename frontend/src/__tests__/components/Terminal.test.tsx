@@ -416,7 +416,7 @@ describe('Terminal component', () => {
     render(<Terminal />);
 
     const archiveTab = screen
-      .getAllByRole('button', { name: 'Build (saved)' })
+      .getAllByRole('button', { name: 'Passed Build (saved)' })
       .find((tab) => tab.classList.contains('sessionTab'));
     expect(archiveTab).toBeInTheDocument();
     fireEvent.click(archiveTab as HTMLElement);
@@ -458,8 +458,8 @@ describe('Terminal component', () => {
 
     render(<Terminal />);
 
-    expect(screen.getAllByRole('button', { name: 'Build' })).toHaveLength(2);
-    expect(screen.getAllByRole('button', { name: 'Build (saved)' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Running Build' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Passed Build (saved)' })).toHaveLength(2);
   });
 
   it('gives two saved archives unique ordinal names in both output tab rows', () => {
@@ -489,8 +489,8 @@ describe('Terminal component', () => {
 
     render(<Terminal />);
 
-    const olderTabs = screen.getAllByRole('button', { name: 'Build (saved 1 of 2)' });
-    const newerTabs = screen.getAllByRole('button', { name: 'Build (saved 2 of 2)' });
+    const olderTabs = screen.getAllByRole('button', { name: 'Passed Build (saved 1 of 2)' });
+    const newerTabs = screen.getAllByRole('button', { name: 'Passed Build (saved 2 of 2)' });
     expect(olderTabs).toHaveLength(2);
     expect(newerTabs).toHaveLength(2);
     for (const tab of [...olderTabs, ...newerTabs]) {
@@ -601,8 +601,9 @@ describe('Terminal component', () => {
     const secondOuterTab = screen
       .getAllByTitle('second')
       .find((tab) => tab.classList.contains('sessionTab'));
-    expect(firstOuterTab?.querySelector('span')).toHaveClass('stateStopping');
-    expect(secondOuterTab?.querySelector('span')).toHaveClass('stateRunning');
+    // Still, named glyphs in place of the pulsing dots (#697).
+    expect(within(firstOuterTab as HTMLElement).getByRole('img')).toHaveAccessibleName('Stopping');
+    expect(within(secondOuterTab as HTMLElement).getByRole('img')).toHaveAccessibleName('Running');
   });
 
   it('keeps session tabs in a separate manual-activation tablist', () => {

@@ -78,8 +78,7 @@ const resolve = (projection: unknown, busy = false) =>
 
 // jsdom resolves no CSS from a module, so the one honest guard for a purely
 // visual rule is the stylesheet itself. Keith rejected the left-only accent bar
-// on rounded surfaces; severity now reads through a full border, and nothing
-// should quietly reintroduce a one-sided rule.
+// on rounded surfaces; severity now reads through a full border.
 describe('GolemConfig stylesheet', () => {
   const css = () =>
     fs.readFileSync(
@@ -87,12 +86,8 @@ describe('GolemConfig stylesheet', () => {
       'utf8'
     );
 
-  it('carries no left-only accent bars', () => {
-    // The 3px bar down one rounded edge is the treatment Keith rejected. A 1px
-    // hairline dividing two halves of a grid is structure, not an accent, so
-    // the guard names the signature rather than banning the property.
-    expect(css()).not.toMatch(/border-left(-color)?:\s*(3px|var\(--(accent|status|palette))/);
-  });
+  // The curved left-edge bar is now guarded app-wide, with dots and glows:
+  // __tests__/styles/noBarsDotsGlows.test.ts (#697).
 
   // Each tone owns the whole outline in a full-strength semantic colour. A
   // dimmed or partial treatment is what made three intents look alike.

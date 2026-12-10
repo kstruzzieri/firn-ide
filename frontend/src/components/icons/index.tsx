@@ -213,6 +213,29 @@ export function CheckIcon(props: IconProps) {
   );
 }
 
+/**
+ * Feather target: the run target (Cmd+R). The centre circle is the last
+ * child, so a pressed toggle can fill it from CSS (`svg circle:last-child`)
+ * and on and off differ by shape, not colour alone (#697).
+ */
+export function TargetIcon(props: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      {...props}
+    >
+      <circle cx="12" cy="12" r="10" />
+      <circle cx="12" cy="12" r="6" />
+      <circle cx="12" cy="12" r="2" />
+    </svg>
+  );
+}
+
 /** Feather edit-3: a draft someone else wrote, such as a suggested commit message (#697). */
 export function PenIcon(props: IconProps) {
   return (

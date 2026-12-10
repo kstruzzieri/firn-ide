@@ -312,7 +312,7 @@ export function RunProfiles() {
 
   const counts = (
     <span className={styles.counts}>
-      {runningCount > 0 && <span className={styles.runningCount}>● {runningCount} running</span>}
+      {runningCount > 0 && <span className={styles.runningCount}>{runningCount} running</span>}
       <span className={styles.totalCount}>{totalCountScoped} total</span>
       {hiddenCount > 0 && <span className={styles.hiddenCount}>({hiddenCount} hidden)</span>}
     </span>
@@ -463,13 +463,9 @@ export function RunProfiles() {
                     }
                   >
                     <div className={styles.workspaceHeader}>
-                      <span
-                        className={styles.workspaceDot}
-                        style={{ background: accentVar(accent) }}
-                      />
                       <span className={styles.workspaceName}>{wg.workspaceName}</span>
                       {counts.running > 0 && (
-                        <span className={styles.runningCount}>● {counts.running} running</span>
+                        <span className={styles.runningCount}>{counts.running} running</span>
                       )}
                       <span className={styles.groupTotal}>· {counts.total}</span>
                     </div>

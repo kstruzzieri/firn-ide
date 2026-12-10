@@ -12,7 +12,6 @@ const baseProps = {
   isActive: false,
   canExpand: false,
   unreadable: false,
-  fileAccent: null,
   onToggle: noop,
   onActivate: noop,
   onSelect: noop,
@@ -174,7 +173,9 @@ describe('TreeRow', () => {
     expect(row.getAttribute('style')).toContain('--region-accent');
   });
 
-  it('keeps file and region accents independent without changing Git or tree semantics', () => {
+  // #697: a Dockerfile's docker colour lives on the ownership rail only, with
+  // no dot beside the name.
+  it('shows an infra file accent on the rail only, without changing Git or tree semantics', () => {
     const props = {
       ...baseProps,
       kind: 'entry' as const,
@@ -187,7 +188,7 @@ describe('TreeRow', () => {
       isExpanded: false,
       isSelected: true,
       regionAccent: 'frontend' as const,
-      fileAccent: 'docker' as const,
+      ownershipAccent: 'docker' as const,
       setSize: 2,
       posInSet: 1,
       gitStatus: 'modified' as const,
@@ -196,8 +197,9 @@ describe('TreeRow', () => {
 
     const row = screen.getByRole('treeitem', { name: 'Dockerfile' });
     expect(row.style.getPropertyValue('--region-accent')).toBe('var(--accent-frontend)');
-    expect(row.style.getPropertyValue('--file-accent')).toBe('var(--accent-docker)');
-    expect(screen.getByTestId('file-accent-marker')).toHaveAttribute('aria-hidden', 'true');
+    expect(row.style.getPropertyValue('--ownership-accent')).toBe('var(--accent-docker)');
+    expect(row.style.getPropertyValue('--file-accent')).toBe('');
+    expect(screen.queryByTestId('file-accent-marker')).not.toBeInTheDocument();
     expect(row).toHaveAttribute('id', rowDomId('/repo/frontend/Dockerfile'));
     expect(row).toHaveAttribute('tabindex', '-1');
     expect(row).toHaveAttribute('aria-level', '3');
@@ -250,7 +252,6 @@ describe('TreeRow', () => {
         isSelected={true}
         isActive={true}
         regionAccent="frontend"
-        fileAccent={null}
         setSize={2}
         posInSet={1}
         canExpand={true}
@@ -274,7 +275,7 @@ describe('TreeRow', () => {
     expect(screen.getByRole('button', { name: 'Toggle src' })).toHaveAttribute('tabindex', '-1');
   });
 
-  it('keeps an unreadable file marker independent from its file accent', () => {
+  it('marks an unreadable infra file with the unreadable indicator only', () => {
     render(
       <TreeRow
         {...baseProps}
@@ -287,7 +288,7 @@ describe('TreeRow', () => {
         isExpanded={false}
         isSelected={false}
         regionAccent={null}
-        fileAccent="docker"
+        ownershipAccent="docker"
         setSize={1}
         posInSet={1}
         unreadable={true}
@@ -295,9 +296,9 @@ describe('TreeRow', () => {
     );
 
     expect(screen.getByRole('treeitem', { name: 'Dockerfile, unreadable' })).toHaveStyle({
-      '--file-accent': 'var(--accent-docker)',
+      '--ownership-accent': 'var(--accent-docker)',
     });
-    expect(screen.getByTestId('file-accent-marker')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByTestId('file-accent-marker')).not.toBeInTheDocument();
     expect(screen.getByTestId('unreadable-indicator')).toHaveAttribute('aria-hidden', 'true');
   });
 

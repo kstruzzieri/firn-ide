@@ -201,3 +201,20 @@ test('derives a compound header action through its aggregate run instance', () =
 
   expect(screen.getByRole('button', { name: /Stop selected profile: CI/i })).toBeEnabled();
 });
+
+test('names a failed last run on the action, now the corner dot is gone (#697)', () => {
+  setRunIdentityState({
+    runOutputs: { done: ordinaryOutput('done', 'failed', 5) },
+    runInstanceIdsByProfile: { p1: ['done'] },
+    latestRunInstanceIdByProfile: { p1: 'done' },
+    runLaunchSeqByInstance: { done: 5 },
+  });
+
+  render(<RunProfileSelector />);
+
+  // Failed and stopped both offer Restart; only the failed one says so.
+  const action = screen.getByRole('button', { name: 'Restart failed profile: dev' });
+  expect(action).toHaveAttribute('data-state', 'failed');
+  fireEvent.click(action);
+  expect(mockRestart).toHaveBeenCalledWith('p1');
+});

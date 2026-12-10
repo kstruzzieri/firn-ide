@@ -31,8 +31,9 @@
      §"all opacity variants") — instead of copying its literal bytes, which
      would stop tracking a retuned --accent-project (#271 review round 3). */
   --rail-key: var(--accent-project);
-  --rail-key-glow: color-mix(in srgb, var(--accent-project) 25%, transparent);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--accent-project) 8%, transparent);
+  /* Three times the #271 strength (25% and 8%), which read as faint (#697). */
+  --rail-key-glow: color-mix(in srgb, var(--accent-project) 75%, transparent);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--accent-project) 24%, transparent);
 }
 
 /* #271: the undocked rail is a group of two real buttons, not one big
@@ -69,17 +70,16 @@
   filter: drop-shadow(0 0 5px var(--rail-key-glow));
 }
 
-.dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--accent-project);
-  box-shadow: 0 0 7px var(--accent-project);
+/* #697: a still glyph, never spun: Golem's only motion is the reply cursor. */
+.attention {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent-project);
 }
 
-.rail[data-attention='approval'] .dot {
-  background: var(--status-warning);
-  box-shadow: 0 0 7px var(--status-warning);
+.rail[data-attention='approval'] .attention {
+  color: var(--status-warning);
 }
 
 .label {
@@ -162,8 +162,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rail,
-  .dot {
+  .rail {
     transition: none;
     animation: none;
   }

@@ -31,6 +31,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { RunOutputPanel } from '../RunOutput';
+import { RunStateGlyph } from '../RunOutput/RunOutputTabs';
 import { ALL_PROFILES_ID, historyIdFromSelection, historySelectionId } from '../../types/runOutput';
 import { getVisualState } from '../../utils/visualState';
 import '@xterm/xterm/css/xterm.css';
@@ -505,18 +506,6 @@ export function Terminal() {
                       stoppingRunInstanceIds,
                       restartingRunInstanceIds
                     );
-              const stateClass =
-                visualState === 'running'
-                  ? styles.stateRunning
-                  : visualState === 'stopping'
-                    ? styles.stateStopping
-                    : visualState === 'success'
-                      ? styles.stateSuccess
-                      : visualState === 'failed'
-                        ? styles.stateFailed
-                        : visualState === 'stopped'
-                          ? styles.stateStopped
-                          : '';
               const profileName = output
                 ? (runProfiles.find((profile) => profile.id === output.profileId)?.name ??
                   output.profileId)
@@ -555,7 +544,7 @@ export function Terminal() {
                   onClick={() => setActiveRunOutput(id)}
                   title={historySummary ? label : output ? id : (compoundId ?? id)}
                 >
-                  <span className={`${styles.stateDot} ${stateClass}`} />
+                  <RunStateGlyph state={visualState} />
                   <span className={styles.sessionTabLabel}>{label}</span>
                 </button>
               );

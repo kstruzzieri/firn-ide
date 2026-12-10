@@ -6,7 +6,6 @@ import {
   useIDEStore,
   useTreeViewMode,
   useActiveWorkspaceId,
-  useWorkspaces,
 } from '../../stores/ideStore';
 import { useEffectiveRunTarget } from '../../hooks/useEffectiveRunTarget';
 import { getVisualState } from '../../utils/visualState';
@@ -35,7 +34,6 @@ export function RunProfileSelector() {
   const hiddenProfileIds = useIDEStore((s) => s.hiddenProfileIds);
   const viewMode = useTreeViewMode();
   const activeWorkspaceId = useActiveWorkspaceId();
-  const workspaces = useWorkspaces();
   const popRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const effectiveId = useEffectiveRunTarget();
@@ -186,15 +184,7 @@ export function RunProfileSelector() {
     if (viewMode === 'project') {
       return grouped.workspaceGroups.map((wg) => (
         <div key={wg.workspaceId} className={styles.group}>
-          <div className={styles.groupHead}>
-            <span
-              className={styles.wsDot}
-              style={{
-                background: `var(--accent-${workspaces.find((w) => w.id === wg.workspaceId)?.accent ?? 'project'})`,
-              }}
-            />
-            {wg.workspaceName}
-          </div>
+          <div className={styles.groupHead}>{wg.workspaceName}</div>
           {wg.sections.map((s) => renderSectionRows(s.key, s.profiles))}
         </div>
       ));
@@ -244,9 +234,11 @@ export function RunProfileSelector() {
       ? `Stop selected profile: ${target.name}`
       : vs === 'stopping'
         ? `Stopping ${target.name}`
-        : vs === 'failed' || vs === 'stopped'
-          ? `Restart selected profile: ${target.name}`
-          : `Run selected profile: ${target.name}`;
+        : vs === 'failed'
+          ? `Restart failed profile: ${target.name}`
+          : vs === 'stopped'
+            ? `Restart selected profile: ${target.name}`
+            : `Run selected profile: ${target.name}`;
 
   return (
     <div className={styles.wrap}>
@@ -256,8 +248,8 @@ export function RunProfileSelector() {
         onClick={onAction}
         disabled={runControlsDisabled || !target || vs === 'stopping'}
         aria-label={actionLabel}
+        data-state={vs}
       >
-        <span className={styles.dot} data-state={vs} aria-hidden="true" />
         {actionIcon}
       </button>
       {canRunAnother && (

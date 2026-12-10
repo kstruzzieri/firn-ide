@@ -447,7 +447,6 @@ export function FileExplorer() {
                   isExpanded={row.isExpanded}
                   isSelected={row.isSelected}
                   regionAccent={row.regionAccent}
-                  fileAccent={row.fileAccent}
                   ownershipAccent={row.ownershipAccent}
                   setSize={row.setSize}
                   posInSet={row.posInSet}

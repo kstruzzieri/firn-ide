@@ -29,7 +29,6 @@ describe('flattenVisibleTree', () => {
       key: ROOT_ROW_KEY,
       depth: 0,
       level: 1,
-      fileAccent: null,
     });
   });
 
@@ -93,19 +92,26 @@ describe('flattenVisibleTree', () => {
     expect(untinted.find((r) => r.key === '/repo/a.ts')?.regionAccent).toBeNull();
   });
 
-  it('precomputes independent region and file accents for a nested infra file', () => {
+  // The file accent only overrides the Workspace View rail; the row carries no
+  // separate file accent since the infra-file dot went away (#697).
+  it('lets a nested infra file override the ownership rail, not the region tint', () => {
     const dockerfile = file('/repo/frontend/Dockerfile', 'Dockerfile');
+    const appFile = file('/repo/frontend/App.tsx', 'App.tsx');
     const rows = flattenVisibleTree({
       ...base,
-      roots: [dir('/repo/frontend', 'frontend', [dockerfile])],
+      roots: [dir('/repo/frontend', 'frontend', [dockerfile, appFile])],
       expandedPaths: new Set(['/repo/frontend']),
       getRegionAccent: () => 'frontend',
       getFileAccent: getInfraFileAccent,
+      getOwnershipAccent: () => 'frontend',
     });
     const row = rows.find((candidate) => candidate.key === dockerfile.path)!;
+    const appRow = rows.find((candidate) => candidate.key === appFile.path)!;
 
     expect(row.regionAccent).toBe('frontend');
-    expect(row.fileAccent).toBe('docker');
+    expect(row.ownershipAccent).toBe('docker');
+    expect(appRow.ownershipAccent).toBe('frontend');
+    expect(row).not.toHaveProperty('fileAccent');
   });
 
   it('marks the selected entry', () => {

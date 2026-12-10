@@ -5,7 +5,7 @@ import type { CenterPanel } from '../../utils/centerLayout';
 import { reorderTargetForKey } from '../../utils/centerReorder';
 import { golemAttention, type GolemAttention } from '../../utils/golemAttention';
 import { isMac } from '../../utils/platform';
-import { ChevronRightIcon, FilesIcon } from '../icons';
+import { AlertTriangleIcon, ChevronRightIcon, FilesIcon, LoaderIcon } from '../icons';
 import styles from './PanelRail.module.css';
 
 const LABEL: Record<CenterPanel, string> = { files: 'Files', golem: 'Golem' };
@@ -15,6 +15,15 @@ const ATTENTION_TEXT: Record<NonNullable<GolemAttention>, string> = {
 };
 const NO_ATTENTION = (): GolemAttention => null;
 
+/**
+ * Golem's attention mark on either rail (#697): a still glyph, not a glowing
+ * dot. Hidden, because each rail already says the state in words.
+ */
+export function RailAttention({ attention }: { attention: NonNullable<GolemAttention> }) {
+  const Icon = attention === 'approval' ? AlertTriangleIcon : LoaderIcon;
+  return <Icon className={styles.attention} aria-hidden="true" />;
+}
+
 interface PanelRailProps {
   panel: CenterPanel;
   onExpand: () => void;
@@ -22,7 +31,7 @@ interface PanelRailProps {
 
 /**
  * The 40px collapsed identity rail (#271 spec §2.4): one button carrying the
- * panel glyph, a Golem attention dot paired with sr text, a vertical wordmark
+ * panel glyph, a Golem attention glyph paired with sr text, a vertical wordmark
  * and an expand chevron. The whole rail is the target.
  */
 export function PanelRail({ panel, onExpand }: PanelRailProps) {
@@ -61,7 +70,7 @@ export function PanelRail({ panel, onExpand }: PanelRailProps) {
       <span className={styles.glyph} aria-hidden="true">
         {panel === 'golem' ? <img src={golemIcon} alt="" draggable={false} /> : <FilesIcon />}
       </span>
-      {attention && <span className={styles.dot} aria-hidden="true" />}
+      {attention && <RailAttention attention={attention} />}
       <span className={styles.label} aria-hidden="true">
         {label.toUpperCase()}
       </span>

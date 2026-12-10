@@ -19,8 +19,6 @@ export interface FlatRow {
   isSelected: boolean;
   /** Precomputed once here, not per render. */
   regionAccent: WorkspaceAccent | null;
-  /** Fixed file-type accent, independent of regionAccent. */
-  fileAccent: WorkspaceAccent | null;
   /** Workspace View rail accent: file type first, then workspace ownership. */
   ownershipAccent: WorkspaceAccent | null;
   /** Sibling-group size for aria-setsize. */
@@ -45,6 +43,7 @@ export interface FlattenOptions {
   expandedPaths: Set<string>;
   selectedPath: string | null;
   getRegionAccent?: (entry: FileEntry) => WorkspaceAccent | null;
+  /** Docker/Terraform accent that overrides the Workspace View ownership rail. */
   getFileAccent?: (entry: FileEntry) => WorkspaceAccent | null;
   getOwnershipAccent?: (entry: FileEntry) => WorkspaceAccent | null;
   rootOwnershipAccent?: WorkspaceAccent;
@@ -86,7 +85,6 @@ export function flattenVisibleTree(opts: FlattenOptions): FlatRow[] {
       isExpanded: isRootExpanded,
       isSelected: false,
       regionAccent: null,
-      fileAccent: null,
       ownershipAccent: rootOwnershipAccent ?? null,
       setSize: 1,
       posInSet: 1,
@@ -108,7 +106,9 @@ export function flattenVisibleTree(opts: FlattenOptions): FlatRow[] {
         isDir &&
         (entry.children === undefined ||
           shownEntries(entry.children, showHiddenFolders).length > 0);
-      const fileAccent = getFileAccent?.(entry) ?? null;
+      // Feeds only the Workspace View rail; the row has no file-accent dot
+      // since #697, so Project View (no ownership rail) skips the lookup.
+      const fileAccent = getOwnershipAccent ? (getFileAccent?.(entry) ?? null) : null;
       rows.push({
         kind: 'entry',
         key: entry.path,
@@ -118,7 +118,6 @@ export function flattenVisibleTree(opts: FlattenOptions): FlatRow[] {
         isExpanded,
         isSelected: selectedPath === entry.path,
         regionAccent: getRegionAccent?.(entry) ?? null,
-        fileAccent,
         ownershipAccent: getOwnershipAccent ? (fileAccent ?? getOwnershipAccent(entry)) : null,
         setSize,
         posInSet: index + 1,

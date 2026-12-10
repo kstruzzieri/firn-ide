@@ -102,20 +102,25 @@ describe('FileExplorer views', () => {
     expect(screen.getByRole('tab', { name: 'Frontend' })).toHaveAttribute('aria-selected', 'true');
   });
 
-  it.each(['project', 'frontend'])('renders nested infra accents in %s view', (activeId) => {
-    const restoreVirtualLayout = installVirtualLayout(400);
-    try {
-      seed(activeId);
-      render(<FileExplorer />);
+  // #697: infra files carry no colour dot; the region tint (and, in Workspace
+  // View, the docker rail pinned below) is all the colour a Dockerfile row gets.
+  it.each(['project', 'frontend'])(
+    'renders a nested infra file without a dot in %s view',
+    (activeId) => {
+      const restoreVirtualLayout = installVirtualLayout(400);
+      try {
+        seed(activeId);
+        render(<FileExplorer />);
 
-      const row = screen.getByRole('treeitem', { name: 'Dockerfile' });
-      expect(row.style.getPropertyValue('--region-accent')).toBe('var(--accent-frontend)');
-      expect(row.style.getPropertyValue('--file-accent')).toBe('var(--accent-docker)');
-      expect(screen.getByTestId('file-accent-marker')).toHaveAttribute('aria-hidden', 'true');
-    } finally {
-      restoreVirtualLayout();
+        const row = screen.getByRole('treeitem', { name: 'Dockerfile' });
+        expect(row.style.getPropertyValue('--region-accent')).toBe('var(--accent-frontend)');
+        expect(row.style.getPropertyValue('--file-accent')).toBe('');
+        expect(screen.queryByTestId('file-accent-marker')).not.toBeInTheDocument();
+      } finally {
+        restoreVirtualLayout();
+      }
     }
-  });
+  );
 
   it('renders exactly the two approved Workspace rails and clears them in Project View', () => {
     const restoreVirtualLayout = installVirtualLayout(400);
@@ -157,7 +162,7 @@ describe('FileExplorer views', () => {
       expect(projectRow).not.toHaveClass('ownershipRail');
       expect(projectRow.style.getPropertyValue('--ownership-accent')).toBe('');
       expect(projectRow.style.getPropertyValue('--region-accent')).toBe('var(--accent-frontend)');
-      expect(projectRow.style.getPropertyValue('--file-accent')).toBe('var(--accent-docker)');
+      expect(projectRow.style.getPropertyValue('--file-accent')).toBe('');
     } finally {
       restoreVirtualLayout();
     }

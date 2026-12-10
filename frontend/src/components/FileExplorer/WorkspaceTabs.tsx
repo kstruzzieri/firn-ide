@@ -63,11 +63,6 @@ export function WorkspaceTabs() {
             style={{ ['--tab-accent' as string]: accentVar(w.accent) } as React.CSSProperties}
             onClick={() => setActiveWorkspace(w.id)}
           >
-            <span
-              className={styles.dot}
-              style={{ background: accentVar(w.accent) }}
-              aria-hidden="true"
-            />
             {w.name}
           </button>
         );

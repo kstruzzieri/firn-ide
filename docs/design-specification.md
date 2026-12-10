@@ -135,7 +135,7 @@ The entire IDE accent cascades from a single CSS custom property, making workspa
 **Affected Elements:**
 - Header gradient tint (subtle accent wash)
 - Header border glow
-- Workspace selector button (background, border, dot, name color)
+- Workspace selector button (background, border, name color)
 - Active tab indicator (top border)
 - File tree selection highlight
 - Activity bar active indicator
@@ -480,7 +480,7 @@ Location: Top-left, after app logo (only in Workspace View)
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│ [◇ Firn] [● Frontend ▾]  [▶ Profile ▾] [env ▾]   [Search]       │
+│ [◇ Firn] [Frontend ▾]    [▶ Profile ▾] [env ▾]   [Search]       │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -489,10 +489,10 @@ Dropdown contents:
 ┌──────────────────────────────────┐
 │ WORKSPACES                       │
 │ ────────────────────────────────│
-│ ● Frontend        ./frontend     │  ← accent dot shows type color
-│ ○ Python          ./backend/py   │
-│ ○ Go              ./backend/go   │
-│ ○ Infrastructure  ./infra        │
+│ Frontend          ./frontend     │  ← selection fill marks the open workspace
+│ Python            ./backend/py   │
+│ Go                ./backend/go   │
+│ Infrastructure    ./infra        │
 │ ────────────────────────────────│
 │ + New Workspace...               │
 │ ⚙ Manage Workspaces...          │
@@ -583,8 +583,7 @@ Dropdown contents:
 Visual indicators:
 - `▶` Single profile
 - `▶▶` Compound profile
-- Green dot: Running
-- Red dot: Failed
+- Still run-state glyphs on tabs: green arc (`LoaderIcon`) running, green check (`CheckIcon`) passed, red circle-`!` (`AlertCircleIcon`) failed, square (`StopIcon`) stopping/stopped
 
 ### Run Output Panel
 
