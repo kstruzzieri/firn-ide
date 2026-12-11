@@ -100,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same environment, and git uses it once it is ready. Firn reads it once at
   startup by running your shell as a login shell. The window opens without
   waiting, but the first terminal, run, search or language server waits for
-  it, for at most 10 seconds. A slow startup file can skip its slow parts when
+  it, for about 10 seconds at most. A slow startup file can skip its slow parts when
   `FIRN_RESOLVING_ENVIRONMENT` is set. Started from a terminal, Firn keeps that
   terminal's environment, as before. (#562)
 

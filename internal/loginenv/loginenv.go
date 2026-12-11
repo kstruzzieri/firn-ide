@@ -11,7 +11,8 @@
 //
 // Resolution runs in the background so it never holds the window. Terminals,
 // run profiles, language servers and search call Wait before they start a
-// process, and Golem before it reads its config. Git does not wait: the file
+// process, and Golem before it reads its config; a new place that starts a
+// process calls it too. Git does not wait: the file
 // tree's first read waits on a git listing, which would then wait on the
 // user's slowest startup file, and the system git is found without the user's
 // PATH. Git picks the login environment up as soon as it is applied. Its
@@ -80,8 +81,9 @@ func Start() {
 	mu.Unlock()
 }
 
-// Wait blocks until Start's resolution has been applied or given up, at most
-// resolveTimeout after Start. Without Start it returns at once.
+// Wait blocks until Start's resolution has been applied or given up: at most
+// resolveTimeout after Start, plus the moment it takes to end the shell.
+// Without Start it returns at once.
 func Wait() {
 	mu.Lock()
 	done := ready
@@ -112,6 +114,11 @@ func start(goos string, environ []string, setenv func(key, value string) error) 
 			log.Printf("firn: login environment from %s: %v; keeping the environment Firn was opened with", shell, err)
 			return
 		}
+		// os.Setenv also sets the C environment, which the webview's own
+		// threads read. glibc before 2.40 does not guard getenv against a
+		// concurrent setenv that grows the environment, so this loop, once
+		// per launch, carries that small race on Linux. Avoiding it would
+		// mean handing every launch site an explicit environment instead.
 		changed := 0
 		for _, kv := range env {
 			key, value, _ := strings.Cut(kv, "=")

@@ -99,12 +99,12 @@ echo $! > '`+pidFile+`'
 wait`)
 
 	began := time.Now()
-	_, err := resolveWithin(t, 300*time.Millisecond, shell, baseEnviron(t))
+	_, err := resolveWithin(t, time.Second, shell, baseEnviron(t))
 	if err == nil {
 		t.Fatal("resolve of a hanging shell succeeded")
 	}
 	if took := time.Since(began); took > 3*time.Second {
-		t.Errorf("resolve took %s after a 300ms timeout", took)
+		t.Errorf("resolve took %s after a 1s timeout", took)
 	}
 	raw, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -141,7 +141,7 @@ eval "$cmd"`)
 func TestResolveDoesNotWaitForABackgroundJobHoldingItsOutput(t *testing.T) {
 	// A startup file that leaves a job running keeps the output pipe open
 	// after the shell itself has exited.
-	shell := fakeShell(t, `sleep 30 &
+	shell := fakeShell(t, `sleep 5 &
 eval "$cmd"`)
 
 	began := time.Now()
@@ -212,6 +212,24 @@ func TestResolveWithZshReadsItsLoginAndInteractiveFiles(t *testing.T) {
 		if v, _ := lookupIn(env, key); v != "yes" {
 			t.Errorf("%s = %q, want yes", key, v)
 		}
+	}
+}
+
+func TestResolveWithZshAndNoStartupFiles(t *testing.T) {
+	// A new account has none. Some systems' zsh then offers to write them,
+	// which must not hold resolution.
+	zsh := realShell(t, "zsh")
+
+	began := time.Now()
+	env, err := resolveWithin(t, 10*time.Second, zsh, baseEnviron(t))
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if _, ok := lookupIn(env, "PATH"); !ok {
+		t.Errorf("no PATH in %q", env)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("resolve took %s", took)
 	}
 }
 
