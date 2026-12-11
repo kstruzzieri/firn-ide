@@ -73,13 +73,14 @@ const (
 	codeKeyReferenceRefused         = "key_reference_refused"
 	codeSelectorConflict            = "selector_conflict"
 	codeIdentifierNotEditable       = "identifier_not_editable"
-	// Write/action codes. They never arise from a load: the apply pipeline
-	// maps upstream action failures and its own refusals (consent and save
-	// failures, credential-store refusals and failures) onto them, and request
-	// validation maps its one caller-actionable break — a key value that is
-	// empty or over the size limit — onto codeKeyValueInvalid. They share one
-	// vocabulary with the projection because they share one SettingsDiagnostic
-	// type across the boundary (spec §5.6).
+	// Write/action codes. The apply pipeline maps upstream action failures
+	// and its own refusals (consent and save failures, credential-store
+	// refusals and failures) onto them, and request validation maps its one
+	// caller-actionable break — a key value that is empty or over the size
+	// limit — onto codeKeyValueInvalid. Only codeInvalidArgument also arises
+	// from a load: go-llm v0.8.0 refuses a provider's bad cache_affinity with
+	// it. They share one vocabulary with the projection because they share one
+	// SettingsDiagnostic type across the boundary (spec §5.6).
 	codeInvalidArgument            = "invalid_argument"
 	codeRoleNotFound               = "role_not_found"
 	codeProviderExists             = "provider_exists"
@@ -369,8 +370,15 @@ func mapConfigDiagnostic(d config.Diagnostic) Diagnostic {
 		code = codeKeyReferenceMalformed
 	case config.CodeKeyReferenceUnavailable:
 		code = codeKeyReferenceUnavailable
+	case config.CodeKeyReferenceRefused:
+		code = codeKeyReferenceRefused
 	case config.CodeSelectorConflict:
 		code = codeSelectorConflict
+	case config.CodeInvalidArgument:
+		// Since go-llm v0.8.0 a load can refuse a provider's cache_affinity
+		// with this code, and the provider it names is the only pointer the
+		// page can give to the bad field.
+		code = codeInvalidArgument
 	default:
 		return Diagnostic{Code: codeConfigInvalid, Blocking: true}
 	}

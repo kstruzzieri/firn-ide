@@ -383,10 +383,10 @@ describe('parseSettingsProjection', () => {
 });
 
 describe('settings diagnostic mapping contract', () => {
-  it('contains 31 pinned upstream codes plus the unknown-future case', () => {
-    expect(settingsDiagnosticMappingCases).toHaveLength(32);
+  it('contains 32 pinned upstream codes plus the unknown-future case', () => {
+    expect(settingsDiagnosticMappingCases).toHaveLength(33);
     expect(settingsDiagnosticMappingCases.at(-1)?.input).toBe('certified_future_code');
-    expect(new Set(settingsDiagnosticMappingCases.map(({ input }) => input)).size).toBe(32);
+    expect(new Set(settingsDiagnosticMappingCases.map(({ input }) => input)).size).toBe(33);
     // The role-lifecycle slice (#462) took the upstream vocabulary from 27 to
     // 31; all four action codes fail closed onto config_invalid at load.
     for (const code of [

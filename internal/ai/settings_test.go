@@ -1708,10 +1708,12 @@ func loadSettingsDiagnosticMapping(t *testing.T) []settingsDiagnosticMappingCase
 }
 
 // upstreamDiagnosticCodes is the PINNED go-llm config vocabulary, written out
-// so a bump that adds, renames, or drops a code cannot slip through: a rename
-// or removal breaks the build here, and an addition breaks
-// TestMapConfigDiagnosticContract's row count against the shared mapping
-// fixture. The role-lifecycle slice (#462) took this from 27 to 31.
+// so a bump that renames or drops a code breaks the build here. An upstream
+// addition fails nothing by itself, because this list cannot know about it:
+// whoever bumps the pin must read config/diagnostic.go and add the new codes
+// here, which then fails TestUpstreamDiagnosticVocabularyPinned until each has
+// a mapping row. The role-lifecycle slice (#462) took this from 27 to 31, and
+// go-llm v0.8.0 (#480) to 32 with key_reference_refused.
 var upstreamDiagnosticCodes = []config.ErrorCode{
 	config.CodeConfigNotFound, config.CodeConfigDiscoveryInvalid, config.CodeIO,
 	config.CodeParseError, config.CodeRenderError, config.CodeDuplicateKeys,
@@ -1726,6 +1728,7 @@ var upstreamDiagnosticCodes = []config.ErrorCode{
 	config.CodeTargetExists, config.CodeRevisionConflict,
 	config.CodeDurabilityUncertain, config.CodeRoleExists, config.CodeRoleInUse,
 	config.CodeUseCaseNotFound, config.CodeDropConfirmationRequired,
+	config.CodeKeyReferenceRefused,
 }
 
 // TestUpstreamDiagnosticVocabularyPinned is the drift check: every pinned
@@ -1733,8 +1736,8 @@ var upstreamDiagnosticCodes = []config.ErrorCode{
 // the constant set. A future upstream addition therefore fails here (missing
 // row) instead of silently failing closed in production.
 func TestUpstreamDiagnosticVocabularyPinned(t *testing.T) {
-	if len(upstreamDiagnosticCodes) != 31 {
-		t.Fatalf("pinned upstream vocabulary = %d codes, want 31", len(upstreamDiagnosticCodes))
+	if len(upstreamDiagnosticCodes) != 32 {
+		t.Fatalf("pinned upstream vocabulary = %d codes, want 32", len(upstreamDiagnosticCodes))
 	}
 	rows := map[string]bool{}
 	for _, tc := range loadSettingsDiagnosticMapping(t) {
@@ -1754,8 +1757,8 @@ func TestUpstreamDiagnosticVocabularyPinned(t *testing.T) {
 
 func TestMapConfigDiagnosticContract(t *testing.T) {
 	cases := loadSettingsDiagnosticMapping(t)
-	if len(cases) != 32 {
-		t.Fatalf("mapping rows = %d, want 31 upstream codes plus unknown", len(cases))
+	if len(cases) != 33 {
+		t.Fatalf("mapping rows = %d, want 32 upstream codes plus unknown", len(cases))
 	}
 	if got := cases[len(cases)-1].Input; got != "certified_future_code" {
 		t.Fatalf("last mapping input = %q, want unknown-future sentinel", got)
