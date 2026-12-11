@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"firn/internal/filesystem"
+	"github.com/kstruzzieri/go-llm/agent"
+	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
 	"github.com/kstruzzieri/go-llm/config"
 	"github.com/kstruzzieri/go-llm/conversation"
 	"github.com/kstruzzieri/go-llm/golem"
@@ -592,6 +594,100 @@ func TestGolemRuntimeToolSchemaAndNoSessionDB(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&backend.unexpected); got != 0 {
 		t.Fatalf("unexpected provider calls = %d", got)
+	}
+}
+
+// Chat states its read-only profile and freezes the four reads as its tool
+// ceiling. Inspect is golem's zero value, so the profile check guards against
+// someone choosing another; the ceiling is what makes a later write or command
+// tool fail at construction instead of quietly widening what the model can do.
+func TestGolemChatRuntimeStatesInspectAndFreezesFourTools(t *testing.T) {
+	root := canonicalTempDir(t)
+	backend := &scriptedProvider{name: "hosted", steps: []provider.ChatResponse{{Content: "done"}}}
+	runner, err := newGolemRunner(context.Background(), root, testTarget("hosted", "big-coder"), nil,
+		NewMemorySessionStore(), backend, nil, golemTuning{})
+	if err != nil {
+		t.Fatalf("newGolemRunner: %v", err)
+	}
+	defer func() {
+		if err := runner.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	var events []golem.Event
+	if _, err := runner.Run(context.Background(), golem.Turn{
+		ThreadID: "thread-1", RunID: "run-1", Message: "hi", Approver: approveAll{},
+	}, collectSink(&events)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	reqs := backend.recorded()
+	if len(reqs) != 1 {
+		t.Fatalf("model requests = %d, want 1", len(reqs))
+	}
+	var offered []string
+	for _, tool := range reqs[0].Tools {
+		offered = append(offered, tool.Function.Name)
+	}
+	if !slices.Equal(offered, golemChatTools) {
+		t.Fatalf("offered tools = %q, want %q in that order", offered, golemChatTools)
+	}
+
+	perms := runner.(*golemRunner).runtime.EffectivePermissions()
+	if perms.Profile != golem.ProfileInspect {
+		t.Fatalf("profile = %s, want %s", perms.Profile, golem.ProfileInspect)
+	}
+	// EffectivePermissions reports the ceiling sorted, not in offer order.
+	if want := slices.Sorted(slices.Values(golemChatTools)); !slices.Equal(perms.Ceiling, want) {
+		t.Fatalf("ceiling = %q, want %q", perms.Ceiling, want)
+	}
+}
+
+// The chat ceiling relies on go-llm refusing, under Inspect, both a caller tool
+// and an allowlist name outside the four reads. Pin that rule at the pinned
+// version so a bump that relaxes it fails here, not in a review.
+func TestGolemInspectRefusesCallerTool(t *testing.T) {
+	root := canonicalTempDir(t)
+	ws, err := agenttools.NewWorkspace(root)
+	if err != nil {
+		t.Fatalf("NewWorkspace: %v", err)
+	}
+	cases := []struct {
+		name      string
+		tools     []agent.Tool
+		allowlist []string
+	}{
+		{"caller tool", []agent.Tool{agenttools.NewWriteFile(ws, nil)}, golemChatTools},
+		{"allowlist names a write", nil, []string{"read_file", "write_file"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// A supplied orchestrator and session store keep a regression from
+			// bootstrapping a model from the real user config or opening a
+			// session database.
+			backend := &scriptedProvider{name: "hosted"}
+			orchestrator, err := newFixedOrchestrator(backend, testTarget("hosted", "big-coder"),
+				NewMemorySessionStore().Generation)
+			if err != nil {
+				t.Fatalf("newFixedOrchestrator: %v", err)
+			}
+			runtime, err := golem.New(context.Background(), golem.Options{
+				Root:          root,
+				Orchestrator:  orchestrator,
+				SessionStore:  NewMemorySessionStore(),
+				Profile:       golem.ProfileInspect,
+				ToolAllowlist: tc.allowlist,
+				Tools:         tc.tools,
+			})
+			if err == nil {
+				_ = runtime.Close()
+				t.Fatal("golem.New admitted it under Inspect")
+			}
+			if !errors.Is(err, golem.ErrProfileIncompatible) {
+				t.Fatalf("golem.New error = %v, want ErrProfileIncompatible", err)
+			}
+		})
 	}
 }
 

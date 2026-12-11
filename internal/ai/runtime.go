@@ -131,6 +131,12 @@ type golemTuning struct {
 	InputCeiling int
 }
 
+// golemChatTools is the frozen tool ceiling for Golem chat: the four workspace
+// reads Inspect mounts, in the order the model is offered them. Stating it,
+// rather than leaving the ceiling to Inspect's default universe, means a later
+// change that hands chat a write or command tool fails at construction.
+var golemChatTools = []string{"read_file", "search", "glob", "list"}
+
 // newGolemRunner is the backend injection seam shared by NewGolemRunner and
 // the tests that script a fake concrete provider (transport nil there).
 func newGolemRunner(
@@ -157,6 +163,8 @@ func newGolemRunner(
 	}
 	runtime, err := golem.New(ctx, golem.Options{
 		Root:               root,
+		Profile:            golem.ProfileInspect,
+		ToolAllowlist:      golemChatTools,
 		ScopeGuard:         guard,
 		Orchestrator:       orchestrator,
 		SessionStore:       sessions,
