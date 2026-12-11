@@ -88,9 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- On macOS, the undocked Golem window keeps its size across restarts. Before,
-  it came back a point narrower and shorter every time Firn started, because
-  Wails creates macOS windows a point smaller than asked. (#526)
+- On macOS, the undocked Golem window keeps its saved size across restarts.
+  Before, it came back a point narrower and shorter every time Firn started.
+  (#526)
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,

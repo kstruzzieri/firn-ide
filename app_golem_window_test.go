@@ -177,7 +177,8 @@ func TestWailsStillCreatesMacOSWindowsAPointShort(t *testing.T) {
 	// The source this test binary was compiled against, found through a Wails
 	// function's recorded file, not through `go list`: TestMain moves HOME,
 	// and with it the default module cache.
-	file, _ := goruntime.FuncForPC(reflect.ValueOf(application.NewWindow).Pointer()).FileLine(0)
+	pc := reflect.ValueOf(application.NewWindow).Pointer()
+	file, _ := goruntime.FuncForPC(pc).FileLine(pc)
 	dir := filepath.Dir(file)
 	src, err := os.ReadFile(filepath.Join(dir, "webview_window_darwin.go"))
 	if err != nil {
@@ -185,7 +186,8 @@ func TestWailsStillCreatesMacOSWindowsAPointShort(t *testing.T) {
 	}
 	const shortfall = "NSRect contentRect = NSMakeRect(0, 0, width-1, height-1);"
 	if !bytes.Contains(src, []byte(shortfall)) {
-		t.Fatalf("%s no longer creates macOS windows with %q: remove golemCreateSize's darwin case",
+		t.Fatalf("%s no longer contains %q: re-check how this Wails sizes a macOS window, "+
+			"and if it no longer comes out a point short, remove golemCreateSize's darwin case",
 			dir, shortfall)
 	}
 }

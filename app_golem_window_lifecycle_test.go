@@ -2455,7 +2455,7 @@ func TestFirstUndockPersistsPlacedFrame(t *testing.T) {
 	width, height := golemCreateSize(got.Width, got.Height, goruntime.GOOS)
 	want := appstate.GolemWindow{X: options.X, Y: options.Y, Width: got.Width, Height: got.Height}
 	if got.X != options.X || got.Y != options.Y || width != options.Width || height != options.Height {
-		t.Fatalf("saved frame = %+v, want the placed frame the options were made from (%d,%d) %dx%d",
+		t.Fatalf("saved frame = %+v, want the placed frame behind the creation request (%d,%d) %dx%d",
 			got, options.X, options.Y, options.Width, options.Height)
 	}
 	if held := h.app.golemLastNormalFrame(); held != want {
