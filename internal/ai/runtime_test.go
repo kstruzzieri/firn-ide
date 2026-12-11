@@ -264,11 +264,13 @@ func TestFixedModelCallerReturnsRawProviderError(t *testing.T) {
 // TestFixedModelCallerSendsXOpencodeSessionOnlyToOpencode pins which
 // destinations receive the x-opencode-session header (#306 D1). golem fills
 // every model call's SessionID with the thread id, and go-llm's openai-compat
-// client sends any non-empty SessionID as that header to whatever endpoint it
-// dials. Only opencode itself -- https, host exactly opencode.ai, default
-// port -- may receive one, and only as a per-process blinded value, never the
-// thread id. Endpoints go through NormalizeEndpoint first, so the policy is
-// pinned against the canonical form the runner actually holds.
+// client turns any non-empty SessionID into a cache key for api.openai.com,
+// openrouter.ai and opencode.ai, subdomains, trailing dots and other ports
+// included (TestSessionKeyPerHost checks the wire). Only opencode itself --
+// https, host exactly opencode.ai, default port -- may receive one, and only
+// as a per-process blinded value, never the thread id. Endpoints go through
+// NormalizeEndpoint first, so the policy is pinned against the canonical form
+// the runner actually holds.
 func TestFixedModelCallerSendsXOpencodeSessionOnlyToOpencode(t *testing.T) {
 	threadA := ConversationID("repo-key-a", "project")
 	threadB := ConversationID("repo-key-b", "project")
@@ -417,70 +419,100 @@ func TestSessionHeaderIDFormula(t *testing.T) {
 	}
 }
 
+// streamOpenAIChat answers an openai-compat chat request with one streamed
+// "ok" and its usage chunk.
+func streamOpenAIChat(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = fmt.Fprint(w, `data: {"model":"big-coder","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`+"\n\n")
+	_, _ = fmt.Fprint(w, `data: {"model":"big-coder","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`+"\n\n")
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
 // TestSessionHeaderIDFormula checks the SessionID the runner hands the
-// provider. This checks the wire: go-llm's openai-compat client must put that
-// blinded value in the x-opencode-session header of the real request to
-// opencode, never the raw thread id. The transport dials an in-process TLS
-// server while the request URL stays https://opencode.ai.
-func TestOpencodeSessionHeaderReachesTheWireBlinded(t *testing.T) {
-	headers := make(chan http.Header, 4)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			headers <- r.Header.Clone()
-		}
-		_, _ = io.Copy(io.Discard, r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprint(w, `data: {"model":"big-coder","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`+"\n\n")
-		_, _ = fmt.Fprint(w, `data: {"model":"big-coder","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`+"\n\n")
-		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	t.Cleanup(srv.Close)
-
-	endpoint, _, err := NormalizeEndpoint("https://opencode.ai/zen/v1")
-	if err != nil {
-		t.Fatalf("NormalizeEndpoint: %v", err)
-	}
-	tgt := testTarget("zen", "big-coder")
-	tgt.apiFormat = "openai-compat"
-	tgt.destination.Endpoint = endpoint
-	tgt.destination.Classification = "remote"
-	backend, transport, err := buildProvider(tgt, "Firn/test")
-	if err != nil {
-		t.Fatalf("buildProvider: %v", err)
-	}
-	// Every dial reaches the test server; its certificate is verified under
-	// the name it was issued for, since the request host stays opencode.ai.
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
-	}
-	transport.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	transport.TLSClientConfig.ServerName = "example.com"
-	runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil, NewMemorySessionStore(), backend, transport, golemTuning{})
-	if err != nil {
-		t.Fatalf("newGolemRunner: %v", err)
-	}
-	t.Cleanup(func() { _ = runner.Close() })
-
+// provider. This checks the wire, host by host: go-llm v0.8.0's openai-compat
+// client would key api.openai.com (prompt_cache_key in the body), openrouter.ai
+// (x-session-id) and any opencode.ai subdomain (x-opencode-session) if handed
+// a session id, so only opencode.ai itself may get one, blinded, and no other
+// host any cache key at all. The transport dials an in-process TLS server
+// while each request URL keeps its host.
+func TestSessionKeyPerHost(t *testing.T) {
 	thread := ConversationID("repo-key-a", "project")
-	var events []golem.Event
-	if _, err := runner.Run(context.Background(), golem.Turn{ThreadID: thread, RunID: "run-0", Message: "hi"}, collectSink(&events)); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
 	mac := hmac.New(sha256.New, sessionHeaderKey)
 	mac.Write([]byte(thread))
 	mac.Write([]byte{0})
 	mac.Write(binary.BigEndian.AppendUint64(nil, 0))
-	want := "firn-" + hex.EncodeToString(mac.Sum(nil))
-	select {
-	case h := <-headers:
-		if got := h.Get("X-Opencode-Session"); got != want {
-			t.Fatalf("x-opencode-session on the wire = %q, want the blinded %q", got, want)
-		}
-		if got := h.Get("User-Agent"); got != "Firn/test" {
-			t.Fatalf("User-Agent on the wire = %q, want Firn/test", got)
-		}
-	default:
-		t.Fatal("no chat request reached the opencode endpoint")
+	blinded := "firn-" + hex.EncodeToString(mac.Sum(nil))
+
+	for _, tc := range []struct{ endpoint, wantOpencode string }{
+		{"https://api.openai.com", ""},
+		{"https://openrouter.ai", ""},
+		{"https://opencode.ai", blinded},
+		{"https://sub.opencode.ai", ""},
+		{"https://example.test", ""},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			type sent struct {
+				header http.Header
+				body   map[string]json.RawMessage
+			}
+			requests := make(chan sent, 4)
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+					var body map[string]json.RawMessage
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					requests <- sent{r.Header.Clone(), body}
+				}
+				streamOpenAIChat(w)
+			}))
+			t.Cleanup(srv.Close)
+
+			endpoint, _, err := NormalizeEndpoint(tc.endpoint)
+			if err != nil {
+				t.Fatalf("NormalizeEndpoint: %v", err)
+			}
+			tgt := testTarget("hosted", "big-coder")
+			tgt.apiFormat = "openai-compat"
+			tgt.destination.Endpoint = endpoint
+			tgt.destination.Classification = "remote"
+			// Every name dials the test server; its certificate is verified under
+			// the name it was issued for, since the request host stays as given.
+			base := baseTransport()
+			base.DialContext = standInDialer(srv.Listener.Addr().String())
+			base.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			base.TLSClientConfig.ServerName = "example.com"
+			backend, transport, err := buildProviderOn(base, tgt, "Firn/test")
+			if err != nil {
+				t.Fatalf("buildProviderOn: %v", err)
+			}
+			runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil, NewMemorySessionStore(), backend, transport, golemTuning{})
+			if err != nil {
+				t.Fatalf("newGolemRunner: %v", err)
+			}
+			t.Cleanup(func() { _ = runner.Close() })
+
+			var events []golem.Event
+			if _, err := runner.Run(context.Background(), golem.Turn{ThreadID: thread, RunID: "run-0", Message: "hi"}, collectSink(&events)); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			var req sent
+			select {
+			case req = <-requests:
+			default:
+				t.Fatalf("no chat request reached %s", tc.endpoint)
+			}
+			if got := req.header.Get("X-Opencode-Session"); got != tc.wantOpencode {
+				t.Fatalf("x-opencode-session on the wire = %q, want %q", got, tc.wantOpencode)
+			}
+			if got := req.header.Get("X-Session-Id"); got != "" {
+				t.Fatalf("x-session-id on the wire = %q, want none", got)
+			}
+			if key, ok := req.body["prompt_cache_key"]; ok {
+				t.Fatalf("prompt_cache_key in the body = %s, want none", key)
+			}
+			if got := req.header.Get("User-Agent"); got != "Firn/test" {
+				t.Fatalf("User-Agent on the wire = %q, want Firn/test", got)
+			}
+		})
 	}
 }
 
@@ -1048,6 +1080,64 @@ func (l countingListener) Accept() (net.Conn, error) {
 		atomic.AddInt32(l.conns, 1)
 	}
 	return c, err
+}
+
+// A chat turn sends the chat request and nothing else (#494): go-llm can list
+// a provider's models and probe it, and none of that may run from Firn's fixed
+// caller, so no /v1/models or /api/tags request reaches the provider, before
+// or after the answer.
+func TestGolemChatMakesOnlyChatRequests(t *testing.T) {
+	for _, tc := range []struct{ format, chatPath string }{
+		{"ollama", "/api/chat"},
+		{"openai-compat", "/v1/chat/completions"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			var mu sync.Mutex
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths = append(paths, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				_, _ = io.Copy(io.Discard, r.Body)
+				switch r.URL.Path {
+				case "/api/chat":
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					_, _ = io.WriteString(w, `{"model":"big-coder","message":{"role":"assistant","content":"done"},"done":false}`+"\n")
+					_, _ = io.WriteString(w, `{"model":"big-coder","message":{"role":"assistant","content":""},"done":true}`+"\n")
+				case "/v1/chat/completions":
+					streamOpenAIChat(w)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			tgt := testTarget("hosted", "big-coder")
+			tgt.apiFormat = tc.format
+			tgt.destination.Endpoint = srv.URL
+			backend, transport, err := buildProvider(tgt, "")
+			if err != nil {
+				t.Fatalf("buildProvider: %v", err)
+			}
+			runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil,
+				NewMemorySessionStore(), backend, transport, golemTuning{})
+			if err != nil {
+				t.Fatalf("newGolemRunner: %v", err)
+			}
+			var events []golem.Event
+			if _, err := runner.Run(context.Background(), golem.Turn{ThreadID: "t", RunID: "run-1", Message: "hi"}, collectSink(&events)); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if err := runner.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"POST " + tc.chatPath}; !slices.Equal(paths, want) {
+				t.Fatalf("requests = %q, want only %q", paths, want)
+			}
+		})
+	}
 }
 
 func TestGolemRuntimeResolveRemoteTargetMakesZeroRequests(t *testing.T) {

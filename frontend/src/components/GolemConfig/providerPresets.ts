@@ -5,7 +5,7 @@
  * else. A preset never carries a key, a capability list (detection owns those)
  * or a price (they go stale).
  *
- * go-llm v0.5.0 accepts only `openai-compat` and `ollama` (`config/config.go`),
+ * go-llm v0.8.0 accepts only `openai-compat` and `ollama` (`config/config.go`),
  * so every hosted preset is its provider's OpenAI-compatible endpoint. go-llm
  * trims a trailing slash and appends `/v1/models` and `/v1/chat/completions`
  * itself (`provider/openaicompat/client.go`, `openaicompat.go`), so each

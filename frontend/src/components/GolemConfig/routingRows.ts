@@ -31,7 +31,7 @@ export const routingOwnsDiagnostic = (
   diagnostic.subjectKind === 'use_case' && routeUseCases(routes).includes(diagnostic.subjectName);
 
 /**
- * [#490] A role's effective fallback chain, as go-llm v0.5.0's `RoleChain`
+ * [#490] A role's effective fallback chain, as go-llm v0.8.0's `RoleChain`
  * walks it (`config/resolve.go`): depth first, in declared order, through
  * each fallback's own fallbacks, keeping the first of each provider/model
  * selector. A role whose model is already in the chain adds nothing, though

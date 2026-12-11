@@ -447,17 +447,21 @@ var sessionHeaderKey = func() []byte {
 }()
 
 // sessionHeaderID is the SessionID this call hands the provider in place of
-// golem's thread id; go-llm's openai-compat client sends any non-empty one as
-// the x-opencode-session header. Only opencode itself -- the openai-compat
+// golem's thread id. go-llm's openai-compat client sends any non-empty one in
+// the form it infers from the https base URL: prompt_cache_key in the body for
+// api.openai.com, x-session-id for openrouter.ai, x-opencode-session for
+// opencode.ai, and nothing elsewhere, each host matched with its subdomains,
+// a trailing dot and any port. Only opencode itself -- the openai-compat
 // format over https to exactly opencode.ai on the default port -- gets one,
 // and only blinded, since the thread id is derived from the repository path:
 // HMAC-SHA256 under sessionHeaderKey over the thread id, a 0x00 byte, and the
 // conversation's reset generation as 8 big-endian bytes. The generation is
 // read here, per request, because the cached runner outlives New chat.
-// Everything else gets "" and so no header: a trailing-dot host, a subdomain,
-// another port, or a provider merely named "opencode". Environment proxies are
-// ignored and redirects refused (buildProvider), so the canonical endpoint is
-// the real peer.
+// Everything else gets "" and so no key: OpenAI and OpenRouter, a trailing-dot
+// host, a subdomain, another port, or a provider merely named "opencode". This
+// gate, not go-llm's wider inference, is what keeps those out. Environment
+// proxies are ignored and redirects refused (buildProvider), so the canonical
+// endpoint is the real peer.
 func (c *fixedModelCaller) sessionHeaderID(threadID string) string {
 	if threadID == "" || c.target.apiFormat != "openai-compat" {
 		return ""

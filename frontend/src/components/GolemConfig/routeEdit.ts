@@ -54,7 +54,7 @@ export const declaredWindow = (text: string | undefined): number | undefined | n
 
 /**
  * [#506] What a model with no context window runs on: Golem chat's input
- * budget falls back to go-llm v0.5.0's `agent.DefaultInputCeiling` (8192)
+ * budget falls back to go-llm v0.8.0's `agent.DefaultInputCeiling` (8192)
  * when `deriveInputCeiling` (internal/ai/runtime.go) has no window to read.
  */
 export const WINDOW_UNSET =

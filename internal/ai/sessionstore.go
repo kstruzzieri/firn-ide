@@ -85,7 +85,7 @@ func (s *MemorySessionStore) Load(ctx context.Context, id string) (*conversation
 // revision the ID ever held (1 for a never-stored ID); a positive revision
 // replaces only that exact stored revision, committing revision+1. It returns
 // the committed revision, which the caller adopts; revision 0 means create and
-// does not predict it (go-llm v0.5.0, #418). A failed CAS returns a
+// does not predict it (go-llm v0.8.0, #418). A failed CAS returns a
 // *conversation.ConflictError carrying the submitted revision; negative and
 // math.MaxInt64 revisions are refused as a plain (non-conflict) error. conv is
 // taken by value, so setting its local revision here never mutates the

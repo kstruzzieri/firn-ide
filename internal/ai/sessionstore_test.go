@@ -100,6 +100,24 @@ func TestMemorySessionStoreRoundTripIsAliasFree(t *testing.T) {
 	assertOriginal(again)
 }
 
+// go-llm v0.8.0 requires a SessionStore to carry Conversation.Exposure with
+// the snapshot it describes; a store that drops it makes every conversation
+// with history read as exposed (#494). The JSON snapshot carries it because
+// the field has no json:"-" tag, and this keeps a later upstream tag from
+// dropping it unnoticed.
+func TestMemorySessionStoreRoundTripsExposure(t *testing.T) {
+	s := NewMemorySessionStore()
+	want := conversation.Exposure{Recorded: true, Foreign: true, Unknown: true, First: "read_file:README.md"}
+	mustSave(t, s, conversation.Conversation{ID: "x", Exposure: want})
+	got, err := s.Load(context.Background(), "x")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Exposure != want {
+		t.Fatalf("Exposure = %+v, want %+v", got.Exposure, want)
+	}
+}
+
 func TestMemorySessionStoreReplacementByteAccounting(t *testing.T) {
 	s := NewMemorySessionStore()
 	mustSave(t, s, convOfSize("a", 1000))
@@ -580,7 +598,7 @@ func TestMemorySessionStoreCASRevisionLimits(t *testing.T) {
 }
 
 // TestMemorySessionStoreRecreatedIDStartsAboveDeletedRevisions pins the
-// go-llm v0.5.0 SessionStore rule that a recreated ID receives a revision
+// go-llm v0.8.0 SessionStore rule that a recreated ID receives a revision
 // greater than every revision its deleted snapshots held (#418): a writer that
 // loaded the conversation before New chat deleted it can no longer overwrite
 // the recreated one just because the revisions line up again.
@@ -645,7 +663,7 @@ func TestMemorySessionStoreRecreateRefusedAtExhaustedFloor(t *testing.T) {
 	}
 }
 
-// TestMemorySessionStoreSaveReturnsCommittedRevision pins go-llm v0.5.0's
+// TestMemorySessionStoreSaveReturnsCommittedRevision pins go-llm v0.8.0's
 // SessionStore.Save result (#418): Save returns the revision it committed,
 // which Load then reads back, and never writes it into the caller's value. The
 // returned revision is what a caller assigns; revision zero means create and
@@ -680,7 +698,7 @@ func TestMemorySessionStoreSaveReturnsCommittedRevision(t *testing.T) {
 }
 
 // TestMemorySessionStoreRefusalsReturnRevisionZero pins the other half of the
-// v0.5.0 Save result: every error returns revision zero, so a caller can never
+// v0.8.0 Save result: every error returns revision zero, so a caller can never
 // adopt a revision from a save that did not commit.
 func TestMemorySessionStoreRefusalsReturnRevisionZero(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
