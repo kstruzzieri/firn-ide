@@ -89,11 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A `models.json` in the folder Firn starts in is treated as your own
-  configuration when it is the same file as the one in your user configuration
-  folder, including through a link, so its `${NAME}` API-key references work.
-  A provider whose `cache_affinity` setting is not valid is now named when the
-  configuration is rejected. (#480)
+- A provider whose `cache_affinity` names a mode that does not exist, or that
+  is set on an Ollama provider, is now named when the configuration is
+  rejected. (#480)
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,

@@ -96,11 +96,13 @@ type loadedAgentConfig struct {
 	AuthoredKeys        map[string]authoredKey
 }
 
-// loadDefaultAgentConfig discovers the go-llm provider config exactly the way
-// the pinned go-llm config.Default does — $GO_LLM_CONFIG, ./models.json
-// (unless it is the same file as one of the next two), the platform user
-// config dir, then the legacy ~/.config path — without invoking
-// config.Default itself, because Firn needs the selected source path back.
+// loadDefaultAgentConfig discovers the go-llm provider config in the order the
+// pinned go-llm config.Default uses — $GO_LLM_CONFIG, ./models.json, the
+// platform user config dir, then the legacy ~/.config path — except that a
+// ./models.json is always the working-directory source, even when it is the
+// same file as the user config (see discoverAgentConfigSource for why). It
+// does not invoke config.Default itself, because Firn needs the selected
+// source path back.
 // The selected file is canonicalized and loaded exactly once, by
 // loadConfigDocument. No discovery step performs network I/O.
 func loadDefaultAgentConfig() (loadedAgentConfig, error) {
@@ -236,14 +238,19 @@ func parseWorkingDirectoryConfig(path string, data []byte) (*config.Document, er
 	return doc, err
 }
 
-// discoverAgentConfigSource mirrors the pinned go-llm discovery order and
+// discoverAgentConfigSource follows the pinned go-llm discovery order and
 // reports which branch matched. A set $GO_LLM_CONFIG always decides —
-// set-but-empty is an error, never a fallthrough, matching go-llm. A
-// ./models.json that is the same file (os.SameFile) as the user-config or
-// legacy candidate is that candidate, path and origin both, as in go-llm
-// v0.8.0's config/config.go: Firn started inside the user's config folder, or
-// in a directory that links to the user's config, is reading the user's own
-// file, so the working-directory key-reference refusal does not apply to it.
+// set-but-empty is an error, never a fallthrough, matching go-llm. It does
+// not apply go-llm v0.8.0's same-file rule, on purpose: go-llm treats a
+// ./models.json that is the same file as the user-config or legacy candidate
+// as that candidate, but here that would make the source path the user
+// config, outside the repository, and drop ./models.json's
+// repository-relative name from the workspace policy's protected set. That
+// name is what keeps a staged config out of commit-message generation when no
+// live file carries its identity, for example a hard link staged and then
+// deleted. So ./models.json is always the working-directory origin. The cost
+// is one corner: Firn started inside the user's config folder still refuses
+// ${NAME} references there, where go-llm allows them.
 func discoverAgentConfigSource() (string, sourceOrigin, error) {
 	if envPath, ok := os.LookupEnv("GO_LLM_CONFIG"); ok {
 		if envPath == "" {
@@ -251,28 +258,19 @@ func discoverAgentConfigSource() (string, sourceOrigin, error) {
 		}
 		return envPath, originEnv, nil
 	}
-	type candidate struct {
-		path   string
-		origin sourceOrigin
-	}
-	var candidates []candidate
-	if configDir, err := os.UserConfigDir(); err == nil {
-		candidates = append(candidates, candidate{filepath.Join(configDir, "go-llm", "models.json"), originUserConfig})
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		candidates = append(candidates, candidate{filepath.Join(home, ".config", "go-llm", "models.json"), originLegacy})
-	}
-	if wd, err := os.Stat("models.json"); err == nil {
-		for _, c := range candidates {
-			if info, err := os.Stat(c.path); err == nil && os.SameFile(wd, info) {
-				return c.path, c.origin, nil
-			}
-		}
+	if _, err := os.Stat("models.json"); err == nil {
 		return "models.json", originWorkingDirectory, nil
 	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c.path); err == nil {
-			return c.path, c.origin, nil
+	if configDir, err := os.UserConfigDir(); err == nil {
+		path := filepath.Join(configDir, "go-llm", "models.json")
+		if _, err := os.Stat(path); err == nil {
+			return path, originUserConfig, nil
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		path := filepath.Join(home, ".config", "go-llm", "models.json")
+		if _, err := os.Stat(path); err == nil {
+			return path, originLegacy, nil
 		}
 	}
 	return "", originNone, fmt.Errorf("%w: no configuration found at any discovery location", ErrAgentConfigMissing)

@@ -155,11 +155,16 @@ func TestWorkingDirectoryConfigNamedByGoLLMConfigExpands(t *testing.T) {
 }
 
 // A ./models.json that is the user's own config file, because Firn started
-// inside its folder or the working directory links to it, is that config, not
-// a repository's: go-llm v0.8.0 discovers it under the user or legacy origin,
-// and its ${NAME} keys load. Firn must agree, or it refuses a key go-llm
-// allows.
-func TestDiscoveryTreatsSameFileAsUserConfig(t *testing.T) {
+// inside its folder or the working directory links to it, is still a
+// working-directory config, on purpose. go-llm v0.8.0 discovers such a file
+// under the user or legacy origin; Firn does not, because that would make the
+// source path the user-config path, outside the repository, and drop
+// ./models.json's repository-relative name from the workspace policy's
+// protected set. That name is what keeps a staged config, whose bytes can hold
+// a literal key, out of commit-message generation once no live file carries
+// its identity. The cost is that its ${NAME} keys are refused here, where
+// go-llm allows them.
+func TestDiscoveryKeepsWorkingDirectoryOriginForTheUsersOwnFile(t *testing.T) {
 	body := workdirAgentConfig("http://127.0.0.1:1", "${"+workdirSecretName+"}")
 	userDir := func(t *testing.T) string {
 		t.Helper()
@@ -184,11 +189,10 @@ func TestDiscoveryTreatsSameFileAsUserConfig(t *testing.T) {
 		name       string
 		dir        func(*testing.T) string
 		viaSymlink bool
-		want       sourceOrigin
 	}{
-		{"working directory is the user config folder", userDir, false, originUserConfig},
-		{"working directory links to the user config", userDir, true, originUserConfig},
-		{"working directory is the legacy folder", legacyDir, false, originLegacy},
+		{"working directory is the user config folder", userDir, false},
+		{"working directory links to the user config", userDir, true},
+		{"working directory is the legacy folder", legacyDir, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sandboxAgentConfigEnv(t)
@@ -211,18 +215,13 @@ func TestDiscoveryTreatsSameFileAsUserConfig(t *testing.T) {
 			t.Chdir(work)
 
 			loaded, err := loadDefaultAgentConfig()
-			if loaded.Origin != tc.want {
-				t.Fatalf("origin = %q, want %q", loaded.Origin, tc.want)
+			if loaded.Origin != originWorkingDirectory {
+				t.Fatalf("origin = %q, want working_directory", loaded.Origin)
 			}
-			if err != nil {
-				t.Fatalf("load: %v", err)
+			if loaded.Config != nil {
+				t.Fatal("a refused config still produced a document")
 			}
-			if want := canonicalPath(t, path); loaded.SourcePath != want {
-				t.Fatalf("SourcePath = %q, want %q", loaded.SourcePath, want)
-			}
-			if got := loaded.Config.Providers["hosted"].APIKey; got != workdirSecretMarker {
-				t.Fatalf("api_key = %q, want the expanded variable", got)
-			}
+			assertKeyReferenceRefusal(t, err)
 		})
 	}
 }
