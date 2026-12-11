@@ -3492,6 +3492,41 @@ func TestApplySettingsRemovingRedundantOwnerPreservesSelectorSlots(t *testing.T)
 	})
 }
 
+// go-llm v0.8.0 refuses to remove a role that alone holds its selector's
+// price or quality_ctx_ceiling while a sibling stays, as it already did for
+// slots and the other selector-wide fields. The projection still offers such
+// an unrouted role as removable, so the refusal arrives at Apply: blocking,
+// naming the sibling that would lose the value, with the file untouched.
+func TestApplyRemoveRoleRefusedWhenItAloneHoldsPriceOrCeiling(t *testing.T) {
+	for _, tc := range []struct{ name, member string }{
+		{"price", `"price": {"input": 1, "output": 2}`},
+		{"quality_ctx_ceiling", `"quality_ctx_ceiling": 8192`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := strings.Replace(chainTargetJSON,
+				`"chat-m": {"name": "chat-model", "provider": "ollama", "type": "dense"}`,
+				`"chat-m": {"name": "chat-model", "provider": "ollama", "type": "dense"},
+    "old-m": {"name": "chat-model", "provider": "ollama", "type": "dense", `+tc.member+`}`, 1)
+			if fixture == chainTargetJSON {
+				t.Fatal("fixture replace did not apply")
+			}
+			h := newApplyHarness(t, fixture)
+			before := h.targetBytes(t)
+			res, err := h.svc.ApplySettings(h.request(t, Change{Kind: changeKindRoleRemove, Role: "old-m"}))
+			if err != nil {
+				t.Fatalf("ApplySettings(remove): %v", err)
+			}
+			want := Diagnostic{Code: codeInvalidArgument, SubjectKind: "role", SubjectName: "chat-m", Blocking: true}
+			if res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0] != want {
+				t.Fatalf("ApplySettings(remove) = %+v, want the refusal %+v", res, want)
+			}
+			if !bytes.Equal(h.targetBytes(t), before) {
+				t.Fatal("refused removal changed the file")
+			}
+		})
+	}
+}
+
 // TestApplySettingsForkWithNarrowingExposureIsRefusedByUseCase: the same move
 // with an exposure that differs from the derived set IS an explicit override,
 // selector-wide, so `mimo-m`'s chain use case gates it. The refusal names that
