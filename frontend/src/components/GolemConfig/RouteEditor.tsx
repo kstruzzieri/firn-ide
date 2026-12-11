@@ -837,12 +837,13 @@ export function RouteEditor({
    * the role moves to another provider or model, keeps both on any edit that
    * stays on the same one, and asks for no confirmation. A shared role or a
    * fallback target forks instead: the new entry starts with neither and the
-   * original keeps both. Either way the model picked here will not have them,
-   * which is all the sentence claims. So this is said, not asked, and gated on
-   * the provider or model name alone: never on `drops`, whose confirm set
-   * go-llm takes only as slots and think_tags, and never on `isOverride`,
-   * since a new window on the same model keeps both. '' when the model picked
-   * keeps both.
+   * original keeps both. go-llm resolves both settings across every entry on a
+   * provider and model, so the model picked here may already have its own from
+   * another entry; the sentence claims only that this change copies nothing
+   * across. So this is said, not asked, and gated on the provider or model
+   * name alone: never on `drops`, whose confirm set go-llm takes only as slots
+   * and think_tags, and never on `isOverride`, since a new window on the same
+   * model keeps both. '' when the model picked keeps both.
    */
   const pricingNotice =
     current === null ||
@@ -854,7 +855,7 @@ export function RouteEditor({
             ...(current.hasPrice ? ['a price'] : []),
             ...(current.hasQualityCtxCeiling ? ['a quality context ceiling'] : []),
           ],
-          (pronoun) => `The model you pick will not have ${pronoun}.`
+          (pronoun) => `This change will not copy ${pronoun} to the model you pick.`
         );
 
   /**

@@ -3901,7 +3901,7 @@ describe('RouteEditor drop acknowledgement', () => {
 describe('RouteEditor price and quality ceiling notice', () => {
   const priced = model({ hasPrice: true, hasQualityCtxCeiling: true });
   const BOTH =
-    'The current model has a price and a quality context ceiling set up by hand. The model you pick will not have them.';
+    'The current model has a price and a quality context ceiling set up by hand. This change will not copy them to the model you pick.';
   const notice = () => screen.queryByText(/a price|a quality context ceiling/);
 
   it('names both when the model changes, with no checkbox and nothing held back', async () => {
@@ -3927,17 +3927,34 @@ describe('RouteEditor price and quality ceiling notice', () => {
   it.each([
     [
       { hasPrice: true },
-      'The current model has a price set up by hand. The model you pick will not have it.',
+      'The current model has a price set up by hand. This change will not copy it to the model you pick.',
     ],
     [
       { hasQualityCtxCeiling: true },
-      'The current model has a quality context ceiling set up by hand. The model you pick will not have it.',
+      'The current model has a quality context ceiling set up by hand. This change will not copy it to the model you pick.',
     ],
   ])('names %p alone', async (facts, sentence) => {
     renderRouting({ models: [model(facts), other] });
     await openRoute('chat');
     await pickModel('gpt-5');
     expect(notice()).toHaveTextContent(sentence);
+  });
+
+  it('still says nothing is copied when another entry on the pick has its own ceiling', async () => {
+    // go-llm resolves the ceiling across every entry on a provider and model,
+    // so gpt-5 already has one from other-role. The sentence claims only that
+    // this change copies nothing across, which stays true.
+    renderRouting({
+      models: [
+        model({ hasQualityCtxCeiling: true }),
+        model({ ...other, hasQualityCtxCeiling: true }),
+      ],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(notice()).toHaveTextContent(
+      'The current model has a quality context ceiling set up by hand. This change will not copy it to the model you pick.'
+    );
   });
 
   it('says the same, and nothing about removing them, when a shared role forks', async () => {
@@ -4011,7 +4028,7 @@ describe('RouteEditor price and quality ceiling notice', () => {
       'blocking'
     );
     expect(notice()).toHaveTextContent(
-      'The current model has a price set up by hand. The model you pick will not have it.'
+      'The current model has a price set up by hand. This change will not copy it to the model you pick.'
     );
 
     await stage();

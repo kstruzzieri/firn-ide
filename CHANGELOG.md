@@ -60,11 +60,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools: it could never use them there, and a model that tried one made
   generation fail. (#480)
 
-- In Golem settings, changing a route's model says when the model you pick
-  will not have a price or a quality context ceiling that was written into
-  `models.json` by hand for the current one. Nothing is asked: the notice is
-  there so the loss is not a surprise. An edit that keeps the same provider and
-  model keeps both. (#480)
+- In Golem settings, changing a route's model says when a price or a quality
+  context ceiling written into `models.json` by hand for the current model will
+  not be copied to the one you pick. Nothing is asked: the notice is there so
+  it is not a surprise. An edit that keeps the same provider and model keeps
+  both. (#480)
 
 - Golem's header names the folder and workspace the open chat belongs to, and
   says "Read-only" when you can't continue that chat here. The row of labels
