@@ -347,18 +347,21 @@ func TestFixedModelCallerSendsXOpencodeSessionOnlyToOpencode(t *testing.T) {
 		})
 	}
 
-	for _, tc := range []struct{ name, key, format, endpoint string }{
-		{"plain http to opencode", "zen", "openai-compat", "http://opencode.ai/zen/v1"},
-		{"loopback llama.cpp", "llama", "openai-compat", "http://127.0.0.1:8080"},
-		{"third-party https", "openrouter", "openai-compat", "https://openrouter.ai/api/v1"},
-		{"ollama format at opencode", "zen", "ollama", "https://opencode.ai/zen"},
-		{"non-default port", "zen", "openai-compat", "https://opencode.ai:8443/zen/v1"},
-		{"trailing-dot host", "zen", "openai-compat", "https://opencode.ai./zen/v1"},
-		{"subdomain", "zen", "openai-compat", "https://api.opencode.ai/zen/v1"},
-		{"provider named opencode on another host", "opencode", "openai-compat", "https://llm.example.com/v1"},
+	for _, tc := range []struct{ name, key, format, endpoint, affinity string }{
+		{"plain http to opencode", "zen", "openai-compat", "http://opencode.ai/zen/v1", ""},
+		{"loopback llama.cpp", "llama", "openai-compat", "http://127.0.0.1:8080", ""},
+		{"third-party https", "openrouter", "openai-compat", "https://openrouter.ai/api/v1", ""},
+		{"ollama format at opencode", "zen", "ollama", "https://opencode.ai/zen", ""},
+		{"non-default port", "zen", "openai-compat", "https://opencode.ai:8443/zen/v1", ""},
+		{"trailing-dot host", "zen", "openai-compat", "https://opencode.ai./zen/v1", ""},
+		{"subdomain", "zen", "openai-compat", "https://api.opencode.ai/zen/v1", ""},
+		{"provider named opencode on another host", "opencode", "openai-compat", "https://llm.example.com/v1", ""},
+		{"opencode with cache_affinity none", "zen", "openai-compat", "https://opencode.ai/zen/v1", "none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if ids := sessionIDs(t, target(t, tc.key, tc.format, tc.endpoint), threadA); ids[0] != "" {
+			tgt := target(t, tc.key, tc.format, tc.endpoint)
+			tgt.cacheAffinity = tc.affinity
+			if ids := sessionIDs(t, tgt, threadA); ids[0] != "" {
 				t.Fatalf("SessionID = %q, want none sent to %s", ids[0], tc.endpoint)
 			}
 		})
@@ -443,14 +446,19 @@ func TestSessionKeyPerHost(t *testing.T) {
 	mac.Write(binary.BigEndian.AppendUint64(nil, 0))
 	blinded := "firn-" + hex.EncodeToString(mac.Sum(nil))
 
-	for _, tc := range []struct{ endpoint, wantOpencode string }{
-		{"https://api.openai.com", ""},
-		{"https://openrouter.ai", ""},
-		{"https://opencode.ai", blinded},
-		{"https://sub.opencode.ai", ""},
-		{"https://example.test", ""},
+	for _, tc := range []struct{ endpoint, affinity, wantOpencode string }{
+		{"https://api.openai.com", "", ""},
+		{"https://openrouter.ai", "", ""},
+		{"https://opencode.ai", "", blinded},
+		{"https://opencode.ai", "none", ""},
+		{"https://sub.opencode.ai", "", ""},
+		{"https://example.test", "", ""},
 	} {
-		t.Run(tc.endpoint, func(t *testing.T) {
+		name := tc.endpoint
+		if tc.affinity != "" {
+			name += " cache_affinity " + tc.affinity
+		}
+		t.Run(name, func(t *testing.T) {
 			type sent struct {
 				header http.Header
 				body   map[string]json.RawMessage
@@ -474,6 +482,7 @@ func TestSessionKeyPerHost(t *testing.T) {
 			tgt.apiFormat = "openai-compat"
 			tgt.destination.Endpoint = endpoint
 			tgt.destination.Classification = "remote"
+			tgt.cacheAffinity = tc.affinity
 			// Every name dials the test server; its certificate is verified under
 			// the name it was issued for, since the request host stays as given.
 			base := baseTransport()

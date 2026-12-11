@@ -336,6 +336,10 @@ type providerTarget struct {
 	model       config.ModelConfig
 	thinkMode   *provider.ThinkMode
 	thinkTags   *provider.ThinkTags
+	// cacheAffinity is the provider's cache_affinity as written. Only "none"
+	// is read, by sessionHeaderID; it is not part of the destination, so it
+	// never changes the consent digest.
+	cacheAffinity string
 }
 
 // requiredAgentCaps is the capability set the agent role's primary model must
@@ -408,12 +412,13 @@ func resolveModelTarget(cfg *config.Config, model *config.ModelConfig) (provider
 			Classification: classification,
 			Digest:         destinationDigest(model.Provider, endpoint),
 		},
-		apiFormat: prov.APIFormat,
-		apiKey:    prov.APIKey,
-		timeout:   prov.Timeout.Duration,
-		model:     *model,
-		thinkMode: thinkMode,
-		thinkTags: thinkTags,
+		apiFormat:     prov.APIFormat,
+		apiKey:        prov.APIKey,
+		timeout:       prov.Timeout.Duration,
+		model:         *model,
+		thinkMode:     thinkMode,
+		thinkTags:     thinkTags,
+		cacheAffinity: prov.CacheAffinity,
 	}, nil
 }
 

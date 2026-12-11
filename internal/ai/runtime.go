@@ -462,8 +462,14 @@ var sessionHeaderKey = func() []byte {
 // gate, not go-llm's wider inference, is what keeps those out. Environment
 // proxies are ignored and redirects refused (buildProvider), so the canonical
 // endpoint is the real peer.
+//
+// A provider whose cache_affinity is "none" gets "" too, even at opencode.ai.
+// The setting is read only here and never handed to the client
+// (openaicompat.WithCacheAffinity), so it can only narrow this gate: any other
+// value, which in go-llm would turn a key on for another host, changes nothing
+// Firn sends.
 func (c *fixedModelCaller) sessionHeaderID(threadID string) string {
-	if threadID == "" || c.target.apiFormat != "openai-compat" {
+	if threadID == "" || c.target.apiFormat != "openai-compat" || c.target.cacheAffinity == "none" {
 		return ""
 	}
 	u, err := url.Parse(c.target.destination.Endpoint)
