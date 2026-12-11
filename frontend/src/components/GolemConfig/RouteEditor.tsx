@@ -241,11 +241,17 @@ const reachClauses = (reach: EditReach): ReactNode => {
   ));
 };
 
-/** Amendment 13's sentence for hidden facts a model change removes; '' for none. */
-const handSetNotice = (names: readonly string[]): string =>
+/**
+ * Amendment 13's opening for hand-set facts the current model carries, ended by
+ * `tail` with the pronoun for them ('it' or 'them'); '' for none.
+ */
+const handSetNotice = (
+  names: readonly string[],
+  tail: (pronoun: 'it' | 'them') => string
+): string =>
   names.length === 0
     ? ''
-    : `The current model has ${names.join(' and ')} set up by hand. Changing the model ${names.length === 1 ? 'removes it' : 'removes them'}.`;
+    : `The current model has ${names.join(' and ')} set up by hand. ${tail(names.length === 1 ? 'it' : 'them')}`;
 
 /**
  * Amendment 13 copy, one clause per hidden fact the current model carries.
@@ -253,10 +259,10 @@ const handSetNotice = (names: readonly string[]): string =>
  * (`slots` before `think_tags`), which is what the backend compares against.
  */
 const dropNotice = (thinkTags: boolean, slots: boolean): string =>
-  handSetNotice([
-    ...(thinkTags ? ['custom think tags'] : []),
-    ...(slots ? ['slot configuration'] : []),
-  ]);
+  handSetNotice(
+    [...(thinkTags ? ['custom think tags'] : []), ...(slots ? ['slot configuration'] : [])],
+    (pronoun) => `Changing the model removes ${pronoun}.`
+  );
 
 export interface RouteEditorProps {
   /** DOM id root; also the `aria-controls` target of the disclosure button. */
@@ -829,21 +835,27 @@ export function RouteEditor({
   /**
    * [#480] go-llm clears a hand-written price and quality context ceiling when
    * the role moves to another provider or model, keeps both on any edit that
-   * stays on the same one, and asks for no confirmation. So this is said, not
-   * asked, and gated on the provider or model name alone: never on `drops`,
-   * whose confirm set go-llm takes only as slots and think_tags, and never on
-   * `isOverride`, since a new window on the same model keeps both. '' when the
-   * change clears neither.
+   * stays on the same one, and asks for no confirmation. A shared role or a
+   * fallback target forks instead: the new entry starts with neither and the
+   * original keeps both. Either way the model picked here will not have them,
+   * which is all the sentence claims. So this is said, not asked, and gated on
+   * the provider or model name alone: never on `drops`, whose confirm set
+   * go-llm takes only as slots and think_tags, and never on `isOverride`,
+   * since a new window on the same model keeps both. '' when the model picked
+   * keeps both.
    */
   const pricingNotice =
     current === null ||
     facts === null ||
     (current.provider === facts.provider && current.modelName === facts.model)
       ? ''
-      : handSetNotice([
-          ...(current.hasPrice ? ['a price'] : []),
-          ...(current.hasQualityCtxCeiling ? ['a quality context ceiling'] : []),
-        ]);
+      : handSetNotice(
+          [
+            ...(current.hasPrice ? ['a price'] : []),
+            ...(current.hasQualityCtxCeiling ? ['a quality context ceiling'] : []),
+          ],
+          (pronoun) => `The model you pick will not have ${pronoun}.`
+        );
 
   /**
    * [W4-9] A role joining a selector cannot set a Think mode a sibling on it

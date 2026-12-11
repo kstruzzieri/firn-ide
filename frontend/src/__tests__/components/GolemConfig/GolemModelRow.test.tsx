@@ -354,7 +354,7 @@ describe('the picker', () => {
       expect(message.textContent).not.toMatch(new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`));
   });
 
-  it('[#480] says the pick clears a hand-written price and quality ceiling, and asks nothing', async () => {
+  it('[#480] says the pick will not have a hand-written price and quality ceiling, and asks nothing', async () => {
     const reload = hybrid();
     const models = reload.projection.models as Array<Record<string, unknown>>;
     reload.projection = {
@@ -373,7 +373,7 @@ describe('the picker', () => {
         .getAllByRole('listitem')
         .map((item) => item.textContent)
     ).toContain(
-      'The current model has a price and a quality context ceiling set up by hand. Changing the model removes them.'
+      'The current model has a price and a quality context ceiling set up by hand. The model you pick will not have them.'
     );
     expect(within(fold).queryByRole('checkbox')).toBeNull();
 

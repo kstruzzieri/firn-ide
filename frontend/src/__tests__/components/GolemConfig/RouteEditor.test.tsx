@@ -3893,14 +3893,15 @@ describe('RouteEditor drop acknowledgement', () => {
 
 // ---------------------------------------------------------------------------
 // #480: go-llm v0.8.0 clears a hand-written price and quality context ceiling
-// when the role moves to another provider or model, and asks nothing. Said,
+// when the role moves to another provider or model, and asks nothing; a
+// shared role forks instead, and the new entry starts without them. Said,
 // never confirmed: the confirm set stays slots and think_tags.
 // ---------------------------------------------------------------------------
 
 describe('RouteEditor price and quality ceiling notice', () => {
   const priced = model({ hasPrice: true, hasQualityCtxCeiling: true });
   const BOTH =
-    'The current model has a price and a quality context ceiling set up by hand. Changing the model removes them.';
+    'The current model has a price and a quality context ceiling set up by hand. The model you pick will not have them.';
   const notice = () => screen.queryByText(/a price|a quality context ceiling/);
 
   it('names both when the model changes, with no checkbox and nothing held back', async () => {
@@ -3926,17 +3927,34 @@ describe('RouteEditor price and quality ceiling notice', () => {
   it.each([
     [
       { hasPrice: true },
-      'The current model has a price set up by hand. Changing the model removes it.',
+      'The current model has a price set up by hand. The model you pick will not have it.',
     ],
     [
       { hasQualityCtxCeiling: true },
-      'The current model has a quality context ceiling set up by hand. Changing the model removes it.',
+      'The current model has a quality context ceiling set up by hand. The model you pick will not have it.',
     ],
   ])('names %p alone', async (facts, sentence) => {
     renderRouting({ models: [model(facts), other] });
     await openRoute('chat');
     await pickModel('gpt-5');
     expect(notice()).toHaveTextContent(sentence);
+  });
+
+  it('says the same, and nothing about removing them, when a shared role forks', async () => {
+    // summarize keeps the original entry, price and ceiling included; only
+    // the new entry for chat starts without them.
+    renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'chat-role' },
+      ],
+      models: [model({ ...priced, routedUseCases: ['chat', 'summarize'] }), other],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(screen.getByText(/run on/)).toHaveTextContent(/summarize keeps gpt-5-mini/);
+    expect(notice()).toHaveTextContent(BOTH);
+    expect(notice()).not.toHaveTextContent(/remove/i);
   });
 
   it('says nothing for an edit that keeps the provider and model', async () => {
@@ -3993,7 +4011,7 @@ describe('RouteEditor price and quality ceiling notice', () => {
       'blocking'
     );
     expect(notice()).toHaveTextContent(
-      'The current model has a price set up by hand. Changing the model removes it.'
+      'The current model has a price set up by hand. The model you pick will not have it.'
     );
 
     await stage();
