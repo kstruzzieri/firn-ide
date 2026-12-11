@@ -81,13 +81,20 @@ func TestService_Status_BareRepositoryFolderIsNotARepository(t *testing.T) {
 	bare := t.TempDir()
 	gitCmd(t, bare, "init", "-q", "--bare")
 
-	got, err := NewService().Status(ctx(), bare)
+	// GIT_TRACE=1 puts trace lines on stderr ahead of git's refusal.
+	for _, trace := range []string{"", "1"} {
+		t.Run("GIT_TRACE="+trace, func(t *testing.T) {
+			t.Setenv("GIT_TRACE", trace)
 
-	if err != nil {
-		t.Fatalf("Status() error = %v, want nil", err)
-	}
-	if got.IsRepo || got.Detail != refusedBareDetail {
-		t.Errorf("Status(bare folder) = IsRepo %v, Detail %q; want false, %q", got.IsRepo, got.Detail, refusedBareDetail)
+			got, err := NewService().Status(ctx(), bare)
+
+			if err != nil {
+				t.Fatalf("Status() error = %v, want nil", err)
+			}
+			if got.IsRepo || got.Detail != refusedBareDetail {
+				t.Errorf("Status(bare folder) = IsRepo %v, Detail %q; want false, %q", got.IsRepo, got.Detail, refusedBareDetail)
+			}
+		})
 	}
 }
 

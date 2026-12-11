@@ -110,9 +110,11 @@ func (s *Service) Status(ctx context.Context, dir string) (RepoStatus, error) {
 	if err != nil {
 		// hostGitCommand's safe.bareRepository=explicit made git refuse a bare
 		// repository it found here (#605). Say so rather than "not a repository".
-		// Anchored at the start: git prints the path after this text, and a Go
-		// chdir error would start "git rev-parse: chdir".
-		if strings.HasPrefix(err.Error(), "git rev-parse: fatal: cannot use bare repository '") {
+		// Matched at the start of a stderr line: git prints the path after
+		// this text, GIT_TRACE output can come before it, and a Go chdir error
+		// would start "git rev-parse: chdir".
+		stderr := "\n" + strings.TrimPrefix(err.Error(), "git rev-parse: ")
+		if strings.Contains(stderr, "\nfatal: cannot use bare repository '") {
 			return RepoStatus{
 				Files:  []FileChange{},
 				Detail: "This folder is in a bare git repository, which Source Control does not use.",
