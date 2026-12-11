@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	goruntime "runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -505,6 +506,7 @@ func clampGolemAxis(value, low, high int) int {
 // result. The minimums drop below the normal 380x520 only when the reachable
 // work area itself is smaller.
 func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOptions {
+	width, height := golemCreateSize(frame.Width, frame.Height, goruntime.GOOS)
 	return application.WebviewWindowOptions{
 		Name:            golemWindowNameGolem,
 		Title:           golemWindowTitle,
@@ -513,8 +515,8 @@ func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOpt
 		InitialPosition: application.WindowXY,
 		X:               frame.X,
 		Y:               frame.Y,
-		Width:           frame.Width,
-		Height:          frame.Height,
+		Width:           width,
+		Height:          height,
 		MinWidth:        min(golemWindowMinWidth, frame.Width),
 		MinHeight:       min(golemWindowMinHeight, frame.Height),
 		// The same ground and Mac appearance as the main window (main.go).
@@ -529,6 +531,20 @@ func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOpt
 			Appearance: application.NSAppearanceNameDarkAqua,
 		},
 	}
+}
+
+// golemCreateSize is the size to ask Wails for so the satellite comes out at
+// width x height. On macOS, Wails v3.1.0 (and beta.16 before it) creates every
+// window with a content rect of width-1 x height-1, and since a closing or
+// quitting satellite saves its real frame and the next launch creates it at
+// that frame, the window lost a point in each direction on every restart.
+// TestWailsStillCreatesMacOSWindowsAPointShort fails when Wails stops doing
+// that, which is when the darwin case has to go.
+func golemCreateSize(width, height int, goos string) (int, int) {
+	if goos == "darwin" {
+		return width + 1, height + 1
+	}
+	return width, height
 }
 
 // ---------------------------------------------------------------------------
