@@ -504,7 +504,9 @@ func TestMessageGenerator_Generate_DoesNotSendToolReadResultsToProvider(t *testi
 }
 
 // The staged diff is the only content a commit message may use, so the model
-// is offered no tools at all rather than four it could never run.
+// is offered no tools at all rather than four it could never run. go-llm's
+// openai-compat request omits an empty tools member (omitempty), so offering
+// none means the member is absent, not [] or null.
 func TestGenerateOffersNoTools(t *testing.T) {
 	provider := gittest.Start(t, "feat: add line", nil)
 	root := t.TempDir()
@@ -515,8 +517,11 @@ func TestGenerateOffersNoTools(t *testing.T) {
 	if err := json.Unmarshal(<-provider.Requests, &request); err != nil {
 		t.Fatal(err)
 	}
-	if tools, ok := request["tools"]; ok && string(tools) != "[]" && string(tools) != "null" {
-		t.Fatalf("generation request offers tools %s, want none", tools)
+	if _, ok := request["messages"]; !ok {
+		t.Fatal("decoded request has no messages member, so it is not the chat request")
+	}
+	if tools, ok := request["tools"]; ok {
+		t.Fatalf("generation request carries a tools member %s, want none", tools)
 	}
 }
 

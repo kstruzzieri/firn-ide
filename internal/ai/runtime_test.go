@@ -460,15 +460,16 @@ func TestSessionKeyPerHost(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			type sent struct {
-				header http.Header
-				body   map[string]json.RawMessage
+				header    http.Header
+				body      map[string]json.RawMessage
+				decodeErr error // checked on the test goroutine, not here
 			}
 			requests := make(chan sent, 4)
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/chat/completions") {
 					var body map[string]json.RawMessage
-					_ = json.NewDecoder(r.Body).Decode(&body)
-					requests <- sent{r.Header.Clone(), body}
+					err := json.NewDecoder(r.Body).Decode(&body)
+					requests <- sent{r.Header.Clone(), body, err}
 				}
 				streamOpenAIChat(w)
 			}))
@@ -508,6 +509,11 @@ func TestSessionKeyPerHost(t *testing.T) {
 			case req = <-requests:
 			default:
 				t.Fatalf("no chat request reached %s", tc.endpoint)
+			}
+			if req.decodeErr != nil {
+				// An undecoded body would pass the prompt_cache_key check below
+				// for the wrong reason.
+				t.Fatalf("chat request body did not decode: %v", req.decodeErr)
 			}
 			if got := req.header.Get("X-Opencode-Session"); got != tc.wantOpencode {
 				t.Fatalf("x-opencode-session on the wire = %q, want %q", got, tc.wantOpencode)
@@ -641,8 +647,9 @@ func TestGolemRuntimeToolSchemaAndNoSessionDB(t *testing.T) {
 
 // Chat states its read-only profile and freezes the four reads as its tool
 // ceiling. Inspect is golem's zero value, so the profile check guards against
-// someone choosing another; the ceiling is what makes a later write or command
-// tool fail at construction instead of quietly widening what the model can do.
+// someone choosing another; Inspect is also what refuses any caller tool. The
+// ceiling pins the runtime-owned tools to these four for the runtime's life,
+// later Replace and ReplaceConfiguration calls included.
 func TestGolemChatRuntimeStatesInspectAndFreezesFourTools(t *testing.T) {
 	root := canonicalTempDir(t)
 	backend := &scriptedProvider{name: "hosted", steps: []provider.ChatResponse{{Content: "done"}}}
@@ -750,7 +757,10 @@ func runReasoningOnlyScript(t *testing.T, backend *scriptedProvider, tuning gole
 
 // The chat ceiling relies on go-llm refusing, under Inspect, both a caller tool
 // and an allowlist name outside the four reads. Pin that rule at the pinned
-// version so a bump that relaxes it fails here, not in a review.
+// version so a bump that relaxes it fails here, not in a review. The caller
+// tool case states no allowlist: with one, a write_file outside it would be
+// refused by the ceiling too, and the case would pass even if Inspect's own
+// caller-tool rule were gone.
 func TestGolemInspectRefusesCallerTool(t *testing.T) {
 	root := canonicalTempDir(t)
 	ws, err := agenttools.NewWorkspace(root)
@@ -762,7 +772,7 @@ func TestGolemInspectRefusesCallerTool(t *testing.T) {
 		tools     []agent.Tool
 		allowlist []string
 	}{
-		{"caller tool", []agent.Tool{agenttools.NewWriteFile(ws, nil)}, golemChatTools},
+		{"caller tool", []agent.Tool{agenttools.NewWriteFile(ws, nil)}, nil},
 		{"allowlist names a write", nil, []string{"read_file", "write_file"}},
 	}
 	for _, tc := range cases {

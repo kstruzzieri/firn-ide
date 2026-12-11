@@ -78,7 +78,7 @@ const (
 	// failures, credential-store refusals and failures) onto them, and request
 	// validation maps its one caller-actionable break — a key value that is
 	// empty or over the size limit — onto codeKeyValueInvalid. Since go-llm
-	// v0.8.0 a load can raise upstream invalid_argument (a provider's bad
+	// v0.7.0 a load can raise upstream invalid_argument (a provider's bad
 	// cache_affinity), but mapConfigDiagnostic reports that as
 	// codeConfigInvalid naming the provider, not as codeInvalidArgument. They
 	// share one vocabulary with the projection because they share one
@@ -383,7 +383,7 @@ func mapConfigDiagnostic(d config.Diagnostic) Diagnostic {
 	case config.CodeSelectorConflict:
 		code = codeSelectorConflict
 	case config.CodeInvalidArgument:
-		// Since go-llm v0.8.0 a load can refuse a provider's cache_affinity
+		// Since go-llm v0.7.0 a load can refuse a provider's cache_affinity
 		// with this code. Firn's invalid_argument sentence speaks of a staged
 		// change, which a file that failed to load is not, so this reports a
 		// rejected configuration and keeps the provider it names: that name is

@@ -55,9 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Golem runs on go-llm v0.8.0. Chat now states its read-only limit to the
   runtime, which refuses any tool other than its four file reads. When a
   model's reply holds only its reasoning and no answer, Golem asks once more
-  for the answer, which is one extra request to the same model. Commit message
-  generation no longer offers the model any file tools: it could never use
-  them there, and a model that tried one made generation fail. (#480)
+  for the answer if the run has a step left, which is one extra request to the
+  same model. Commit message generation no longer offers the model any file
+  tools: it could never use them there, and a model that tried one made
+  generation fail. (#480)
 
 - In Golem settings, changing a route's model says when the model you pick
   will not have a price or a quality context ceiling that was written into

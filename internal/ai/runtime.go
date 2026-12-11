@@ -132,9 +132,12 @@ type golemTuning struct {
 }
 
 // golemChatTools is the frozen tool ceiling for Golem chat: the four workspace
-// reads Inspect mounts, in the order the model is offered them. Stating it,
-// rather than leaving the ceiling to Inspect's default universe, means a later
-// change that hands chat a write or command tool fails at construction.
+// reads Inspect mounts, in the order the model is offered them. Under Inspect
+// go-llm refuses every caller-supplied tool at construction whatever the
+// allowlist says, so that refusal is the profile's, not this list's. What
+// stating the list adds is a frozen ceiling on the runtime-owned tools, rather
+// than Inspect's default universe, and the same ceiling bounds any later
+// Replace or ReplaceConfiguration on the runtime.
 var golemChatTools = []string{"read_file", "search", "glob", "list"}
 
 // newGolemRunner is the backend injection seam shared by NewGolemRunner and

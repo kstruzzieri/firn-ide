@@ -2796,7 +2796,7 @@ func forkRefusal(plan routePlan, err error) *SettingsApplyResult {
 // vocabulary. Spec §5.1 defers the nine action-only codes to "Phase 3 action
 // responses" — this is that mapping, and it is deliberately NOT
 // mapConfigDiagnostic, which fails those codes closed because they cannot
-// arise from a load. invalid_argument is the exception: since go-llm v0.8.0 a
+// arise from a load. invalid_argument is the exception: since go-llm v0.7.0 a
 // load can refuse a provider's bad cache_affinity with it, and
 // mapConfigDiagnostic reports that as a rejected configuration naming the
 // provider, while here it stays invalid_argument, the refusal of a staged

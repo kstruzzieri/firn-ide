@@ -325,13 +325,14 @@ func TestGolemRuntimeProviderTimeoutFailsRun(t *testing.T) {
 // still the provider being unavailable.
 func TestGolemRunFailedCarriesProviderRejected(t *testing.T) {
 	for _, tc := range []struct {
-		status int
-		code   string
+		status  int
+		code    string
+		message string
 	}{
-		{http.StatusBadRequest, "provider_rejected"},
-		{http.StatusNotFound, "provider_rejected"},
-		{http.StatusUnprocessableEntity, "provider_rejected"},
-		{http.StatusTooManyRequests, "provider_unavailable"},
+		{http.StatusBadRequest, "provider_rejected", "hosted refused the request for model big-coder (HTTP 400)."},
+		{http.StatusNotFound, "provider_rejected", "hosted refused the request for model big-coder (HTTP 404)."},
+		{http.StatusUnprocessableEntity, "provider_rejected", "hosted refused the request for model big-coder (HTTP 422)."},
+		{http.StatusTooManyRequests, "provider_unavailable", "hosted is rate limiting requests for model big-coder (HTTP 429)."},
 	} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			tgt := testTarget("hosted", "big-coder")
@@ -360,8 +361,8 @@ func TestGolemRunFailedCarriesProviderRejected(t *testing.T) {
 			if payload.Code != tc.code {
 				t.Fatalf("run.failed code = %q, want %q", payload.Code, tc.code)
 			}
-			if want := runFailureMessage(tgt, tc.code, perr); payload.Message != want {
-				t.Fatalf("run.failed message = %q, want %q", payload.Message, want)
+			if payload.Message != tc.message {
+				t.Fatalf("run.failed message = %q, want %q", payload.Message, tc.message)
 			}
 		})
 	}
