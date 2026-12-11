@@ -111,7 +111,8 @@ func (p *scriptedProvider) ChatStream(ctx context.Context, req provider.ChatRequ
 			}
 		}
 	}
-	return fn(provider.ChatResponse{Model: req.Model, Provider: p.name, ToolCalls: step.ToolCalls, Done: true})
+	return fn(provider.ChatResponse{Model: req.Model, Provider: p.name, Thinking: step.Thinking,
+		ToolCalls: step.ToolCalls, Done: true})
 }
 
 func (p *scriptedProvider) recorded() []provider.ChatRequest {
@@ -642,6 +643,68 @@ func TestGolemChatRuntimeStatesInspectAndFreezesFourTools(t *testing.T) {
 	if want := slices.Sorted(slices.Values(golemChatTools)); !slices.Equal(perms.Ceiling, want) {
 		t.Fatalf("ceiling = %q, want %q", perms.Ceiling, want)
 	}
+}
+
+// go-llm v0.8.0 always recovers a reasoning-only reply: a step that thinks but
+// neither answers nor calls a tool earns one more, tool-free request asking for
+// the answer. Pin the cost the pin brings to chat: exactly one extra request.
+func TestGolemChatRecoversReasoningOnlyReply(t *testing.T) {
+	backend := &scriptedProvider{name: "hosted", steps: []provider.ChatResponse{
+		{Thinking: "the answer is answer"},
+		{Content: "answer"},
+	}}
+	result, reqs := runReasoningOnlyScript(t, backend, golemTuning{})
+	if len(reqs) != 2 {
+		t.Fatalf("model requests = %d, want 2 (the reply, then one recovery)", len(reqs))
+	}
+	if len(reqs[1].Tools) != 0 {
+		t.Fatalf("recovery request offers %d tools, want none", len(reqs[1].Tools))
+	}
+	if result.Answer != "answer" {
+		t.Fatalf("Answer = %q, want the recovered %q", result.Answer, "answer")
+	}
+}
+
+// On the last allowed step there is no room to recover, so the run ends on the
+// reasoning-only reply: no extra request and no hang.
+func TestGolemChatNoRecoveryAtStepCap(t *testing.T) {
+	backend := &scriptedProvider{name: "hosted", steps: []provider.ChatResponse{
+		{Thinking: "the answer is answer"},
+		{Content: "answer"},
+	}}
+	result, reqs := runReasoningOnlyScript(t, backend, golemTuning{MaxSteps: 1})
+	if len(reqs) != 1 {
+		t.Fatalf("model requests = %d, want 1", len(reqs))
+	}
+	if result.Answer != "" {
+		t.Fatalf("Answer = %q, want none", result.Answer)
+	}
+}
+
+// runReasoningOnlyScript runs one chat turn against backend under a deadline,
+// so a recovery that never ends fails the test instead of hanging it.
+func runReasoningOnlyScript(t *testing.T, backend *scriptedProvider, tuning golemTuning) (agent.Result, []provider.ChatRequest) {
+	t.Helper()
+	runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), testTarget("hosted", "big-coder"), nil,
+		NewMemorySessionStore(), backend, nil, tuning)
+	if err != nil {
+		t.Fatalf("newGolemRunner: %v", err)
+	}
+	defer func() {
+		if err := runner.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var events []golem.Event
+	result, err := runner.Run(ctx, golem.Turn{
+		ThreadID: "thread-1", RunID: "run-1", Message: "hi", Approver: approveAll{},
+	}, collectSink(&events))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return result, backend.recorded()
 }
 
 // The chat ceiling relies on go-llm refusing, under Inspect, both a caller tool
