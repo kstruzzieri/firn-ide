@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"firn/internal/loginenv"
 	"firn/internal/textstream"
 	"github.com/creack/pty"
 )
@@ -34,6 +35,7 @@ func defaultShell() string {
 // working directory rather than failing terminal creation — the workspace may
 // have been deleted since it was recorded.
 func NewSession(dir string) (*Session, error) {
+	loginenv.Wait() // the shell starts with the user's login environment (#562)
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = defaultShell()

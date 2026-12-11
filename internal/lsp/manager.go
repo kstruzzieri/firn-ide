@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"firn/internal/loginenv"
 	"firn/internal/lsp/provision"
 	"firn/internal/lsp/pythonenv"
 )
@@ -963,6 +964,7 @@ type DoctorReport struct {
 // Doctor returns the resolved interpreter + override + candidate interpreters
 // for the given workspace root (python family).
 func (m *Manager) Doctor(projectRoot string) DoctorReport {
+	loginenv.Wait() // candidates come from the user's login PATH (#562)
 	env := pythonEnvFromProvider(m.configProvider, projectRoot)
 	override := m.overrideForRoot(projectRoot)
 

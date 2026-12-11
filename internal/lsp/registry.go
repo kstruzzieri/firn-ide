@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"firn/internal/loginenv"
 	"firn/internal/lsp/provision"
 )
 
@@ -129,6 +130,9 @@ func (r *Registry) FamilyForExtension(ext string) string {
 // local-TypeScript discovery use this project root, so monorepo packages get
 // their own per-package server installation when one exists.
 func (r *Registry) ServerConfigFor(family, projectRoot string) (*ServerConfig, error) {
+	// Servers are looked up on, and started with, the user's login
+	// environment (#562); a provisioner runs only after this misses.
+	loginenv.Wait()
 	switch family {
 	case "typescript":
 		return r.resolveTypeScriptServer(projectRoot)

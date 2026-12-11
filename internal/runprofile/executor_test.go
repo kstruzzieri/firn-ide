@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"firn/internal/loginenv/loginenvtest"
 )
 
 // emitSpy collects emitted events for test assertions.
@@ -321,6 +323,27 @@ func TestExecutor_EnvVars(t *testing.T) {
 	output := out.combined()
 	if !strings.Contains(output, "FIRN_TEST_VAR=hello_from_firn") {
 		t.Errorf("env output does not contain FIRN_TEST_VAR=hello_from_firn\noutput:\n%s", output)
+	}
+}
+
+// TestExecutor_WaitsForTheLoginEnvironment: a run profile started while Firn
+// is still resolving the login environment runs with it, so `npm` or `go`
+// that Homebrew or nvm installed is found from a Finder launch (#562 A3).
+func TestExecutor_WaitsForTheLoginEnvironment(t *testing.T) {
+	loginenvtest.Start(t, 500*time.Millisecond, "FIRN_LOGIN_MARK=from-login")
+	spy := &emitSpy{}
+	out := &outputSpy{}
+	exec := NewExecutor(spy.emit, out.receive)
+
+	if err := exec.Start(t.TempDir(), newTestProfile("test-login-env", `echo "mark:$FIRN_LOGIN_MARK:end"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := spy.waitForState(RunStateSuccess, 5*time.Second); !ok {
+		t.Fatal("timed out waiting for success state")
+	}
+
+	if output := out.combined(); !strings.Contains(output, "mark:from-login:end") {
+		t.Errorf("the run profile did not get the login environment\noutput:\n%s", output)
 	}
 }
 

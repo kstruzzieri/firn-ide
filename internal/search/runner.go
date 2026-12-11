@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"firn/internal/loginenv"
 )
 
 // rgLookup is the function used to resolve the ripgrep binary on PATH. It is
@@ -209,6 +211,7 @@ type runOutcome struct {
 // cleanup is delegated to exec.CommandContext + Wait; exec.CommandContext
 // already kills the child process on context expiry on all supported OSes.
 func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
+	loginenv.Wait() // ripgrep is looked up on the user's login PATH (#562)
 	bin, err := rgLookup(rgBinaryName)
 	if err != nil {
 		return runOutcome{Err: fmt.Errorf("ripgrep not found on PATH: %w", err)}

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"firn/internal/loginenv"
 	"github.com/kstruzzieri/go-llm/agent"
 	"github.com/kstruzzieri/go-llm/config"
 	"github.com/kstruzzieri/go-llm/provider"
@@ -239,6 +240,9 @@ func parseWorkingDirectoryConfig(path string, data []byte) (*config.Document, er
 // reports which branch matched. A set $GO_LLM_CONFIG always decides —
 // set-but-empty is an error, never a fallthrough, matching go-llm.
 func discoverAgentConfigSource() (string, sourceOrigin, error) {
+	// Every config read starts here. GO_LLM_CONFIG and the ${NAME} references
+	// a key may hold come from the user's login environment (#562).
+	loginenv.Wait()
 	if envPath, ok := os.LookupEnv("GO_LLM_CONFIG"); ok {
 		if envPath == "" {
 			return "", originEnv, fmt.Errorf("%w: config override variable is set but empty", ErrAgentConfigInvalid)

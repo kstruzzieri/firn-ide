@@ -5,6 +5,7 @@ import (
 	"log"
 	goruntime "runtime"
 
+	"firn/internal/loginenv"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"gopkg.in/yaml.v3"
@@ -111,6 +112,10 @@ func golemScreenAreas(screens []*application.Screen, mainWindow application.Wind
 }
 
 func main() {
+	// First, so it runs while the window loads: everything Firn starts waits
+	// for the user's login environment (#562).
+	loginenv.Start()
+
 	app := NewApp()
 
 	wapp := application.New(application.Options{
