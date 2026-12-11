@@ -461,11 +461,17 @@ func TestResolveFailsWhenTheEnvironmentHasNoPATH(t *testing.T) {
 }
 
 func TestResolveKeepsAVariableWhoseNameHasASpace(t *testing.T) {
-	// Unusual but real: env passes such a name through, and it must not cost
-	// the user the rest of their environment.
-	shell := fakeShell(t, `eval "$cmd"`)
+	// Unusual but real: bash and env pass such a name through (dash drops
+	// it, so an env stand-in prints it here), and it must not cost the user
+	// the rest of their environment.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("#!/bin/sh\nprintf 'A B=preserved\\0'\nexec /usr/bin/env \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shell := fakeShell(t, `PATH='`+dir+`':$PATH; export PATH
+eval "$cmd"`)
 
-	env, err := resolveWithin(t, 5*time.Second, shell, append(baseEnviron(t), "A B=preserved"))
+	env, err := resolveWithin(t, 5*time.Second, shell, baseEnviron(t))
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
