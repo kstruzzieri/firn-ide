@@ -434,8 +434,7 @@ func (a *App) startCloseDrain() {
 	a.beginRunShutdown()
 
 	// A login shell still resolving the environment (#562) runs in a session
-	// of its own and would outlive Firn. Stop kills it, within about half a
-	// second, and releases anything still waiting for it.
+	// of its own and would outlive Firn. Stop kills it and returns at once.
 	loginenv.Stop()
 
 	// Cancel any in-flight workspace searches before the runner/LSP shutdown

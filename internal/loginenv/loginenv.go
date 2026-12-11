@@ -88,15 +88,15 @@ func Start() {
 	mu.Unlock()
 }
 
-// Stop ends a resolution still running, killing the shell, and returns once
-// it has ended. Quitting calls it: a shell blocked in a startup file would
-// otherwise outlive Firn.
+// Stop ends a resolution still running: the shell's process group is killed
+// and anything waiting is released once the shell has ended. Quitting calls
+// it, inside its own time budget, so Stop returns at once: a shell blocked in
+// a startup file would otherwise outlive Firn.
 func Stop() {
 	mu.Lock()
 	stop := cancel
 	mu.Unlock()
 	stop()
-	Wait()
 }
 
 // Wait blocks until Start's resolution has been applied or given up: at most
@@ -113,7 +113,7 @@ func WaitContext(ctx context.Context) error {
 	mu.Unlock()
 	select {
 	case <-done:
-		return nil
+		return ctx.Err() // a caller canceled meanwhile still hears so
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -202,9 +202,10 @@ func resolve(ctx context.Context, shell string, environ []string) ([]string, err
 			continue // after the last variable
 		}
 		key, _, ok := strings.Cut(string(entry), "=")
-		// Something printed into the environment, such as a trace sent to
-		// standard output, leaves a name no shell exports.
-		if !ok || key == "" || strings.ContainsAny(key, " \t\n") {
+		// Text printed into the environment, such as a trace sent to standard
+		// output, is a line: it runs into the next variable's name. A space
+		// alone is not proof; env passes such a name through.
+		if !ok || key == "" || strings.ContainsAny(key, "\r\n") {
 			return nil, errors.New("resolving: it printed something other than its environment")
 		}
 		hasPath = hasPath || key == "PATH"

@@ -406,15 +406,14 @@ wait`)
 	t.Setenv("SHELL", shell)
 	t.Setenv("TERM", "")
 	Start()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(pidFile); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
+	var pid int
+	for deadline := time.Now().Add(5 * time.Second); pid == 0; time.Sleep(20 * time.Millisecond) {
+		// The redirection creates the file before echo writes to it.
+		raw, _ := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		if pid == 0 && time.Now().After(deadline) {
 			t.Fatal("the shell never started its child")
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 
 	began := time.Now()
@@ -429,11 +428,6 @@ wait`)
 	if took := time.Since(began); took > 2*time.Second {
 		t.Errorf("Stop took %s", took)
 	}
-	raw, _ := os.ReadFile(pidFile)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for end := time.Now().Add(2 * time.Second); processAlive(pid); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("the startup file's child %d outlived Stop", pid)
@@ -445,7 +439,7 @@ func TestResolveRejectsANameNoShellExports(t *testing.T) {
 	// An env on PATH that prints a line of its own before the environment:
 	// the environment is whole, but the payload is not only an environment.
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("#!/bin/sh\nprintf 'trace line=1\\0'\nexec /usr/bin/env \"$@\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("#!/bin/sh\nprintf '+ trace\\nX=1\\0'\nexec /usr/bin/env \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	shell := fakeShell(t, `PATH='`+dir+`':$PATH; export PATH
@@ -463,5 +457,60 @@ func TestResolveFailsWhenTheEnvironmentHasNoPATH(t *testing.T) {
 
 	if env, err := resolveWithin(t, 5*time.Second, shell, baseEnviron(t)); err == nil {
 		t.Fatalf("resolve succeeded with %q", env)
+	}
+}
+
+func TestResolveKeepsAVariableWhoseNameHasASpace(t *testing.T) {
+	// Unusual but real: env passes such a name through, and it must not cost
+	// the user the rest of their environment.
+	shell := fakeShell(t, `eval "$cmd"`)
+
+	env, err := resolveWithin(t, 5*time.Second, shell, append(baseEnviron(t), "A B=preserved"))
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if v, _ := lookupIn(env, "A B"); v != "preserved" {
+		t.Errorf("A B = %q, want preserved", v)
+	}
+}
+
+func TestStopReturnsWithoutWaitingForTheShell(t *testing.T) {
+	// Quitting calls Stop inside a fixed budget. A job a startup file put in
+	// a process group of its own keeps the output open after the kill, which
+	// resolution waits out; Stop must not.
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	shell := fakeShell(t, `set -m
+sleep 30 &
+echo $! > '`+pidFile+`'
+wait`)
+	t.Setenv("SHELL", shell)
+	t.Setenv("TERM", "")
+	Start()
+	var pid int
+	for deadline := time.Now().Add(5 * time.Second); pid == 0; time.Sleep(20 * time.Millisecond) {
+		raw, _ := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		if pid == 0 && time.Now().After(deadline) {
+			t.Fatal("the shell never started its child")
+		}
+	}
+	t.Cleanup(func() { _ = syscallKill(pid) })
+
+	began := time.Now()
+	Stop()
+	if took := time.Since(began); took > 200*time.Millisecond {
+		t.Errorf("Stop took %s", took)
+	}
+	Wait()
+}
+
+func TestWaitContextReportsACanceledCallerEvenWhenReady(t *testing.T) {
+	// select picks at random among ready cases, so one call proves little.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 200; i++ {
+		if err := WaitContext(ctx); err == nil {
+			t.Fatalf("WaitContext returned nil for a canceled context (call %d)", i+1)
+		}
 	}
 }
