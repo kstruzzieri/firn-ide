@@ -243,14 +243,19 @@ func parseWorkingDirectoryConfig(path string, data []byte) (*config.Document, er
 // set-but-empty is an error, never a fallthrough, matching go-llm. It does
 // not apply go-llm v0.8.0's same-file rule, on purpose: go-llm treats a
 // ./models.json that is the same file as the user-config or legacy candidate
-// as that candidate, but here that would make the source path the user
-// config, outside the repository, and drop ./models.json's
+// as that candidate. For a hard link to the user config, a regular file in the
+// repository whose staged bytes are the config, that would make the source
+// path the user config, outside the repository, and drop ./models.json's
 // repository-relative name from the workspace policy's protected set. That
 // name is what keeps a staged config out of commit-message generation when no
 // live file carries its identity, for example a hard link staged and then
-// deleted. So ./models.json is always the working-directory origin. The cost
-// is one corner: Firn started inside the user's config folder still refuses
-// ${NAME} references there, where go-llm allows them.
+// deleted. A symlink to an external user config is not what the name covers:
+// canonicalizeConfigSource resolves it to the external path before the policy
+// sees it, so it has no protected name with or without go-llm's rule. The
+// working-directory key-reference refusal applies to both link types. So
+// ./models.json is always the working-directory origin. The cost is one
+// corner: Firn started inside the user's config folder still refuses ${NAME}
+// references there, where go-llm allows them.
 func discoverAgentConfigSource() (string, sourceOrigin, error) {
 	if envPath, ok := os.LookupEnv("GO_LLM_CONFIG"); ok {
 		if envPath == "" {
