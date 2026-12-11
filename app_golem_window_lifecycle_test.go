@@ -1473,9 +1473,9 @@ func TestQuitDuringTransfer(t *testing.T) {
 	h.transferBackToMain(90, true)
 
 	// The real path: the close drain permits the quit and saves the frame
-	// before asking the platform to quit. beta.16's shutdown never dispatches
-	// the satellite's WindowClosing hook (cleanup nils the window map under the
-	// lock the event consumer needs), so nothing else would save it.
+	// before asking the platform to quit. Wails' shutdown, as of v3.1.0, never
+	// dispatches the satellite's WindowClosing hook (cleanup nils the window map
+	// under the lock the event consumer needs), so nothing else would save it.
 	h.app.quitFn = func() {}
 	h.app.permitAndQuit()
 	if !h.app.quitPermitted() {

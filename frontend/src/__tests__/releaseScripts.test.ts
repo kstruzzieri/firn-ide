@@ -237,13 +237,15 @@ describe('release version consistency', () => {
     const info = JSON.parse(readFileSync(resolve(rootDir, 'build/windows/info.json'), 'utf8'));
 
     expect(info.fixed.file_version).toBe(config.info.version);
-    expect(info.info['0000'].ProductVersion).toBe(config.info.version);
+    expect(info.fixed.product_version).toBe(config.info.version);
+    expect(info.info['0409'].FileVersion).toBe(config.info.version);
+    expect(info.info['0409'].ProductVersion).toBe(config.info.version);
   });
 
   // Identity, not just version, is duplicated into the generated assets and
   // never re-derived at build time. The mapping below is the one the pinned
-  // beta.16 templates implement ($GOMODCACHE/github.com/wailsapp/wails/
-  // v3@v3.0.0-beta.16/internal/commands/updatable_build_assets/):
+  // v3.1.0 templates implement ($GOMODCACHE/github.com/wailsapp/wails/
+  // v3@v3.1.0/internal/commands/updatable_build_assets/):
   //   darwin/Info.plist.tmpl, darwin/Info.dev.plist.tmpl
   //     CFBundleName             <- info.productName
   //     CFBundleIdentifier       <- info.productIdentifier
@@ -251,7 +253,8 @@ describe('release version consistency', () => {
   //     NSHumanReadableCopyright <- info.copyright
   //     CFBundleExecutable       <- the -binaryname flag, not config
   //     LSMinimumSystemVersion   <- a literal in the template, not config
-  //   windows/info.json.tmpl
+  //   windows/info.json.tmpl, string table 0409 (en-US; beta.31 moved it off
+  //   the language-neutral 0000, which Explorer shows no details for)
   //     ProductName     <- info.productName
   //     CompanyName     <- info.companyName
   //     LegalCopyright  <- info.copyright
@@ -286,15 +289,15 @@ describe('release version consistency', () => {
     const info = JSON.parse(readFileSync(resolve(rootDir, 'build/windows/info.json'), 'utf8'));
 
     expect({
-      productName: info.info['0000'].ProductName,
-      companyName: info.info['0000'].CompanyName,
-      copyright: info.info['0000'].LegalCopyright,
-      comments: info.info['0000'].Comments,
+      productName: info.info['0409'].ProductName,
+      companyName: info.info['0409'].CompanyName,
+      copyright: info.info['0409'].LegalCopyright,
+      comments: info.info['0409'].Comments,
       // Windows renders FileDescription as the executable's display name
       // (Task Manager, the .exe properties sheet), where v2 shipped the
       // product name rather than the description sentence. Regeneration keeps
       // producing it because build/Taskfile.yml passes -productdescription.
-      fileDescription: info.info['0000'].FileDescription,
+      fileDescription: info.info['0409'].FileDescription,
     }).toEqual({
       productName: config.info.productName,
       companyName: config.info.companyName,

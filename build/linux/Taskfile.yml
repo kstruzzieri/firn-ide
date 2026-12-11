@@ -19,7 +19,9 @@ tasks:
     vars:
       DEFAULT_OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}'
       OUTPUT: '{{ .OUTPUT | default .DEFAULT_OUTPUT }}'
-      # Preserve Firn's WebKit2GTK 4.1 runtime contract for the pinned Wails v3.0.x line.
+      # Preserve Firn's WebKit2GTK 4.1 runtime contract on the GTK3 path, which the
+      # pinned Wails tag still ships. Upstream may drop it in any weekly release:
+      # check a new tag's tree for its gtk3 files before adopting it.
       # Scoped to this task, not the file's top-level `vars:`: go-task merges an
       # included Taskfile's file-level vars into the global scope, which would
       # also stamp `-tags gtk3` onto the macOS and Windows builds.
