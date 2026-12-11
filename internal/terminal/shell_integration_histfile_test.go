@@ -143,6 +143,9 @@ func TestZshWrapperHandsZdotdirBackBeforeTheSystemFiles(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			run := func(cmd *exec.Cmd, home string, env ...string) string {
 				t.Helper()
+				// Each run must write its own record: a Firn zsh that never
+				// read .zshenv would otherwise find the plain one's.
+				_ = os.Remove(filepath.Join(home, "seen"))
 				cmd.Args = append(cmd.Args, "-ic", "true")
 				cmd.Env = zshEnv(home, env...)
 				if out, err := cmd.CombinedOutput(); err != nil {
@@ -207,6 +210,9 @@ func TestIntegratedZshLeavesAppleTerminalSessionsOff(t *testing.T) {
 
 	// What a terminal that is not Apple's gives a plain zsh.
 	plain := exec.Command(zsh, "-ic", printHistfile)
+	if loginShells {
+		plain.Args[0] = "-zsh" // as Firn's, a login shell on macOS
+	}
 	plain.Env = zshEnv(home)
 	want := reportedHistfile(t, plain)
 

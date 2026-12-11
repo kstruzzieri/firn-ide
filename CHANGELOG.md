@@ -105,9 +105,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminal, Firn keeps that terminal's environment, as before, and on Linux
   Firn keeps the desktop session's. (#562)
 
-- On macOS the integrated terminal starts a login shell, as Terminal.app
-  does, so `/etc/zprofile` and `~/.zprofile`, where Homebrew's installer
-  writes its line, or bash's `~/.bash_profile` are read. zsh now reads every
+- On macOS the integrated terminal starts zsh, and other shells, as a login
+  shell, as Terminal.app does, so `/etc/zprofile` and `~/.zprofile`, where
+  Homebrew's installer writes its line, are read; bash reads what a login
+  bash reads, `/etc/profile` and `~/.bash_profile`. zsh now reads every
   startup file from your own directory, as a plain zsh does: a `ZDOTDIR` set
   in `~/.zshenv` is honoured, `.zprofile` and `.zlogin` load, and a
   `setopt NO_UNSET` no longer turns off the command bars. On Linux the

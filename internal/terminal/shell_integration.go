@@ -99,6 +99,9 @@ func integratedCommand(shellPath, cacheRoot string) *exec.Cmd {
 		cmd.Env = os.Environ()
 	}
 	cmd.Env = terminalEnv(cmd.Env)
+	if loginShells && slices.Contains(cmd.Args, "--rcfile") {
+		cmd.Env = append(cmd.Env, "FIRN_BASH_LOGIN=1")
+	}
 	return cmd
 }
 
@@ -112,6 +115,9 @@ func integratedCommand(shellPath, cacheRoot string) *exec.Cmd {
 var parentTerminal = []string{
 	"ITERM_PROFILE", "ITERM_SESSION_ID", "LC_TERMINAL", "LC_TERMINAL_VERSION",
 	"STY", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "TMUX_PANE",
+	// A Firn started from a Firn terminal inherits that shell's state; it
+	// must decide nothing here. integratedCommand sets FIRN_BASH_LOGIN anew.
+	"FIRN_BASH_LOGIN", "FIRN_SHELL_INTEGRATION",
 }
 
 // terminalEnv is env as a terminal's shell gets it. TERM and COLORTERM
@@ -198,11 +204,7 @@ func shellCommand(shellPath, cacheRoot string) *exec.Cmd {
 		)
 		return cmd
 	case "bash":
-		cmd := exec.Command(shellPath, "--rcfile", filepath.Join(dir, "firn.bashrc"), "-i")
-		if loginShells {
-			cmd.Env = append(os.Environ(), "FIRN_BASH_LOGIN=1")
-		}
-		return cmd
+		return exec.Command(shellPath, "--rcfile", filepath.Join(dir, "firn.bashrc"), "-i")
 	default:
 		return plain
 	}

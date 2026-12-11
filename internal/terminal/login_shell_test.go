@@ -3,7 +3,10 @@ package terminal
 import (
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +28,9 @@ func withLoginShells(t *testing.T, on bool) {
 // exception: a login bash ignores --rcfile, so it is told by a variable and
 // firn.bashrc reads the login files itself.
 func TestShellCommandStartsLoginShellsOnlyWhereTerminalsDo(t *testing.T) {
+	if want := runtime.GOOS == "darwin"; loginShells != want {
+		t.Errorf("loginShells = %v on %s, want %v", loginShells, runtime.GOOS, want)
+	}
 	for _, on := range []bool{true, false} {
 		withLoginShells(t, on)
 		for _, sh := range []string{"/bin/zsh", "/bin/sh", "/usr/bin/fish"} {
@@ -149,30 +155,41 @@ func ptyOutput(t *testing.T, cmd *exec.Cmd, input string, want ...string) string
 	if _, err := ptmx.Write([]byte(input)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	out := make(chan string, 1)
+	var mu sync.Mutex
+	var seen strings.Builder
+	done := make(chan struct{})
 	go func() {
-		var seen strings.Builder
+		defer close(done)
 		buf := make([]byte, 4096)
 		for {
 			n, err := ptmx.Read(buf)
+			mu.Lock()
 			seen.Write(buf[:n])
 			all := true
 			for _, w := range want {
 				all = all && strings.Contains(seen.String(), w)
 			}
+			mu.Unlock()
 			if err != nil || all {
-				out <- seen.String()
 				return
 			}
 		}
 	}()
 	select {
-	case s := <-out:
-		return s
+	case <-done:
 	case <-time.After(10 * time.Second):
+		// A master that could not be made pollable ignores Close while a
+		// Read is pending, so end the shell too, and do not wait for ever.
+		_ = cmd.Process.Kill()
 		_ = ptmx.Close()
-		return <-out
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 	}
+	mu.Lock()
+	defer mu.Unlock()
+	return seen.String()
 }
 
 // firnZsh is integratedCommand's zsh for home, with nothing of the
@@ -205,39 +222,18 @@ func marksACommand(out string) bool {
 	return i >= 0 && strings.Contains(out[i:], oscCommandEnd)
 }
 
-// TestIntegratedZshMarksCommandsWithNoUnset: NO_UNSET in the user's .zshenv
-// made Firn's own check an error, and the terminal lost its command marks
-// (#562 B4).
-func TestIntegratedZshMarksCommandsWithNoUnset(t *testing.T) {
-	home := t.TempDir()
-	writeRC(t, home, ".zshenv", "skip_global_compinit=1\nsetopt NO_UNSET\n")
-	writeRC(t, home, ".zshrc", "\n")
-	cmd := firnZsh(t, home)
-
-	// done-2 is printed only by the second command, never echoed as typed.
-	got := ptyOutput(t, cmd, "true\necho done-$((1+1))\nexit\n", "done-2")
-
-	if !marksACommand(got) {
-		t.Errorf("no command marks with NO_UNSET; the terminal showed %q", got)
+// marksTrueThenFalse reports whether out holds the marks of `true` and then
+// `false` run at successive prompts: each started, ended with its status, and
+// followed by a prompt.
+func marksTrueThenFalse(out string) bool {
+	want := []string{"C", "D;0", "A", "C", "D;1", "A"}
+	got := markers(out)
+	for i := 0; i+len(want) <= len(got); i++ {
+		if slices.Equal(got[i:i+len(want)], want) {
+			return true
+		}
 	}
-}
-
-// TestIntegratedZshMarksCommandsWhenZshrcReplacesPrecmdFunctions: Firn's
-// hooks are installed at the first prompt. A .zshrc that assigns
-// precmd_functions outright, instead of adding to it, must not take the
-// command marks away.
-func TestIntegratedZshMarksCommandsWhenZshrcReplacesPrecmdFunctions(t *testing.T) {
-	home := t.TempDir()
-	writeRC(t, home, ".zshenv", "skip_global_compinit=1\n")
-	writeRC(t, home, ".zshrc", "precmd_functions=()\npreexec_functions=()\n")
-	cmd := firnZsh(t, home)
-
-	// done-2 is printed only by the second command, never echoed as typed.
-	got := ptyOutput(t, cmd, "true\necho done-$((1+1))\nexit\n", "done-2")
-
-	if !marksACommand(got) {
-		t.Errorf("no command marks after .zshrc reset precmd_functions; the terminal showed %q", got)
-	}
+	return false
 }
 
 // TestIntegratedBashReadsTheFilesATerminalsBashReads: a macOS terminal's bash
@@ -277,5 +273,100 @@ func TestIntegratedBashReadsTheFilesATerminalsBashReads(t *testing.T) {
 				t.Errorf("no command marks; the terminal showed %q", got)
 			}
 		})
+	}
+}
+
+// firnZshMarks starts Firn's zsh for a home with these startup files, runs
+// `true` and `false`, and returns what the terminal showed.
+func firnZshMarks(t *testing.T, zshenv, zshrc string) string {
+	t.Helper()
+	home := t.TempDir()
+	writeRC(t, home, ".zshenv", "skip_global_compinit=1\n"+zshenv+"\n")
+	writeRC(t, home, ".zshrc", zshrc+"\n")
+	cmd := firnZsh(t, home)
+	// done-2 is printed only by the last command, never echoed as typed.
+	return ptyOutput(t, cmd, "true\nfalse\necho done-$((1+1))\nexit\n", "done-2")
+}
+
+// TestIntegratedZshMarksCommandsWhenTheLineEditorHookIsTaken: Debian's and
+// Ubuntu's /etc/zsh/zshrc, and many prompt setups, define zle-line-init
+// themselves. With precmd_functions also replaced, Firn must still mark
+// commands, and the user's widget must still run.
+func TestIntegratedZshMarksCommandsWhenTheLineEditorHookIsTaken(t *testing.T) {
+	got := firnZshMarks(t, "", `function zle-line-init() { builtin printf '[user-line-init]' }
+zle -N zle-line-init
+precmd_functions=()
+preexec_functions=()`)
+
+	if !marksTrueThenFalse(got) {
+		t.Errorf("marks %q; the terminal showed %q", markers(got), got)
+	}
+	if !strings.Contains(got, "[user-line-init]") {
+		t.Errorf("the user's zle-line-init did not run; the terminal showed %q", got)
+	}
+}
+
+// TestIntegratedZshMarksCommandsWithTheUsersOptions: Firn's setup runs after
+// the user's .zshenv, under whatever options it set.
+func TestIntegratedZshMarksCommandsWithTheUsersOptions(t *testing.T) {
+	cases := []struct{ name, zshenv, zshrc string }{
+		{"KSH_ARRAYS and ERR_RETURN", "setopt KSH_ARRAYS ERR_RETURN", "precmd_functions=()\npreexec_functions=()"},
+		{"NO_UNSET", "setopt NO_UNSET", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := firnZshMarks(t, c.zshenv, c.zshrc)
+			if !marksTrueThenFalse(got) {
+				t.Errorf("marks %q; the terminal showed %q", markers(got), got)
+			}
+		})
+	}
+}
+
+// TestIntegratedZshKeepsAnErrExitShellOpen: an interactive shell with
+// ERR_EXIT ends at a failing command, not at Firn's own steps.
+func TestIntegratedZshKeepsAnErrExitShellOpen(t *testing.T) {
+	home := t.TempDir()
+	writeRC(t, home, ".zshenv", "skip_global_compinit=1\n")
+	writeRC(t, home, ".zshrc", "setopt ERR_EXIT\n")
+	cmd := firnZsh(t, home)
+
+	got := ptyOutput(t, cmd, "true\necho done-$((1+1))\nexit\n", "done-2")
+
+	if !strings.Contains(got, "done-2") || !marksACommand(got) {
+		t.Errorf("the shell did not reach its second command; the terminal showed %q", got)
+	}
+}
+
+// TestIntegratedZshDoesNotExportItsGuard: with ALLEXPORT, Firn's guard would
+// reach every program the shell starts, and a Firn started from it would set
+// up no integration in its own terminals.
+func TestIntegratedZshDoesNotExportItsGuard(t *testing.T) {
+	home := t.TempDir()
+	writeRC(t, home, ".zshenv", "skip_global_compinit=1\nsetopt ALLEXPORT\n")
+	writeRC(t, home, ".zshrc", "\n")
+	cmd := firnZsh(t, home)
+
+	// 42- is computed, so only the output, not the echoed command, holds it.
+	got := ptyOutput(t, cmd, "echo $((40+2))-exported-$(env | grep -c '^FIRN_')\nexit\n", "42-exported-")
+
+	if !strings.Contains(got, "42-exported-0") {
+		t.Errorf("Firn's variables reached the shell's children; the terminal showed %q", got)
+	}
+}
+
+// TestIntegratedCommandDropsInheritedFirnState: a Firn started from a Firn
+// terminal inherits that shell's state. It must not decide anything here.
+func TestIntegratedCommandDropsInheritedFirnState(t *testing.T) {
+	withLoginShells(t, false)
+	t.Setenv("FIRN_SHELL_INTEGRATION", "1")
+	t.Setenv("FIRN_BASH_LOGIN", "1")
+	for _, sh := range []string{"/bin/zsh", "/usr/bin/bash", "/bin/sh"} {
+		cmd := integratedCommand(sh, t.TempDir())
+		for _, key := range []string{"FIRN_SHELL_INTEGRATION", "FIRN_BASH_LOGIN"} {
+			if v, ok := envValue(cmd.Env, key); ok {
+				t.Errorf("%s: inherited %s=%q passed on", sh, key, v)
+			}
+		}
 	}
 }

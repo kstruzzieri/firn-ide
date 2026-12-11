@@ -19,35 +19,44 @@ fi
 unset USER_ZDOTDIR
 [[ -f "${ZDOTDIR:-$HOME}/.zshenv" ]] && builtin source "${ZDOTDIR:-$HOME}/.zshenv"
 
-# ${name-}, not $name: the user's .zshenv may have turned on NO_UNSET.
+# Firn's own setup runs with zsh's default options, whatever the user's
+# .zshenv set: KSH_ARRAYS, ERR_RETURN or ALLEXPORT would break it or export
+# its guard. ${name-}, not $name, because NO_UNSET may be on here.
 if [[ -o interactive && -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
-  FIRN_SHELL_INTEGRATION=1
-  __firn_osc() { builtin printf '\033]133;%s\007' "$1"; }
-  __firn_preexec() { __firn_osc C; }
-  __firn_precmd() { local s=$?; __firn_osc "D;$s"; __firn_osc A; }
-  # Puts Firn's hooks first, so __firn_precmd reads $? before prompt tools
-  # (p10k, starship) change it, and marks the first prompt. It runs once, at
-  # the first prompt: as a precmd function normally, or, when a .zshrc
-  # assigned precmd_functions outright and dropped it, when the line editor
-  # starts, which marks the first prompt after it is drawn.
-  __firn_install() {
-    local s=$?
+  () {
     emulate -L zsh
-    precmd_functions=(${precmd_functions:#__firn_install})
-    (( ${+functions[add-zle-hook-widget]} )) && add-zle-hook-widget -d line-init __firn_install
-    (( ${+__firn_installed} )) && return
-    typeset -g __firn_installed=1
-    typeset -ga precmd_functions preexec_functions
-    precmd_functions=(__firn_precmd $precmd_functions)
-    preexec_functions=(__firn_preexec $preexec_functions)
-    __firn_osc "D;$s"
-    __firn_osc A
+    typeset -g FIRN_SHELL_INTEGRATION=1
+    __firn_osc() { builtin printf '\033]133;%s\007' "$1"; }
+    __firn_preexec() { __firn_osc C; }
+    __firn_precmd() { local s=$?; __firn_osc "D;$s"; __firn_osc A; }
+    # Puts Firn's hooks first, so __firn_precmd reads $? before prompt tools
+    # (p10k, starship) change it, and marks the first prompt. It runs once,
+    # at the first prompt, as a precmd function. A .zshrc that assigns
+    # precmd_functions outright drops that, so it is also Firn's own
+    # zle-line-pre-redraw widget, which then marks the first prompt just
+    # after it is drawn. Not zle-line-init: Debian's zshrc and many prompt
+    # setups define that one themselves, and not through add-zle-hook-widget,
+    # whose dispatcher fails under ERR_EXIT once its list is empty.
+    __firn_install() {
+      local s=$?
+      emulate -L zsh
+      (( ${+__firn_installed} )) && return 0
+      typeset -g __firn_installed=1
+      precmd_functions=(${precmd_functions:#__firn_install})
+      typeset -ga precmd_functions preexec_functions
+      precmd_functions=(__firn_precmd $precmd_functions)
+      preexec_functions=(__firn_preexec $preexec_functions)
+      # Outside the line editor the widget can go; inside, it is running.
+      if [[ -z ${WIDGET-} && ${widgets[zle-line-pre-redraw]-} == user:__firn_install ]]; then
+        zle -D zle-line-pre-redraw
+      fi
+      __firn_osc "D;$s"
+      __firn_osc A
+    }
+    typeset -ga precmd_functions
+    precmd_functions+=(__firn_install)
+    if zmodload zsh/zle zsh/zleparameter 2>/dev/null && (( ! ${+widgets[zle-line-pre-redraw]} )); then
+      zle -N zle-line-pre-redraw __firn_install
+    fi
   }
-  typeset -ga precmd_functions
-  precmd_functions+=(__firn_install)
-  # add-zle-hook-widget gives up unless zle is loaded, which in .zshenv it is
-  # not yet.
-  # || : because ERR_EXIT from the user's .zshenv would end the shell here.
-  zmodload zsh/zle 2>/dev/null && builtin autoload -Uz add-zle-hook-widget &&
-    add-zle-hook-widget line-init __firn_install || :
 fi
