@@ -21,6 +21,17 @@ newer_than_floor() {
 }
 
 symbols=$(objdump -T "$binary")
+# GLIBC_PRIVATE imports can disappear even on a newer glibc.
+private_imports=$(printf '%s\n' "$symbols" | awk '
+  /[[:space:]]\*UND\*[[:space:]]/ && ($(NF-1) == "(GLIBC_PRIVATE)" || $(NF-1) == "GLIBC_PRIVATE") {
+    print "  " $NF
+  }
+')
+if [ -n "$private_imports" ]; then
+  printf '%s imports GLIBC_PRIVATE symbols outside the public glibc ABI:\n%s\n' "$binary" "$private_imports" >&2
+  exit 1
+fi
+
 versions=$(printf '%s\n' "$symbols" | { grep -o 'GLIBC_[0-9][0-9.]*' || true; } | sed 's/^GLIBC_//' | version_sort -u)
 
 if [ -z "$versions" ]; then

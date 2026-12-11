@@ -652,16 +652,31 @@ describe('glibc floor check', () => {
     withTempDir((dir) => {
       const result = runCheck(
         dir,
-        printing([
-          symbolLine('2.2.5', 'malloc'),
-          symbolLine('2.35', 'pthread_example'),
-          '0000000000000000      DO *UND*\t0000000000000000 (GLIBC_PRIVATE) __libc_single_threaded',
-        ])
+        printing([symbolLine('2.2.5', 'malloc'), symbolLine('2.35', 'pthread_example')])
       );
 
       expect(result.stderr).toBe('');
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('GLIBC_2.35');
+    });
+  });
+
+  it('rejects private glibc imports even when the public versions meet the floor', () => {
+    withTempDir((dir) => {
+      const result = runCheck(
+        dir,
+        printing([
+          symbolLine('2.2.5', 'puts'),
+          symbolLine('PRIVATE', '__nptl_change_stack_perm'),
+          symbolLine('PRIVATE', '_dl_allocate_tls'),
+        ])
+      );
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('GLIBC_PRIVATE');
+      expect(result.stderr).toContain('__nptl_change_stack_perm');
+      expect(result.stderr).toContain('_dl_allocate_tls');
+      expect(result.stderr).not.toContain('puts');
     });
   });
 
