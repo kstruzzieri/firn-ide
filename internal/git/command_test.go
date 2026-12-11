@@ -3,7 +3,9 @@ package git
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -95,6 +97,151 @@ func TestService_Status_BareRepositoryFolderIsNotARepository(t *testing.T) {
 				t.Errorf("Status(bare folder) = IsRepo %v, Detail %q; want false, %q", got.IsRepo, got.Detail, refusedBareDetail)
 			}
 		})
+	}
+}
+
+// Git before 2.38 ignores safe.bareRepository, so Firn refuses to run it
+// (#605, decided 2026-12-10). Git prints "git version X.Y.Z[...]" untranslated.
+func TestCheckHostGitVersion(t *testing.T) {
+	t.Parallel()
+	const unreadable = "Source Control needs git 2.38 or newer and could not read this git's version."
+	for _, tc := range []struct {
+		out  string
+		want string // "" means accepted
+	}{
+		{"git version 2.38.0\n", ""},
+		{"git version 2.50.1 (Apple Git-155)\n", ""},
+		{"git version 2.45.1.windows.1\n", ""},
+		{"git version 3.0.0\n", ""},
+		{"git version 2.37.9\n", "Source Control needs git 2.38 or newer. This git is 2.37.9. Install a newer git to use it."},
+		{"git version 2.34.1\n", "Source Control needs git 2.38 or newer. This git is 2.34.1. Install a newer git to use it."},
+		{"git version 1.40.0\n", "Source Control needs git 2.38 or newer. This git is 1.40.0. Install a newer git to use it."},
+		{"", unreadable},
+		{"git version abc\n", unreadable},
+		{"git version 2\n", unreadable},
+		{"hub version 2.50.0\n", unreadable},
+	} {
+		got := ""
+		if err := checkHostGitVersion(tc.out); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("checkHostGitVersion(%q) = %q, want %q", tc.out, got, tc.want)
+		}
+	}
+}
+
+// fakeGitOnPath puts a git on PATH that logs each argument list to the
+// returned file and otherwise runs script. The real git stays reachable
+// through the returned path.
+func fakeGitOnPath(t *testing.T, script string) (gitPath, logPath string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake git is a shell script")
+	}
+	dir := t.TempDir()
+	gitPath = filepath.Join(dir, "git")
+	logPath = filepath.Join(dir, "calls.log")
+	t.Setenv("FIRN_TEST_GIT_LOG", logPath)
+	writeFakeGit(t, gitPath, script)
+	t.Setenv("PATH", dir)
+	return gitPath, logPath
+}
+
+func writeFakeGit(t *testing.T, gitPath, script string) {
+	t.Helper()
+	body := "#!/bin/sh\necho \"$*\" >> \"$FIRN_TEST_GIT_LOG\"\n" + script + "\n"
+	if err := os.WriteFile(gitPath, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestService_GitBefore238IsRefused(t *testing.T) {
+	requireGit(t)
+	repo := initRepo(t)
+	_, logPath := fakeGitOnPath(t, `echo "git version 2.37.9"`)
+	svc := NewService()
+
+	status, err := svc.Status(ctx(), repo)
+	if err != nil {
+		t.Fatalf("Status() error = %v, want nil", err)
+	}
+	const want = "Source Control needs git 2.38 or newer. This git is 2.37.9. Install a newer git to use it."
+	if status.IsRepo || status.Detail != want {
+		t.Errorf("Status() = IsRepo %v, Detail %q; want false, %q", status.IsRepo, status.Detail, want)
+	}
+	if paths, err := svc.TrackedIgnored(ctx(), repo); err != nil || paths != nil {
+		t.Errorf("TrackedIgnored() = %v, %v; want nil, nil, as without git", paths, err)
+	}
+	if err := svc.Stage(ctx(), repo, []string{"README.md"}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Stage() error = %v, want one containing %q", err, want)
+	}
+
+	// Only version checks reached the old git: nothing ran in the repository.
+	calls, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+		if call != "-c safe.bareRepository=explicit version" {
+			t.Errorf("old git ran %q, want only version checks", call)
+		}
+	}
+}
+
+// A git that cannot report its version is refused too, and the panel says so
+// instead of "Not a git repository."
+func TestService_GitThatCannotReportItsVersionIsRefused(t *testing.T) {
+	requireGit(t)
+	repo := initRepo(t)
+	gitPath, _ := fakeGitOnPath(t, "echo broken >&2; exit 1")
+
+	status, err := NewService().Status(ctx(), repo)
+
+	want := "Source Control needs git 2.38 or newer and could not check the version of " + gitPath + ": exit status 1"
+	if err != nil || status.IsRepo || status.Detail != want {
+		t.Errorf("Status() = IsRepo %v, Detail %q, err %v; want false, %q, nil", status.IsRepo, status.Detail, err, want)
+	}
+}
+
+// A git that cannot be started at all (here a missing interpreter; in life
+// also a full process table) proves nothing about its version. It stays an
+// error, so the file tree keeps its last listing instead of an empty one.
+func TestTrackedIgnored_GitThatCannotStartIsAnError(t *testing.T) {
+	requireGit(t)
+	repo := initRepo(t)
+	gitPath, _ := fakeGitOnPath(t, "")
+	if err := os.WriteFile(gitPath, []byte("#!/nonexistent/interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := NewService().TrackedIgnored(ctx(), repo)
+
+	if err == nil {
+		t.Errorf("TrackedIgnored() = %v, nil; want an error, as an unstartable git is not a missing or unsupported one", paths)
+	}
+}
+
+// A refusal is not remembered: once a newer git is installed at the same
+// path, Source Control works without restarting Firn.
+func TestService_GitUpgradeTakesEffectWithoutRestart(t *testing.T) {
+	requireGit(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := initRepo(t)
+	gitPath, _ := fakeGitOnPath(t, `echo "git version 2.37.9"`)
+	svc := NewService()
+	if status, _ := svc.Status(ctx(), repo); status.IsRepo {
+		t.Fatal("Status() with git 2.37.9 = IsRepo true, want refused")
+	}
+
+	writeFakeGit(t, gitPath, "exec '"+strings.ReplaceAll(realGit, "'", `'\''`)+"' \"$@\"")
+
+	status, err := svc.Status(ctx(), repo)
+	if err != nil || !status.IsRepo {
+		t.Errorf("Status() after the upgrade = IsRepo %v, Detail %q, err %v; want a repository", status.IsRepo, status.Detail, err)
 	}
 }
 

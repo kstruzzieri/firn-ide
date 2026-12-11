@@ -204,8 +204,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that Source Control does not use it, in place of advice to run
   `git config core.bare false`; with git 2.44 or newer, a folder named `.git`
   still gets that advice. Hooks that git runs for Firn, such as on commit or
-  push, get the same setting. This needs git 2.38 or newer: older git does not
-  know the setting and goes on as before. (#605)
+  push, get the same setting. Git older than 2.38 does not know the setting, so
+  with it Source Control turns off and names the version it found; installing
+  a newer git turns it back on without restarting Firn. (#605)
 
 ## [0.16.0] - 2026-12-07
 

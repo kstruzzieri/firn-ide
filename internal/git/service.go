@@ -105,7 +105,13 @@ func (s *Service) runEnv(ctx context.Context, dir string, env []string, args ...
 
 // Status returns the repository snapshot for the repo containing dir.
 // A missing git binary or a dir outside any repo yields IsRepo=false, nil.
+// A git Firn will not run (older than 2.38, #605) yields IsRepo=false with the
+// reason in Detail.
 func (s *Service) Status(ctx context.Context, dir string) (RepoStatus, error) {
+	var unsupported unsupportedGitError
+	if errors.As(hostGitCommand(ctx).Err, &unsupported) {
+		return RepoStatus{Files: []FileChange{}, Detail: unsupported.Error()}, nil
+	}
 	root, err := s.TopLevel(ctx, dir)
 	if err != nil {
 		// hostGitCommand's safe.bareRepository=explicit made git refuse a bare
@@ -598,8 +604,10 @@ func (s *Service) TrackedIgnored(ctx context.Context, dir string) ([]string, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Never started: building the command looks git up as a launch would.
-	if errors.Is(hostGitCommand(ctx).Err, exec.ErrNotFound) {
+	// Never started: building the command looks git up, and checks its
+	// version, as a launch would. Git too old to use counts as no git; Status
+	// tells the user why.
+	if err := hostGitCommand(ctx).Err; errors.Is(err, exec.ErrNotFound) || errors.As(err, new(unsupportedGitError)) {
 		return nil, nil // Git is optional; plain folder browsing/search still work.
 	}
 	out, stderr, err := s.runEnv(ctx, dir, nil, "ls-files", "-z", "--cached", "--ignored", "--exclude-per-directory=.gitignore")
