@@ -50,7 +50,7 @@ func TestEnsureWrapperFiles(t *testing.T) {
 		t.Errorf("wrapper dir perm = %o, want 700", info.Mode().Perm())
 	}
 
-	for _, name := range []string{".zshenv", ".zshrc", "firn.bashrc"} {
+	for _, name := range []string{".zshenv", "firn.bashrc"} {
 		p := filepath.Join(dir, name)
 		info, err := os.Stat(p)
 		if err != nil {
@@ -62,9 +62,9 @@ func TestEnsureWrapperFiles(t *testing.T) {
 	}
 
 	// Content matches the embedded source.
-	got, _ := os.ReadFile(filepath.Join(dir, ".zshrc"))
+	got, _ := os.ReadFile(filepath.Join(dir, ".zshenv"))
 	if !strings.Contains(string(got), "__firn_precmd") {
-		t.Error(".zshrc missing hook content")
+		t.Error(".zshenv missing hook content")
 	}
 
 	// Idempotent: second call succeeds and dir is stable.
@@ -74,13 +74,13 @@ func TestEnsureWrapperFiles(t *testing.T) {
 	}
 
 	// Content drift is repaired.
-	if err := os.WriteFile(filepath.Join(dir, ".zshrc"), []byte("stale"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zshenv"), []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ensureWrapperFiles(root); err != nil {
 		t.Fatal(err)
 	}
-	repaired, _ := os.ReadFile(filepath.Join(dir, ".zshrc"))
+	repaired, _ := os.ReadFile(filepath.Join(dir, ".zshenv"))
 	if string(repaired) == "stale" {
 		t.Error("ensureWrapperFiles did not repair drifted content")
 	}

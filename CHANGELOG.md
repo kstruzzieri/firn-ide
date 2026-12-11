@@ -105,6 +105,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminal, Firn keeps that terminal's environment, as before, and on Linux
   Firn keeps the desktop session's. (#562)
 
+- On macOS the integrated terminal starts a login shell, as Terminal.app
+  does, so `/etc/zprofile` and `~/.zprofile`, where Homebrew's installer
+  writes its line, or bash's `~/.bash_profile` are read. zsh now reads every
+  startup file from your own directory, as a plain zsh does: a `ZDOTDIR` set
+  in `~/.zshenv` is honoured, `.zprofile` and `.zlogin` load, and a
+  `setopt NO_UNSET` no longer turns off the command bars. On Linux the
+  terminal's shell is not a login shell, as before. (#562)
+
 - Integrated terminals get a UTF-8 `LANG` when you have not set one
   (`en_US.UTF-8` on macOS, `C.UTF-8` on Linux), so non-ASCII text such as
   `café` or `日本` shows as you type it instead of as escape codes. Shells are

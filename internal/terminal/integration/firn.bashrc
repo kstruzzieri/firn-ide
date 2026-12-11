@@ -2,7 +2,23 @@
 # docs/shell-integration-bash.md says which setups this file must handle as
 # plain bash does, which it handles with known differences, and which it does
 # not support. Judge a change or a bug report against that page.
-[[ -f "$HOME/.bashrc" ]] && source "$HOME/.bashrc"
+# A macOS terminal's bash is a login shell (#562). Firn's cannot be one, since
+# a login bash ignores --rcfile, so when Firn sets FIRN_BASH_LOGIN this file
+# reads what a login bash reads: /etc/profile, then the first of these three.
+# Elsewhere it reads ~/.bashrc, as a terminal's bash does.
+if [[ "${FIRN_BASH_LOGIN-}" == 1 ]]; then
+  unset FIRN_BASH_LOGIN
+  [[ -f /etc/profile ]] && source /etc/profile
+  for __firn_login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [[ -f "$__firn_login_file" ]]; then
+      source "$__firn_login_file"
+      break
+    fi
+  done
+  unset __firn_login_file
+else
+  [[ -f "$HOME/.bashrc" ]] && source "$HOME/.bashrc"
+fi
 
 # ${VAR-}, not $VAR: an rc file may have turned on nounset (set -u) before this
 # file runs, and an unset variable would abort the first check and leave the
