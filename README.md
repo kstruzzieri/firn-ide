@@ -73,7 +73,7 @@ Prefer to do it by hand? Download the latest build for your platform from the [R
    ./firn
    ```
 
-3. Requires glibc 2.39 or later and WebKit2GTK 4.1: Ubuntu 24.04, Debian 13 or Fedora 40, or newer. Ubuntu 22.04 and Debian 12 are not supported. Install WebKit2GTK on Debian/Ubuntu with `sudo apt install libwebkit2gtk-4.1-0`, on Fedora with `sudo dnf install webkit2gtk4.1`.
+3. Supported on glibc 2.39 or later with WebKit2GTK 4.1: Ubuntu 24.04, Debian 13 or Fedora 40, or newer. Ubuntu 22.04 and Debian 12 are not supported. Install WebKit2GTK on Debian/Ubuntu with `sudo apt install libwebkit2gtk-4.1-0`, on Fedora with `sudo dnf install webkit2gtk4.1`.
 
 ### Windows 10/11 (x64)
 

@@ -429,7 +429,7 @@ describe('CI Workflow', () => {
         const buildIndex = stepTexts.findIndex((text) => text.includes('wails3 task linux:build'));
         if (buildIndex >= 0) {
           linuxBinaryJobs += 1;
-          // The whole command, so a floor such as 2.350 cannot pass as a
+          // The whole command, so a floor such as 2.390 cannot pass as a
           // substring, on a step after the build that always runs and fails
           // the job when it fails.
           const floorCheck = steps

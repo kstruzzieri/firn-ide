@@ -2,7 +2,10 @@
 # Fails when the Linux binary needs a newer glibc than Firn's declared floor.
 # objdump -T lists each dynamic symbol with the glibc symbol version it was
 # linked against, and the binary does not start on a glibc older than the
-# newest of them. Usage: check-glibc-floor.sh <binary> <floor, e.g. 2.35>
+# newest of them. Also fails unless the binary was built on the floor's own
+# glibc: the build image IS the floor, and a newer image can bring newer GTK,
+# GLib or WebKitGTK calls that no GLIBC_ version shows.
+# Usage: check-glibc-floor.sh <binary> <floor, e.g. 2.39>
 set -eu
 
 binary=$1
@@ -41,5 +44,11 @@ for version in $versions; do
     fail=1
   fi
 done
+
+built_on=$(getconf GNU_LIBC_VERSION)
+if [ "$built_on" != "glibc $floor" ]; then
+  echo "$binary was built on $built_on, but the floor is glibc $floor: move the floor with the build image (README, workflows, cicd.test.ts)" >&2
+  fail=1
+fi
 
 exit $fail

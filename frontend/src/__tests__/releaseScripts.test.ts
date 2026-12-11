@@ -617,17 +617,20 @@ esac
 // GLIBC_ version among its dynamic symbols, so CI fails the build when one is
 // newer than the floor the README declares. objdump is stubbed with captured
 // `objdump -T` lines, in both spellings binutils prints a version: in
-// parentheses for an undefined symbol, bare for a defined one.
+// parentheses for an undefined symbol, bare for a defined one. getconf is
+// stubbed with the build host's glibc, which is the floor's unless a case
+// says otherwise.
 describe('glibc floor check', () => {
   const script = resolve(releaseScriptsDir, 'check-glibc-floor.sh');
 
   const symbolLine = (version: string, name: string) =>
     `0000000000000000      DF *UND*\t0000000000000000 (GLIBC_${version}) ${name}`;
 
-  function runCheck(dir: string, objdump: string, floor = '2.35') {
+  function runCheck(dir: string, objdump: string, floor = '2.35', builtOn = `glibc ${floor}`) {
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     writeExecutable(join(bin, 'objdump'), objdump);
+    writeExecutable(join(bin, 'getconf'), `#!/bin/sh\necho '${builtOn}'\n`);
     return spawnSync('sh', [script, join(dir, 'firn'), floor], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -698,6 +701,25 @@ describe('glibc floor check', () => {
       expect(result.stderr).toContain('__isoc23_sscanf');
       expect(result.stderr).not.toContain('__libc_start_main');
       expect(result.stderr).not.toContain('not_newer');
+    });
+  });
+
+  // The build image IS the floor: a binary built on a newer glibc can call
+  // into newer GTK, GLib or WebKitGTK, which no GLIBC_ version shows, so a
+  // runner image that moves without the floor fails even when every symbol
+  // version is old.
+  it('fails when the build host glibc is not the floor', () => {
+    withTempDir((dir) => {
+      const result = runCheck(
+        dir,
+        printing([symbolLine('2.34', '__libc_start_main')]),
+        '2.39',
+        'glibc 2.42'
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('built on glibc 2.42');
+      expect(result.stderr).toContain('floor is glibc 2.39');
     });
   });
 
