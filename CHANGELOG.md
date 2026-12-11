@@ -52,6 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Golem runs on go-llm v0.8.0. Chat now states its read-only limit to the
+  runtime, which refuses any tool other than its four file reads. When a
+  model's reply holds only its reasoning and no answer, Golem asks once more
+  for the answer, which is one extra request to the same model. Commit message
+  generation no longer offers the model any file tools: it could never use
+  them there, and a model that tried one made generation fail. (#480)
+
+- In Golem settings, changing a route's model says when that clears a price or
+  a quality context ceiling written into `models.json` by hand. Nothing is
+  asked: the notice is there so the loss is not a surprise. An edit that keeps
+  the same provider and model keeps both. (#480)
+
 - Golem's header names the folder and workspace the open chat belongs to, and
   says "Read-only" when you can't continue that chat here. The row of labels
   under the header is gone: the chat bar takes its place, and a model button
@@ -76,6 +88,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the end of a reply still marks where new text is arriving. (#684)
 
 ### Fixed
+
+- A `models.json` in the folder Firn starts in is treated as your own
+  configuration when it is the same file as the one in your user configuration
+  folder, including through a link, so its `${NAME}` API-key references work.
+  A provider whose `cache_affinity` setting is not valid is now named when the
+  configuration is rejected. (#480)
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
