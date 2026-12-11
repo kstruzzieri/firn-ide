@@ -374,3 +374,53 @@ func TestIntegratedCommandDropsInheritedFirnState(t *testing.T) {
 		}
 	}
 }
+
+// TestIntegratedZshKeepsTheFirstPromptsStatus: at the first prompt, $? is the
+// status of the last startup command, as in a plain zsh; a prompt that shows
+// %? shows it. Firn's installer must not leave its own status there.
+func TestIntegratedZshKeepsTheFirstPromptsStatus(t *testing.T) {
+	home := t.TempDir()
+	writeRC(t, home, ".zshenv", "skip_global_compinit=1\n")
+	writeRC(t, home, ".zshrc", "(exit 42)\n")
+	cmd := firnZsh(t, home)
+
+	got := ptyOutput(t, cmd, "echo first-$?\nexit\n", "first-4", "first-0")
+
+	if !strings.Contains(got, "first-42") {
+		t.Errorf("the first command did not see the startup status 42; the terminal showed %q", got)
+	}
+}
+
+// TestIntegratedZshMarksCommandsWithoutSched: a user may disable sched, or
+// define a function of that name. Firn's install then falls back to a precmd
+// function.
+func TestIntegratedZshMarksCommandsWithoutSched(t *testing.T) {
+	cases := map[string]string{
+		"sched disabled":   "zmodload zsh/sched\ndisable sched",
+		"a sched function": "sched() { : }",
+	}
+	for name, zshenv := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := firnZshMarks(t, zshenv, "")
+			if !marksTrueThenFalse(got) {
+				t.Errorf("marks %q; the terminal showed %q", markers(got), got)
+			}
+		})
+	}
+}
+
+// TestIntegratedZshStaysOpenWithErrExitAndAFailedStartup: startup files that
+// turn ERR_EXIT on and end on a guarded test (`[[ -f x ]] && ...`) leave $?
+// at 1 without ending a plain zsh. Firn's installer must not end it either.
+func TestIntegratedZshStaysOpenWithErrExitAndAFailedStartup(t *testing.T) {
+	home := t.TempDir()
+	writeRC(t, home, ".zshenv", "skip_global_compinit=1\n")
+	writeRC(t, home, ".zshrc", "setopt ERR_EXIT\n[[ -f /nonexistent ]] && :\n")
+	cmd := firnZsh(t, home)
+
+	got := ptyOutput(t, cmd, "echo still-$((1+1))\nexit\n", "still-2")
+
+	if !strings.Contains(got, "still-2") {
+		t.Errorf("the shell closed at its first prompt; the terminal showed %q", got)
+	}
+}

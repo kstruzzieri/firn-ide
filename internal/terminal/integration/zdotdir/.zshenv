@@ -35,9 +35,14 @@ if [[ -o interactive && -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     # the startup files is likely to touch: a .zshrc may assign
     # precmd_functions outright, and Debian's zshrc and many prompt setups
     # define zle-line-init or zle-line-pre-redraw themselves. Without
-    # zsh/sched it is a precmd function instead.
+    # sched (no module, disabled, or a failed entry) it is a precmd function
+    # instead. It returns the status it found, so the first prompt's $? (and
+    # a prompt's %?) is the last startup command's, as in a plain zsh: zsh
+    # keeps $? across precmd functions but not across a scheduled job. Under
+    # ERR_EXIT a non-zero return would end the shell, so there it returns 0.
     __firn_install() {
-      local s=$?
+      local s=$? errexit=0
+      [[ -o errexit ]] && errexit=1
       emulate -L zsh
       (( ${+__firn_installed} )) && return 0
       typeset -g __firn_installed=1
@@ -47,10 +52,11 @@ if [[ -o interactive && -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       preexec_functions=(__firn_preexec $preexec_functions)
       __firn_osc "D;$s"
       __firn_osc A
+      (( errexit )) && return 0
+      return $s
     }
-    if zmodload zsh/sched 2>/dev/null; then
-      sched +0 __firn_install
-    else
+    # builtin: a user function named sched would swallow the entry.
+    if ! { zmodload zsh/sched && builtin sched +0 __firn_install } 2>/dev/null; then
       typeset -ga precmd_functions
       precmd_functions+=(__firn_install)
     fi
