@@ -84,7 +84,7 @@ func (s *Service) run(ctx context.Context, dir string, args ...string) (string, 
 // ones, and returns stderr as well, which git uses for warnings even when the
 // command succeeds.
 func (s *Service) runEnv(ctx context.Context, dir string, env []string, args ...string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := hostGitCommand(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(ScrubGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
 	var stdout, stderr bytes.Buffer
@@ -108,6 +108,16 @@ func (s *Service) runEnv(ctx context.Context, dir string, env []string, args ...
 func (s *Service) Status(ctx context.Context, dir string) (RepoStatus, error) {
 	root, err := s.TopLevel(ctx, dir)
 	if err != nil {
+		// hostGitCommand's safe.bareRepository=explicit made git refuse a bare
+		// repository it found here (#605). Say so rather than "not a repository".
+		// Anchored at the start: git prints the path after this text, and a Go
+		// chdir error would start "git rev-parse: chdir".
+		if strings.HasPrefix(err.Error(), "git rev-parse: fatal: cannot use bare repository '") {
+			return RepoStatus{
+				Files:  []FileChange{},
+				Detail: "This folder is in a bare git repository, which Source Control does not use.",
+			}, nil
+		}
 		// --show-toplevel needs a working tree. If the directory is still a
 		// git dir (e.g. a normal repo wrongly marked core.bare=true), say so
 		// with a fix rather than reporting "not a git repository".
@@ -586,7 +596,8 @@ func (s *Service) TrackedIgnored(ctx context.Context, dir string) ([]string, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := exec.LookPath("git"); errors.Is(err, exec.ErrNotFound) {
+	// Never started: building the command looks git up as a launch would.
+	if errors.Is(hostGitCommand(ctx).Err, exec.ErrNotFound) {
 		return nil, nil // Git is optional; plain folder browsing/search still work.
 	}
 	out, stderr, err := s.runEnv(ctx, dir, nil, "ls-files", "-z", "--cached", "--ignored", "--exclude-per-directory=.gitignore")

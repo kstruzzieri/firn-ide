@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -211,7 +210,7 @@ func parseHunkHeader(line string) (start, count int) {
 
 // runStdin is run() with a patch piped to git's stdin, for `git apply`.
 func (s *Service) runStdin(ctx context.Context, dir, stdin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := hostGitCommand(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = append(ScrubGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	cmd.Stdin = strings.NewReader(stdin)
