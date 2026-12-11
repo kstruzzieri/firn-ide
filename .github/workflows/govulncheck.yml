@@ -33,9 +33,9 @@ jobs:
   # Windows is not scanned.
   govulncheck:
     name: govulncheck
-    # Pinned to 22.04: the image IS the WebKit2GTK 4.1 compatibility floor
-    # that the -tags gtk3 Linux build below targets.
-    runs-on: ubuntu-22.04
+    # Scans Go symbols, which do not depend on the glibc the build links, so
+    # this build needs no ubuntu:22.04 floor container (see build.yml).
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4

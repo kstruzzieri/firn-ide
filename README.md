@@ -73,7 +73,7 @@ Prefer to do it by hand? Download the latest build for your platform from the [R
    ./firn
    ```
 
-3. Requires WebKit2GTK 4.1 — e.g. on Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`.
+3. Requires glibc 2.35 or later, as on Ubuntu 22.04 and newer, and WebKit2GTK 4.1 — e.g. on Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`.
 
 ### Windows 10/11 (x64)
 

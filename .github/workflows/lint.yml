@@ -20,7 +20,7 @@ on:
 jobs:
   eslint:
     name: ESLint
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     defaults:
       run:
@@ -44,9 +44,9 @@ jobs:
 
   golangci-lint:
     name: golangci-lint
-    # Pinned to 22.04: the image IS the WebKit2GTK 4.1 compatibility floor
-    # that the gtk3 build-tags below target.
-    runs-on: ubuntu-22.04
+    # Type-checks against WebKit2GTK 4.1 and ships nothing, so it needs no
+    # ubuntu:22.04 floor container (see build.yml).
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4

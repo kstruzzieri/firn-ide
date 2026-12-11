@@ -454,7 +454,7 @@ describe('archive root verification', () => {
   // actions/download-artifact lays out from the upload names in release.yml.
   // These shell out to `zip` and `tar` on purpose: the script under test
   // reads real archives, so a hand-rolled fixture would test the fixture.
-  // Both tools are preinstalled on the ubuntu-22.04 image that runs the
+  // Both tools are preinstalled on the ubuntu-24.04 image that runs the
   // frontend suite (test.yml) and on macOS, so the dependency costs nothing.
   function buildValidArtifacts(dir: string): string {
     const artifacts = join(dir, 'artifacts');
@@ -609,6 +609,115 @@ esac
       expect(tarReached).toBe(true);
       expect(result.stderr).not.toContain('checksum mismatch');
       expect(result.stderr).toContain('extract failed');
+    });
+  });
+});
+
+// #527: the Linux binary starts only on a glibc at least as new as the newest
+// GLIBC_ version among its dynamic symbols, so CI fails the build when one is
+// newer than the floor the README declares. objdump is stubbed with captured
+// `objdump -T` lines, in both spellings binutils prints a version: in
+// parentheses for an undefined symbol, bare for a defined one.
+describe('glibc floor check', () => {
+  const script = resolve(releaseScriptsDir, 'check-glibc-floor.sh');
+
+  const symbolLine = (version: string, name: string) =>
+    `0000000000000000      DF *UND*\t0000000000000000 (GLIBC_${version}) ${name}`;
+
+  function runCheck(dir: string, objdump: string, floor = '2.35') {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeExecutable(join(bin, 'objdump'), objdump);
+    return spawnSync('sh', [script, join(dir, 'firn'), floor], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+  }
+
+  function printing(lines: string[]) {
+    const fixture = [
+      '',
+      'firn:     file format elf64-x86-64',
+      '',
+      'DYNAMIC SYMBOL TABLE:',
+      ...lines,
+    ];
+    return `#!/bin/sh\ncat <<'EOF'\n${fixture.join('\n')}\nEOF\n`;
+  }
+
+  it('passes a binary whose newest glibc symbol version is the floor', () => {
+    withTempDir((dir) => {
+      const result = runCheck(
+        dir,
+        printing([
+          symbolLine('2.2.5', 'malloc'),
+          symbolLine('2.35', 'pthread_example'),
+          '0000000000000000      DO *UND*\t0000000000000000 (GLIBC_PRIVATE) __libc_single_threaded',
+        ])
+      );
+
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('GLIBC_2.35');
+    });
+  });
+
+  // A plain string sort puts 2.4 after 2.34 and would read GLIBC_2.4, which
+  // real binaries list, as newer than a 2.35 floor.
+  it('compares versions numerically, field by field', () => {
+    withTempDir((dir) => {
+      const result = runCheck(
+        dir,
+        printing([
+          symbolLine('2.4', 'stack_chk'),
+          symbolLine('2.34', '__libc_start_main'),
+          '0000000000000000 g    DF .text\t0000000000000010  GLIBC_2.3.4 defined_example',
+        ])
+      );
+
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+    });
+  });
+
+  it('fails and names each symbol that needs a glibc newer than the floor', () => {
+    withTempDir((dir) => {
+      const result = runCheck(
+        dir,
+        printing([
+          symbolLine('2.34', '__libc_start_main'),
+          symbolLine('2.38', '__isoc23_strtol'),
+          symbolLine('2.38', '__isoc23_sscanf'),
+          symbolLine('2.3.2', 'not_newer'),
+        ])
+      );
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('GLIBC_2.38');
+      expect(result.stderr).toContain('__isoc23_strtol');
+      expect(result.stderr).toContain('__isoc23_sscanf');
+      expect(result.stderr).not.toContain('__libc_start_main');
+      expect(result.stderr).not.toContain('not_newer');
+    });
+  });
+
+  // Nothing to compare is not a pass: a static or non-ELF file, or an objdump
+  // that printed no table, would otherwise wave any binary through.
+  it('fails when objdump lists no glibc symbol versions', () => {
+    withTempDir((dir) => {
+      const result = runCheck(dir, printing([]));
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('no GLIBC_ symbol versions');
+    });
+  });
+
+  it('fails when objdump fails', () => {
+    withTempDir((dir) => {
+      const result = runCheck(dir, "#!/bin/sh\necho 'objdump: firn: No such file' >&2\nexit 1\n");
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('No such file');
     });
   });
 });

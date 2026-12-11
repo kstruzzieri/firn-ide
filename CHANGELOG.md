@@ -75,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   working line's words and timer show that a run is live, and the cursor at
   the end of a reply still marks where new text is arriving. (#684)
 
+- The Linux download still runs on Ubuntu 22.04 and newer: it needs glibc 2.35
+  or later and WebKit2GTK 4.1, which the README's Linux install steps now say.
+  Firn's builds moved off an Ubuntu image GitHub is retiring, and every build
+  now checks that the Linux binary needs no newer glibc. (#527)
+
 ### Fixed
 
 - The bash shell integration keeps working when your own shell options are on.
