@@ -271,7 +271,7 @@ PR #227 additionally fixed a clipped adopt button in the run-profile card action
 | P2 | #264 Golem durable multi-conversation | Persist and switch between conversations; the New chat reset shipped with #226 is the in-memory slice of this, and #361 (v0.14.0) makes it reset the backend thread too. Its design moves to v0.16.0 (v0.15.0 amendment, 2026-10-24). |
 | P3 | #265 Golem token and context usage | Blocked: needs go-llm to emit usage on its run events first. |
 | Closed | #273 Wails v3 migration | Shipped via PRs #274/#280 in v0.12.0; host access confined to the `frontend/src/wails/` adapter, macOS floor 12, Linux on WebKit2GTK 4.1 behind the `gtk3` tag. |
-| P1 | #281 Linux GTK4 + WebKitGTK 6.0 | Wails v3.1.0 still ships the gtk3 path (#526 adopts it), but upstream may remove it in any weekly release: check each Wails tag's tree for it before adopting the tag. Follows #526 and #527. |
+| P1 | #281 Linux GTK4 + WebKitGTK 6.0 | Wails v3.1.0 still ships the gtk3 path (#526 adopts it), but upstream may remove it in a future release: check each Wails tag's tree for it before adopting the tag. Follows #526 and #527. |
 | Closed | #373 Go toolchain past 1.25 | Shipped via PR #420 on 2026-10-10 (v0.14.0 Stretch): `toolchain go1.27.2`, golangci-lint v2.14.0, garble v0.18.0 hint, bindings regenerated; `govulncheck` reports no vulnerabilities on 1.27.2. |
 | Closed | #376 `govulncheck` in CI | Shipped via PR #412 on 2026-10-03: a scheduled and pull-request scan of a release-tagged Linux build with govulncheck v1.8.0 in binary mode. Its first red run (2026-10-09, ten go1.25.14 standard-library findings) is what triggered #373. |
 | P2 | #282 Wails v3 hygiene | The open items from the #273 review triage. |

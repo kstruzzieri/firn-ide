@@ -83,11 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Firn runs on Wails v3.1.0, a stable release of the desktop framework it is
   built on, instead of the v3.0.0-beta.16 preview. Linux keeps GTK 3 and
-  WebKitGTK 4.1, so the same libraries run Firn as before. A quit signal, such
-  as Ctrl+C in the terminal that started Firn or `kill`, now closes Firn the way
-  Quit does, stopping running profiles and language servers first. Before, it
-  ended Firn at once, skipping that cleanup. On Windows, the file properties of `firn.exe` show its
-  version and product details. (#526)
+  WebKitGTK 4.1, so the same libraries run Firn as before. On Windows, the file
+  properties of `firn.exe` show its version and product details. (#526)
 
 ### Fixed
 
