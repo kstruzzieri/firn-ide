@@ -31,12 +31,11 @@ if [[ -o interactive && -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     __firn_precmd() { local s=$?; __firn_osc "D;$s"; __firn_osc A; }
     # Puts Firn's hooks first, so __firn_precmd reads $? before prompt tools
     # (p10k, starship) change it, and marks the first prompt. It runs once,
-    # at the first prompt, as a precmd function. A .zshrc that assigns
-    # precmd_functions outright drops that, so it is also Firn's own
-    # zle-line-pre-redraw widget, which then marks the first prompt just
-    # after it is drawn. Not zle-line-init: Debian's zshrc and many prompt
-    # setups define that one themselves, and not through add-zle-hook-widget,
-    # whose dispatcher fails under ERR_EXIT once its list is empty.
+    # just before the first prompt, from zsh's own schedule, which nothing in
+    # the startup files is likely to touch: a .zshrc may assign
+    # precmd_functions outright, and Debian's zshrc and many prompt setups
+    # define zle-line-init or zle-line-pre-redraw themselves. Without
+    # zsh/sched it is a precmd function instead.
     __firn_install() {
       local s=$?
       emulate -L zsh
@@ -46,17 +45,14 @@ if [[ -o interactive && -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       typeset -ga precmd_functions preexec_functions
       precmd_functions=(__firn_precmd $precmd_functions)
       preexec_functions=(__firn_preexec $preexec_functions)
-      # Outside the line editor the widget can go; inside, it is running.
-      if [[ -z ${WIDGET-} && ${widgets[zle-line-pre-redraw]-} == user:__firn_install ]]; then
-        zle -D zle-line-pre-redraw
-      fi
       __firn_osc "D;$s"
       __firn_osc A
     }
-    typeset -ga precmd_functions
-    precmd_functions+=(__firn_install)
-    if zmodload zsh/zle zsh/zleparameter 2>/dev/null && (( ! ${+widgets[zle-line-pre-redraw]} )); then
-      zle -N zle-line-pre-redraw __firn_install
+    if zmodload zsh/sched 2>/dev/null; then
+      sched +0 __firn_install
+    else
+      typeset -ga precmd_functions
+      precmd_functions+=(__firn_install)
     fi
   }
 fi

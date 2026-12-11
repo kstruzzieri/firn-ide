@@ -288,21 +288,25 @@ func firnZshMarks(t *testing.T, zshenv, zshrc string) string {
 	return ptyOutput(t, cmd, "true\nfalse\necho done-$((1+1))\nexit\n", "done-2")
 }
 
-// TestIntegratedZshMarksCommandsWhenTheLineEditorHookIsTaken: Debian's and
-// Ubuntu's /etc/zsh/zshrc, and many prompt setups, define zle-line-init
-// themselves. With precmd_functions also replaced, Firn must still mark
-// commands, and the user's widget must still run.
-func TestIntegratedZshMarksCommandsWhenTheLineEditorHookIsTaken(t *testing.T) {
-	got := firnZshMarks(t, "", `function zle-line-init() { builtin printf '[user-line-init]' }
-zle -N zle-line-init
+// TestIntegratedZshMarksCommandsWhenTheLineEditorHooksAreTaken: Debian's
+// and Ubuntu's /etc/zsh/zshrc, and many prompt setups, define zle-line-init
+// or zle-line-pre-redraw themselves. With precmd_functions also replaced,
+// Firn must still mark commands, and the user's widget must still run.
+func TestIntegratedZshMarksCommandsWhenTheLineEditorHooksAreTaken(t *testing.T) {
+	for _, widget := range []string{"zle-line-init", "zle-line-pre-redraw"} {
+		t.Run(widget, func(t *testing.T) {
+			got := firnZshMarks(t, "", `function `+widget+`() { builtin printf '[user-widget]' }
+zle -N `+widget+`
 precmd_functions=()
 preexec_functions=()`)
 
-	if !marksTrueThenFalse(got) {
-		t.Errorf("marks %q; the terminal showed %q", markers(got), got)
-	}
-	if !strings.Contains(got, "[user-line-init]") {
-		t.Errorf("the user's zle-line-init did not run; the terminal showed %q", got)
+			if !marksTrueThenFalse(got) {
+				t.Errorf("marks %q; the terminal showed %q", markers(got), got)
+			}
+			if !strings.Contains(got, "[user-widget]") {
+				t.Errorf("the user's %s did not run; the terminal showed %q", widget, got)
+			}
+		})
 	}
 }
 
