@@ -53,10 +53,8 @@ jobs:
 
   backend-tests:
     name: Backend Tests
-    # Tests against WebKit2GTK 4.1 and ships nothing, so it needs no
-    # ubuntu:22.04 floor container (see build.yml). It also runs as the
-    # runner user, not a container's root, which the tests that check a
-    # permission refusal need: they skip as root.
+    # Pinned to 24.04: the image IS the Linux floor (glibc 2.39, WebKit2GTK
+    # 4.1) that the -tags gtk3 Linux build below targets.
     runs-on: ubuntu-24.04
     # #286 item 4: turns testutil.ListenNonLoopback's skip into a hard
     # failure, so a runner that silently lacks a non-loopback IPv4 interface

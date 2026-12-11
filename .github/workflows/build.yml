@@ -20,28 +20,12 @@ on:
 jobs:
   build:
     name: Build Verification
-    # The Linux binary links the glibc and WebKit2GTK 4.1 of the userland it
-    # is built in, so it builds inside ubuntu:22.04, Firn's Linux floor
-    # (glibc 2.35), on a supported runner image. release.yml's build-linux
-    # builds the same way. #281 (GTK4) is where the floor rises.
+    # Pinned to 24.04: the image IS Firn's Linux floor. The binary links the
+    # glibc (2.39) and WebKit2GTK 4.1 of the userland it is built in, and the
+    # README names the distributions that floor covers.
     runs-on: ubuntu-24.04
-    container: ubuntu:22.04
-    env:
-      # tzdata, which the GTK packages pull in, otherwise waits for an answer.
-      DEBIAN_FRONTEND: noninteractive
 
     steps:
-      # The container ships without Git. Without it actions/checkout downloads
-      # the files with no repository, and the bindings check below needs one.
-      # Steps here run as root in a workspace the runner's user owns, so Git
-      # refuses it as dubious ownership unless it is marked safe; checkout's
-      # own safe.directory setting does not reach later steps.
-      - name: Install Git
-        run: |
-          apt-get update
-          apt-get install -y ca-certificates git
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
       - uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -57,13 +41,13 @@ jobs:
           go-version-file: 'go.mod'
           cache-dependency-path: go.sum
 
-      # The container also lacks the C toolchain cgo needs, and the binutils
-      # it brings supply objdump for the glibc check.
       - name: Install Linux dependencies for Wails
-        run: apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
 
       # The CLI links WebKit itself on Linux; without -tags gtk3 it wants
-      # GTK4/WebKitGTK 6.0, which the ubuntu:22.04 floor does not ship.
+      # GTK4/WebKitGTK 6.0 rather than the WebKit2GTK 4.1 Firn targets (#281).
       - name: Install Wails
         run: go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.16
 
@@ -78,9 +62,9 @@ jobs:
         run: test -f bin/firn
 
       # Fails if the binary needs a glibc newer than the floor the README
-      # declares, such as a symbol a newer userland or dependency brought in.
+      # declares, such as when the runner image moves without the floor.
       - name: Check glibc floor
-        run: sh .github/scripts/check-glibc-floor.sh bin/firn 2.35
+        run: sh .github/scripts/check-glibc-floor.sh bin/firn 2.39
 
       # The build regenerates bindings with -clean=true; anything reported here
       # means a Go-facing API or exported model shape changed without

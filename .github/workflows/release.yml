@@ -64,23 +64,11 @@ jobs:
 
   build-linux:
     name: Build Linux
-    # Builds inside ubuntu:22.04, Firn's Linux floor (glibc 2.35), as
-    # build.yml's Build Verification does: the binary links the glibc and
-    # WebKit2GTK 4.1 of the userland it is built in.
+    # Pinned to 24.04: the image IS Firn's Linux floor (glibc 2.39,
+    # WebKit2GTK 4.1), as for build.yml's Build Verification.
     runs-on: ubuntu-24.04
-    container: ubuntu:22.04
-    env:
-      # tzdata, which the GTK packages pull in, otherwise waits for an answer.
-      DEBIAN_FRONTEND: noninteractive
 
     steps:
-      # The container ships without Git; installed so checkout clones a
-      # repository exactly as build.yml's does.
-      - name: Install Git
-        run: |
-          apt-get update
-          apt-get install -y ca-certificates git
-
       - uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -96,13 +84,13 @@ jobs:
           go-version-file: 'go.mod'
           cache-dependency-path: go.sum
 
-      # The container also lacks the C toolchain cgo needs, and the binutils
-      # it brings supply objdump for the glibc check.
       - name: Install Linux dependencies for Wails
-        run: apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
 
       # The CLI links WebKit itself on Linux; without -tags gtk3 it wants
-      # GTK4/WebKitGTK 6.0, which the ubuntu:22.04 floor does not ship.
+      # GTK4/WebKitGTK 6.0 rather than the WebKit2GTK 4.1 Firn targets (#281).
       - name: Install Wails
         run: go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.16
 
@@ -114,7 +102,7 @@ jobs:
         run: wails3 task linux:build ARCH=amd64
 
       - name: Check glibc floor
-        run: sh .github/scripts/check-glibc-floor.sh bin/firn 2.35
+        run: sh .github/scripts/check-glibc-floor.sh bin/firn 2.39
 
       - name: Package application
         run: |

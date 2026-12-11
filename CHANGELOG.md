@@ -75,10 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   working line's words and timer show that a run is live, and the cursor at
   the end of a reply still marks where new text is arriving. (#684)
 
-- The Linux download still runs on Ubuntu 22.04 and newer: it needs glibc 2.35
-  or later and WebKit2GTK 4.1, which the README's Linux install steps now say.
-  Firn's builds moved off an Ubuntu image GitHub is retiring, and each Linux
-  build now checks that the binary needs no newer glibc. (#527)
+- The Linux download now supports Ubuntu 24.04, Debian 13 and Fedora 40, or
+  newer: it needs glibc 2.39 or later and WebKit2GTK 4.1. Ubuntu 22.04 and
+  Debian 12 are no longer supported. Firn's builds moved off the Ubuntu 22.04
+  image GitHub is retiring, and each Linux build now checks that the binary
+  needs no newer glibc than that. (#527)
 
 ### Fixed
 

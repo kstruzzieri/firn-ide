@@ -12,11 +12,13 @@ import { parse } from 'yaml';
 const rootDir = resolve(__dirname, '../../..');
 const workflowsDir = resolve(rootDir, '.github/workflows');
 
-// #527: every Linux job runs on this image. Move it before GitHub retires it.
+// #527: every Linux job runs on this image, and it is Firn's Linux floor: the
+// binary links the glibc and WebKit2GTK 4.1 of the userland it is built in.
+// Moving the image moves the floor, so the glibc below and the README move
+// with it.
 const LINUX_RUNNER = 'ubuntu-24.04';
-// The userland the Linux binary is built in, and the glibc it ships with.
-// #281 (GTK4, WebKitGTK 6.0) raises both together.
-const LINUX_FLOOR = { image: 'ubuntu:22.04', glibc: '2.35' };
+// Ubuntu 24.04's glibc.
+const LINUX_GLIBC_FLOOR = '2.39';
 
 function workflowSteps(content: string): string[][] {
   const lines = content.split(/\r?\n/);
@@ -345,13 +347,12 @@ describe('CI Workflow', () => {
   // itself is also gtk3-gated on Linux (it links WebKit directly), so a
   // `go install ... cmd/wails3` step counts too.
   //
-  // The runner image and the Linux floor are separate facts (#527). Every
-  // Linux job names one pinned, supported runner image, never the moving
-  // `ubuntu-latest` label. The Linux binary links the glibc and WebKit2GTK
-  // 4.1 of the userland it is built in, and GTK, GLib and WebKitGTK do not
-  // version their symbols, so each job that produces it builds inside the
-  // floor's container and then checks the binary's GLIBC_ versions against
-  // the floor the README declares.
+  // The runner pin is the other half of the same contract: the image IS the
+  // Linux floor those tags target (#527), so no job anywhere may ride the
+  // moving `ubuntu-latest` label, every Linux job names the floor's image and
+  // runs on it directly, not in a container, and each job that produces the
+  // Linux binary checks its GLIBC_ versions against the floor the README
+  // declares.
   it('should pin the Linux runners and pass the gtk3 build tag wherever a Linux job compiles Go', () => {
     const golangciConfig = readFileSync(resolve(rootDir, '.golangci.yml'), 'utf-8');
     const golangciBuildTags =
@@ -418,10 +419,11 @@ describe('CI Workflow', () => {
         if (typeof runsOn !== 'string' || !runsOn.startsWith('ubuntu')) continue;
 
         linuxJobs += 1;
-        expect({ file, job: jobName, runsOn }).toEqual({
+        expect({ file, job: jobName, runsOn, container: job.container }).toEqual({
           file,
           job: jobName,
           runsOn: LINUX_RUNNER,
+          container: undefined,
         });
 
         const buildIndex = stepTexts.findIndex((text) => text.includes('wails3 task linux:build'));
@@ -435,12 +437,11 @@ describe('CI Workflow', () => {
             .find(
               (step) =>
                 step.run?.trim() ===
-                `sh .github/scripts/check-glibc-floor.sh bin/firn ${LINUX_FLOOR.glibc}`
+                `sh .github/scripts/check-glibc-floor.sh bin/firn ${LINUX_GLIBC_FLOOR}`
             );
           expect({
             file,
             job: jobName,
-            container: job.container,
             floorCheck: floorCheck && {
               if: floorCheck.if,
               continueOnError: floorCheck['continue-on-error'],
@@ -448,17 +449,7 @@ describe('CI Workflow', () => {
           }).toEqual({
             file,
             job: jobName,
-            container: LINUX_FLOOR.image,
             floorCheck: { if: undefined, continueOnError: undefined },
-          });
-        } else {
-          // Every other Linux job runs on the runner itself. Backend Tests
-          // also needs its non-root user: the tests that check a permission
-          // refusal skip as root.
-          expect({ file, job: jobName, container: job.container }).toEqual({
-            file,
-            job: jobName,
-            container: undefined,
           });
         }
 
@@ -511,7 +502,7 @@ describe('CI Workflow', () => {
     const readme = readFileSync(resolve(rootDir, 'README.md'), 'utf-8');
     const linuxSection = readme.match(/^### Linux \(x86_64\)$([\s\S]*?)^### /m)?.[1] ?? '';
 
-    expect(linuxSection).toContain(`glibc ${LINUX_FLOOR.glibc} or later`);
+    expect(linuxSection).toContain(`glibc ${LINUX_GLIBC_FLOOR} or later`);
   });
 
   // generate:bindings runs with -clean=true, so a Go-facing API or exported
