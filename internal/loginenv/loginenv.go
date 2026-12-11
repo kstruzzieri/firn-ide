@@ -7,18 +7,23 @@
 // interactive shell the way a terminal would, and copies the environment it
 // ends with into Firn's own. Everything that reads Firn's environment then
 // agrees: os.Environ, exec.LookPath, a child started with no Env, and go-llm's
-// command tool, which reads PATH, HOME, LANG, USER and TMPDIR from it.
+// command tool, which reads PATH, HOME, LANG, USER and TMPDIR from it. main
+// starts it on macOS only; its comment says why.
 //
 // Resolution runs in the background so it never holds the window. Terminals,
-// run profiles, language servers and search call Wait before they start a
-// process, and Golem before it reads its config; a new place that starts a
-// process calls it too. Git does not wait: the file
-// tree's first read waits on a git listing, which would then wait on the
-// user's slowest startup file, and the system git is found without the user's
-// PATH. Git picks the login environment up as soon as it is applied. Its
-// commands that run the user's tools (hooks, signing) are commits and other
-// user actions, which come seconds after launch, but a commit made before
-// resolution ends runs its hooks with the launch environment.
+// run profiles, language servers and search wait for it before they start a
+// process, and a new place that starts a process waits too; one that can be
+// canceled, or that a stop must be able to end, uses WaitContext. Nothing may
+// wait while holding a lock that quitting or a workspace switch needs.
+//
+// Two readers do not wait. Git: the file tree's first read waits on a git
+// listing, which would then wait on the user's slowest startup file, and the
+// system git is found without the user's PATH. Git picks the login
+// environment up once it is applied, so a commit made before then runs its
+// hooks (husky, signing) with the launch environment. Golem: it reads
+// GO_LLM_CONFIG and the ${NAME} references a key may hold while holding locks
+// that quitting needs, so settings it loads before resolution ends keep the
+// launch environment's values until it reloads them.
 package loginenv
 
 import (
@@ -61,8 +66,9 @@ var sessionOnly = map[string]bool{
 }
 
 var (
-	mu    sync.Mutex
-	ready = closedChan()
+	mu     sync.Mutex
+	ready  = closedChan()
+	cancel = context.CancelFunc(func() {})
 )
 
 func closedChan() <-chan struct{} {
@@ -72,26 +78,48 @@ func closedChan() <-chan struct{} {
 }
 
 // Start resolves the login environment in the background and applies it to
-// Firn's own environment. main calls it once, before anything starts a
-// process.
+// Firn's own environment. main calls it once, on macOS, before anything starts
+// a process.
 func Start() {
-	done := start(runtime.GOOS, os.Environ(), os.Setenv)
+	ctx, stop := context.WithCancel(context.Background())
+	done := start(ctx, runtime.GOOS, os.Environ(), os.Setenv)
 	mu.Lock()
-	ready = done
+	ready, cancel = done, stop
 	mu.Unlock()
+}
+
+// Stop ends a resolution still running, killing the shell, and returns once
+// it has ended. Quitting calls it: a shell blocked in a startup file would
+// otherwise outlive Firn.
+func Stop() {
+	mu.Lock()
+	stop := cancel
+	mu.Unlock()
+	stop()
+	Wait()
 }
 
 // Wait blocks until Start's resolution has been applied or given up: at most
 // resolveTimeout after Start, plus the moment it takes to end the shell.
 // Without Start it returns at once.
-func Wait() {
+func Wait() { _ = WaitContext(context.Background()) }
+
+// WaitContext is Wait for a caller that can be canceled, such as a search or
+// a run that is stopped while it waits. It returns ctx's error if ctx ends
+// first.
+func WaitContext(ctx context.Context) error {
 	mu.Lock()
 	done := ready
 	mu.Unlock()
-	<-done
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func start(goos string, environ []string, setenv func(key, value string) error) <-chan struct{} {
+func start(parent context.Context, goos string, environ []string, setenv func(key, value string) error) <-chan struct{} {
 	done := make(chan struct{})
 	// Windows apps get the user's environment from the registry already.
 	// Started from a terminal, Firn has that terminal's environment, including
@@ -107,7 +135,7 @@ func start(goos string, environ []string, setenv func(key, value string) error) 
 	go func() {
 		defer close(done)
 		began := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), resolveTimeout)
+		ctx, cancel := context.WithTimeout(parent, resolveTimeout)
 		defer cancel()
 		env, err := resolve(ctx, shell, append(slices.Clone(environ), resolvingVar+"=1"))
 		if err != nil {
@@ -137,11 +165,17 @@ func start(goos string, environ []string, setenv func(key, value string) error) 
 // resolve runs shell as a login, interactive shell with environ and returns
 // the environment it ends up with. The environment is printed NUL-separated
 // between two random markers, so values may hold newlines and nothing a
-// startup or logout file prints is read as a variable.
+// startup or logout file prints is read as a variable. The closing marker is
+// printed only if env succeeded, and anything between the markers that is not
+// a well-formed environment with a PATH fails resolution.
+//
+// sh, dash, bash and zsh take `-l -i -c`. csh and tcsh refuse -l beside other
+// options, so for them resolution fails and Firn keeps the environment it was
+// opened with; other shells are untested.
 func resolve(ctx context.Context, shell string, environ []string) ([]string, error) {
 	marker := "FIRNENV" + rand.Text()
 	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c",
-		"command printf "+marker+"; command env -0; command printf "+marker)
+		"command printf "+marker+"; command env -0 && command printf "+marker)
 	cmd.Env = environ
 	out := &cappedBuffer{max: maxOutput}
 	cmd.Stdout = out
@@ -162,10 +196,22 @@ func resolve(ctx context.Context, shell string, environ []string) ([]string, err
 		return nil, fmt.Errorf("resolving: %w", runErr)
 	}
 	var env []string
+	hasPath := false
 	for _, entry := range bytes.Split(body, []byte{0}) {
-		if key, _, ok := strings.Cut(string(entry), "="); ok && key != "" {
-			env = append(env, string(entry))
+		if len(entry) == 0 {
+			continue // after the last variable
 		}
+		key, _, ok := strings.Cut(string(entry), "=")
+		// Something printed into the environment, such as a trace sent to
+		// standard output, leaves a name no shell exports.
+		if !ok || key == "" || strings.ContainsAny(key, " \t\n") {
+			return nil, errors.New("resolving: it printed something other than its environment")
+		}
+		hasPath = hasPath || key == "PATH"
+		env = append(env, string(entry))
+	}
+	if !hasPath {
+		return nil, errors.New("resolving: its environment has no PATH")
 	}
 	return env, nil
 }

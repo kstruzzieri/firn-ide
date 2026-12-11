@@ -92,17 +92,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it came back a point narrower and shorter every time Firn started.
   (#526)
 
-- Opened from Finder or the Dock, Firn now finds the tools a terminal app
-  finds. Terminals, run profiles, language servers and search start with
-  the `PATH` and other variables your shell's startup files set, so a `brew`,
-  `node`, `go` or `rg` that Homebrew, nvm or a similar installer put on your
-  path is found. Golem reads `GO_LLM_CONFIG` and `${NAME}` key references from
-  the same environment, and git uses it once it is ready. Firn reads it once at
-  startup by running your shell as a login shell. The window opens without
-  waiting, but the first terminal, run, search or language server waits for
-  it, for about 10 seconds at most. A slow startup file can skip its slow parts when
-  `FIRN_RESOLVING_ENVIRONMENT` is set. Started from a terminal, Firn keeps that
-  terminal's environment, as before. (#562)
+- On macOS, opened from Finder or the Dock, Firn now finds the tools a
+  terminal app finds. Terminals, run profiles, language servers and search
+  start with the `PATH` and other variables your shell's startup files set, so
+  a `brew`, `node`, `go` or `rg` that Homebrew, nvm or a similar installer put
+  on your path is found. Git uses the same environment once it is ready, and
+  so do Golem settings loaded after that. Firn reads it once at startup by
+  running your shell (zsh, bash or sh) as a login shell. The window
+  opens without waiting, but the first terminal, run, search or language
+  server waits for it, for about 10 seconds at most. A slow startup file can
+  skip its slow parts when `FIRN_RESOLVING_ENVIRONMENT` is set. Started from a
+  terminal, Firn keeps that terminal's environment, as before, and on Linux
+  Firn keeps the desktop session's. (#562)
 
 - Integrated terminals get a UTF-8 `LANG` when you have not set one
   (`en_US.UTF-8` on macOS, `C.UTF-8` on Linux), so non-ASCII text such as

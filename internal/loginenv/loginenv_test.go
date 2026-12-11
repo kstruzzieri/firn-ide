@@ -291,7 +291,7 @@ eval "$cmd"`)
 			environ := append(baseEnviron(t), "SHELL="+shell, "PWD=/somewhere", "SHLVL=1", "KEEP=same")
 			var rec recorder
 
-			waitDone(t, start(goos, environ, rec.setenv))
+			waitDone(t, start(context.Background(), goos, environ, rec.setenv))
 
 			got := rec.applied()
 			if got["FROM_RC"] != "yes" {
@@ -319,7 +319,7 @@ func TestStartLeavesWindowsAlone(t *testing.T) {
 	var rec recorder
 	environ := append(baseEnviron(t), "SHELL="+shell)
 
-	waitDone(t, start("windows", environ, rec.setenv))
+	waitDone(t, start(context.Background(), "windows", environ, rec.setenv))
 
 	if got := rec.applied(); len(got) != 0 {
 		t.Errorf("applied %v on Windows", got)
@@ -333,7 +333,7 @@ func TestStartLeavesAnEnvironmentFromATerminalAlone(t *testing.T) {
 	var rec recorder
 	environ := append(baseEnviron(t), "SHELL="+shell, "TERM=xterm-256color")
 
-	waitDone(t, start("darwin", environ, rec.setenv))
+	waitDone(t, start(context.Background(), "darwin", environ, rec.setenv))
 
 	if got := rec.applied(); len(got) != 0 {
 		t.Errorf("applied %v with TERM set", got)
@@ -350,7 +350,7 @@ func TestStartUsesBinShWhenSHELLIsUnset(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".profile"), "FROM_PROFILE=yes; export FROM_PROFILE\n")
 	var rec recorder
 
-	waitDone(t, start(runtime.GOOS, environ, rec.setenv))
+	waitDone(t, start(context.Background(), runtime.GOOS, environ, rec.setenv))
 
 	if got := rec.applied(); got["FROM_PROFILE"] != "yes" {
 		t.Errorf("FROM_PROFILE not applied: %v", got)
@@ -361,7 +361,7 @@ func TestStartKeepsTheEnvironmentWhenResolutionFails(t *testing.T) {
 	var rec recorder
 	environ := append(baseEnviron(t), "SHELL="+filepath.Join(t.TempDir(), "no-such-shell"))
 
-	waitDone(t, start("darwin", environ, rec.setenv))
+	waitDone(t, start(context.Background(), "darwin", environ, rec.setenv))
 
 	if got := rec.applied(); len(got) != 0 {
 		t.Errorf("applied %v after a failed resolution", got)
@@ -372,4 +372,96 @@ func TestWaitReturnsWhenStartWasNeverCalled(t *testing.T) {
 	done := make(chan struct{})
 	go func() { Wait(); close(done) }()
 	waitDone(t, done)
+}
+
+func TestResolveFailsWhenEnvCannotRun(t *testing.T) {
+	// A startup file that leaves a PATH with no env on it: the markers alone
+	// must not pass for an empty environment.
+	shell := fakeShell(t, `PATH=/nonexistent; export PATH
+eval "$cmd"`)
+
+	if env, err := resolveWithin(t, 5*time.Second, shell, baseEnviron(t)); err == nil {
+		t.Fatalf("resolve succeeded with %q", env)
+	}
+}
+
+func TestResolveRejectsOutputTracedIntoTheEnvironment(t *testing.T) {
+	// `set -x` with its trace sent to stdout lands between the markers.
+	shell := fakeShell(t, `exec 2>&1
+set -x
+eval "$cmd"`)
+
+	if env, err := resolveWithin(t, 5*time.Second, shell, baseEnviron(t)); err == nil {
+		t.Fatalf("resolve succeeded with %q", env)
+	}
+}
+
+func TestStopEndsAResolutionInProgress(t *testing.T) {
+	// Firn quitting while a startup file hangs must not leave the shell, or
+	// what it started, running.
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	shell := fakeShell(t, `sleep 30 &
+echo $! > '`+pidFile+`'
+wait`)
+	t.Setenv("SHELL", shell)
+	t.Setenv("TERM", "")
+	Start()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(pidFile); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the shell never started its child")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	began := time.Now()
+	Stop()
+	waited := make(chan struct{})
+	go func() { Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Wait still blocked after Stop")
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("Stop took %s", took)
+	}
+	raw, _ := os.ReadFile(pidFile)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(2 * time.Second); processAlive(pid); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the startup file's child %d outlived Stop", pid)
+		}
+	}
+}
+
+func TestResolveRejectsANameNoShellExports(t *testing.T) {
+	// An env on PATH that prints a line of its own before the environment:
+	// the environment is whole, but the payload is not only an environment.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("#!/bin/sh\nprintf 'trace line=1\\0'\nexec /usr/bin/env \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shell := fakeShell(t, `PATH='`+dir+`':$PATH; export PATH
+eval "$cmd"`)
+
+	if env, err := resolveWithin(t, 5*time.Second, shell, baseEnviron(t)); err == nil {
+		t.Fatalf("resolve succeeded with %q", env)
+	}
+}
+
+func TestResolveFailsWhenTheEnvironmentHasNoPATH(t *testing.T) {
+	// Without a PATH nothing Firn starts would be found; keeping the launch
+	// environment is better than applying this one.
+	shell := fakeShell(t, `eval "$(printf '%s' "$cmd" | sed 's|command env -0|/usr/bin/env -0 -u PATH|')"`)
+
+	if env, err := resolveWithin(t, 5*time.Second, shell, baseEnviron(t)); err == nil {
+		t.Fatalf("resolve succeeded with %q", env)
+	}
 }

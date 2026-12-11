@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"firn/internal/loginenv"
 )
 
 // CompoundStepState represents the lifecycle state of a single step within a
@@ -215,6 +217,11 @@ func (e *Executor) StartCompoundAtEpoch(epoch uint64, workspaceRoot string, comp
 func (e *Executor) runCompound(ctx context.Context, workspaceRoot string, cr *compoundRun) {
 	state := RunStateSuccess
 	exitCode := 0
+
+	// Steps start with the user's login environment (#562). A Stop or
+	// workspace switch while it is still resolving cancels ctx, which the
+	// loop's first check then reports as stopped before any step started.
+	_ = loginenv.WaitContext(ctx)
 
 	for i := range cr.plan {
 		// Cancellation observed before this step starts. The step at index i is

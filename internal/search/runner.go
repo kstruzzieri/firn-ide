@@ -211,7 +211,10 @@ type runOutcome struct {
 // cleanup is delegated to exec.CommandContext + Wait; exec.CommandContext
 // already kills the child process on context expiry on all supported OSes.
 func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
-	loginenv.Wait() // ripgrep is looked up on the user's login PATH (#562)
+	// ripgrep is looked up on the user's login PATH (#562).
+	if loginenv.WaitContext(ctx) != nil {
+		return runOutcome{Err: errCanceled}
+	}
 	bin, err := rgLookup(rgBinaryName)
 	if err != nil {
 		return runOutcome{Err: fmt.Errorf("ripgrep not found on PATH: %w", err)}

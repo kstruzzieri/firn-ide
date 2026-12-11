@@ -530,3 +530,30 @@ func TestRunRipgrepWaitsForTheLoginEnvironment(t *testing.T) {
 		t.Errorf("search did not use the login PATH: %v", outcome.Err)
 	}
 }
+
+// TestRunRipgrepCanceledWhileWaitingForTheLoginEnvironment: a search canceled
+// before the login environment is ready reports cancellation at once, not a
+// missing ripgrep seconds later.
+func TestRunRipgrepCanceledWhileWaitingForTheLoginEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("login environments are not resolved on Windows")
+	}
+	prevName := rgBinaryName
+	t.Cleanup(func() { rgBinaryName = prevName })
+	rgBinaryName = "firn-no-such-rg"
+	loginenvtest.Start(t, 3*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	began := time.Now()
+	outcome := runRipgrep(ctx, runnerConfig{MatchCap: 10, Timeout: 10 * time.Second},
+		SearchRequest{RequestID: "canceled", Root: t.TempDir(), Query: "needle"}, nil,
+		func(string, LineMatch) bool { return true })
+
+	if !errors.Is(outcome.Err, errCanceled) {
+		t.Errorf("outcome error = %v, want errCanceled", outcome.Err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("runRipgrep took %s after cancel", took)
+	}
+}
