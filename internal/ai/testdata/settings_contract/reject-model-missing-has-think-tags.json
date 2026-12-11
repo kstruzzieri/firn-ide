@@ -46,6 +46,8 @@
           "agent"
         ],
         "hasSlots": false,
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "removable": false
       }
     ],

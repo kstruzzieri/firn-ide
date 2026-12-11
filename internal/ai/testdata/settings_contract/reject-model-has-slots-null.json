@@ -47,6 +47,8 @@
         ],
         "hasThinkTags": false,
         "hasSlots": null,
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "removable": false
       }
     ],

@@ -515,6 +515,8 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   routedUseCases: ['chat'],
   hasThinkTags: false,
   hasSlots: false,
+  hasPrice: false,
+  hasQualityCtxCeiling: false,
   removable: false,
   ...over,
 });

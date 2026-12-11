@@ -1561,8 +1561,10 @@ func projectionEntitiesStructuralCheck(root map[string]json.RawMessage, where st
 		}
 		// hasThinkTags/hasSlots are EXISTENCE facts (amendment 13): the
 		// authored ThinkTags/Slots values themselves never cross the boundary,
-		// only whether a retarget would drop them.
-		for _, key := range []string{"removable", "hasThinkTags", "hasSlots"} {
+		// only whether a retarget would drop them. hasPrice and
+		// hasQualityCtxCeiling likewise say only whether a model change clears
+		// them (#480).
+		for _, key := range []string{"removable", "hasThinkTags", "hasSlots", "hasPrice", "hasQualityCtxCeiling"} {
 			if err := contractBoolField(fields, key, where); err != nil {
 				return err
 			}
@@ -2064,6 +2066,45 @@ func TestProjectionHiddenModelFacts(t *testing.T) {
 	}
 	if err := validateSettingsProjection(p); err != nil {
 		t.Fatalf("projection with hidden facts rejected: %v", err)
+	}
+}
+
+// TestModelProjectionReportsPriceAndCeiling: go-llm v0.8.0 clears a model's
+// hand-written price and quality context ceiling, without asking, when its
+// role moves to another provider or model. The route editor says so before
+// Apply, which it can only do if the projection reports whether each is set.
+// Each fact is checked alone, so two swapped fields cannot pass together.
+func TestModelProjectionReportsPriceAndCeiling(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		price, ceiling bool
+	}{
+		{"neither", false, false},
+		{"price only", true, false},
+		{"ceiling only", false, true},
+		{"both", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := projectionConfig()
+			m := cfg.Models["agent-m"]
+			if tc.price {
+				m.Price = &config.ModelPrice{Input: 3, Output: 15}
+			}
+			if tc.ceiling {
+				m.QualityCtxCeiling = 32768
+			}
+			cfg.Models["agent-m"] = m
+
+			p := buildSettingsProjection(projectionLoaded(cfg), nil)
+			got := projectedModel(t, p, "agent-m")
+			if got.HasPrice != tc.price || got.HasQualityCtxCeiling != tc.ceiling {
+				t.Fatalf("hasPrice = %v, hasQualityCtxCeiling = %v; want %v, %v",
+					got.HasPrice, got.HasQualityCtxCeiling, tc.price, tc.ceiling)
+			}
+			if err := validateSettingsProjection(p); err != nil {
+				t.Fatalf("projection rejected: %v", err)
+			}
+		})
 	}
 }
 

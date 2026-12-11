@@ -30,6 +30,8 @@ const model: ModelProjection = {
   routedUseCases: ['chat'],
   hasThinkTags: false,
   hasSlots: false,
+  hasPrice: false,
+  hasQualityCtxCeiling: false,
   removable: false,
 };
 

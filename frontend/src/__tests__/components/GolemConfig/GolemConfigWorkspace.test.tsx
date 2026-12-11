@@ -36,6 +36,8 @@ const model = (over: Record<string, unknown> = {}) => ({
   routedUseCases: ['agent'],
   hasThinkTags: false,
   hasSlots: false,
+  hasPrice: false,
+  hasQualityCtxCeiling: false,
   removable: false,
   ...over,
 });

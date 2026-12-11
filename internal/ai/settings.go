@@ -237,6 +237,10 @@ type RouteProjection struct {
 // HasThinkTags/HasSlots are EXISTENCE facts only: a real model retarget drops
 // these authored, model-specific members, so the editor has to disclose the
 // loss before staging. The values themselves never cross the boundary.
+// HasPrice/HasQualityCtxCeiling are existence facts too: go-llm clears both,
+// without asking, when the role moves to another provider or model, and keeps
+// both on an edit that stays on the same one, so the editor says so rather
+// than asks.
 //
 // Description is the entry's authored note (config `description`): prose,
 // not an identifier. ASCII line breaks, tabs, NEL (U+0085), and the Unicode
@@ -257,13 +261,15 @@ type ModelProjection struct {
 	CapabilityFacts       CapabilityFacts `json:"capabilityFacts"`
 	ExposedCapabilities   []string        `json:"exposedCapabilities"`
 	// Omitted, never empty: the frontend reads absence as "none".
-	CapabilityOverride []string `json:"capabilityOverride,omitempty"`
-	ThinkMode          string   `json:"thinkMode"`
-	RoutedUseCases     []string `json:"routedUseCases"`
-	Fallbacks          []string `json:"fallbacks,omitempty"`
-	HasThinkTags       bool     `json:"hasThinkTags"`
-	HasSlots           bool     `json:"hasSlots"`
-	Removable          bool     `json:"removable"`
+	CapabilityOverride   []string `json:"capabilityOverride,omitempty"`
+	ThinkMode            string   `json:"thinkMode"`
+	RoutedUseCases       []string `json:"routedUseCases"`
+	Fallbacks            []string `json:"fallbacks,omitempty"`
+	HasThinkTags         bool     `json:"hasThinkTags"`
+	HasSlots             bool     `json:"hasSlots"`
+	HasPrice             bool     `json:"hasPrice"`
+	HasQualityCtxCeiling bool     `json:"hasQualityCtxCeiling"`
+	Removable            bool     `json:"removable"`
 }
 
 // clone deep-copies every slice a projection owns. Settings() and
@@ -644,12 +650,14 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 				KnownCaps: append([]string{}, provider.CanonicalCapabilityNames...),
 			},
 			ExposedCapabilities: exposed, CapabilityOverride: owned,
-			ThinkMode:      m.ThinkMode,
-			RoutedUseCases: append([]string{}, routed[role]...),
-			Fallbacks:      fallbacks,
-			HasThinkTags:   m.ThinkTags != nil,
-			HasSlots:       m.Slots != 0,
-			Removable:      !referenced[role],
+			ThinkMode:            m.ThinkMode,
+			RoutedUseCases:       append([]string{}, routed[role]...),
+			Fallbacks:            fallbacks,
+			HasThinkTags:         m.ThinkTags != nil,
+			HasSlots:             m.Slots != 0,
+			HasPrice:             m.Price != nil,
+			HasQualityCtxCeiling: m.QualityCtxCeiling != 0,
+			Removable:            !referenced[role],
 		})
 	}
 
