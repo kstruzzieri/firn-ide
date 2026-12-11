@@ -712,12 +712,18 @@ describe('glibc floor check', () => {
     });
   });
 
-  it('fails when objdump fails', () => {
+  // The stub prints a table that would pass before it fails, so only
+  // objdump's own exit status can fail the check.
+  it('fails when objdump fails, even after printing symbols', () => {
     withTempDir((dir) => {
-      const result = runCheck(dir, "#!/bin/sh\necho 'objdump: firn: No such file' >&2\nexit 1\n");
+      const result = runCheck(
+        dir,
+        `${printing([symbolLine('2.34', '__libc_start_main')])}echo 'objdump: firn: file truncated' >&2\nexit 1\n`
+      );
 
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain('No such file');
+      expect(result.stderr).toContain('file truncated');
+      expect(result.stdout).not.toContain('newest GLIBC_');
     });
   });
 });

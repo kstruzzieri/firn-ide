@@ -378,7 +378,12 @@ describe('CI Workflow', () => {
           {
             'runs-on'?: unknown;
             container?: unknown;
-            steps?: Array<{ run?: string; uses?: string }>;
+            steps?: Array<{
+              run?: string;
+              uses?: string;
+              if?: unknown;
+              'continue-on-error'?: unknown;
+            }>;
           }
         >;
       };
@@ -422,16 +427,38 @@ describe('CI Workflow', () => {
         const buildIndex = stepTexts.findIndex((text) => text.includes('wails3 task linux:build'));
         if (buildIndex >= 0) {
           linuxBinaryJobs += 1;
-          const checksFloorAfterBuild = stepTexts
+          // The whole command, so a floor such as 2.350 cannot pass as a
+          // substring, on a step after the build that always runs and fails
+          // the job when it fails.
+          const floorCheck = steps
             .slice(buildIndex + 1)
-            .some((text) =>
-              text.includes(`.github/scripts/check-glibc-floor.sh bin/firn ${LINUX_FLOOR.glibc}`)
+            .find(
+              (step) =>
+                step.run?.trim() ===
+                `sh .github/scripts/check-glibc-floor.sh bin/firn ${LINUX_FLOOR.glibc}`
             );
-          expect({ file, job: jobName, container: job.container, checksFloorAfterBuild }).toEqual({
+          expect({
+            file,
+            job: jobName,
+            container: job.container,
+            floorCheck: floorCheck && {
+              if: floorCheck.if,
+              continueOnError: floorCheck['continue-on-error'],
+            },
+          }).toEqual({
             file,
             job: jobName,
             container: LINUX_FLOOR.image,
-            checksFloorAfterBuild: true,
+            floorCheck: { if: undefined, continueOnError: undefined },
+          });
+        } else {
+          // Every other Linux job runs on the runner itself. Backend Tests
+          // also needs its non-root user: the tests that check a permission
+          // refusal skip as root.
+          expect({ file, job: jobName, container: job.container }).toEqual({
+            file,
+            job: jobName,
+            container: undefined,
           });
         }
 

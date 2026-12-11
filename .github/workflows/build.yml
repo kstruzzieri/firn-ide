@@ -33,10 +33,14 @@ jobs:
     steps:
       # The container ships without Git. Without it actions/checkout downloads
       # the files with no repository, and the bindings check below needs one.
+      # Steps here run as root in a workspace the runner's user owns, so Git
+      # refuses it as dubious ownership unless it is marked safe; checkout's
+      # own safe.directory setting does not reach later steps.
       - name: Install Git
         run: |
           apt-get update
           apt-get install -y ca-certificates git
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - uses: actions/checkout@v4
 
