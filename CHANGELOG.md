@@ -77,8 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The Linux download still runs on Ubuntu 22.04 and newer: it needs glibc 2.35
   or later and WebKit2GTK 4.1, which the README's Linux install steps now say.
-  Firn's builds moved off an Ubuntu image GitHub is retiring, and every build
-  now checks that the Linux binary needs no newer glibc. (#527)
+  Firn's builds moved off an Ubuntu image GitHub is retiring, and each Linux
+  build now checks that the binary needs no newer glibc. (#527)
 
 ### Fixed
 
