@@ -93,7 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A provider whose `cache_affinity` names a mode that does not exist, or that
   is set on an Ollama provider, is now named when the configuration is
-  rejected. (#480)
+  rejected. Setting `"cache_affinity": "none"` on an opencode.ai provider now
+  stops Golem chat from sending that provider a session key. (#480)
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
