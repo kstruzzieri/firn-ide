@@ -503,6 +503,48 @@ func TestMessageGenerator_Generate_DoesNotSendToolReadResultsToProvider(t *testi
 	}
 }
 
+// The staged diff is the only content a commit message may use, so the model
+// is offered no tools at all rather than four it could never run.
+func TestGenerateOffersNoTools(t *testing.T) {
+	provider := gittest.Start(t, "feat: add line", nil)
+	root := t.TempDir()
+	if _, _, err := NewMessageGenerator().generate(context.Background(), root, sampleDiff, 0, stubModel(t, root), nil); err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(<-provider.Requests, &request); err != nil {
+		t.Fatal(err)
+	}
+	if tools, ok := request["tools"]; ok && string(tools) != "[]" && string(tools) != "null" {
+		t.Fatalf("generation request offers tools %s, want none", tools)
+	}
+}
+
+// A model that thinks but never answers gets no second request here: with one
+// step allowed, go-llm v0.8.0's reasoning-only answer recovery cannot fire, so
+// generation fails as an unusable message instead of paying for another call.
+func TestGenerateDoesNotRetryReasoningOnlyReply(t *testing.T) {
+	var calls atomic.Int32
+	provider := gittest.Start(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"model\":\"qwen3-coder-next:latest\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"the subject should mention the added line\"},\"finish_reason\":\"stop\"}]}\n\n")
+		} else {
+			_, _ = fmt.Fprint(w, "data: {\"model\":\"qwen3-coder-next:latest\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"feat: recovered\"},\"finish_reason\":\"stop\"}]}\n\n")
+		}
+		_, _ = fmt.Fprint(w, "data: {\"model\":\"qwen3-coder-next:latest\",\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":2,\"total_tokens\":4}}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+
+	root := t.TempDir()
+	if _, _, err := NewMessageGenerator().generate(context.Background(), root, sampleDiff, 0, stubModel(t, root), nil); err == nil || !strings.Contains(err.Error(), "unusable") {
+		t.Fatalf("Generate() error = %v, want a reasoning-only reply rejected as unusable", err)
+	}
+	if got := len(provider.Requests); got != 1 {
+		t.Fatalf("provider requests = %d, want one", got)
+	}
+}
+
 func TestMessageGenerator_Generate_PropagatesCancellation(t *testing.T) {
 	started := make(chan struct{})
 	gittest.Start(t, "", func(_ http.ResponseWriter, r *http.Request) {
