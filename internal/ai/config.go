@@ -97,8 +97,9 @@ type loadedAgentConfig struct {
 }
 
 // loadDefaultAgentConfig discovers the go-llm provider config exactly the way
-// the pinned go-llm config.Default does — $GO_LLM_CONFIG, ./models.json, the
-// platform user config dir, then the legacy ~/.config path — without invoking
+// the pinned go-llm config.Default does — $GO_LLM_CONFIG, ./models.json
+// (unless it is the same file as one of the next two), the platform user
+// config dir, then the legacy ~/.config path — without invoking
 // config.Default itself, because Firn needs the selected source path back.
 // The selected file is canonicalized and loaded exactly once, by
 // loadConfigDocument. No discovery step performs network I/O.
@@ -237,7 +238,12 @@ func parseWorkingDirectoryConfig(path string, data []byte) (*config.Document, er
 
 // discoverAgentConfigSource mirrors the pinned go-llm discovery order and
 // reports which branch matched. A set $GO_LLM_CONFIG always decides —
-// set-but-empty is an error, never a fallthrough, matching go-llm.
+// set-but-empty is an error, never a fallthrough, matching go-llm. A
+// ./models.json that is the same file (os.SameFile) as the user-config or
+// legacy candidate is that candidate, path and origin both, as in go-llm
+// v0.8.0's config/config.go: Firn started inside the user's config folder, or
+// in a directory that links to the user's config, is reading the user's own
+// file, so the working-directory key-reference refusal does not apply to it.
 func discoverAgentConfigSource() (string, sourceOrigin, error) {
 	if envPath, ok := os.LookupEnv("GO_LLM_CONFIG"); ok {
 		if envPath == "" {
@@ -245,19 +251,28 @@ func discoverAgentConfigSource() (string, sourceOrigin, error) {
 		}
 		return envPath, originEnv, nil
 	}
-	if _, err := os.Stat("models.json"); err == nil {
-		return "models.json", originWorkingDirectory, nil
+	type candidate struct {
+		path   string
+		origin sourceOrigin
 	}
+	var candidates []candidate
 	if configDir, err := os.UserConfigDir(); err == nil {
-		path := filepath.Join(configDir, "go-llm", "models.json")
-		if _, err := os.Stat(path); err == nil {
-			return path, originUserConfig, nil
-		}
+		candidates = append(candidates, candidate{filepath.Join(configDir, "go-llm", "models.json"), originUserConfig})
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		path := filepath.Join(home, ".config", "go-llm", "models.json")
-		if _, err := os.Stat(path); err == nil {
-			return path, originLegacy, nil
+		candidates = append(candidates, candidate{filepath.Join(home, ".config", "go-llm", "models.json"), originLegacy})
+	}
+	if wd, err := os.Stat("models.json"); err == nil {
+		for _, c := range candidates {
+			if info, err := os.Stat(c.path); err == nil && os.SameFile(wd, info) {
+				return c.path, c.origin, nil
+			}
+		}
+		return "models.json", originWorkingDirectory, nil
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c.path); err == nil {
+			return c.path, c.origin, nil
 		}
 	}
 	return "", originNone, fmt.Errorf("%w: no configuration found at any discovery location", ErrAgentConfigMissing)

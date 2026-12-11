@@ -1815,6 +1815,61 @@ func TestMapConfigDiagnosticSubjectKinds(t *testing.T) {
 	}
 }
 
+// go-llm v0.8.0 refuses a bad quality_ctx_ceiling, price or cache_affinity at
+// load. The page names the role or provider at fault and the shared code's
+// sentence; which field is wrong exists only in go-llm's error text, which
+// Firn never shows.
+func TestLoadDiagnosticsForCeilingPriceAndCacheAffinity(t *testing.T) {
+	body := func(providers, models string) string {
+		return `{"providers": {` + providers + `}, "models": {` + models + `}, "defaults": {"agent": "a-m"}}`
+	}
+	const local = `"local": {"base_url": "http://localhost:11434"}`
+	role := func(name, extra string) string {
+		return `"` + name + `": {"name": "m", "provider": "local", "type": "dense", "capabilities": ["chat", "stream", "tool_call"]` + extra + `}`
+	}
+	cases := []struct {
+		name, body string
+		want       Diagnostic
+	}{
+		{"negative quality_ctx_ceiling",
+			body(local, role("a-m", `, "quality_ctx_ceiling": -1`)),
+			Diagnostic{Code: codeModelInvalid, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"conflicting quality_ctx_ceiling on one selector",
+			body(local, role("a-m", `, "quality_ctx_ceiling": 4096`)+", "+role("b-m", `, "quality_ctx_ceiling": 8192`)),
+			Diagnostic{Code: codeSelectorConflict, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"price without output",
+			body(local, role("a-m", `, "price": {"input": 1}`)),
+			Diagnostic{Code: codeModelInvalid, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"conflicting price on one selector",
+			body(local, role("a-m", `, "price": {"input": 1, "output": 2}`)+", "+role("b-m", `, "price": {"input": 1, "output": 3}`)),
+			Diagnostic{Code: codeSelectorConflict, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"unknown cache_affinity",
+			body(local+`, "oai": {"base_url": "http://localhost:8080", "api_format": "openai-compat", "cache_affinity": "bogus"}`, role("a-m", "")),
+			Diagnostic{Code: codeConfigInvalid, SubjectKind: "provider", SubjectName: "oai", Blocking: true}},
+		{"cache_affinity on an ollama provider",
+			body(`"local": {"base_url": "http://localhost:11434", "cache_affinity": "openai"}`, role("a-m", "")),
+			Diagnostic{Code: codeConfigInvalid, SubjectKind: "provider", SubjectName: "local", Blocking: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxAgentConfigEnv(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("GO_LLM_CONFIG", writeAgentConfigBody(t, tc.body))
+			loaded, err := loadDefaultAgentConfig()
+			if err == nil {
+				t.Fatal("the configuration loaded, want a refusal")
+			}
+			p := buildSettingsProjection(loaded, err)
+			if p.State != "invalid" || len(p.Diagnostics) != 1 || p.Diagnostics[0] != tc.want {
+				t.Fatalf("projection = %+v, want invalid with %+v", p, tc.want)
+			}
+			if err := validateSettingsProjection(p); err != nil {
+				t.Fatalf("projection breaks the contract: %v", err)
+			}
+		})
+	}
+}
+
 // TestSettingsDiagnosticCodesContractOrder pins the Firn-side vocabulary
 // exactly as spec §5.6 aliases it — Slice A's 21 codes, the working-directory
 // key reference refusal (#524), and the ten Slice B action/write codes. The frontend's DIAGNOSTIC_CODES mirrors this list
