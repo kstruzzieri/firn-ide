@@ -73,7 +73,7 @@
   },
   {
     "input": "invalid_argument",
-    "output": "invalid_argument",
+    "output": "config_invalid",
     "keepSubject": true,
     "blocking": true
   },
