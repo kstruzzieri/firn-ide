@@ -15,7 +15,9 @@
  *   them is outside Firn's floor table, the change needs an explicit
  *   "requirements unknown" acknowledgement the backend re-derives and verifies;
  * - a real retarget drops the authored, model-specific ThinkTags/Slots, which
- *   the projection reports only as existence facts (§5.2b, plan amendment 13).
+ *   the projection reports only as existence facts (§5.2b, plan amendment 13);
+ *   a move to another provider or model also clears a hand-written price and
+ *   quality context ceiling, which go-llm does without asking (#480).
  *
  * Three more block Done outright, because the backend would refuse the
  * request: a floor capability the checked set lacks (never ticked for the
@@ -239,18 +241,22 @@ const reachClauses = (reach: EditReach): ReactNode => {
   ));
 };
 
+/** Amendment 13's sentence for hidden facts a model change removes; '' for none. */
+const handSetNotice = (names: readonly string[]): string =>
+  names.length === 0
+    ? ''
+    : `The current model has ${names.join(' and ')} set up by hand. Changing the model ${names.length === 1 ? 'removes it' : 'removes them'}.`;
+
 /**
  * Amendment 13 copy, one clause per hidden fact the current model carries.
  * Reading order is the amendment's; the drop SET stays in transport order
  * (`slots` before `think_tags`), which is what the backend compares against.
  */
-const dropNotice = (thinkTags: boolean, slots: boolean): string => {
-  const names = [
+const dropNotice = (thinkTags: boolean, slots: boolean): string =>
+  handSetNotice([
     ...(thinkTags ? ['custom think tags'] : []),
     ...(slots ? ['slot configuration'] : []),
-  ];
-  return `The current model has ${names.join(' and ')} set up by hand. Changing the model ${names.length === 1 ? 'removes it' : 'removes them'}.`;
-};
+  ]);
 
 export interface RouteEditorProps {
   /** DOM id root; also the `aria-controls` target of the disclosure button. */
@@ -819,6 +825,25 @@ export function RouteEditor({
     current === null || facts === null || isOverride
       ? []
       : DROP_ORDER.filter((field) => (field === 'slots' ? current.hasSlots : current.hasThinkTags));
+
+  /**
+   * [#480] go-llm clears a hand-written price and quality context ceiling when
+   * the role moves to another provider or model, keeps both on any edit that
+   * stays on the same one, and asks for no confirmation. So this is said, not
+   * asked, and gated on the provider or model name alone: never on `drops`,
+   * whose confirm set go-llm takes only as slots and think_tags, and never on
+   * `isOverride`, since a new window on the same model keeps both. '' when the
+   * change clears neither.
+   */
+  const pricingNotice =
+    current === null ||
+    facts === null ||
+    (current.provider === facts.provider && current.modelName === facts.model)
+      ? ''
+      : handSetNotice([
+          ...(current.hasPrice ? ['a price'] : []),
+          ...(current.hasQualityCtxCeiling ? ['a quality context ceiling'] : []),
+        ]);
 
   /**
    * [W4-9] A role joining a selector cannot set a Think mode a sibling on it
@@ -1649,6 +1674,14 @@ export function RouteEditor({
         </div>
       )}
 
+      {/* [#480] After the drop question, so its "Remove them" never reads as
+          covering these: go-llm asks nothing for them, so neither does this. */}
+      {pricingNotice !== '' && (
+        <div className={styles.disclosure} data-tone="caution">
+          <p className={styles.disclosureText}>{pricingNotice}</p>
+        </div>
+      )}
+
       {/* [W4-7] A required cap the model lacks is named, never ticked for the
           user: the tick is an assertion go-llm takes as truth. [#311] One the
           model declares was unticked here: that is a removal from every route
@@ -1707,6 +1740,7 @@ export function RouteEditor({
                   Golem chat and commit messages will use <strong>{facts.model}</strong> via{' '}
                   {facts.provider}.
                 </li>
+                {pricingNotice !== '' && <li>{pricingNotice}</li>}
                 <li>The golem CLI uses this setting too when it loads the same configuration.</li>
                 {(current?.fallbacks?.length ?? 0) > 0 && (
                   <li>Its fallbacks are under Shared configuration.</li>

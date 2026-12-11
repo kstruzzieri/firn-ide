@@ -353,6 +353,40 @@ describe('the picker', () => {
     for (const name of [...ROLE_ONLY_NAMES, 'agent-m'])
       expect(message.textContent).not.toMatch(new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`));
   });
+
+  it('[#480] says the pick clears a hand-written price and quality ceiling, and asks nothing', async () => {
+    const reload = hybrid();
+    const models = reload.projection.models as Array<Record<string, unknown>>;
+    reload.projection = {
+      ...reload.projection,
+      models: models.map((model) =>
+        model.role === 'fast' ? { ...model, hasPrice: true, hasQualityCtxCeiling: true } : model
+      ),
+    };
+    await mount(reload);
+    const fold = await openPicker();
+    await userEvent.click(
+      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+    );
+    expect(
+      within(within(fold).getByTestId('golem-impact'))
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toContain(
+      'The current model has a price and a quality context ceiling set up by hand. Changing the model removes them.'
+    );
+    expect(within(fold).queryByRole('checkbox')).toBeNull();
+
+    // Use model applies at once, and the request is the one without them.
+    (ApplyGolemSettings as jest.Mock).mockResolvedValue({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+    });
+    await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
+    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+    expect(lastApply().changes).toEqual(pinnedRequest().changes);
+  });
 });
 
 describe('Use model', () => {
