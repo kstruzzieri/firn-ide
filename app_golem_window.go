@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	goruntime "runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -239,7 +240,8 @@ func asLiveWindow(w application.Window) application.Window {
 	return w
 }
 
-// callerRole identifies the actual live handle from beta.16 WindowKey.
+// callerRole identifies the actual live handle from Wails' WindowKey, which
+// v3.1.0 sets to the calling window whenever the call resolves one.
 // Pass nil for an absent handle, never a typed nil pointer in an interface —
 // but a typed nil is normalized defensively rather than trusted from callers.
 func callerRole(ctx context.Context, mainWindow, satelliteWindow application.Window) (string, error) {
@@ -504,6 +506,7 @@ func clampGolemAxis(value, low, high int) int {
 // result. The minimums drop below the normal 380x520 only when the reachable
 // work area itself is smaller.
 func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOptions {
+	width, height := golemCreateSize(frame.Width, frame.Height, goruntime.GOOS)
 	return application.WebviewWindowOptions{
 		Name:            golemWindowNameGolem,
 		Title:           golemWindowTitle,
@@ -512,8 +515,8 @@ func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOpt
 		InitialPosition: application.WindowXY,
 		X:               frame.X,
 		Y:               frame.Y,
-		Width:           frame.Width,
-		Height:          frame.Height,
+		Width:           width,
+		Height:          height,
 		MinWidth:        min(golemWindowMinWidth, frame.Width),
 		MinHeight:       min(golemWindowMinHeight, frame.Height),
 		// The same ground and Mac appearance as the main window (main.go).
@@ -530,6 +533,20 @@ func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOpt
 	}
 }
 
+// golemCreateSize is the size to ask Wails for so the satellite comes out at
+// width x height. On macOS, Wails v3.1.0 (and beta.16 before it) creates every
+// window with a content rect of width-1 x height-1, and since a closing or
+// quitting satellite saves its real frame and the next launch creates it at
+// that frame, the window lost a point in each direction on every restart.
+// TestWailsStillCreatesMacOSWindowsAPointShort fails when Wails stops doing
+// that, which is when the darwin case has to go.
+func golemCreateSize(width, height int, goos string) (int, int) {
+	if goos == "darwin" {
+		return width + 1, height + 1
+	}
+	return width, height
+}
+
 // ---------------------------------------------------------------------------
 // Bounded retirement observer
 // ---------------------------------------------------------------------------
@@ -540,8 +557,9 @@ func golemWindowOptions(frame appstate.GolemWindow) application.WebviewWindowOpt
 // absence of the captured native id from the window manager is the completion
 // signal.
 func waitGolemWindowRemoved(ctx context.Context, retiringID uint, present func(uint) bool) error {
-	// ponytail: no portable retired-window event in beta.16; bounded close-only
-	// polling can be replaced when Wails supplies that completion event.
+	// ponytail: Wails v3.1.0 still has no portable retired-window event (macOS's
+	// WindowWillClose fires before Window.Remove); bounded close-only polling can
+	// be replaced when Wails supplies that completion event.
 	waitCtx, cancel := context.WithTimeout(ctx, golemRetirementCap)
 	defer cancel()
 	ticker := time.NewTicker(golemRetirementPoll)
@@ -752,12 +770,12 @@ func (a *App) installGolemHooks(window application.Window, instance uint64, id u
 // and turned into the same re-dock request the binding makes. It never calls
 // shouldQuit and never starts a second quit handshake.
 //
-// A permitted quit allows destruction. beta.16's cleanup never actually
-// dispatches this hook for it (App.cleanup Close()es every window and nils
-// the window map under the same lock the event consumer needs, so the queued
-// WindowClosing finds no window), which is why the drain saves the frame
-// itself in saveGolemFrameForShutdown before the platform quit; the save here
-// is only a fallback for a runtime that does dispatch it.
+// A permitted quit allows destruction. Wails' cleanup, as of v3.1.0, never
+// actually dispatches this hook for it (App.cleanup Close()es every window
+// and nils the window map under the same lock the event consumer needs, so
+// the queued WindowClosing finds no window), which is why the drain saves the
+// frame itself in saveGolemFrameForShutdown before the platform quit; the save
+// here is only a fallback for a runtime that does dispatch it.
 func (a *App) handleGolemWindowClosing(instance uint64, id uint, cancel func()) {
 	if a.quitPermitted() {
 		a.saveGolemFrameForQuit(instance, id)

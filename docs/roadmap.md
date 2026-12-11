@@ -37,7 +37,7 @@ Firn IDE brings the focused, keyboard-first productivity of JetBrains IDEs to a 
 | Code Quality | **IN PROGRESS** | #42 closed; #41 remains an incremental extraction constraint, not a standalone refactor project |
 | Accessibility | **COMPLETE** | #43 closed via PR #201 after the WCAG AA remainder and automated evidence landed; a human VoiceOver/NVDA pass remains prudent release validation |
 | Future Features | **IN PROGRESS** | #44 shipped via PR #206 and is closed; #45/#46 are unlocked; #226 Golem chat panel shipped via PR #262 on the #165 embedded runtime; #263 Phase 1 and slices A and B shipped via PRs #269/#270/#272, Slice C named profiles and the narrow-pane redesign via PR #333 (2026-09-18, closing #284/#308/#309/#310/#315), exposure chips, filled model cards and the model note via PR #343 (2026-09-20), the staged-changes bar's deltas in the rows' amber-italic glyph via PR #347 (2026-09-21, closing #345), each routing row's role line and the Defined models band via PR #354 (2026-09-24, closing #344/#348), and text separators for assistive technology via PR #357 (2026-09-25, closing #356), all after the release; #285 phase routing shipped via PR #287, and #271 center panel and undock shipped via PR #288; #264/#265, the polish follow-ups #289/#291, the role picker (#353), and the configuration-workspace follow-ups filed from its live gates and reviews (#293, #317, #319, #321, #323, #336, #340-#342; the rest filed then, #307, #311, #314, #316, #318, #322, #335, #337, #338, #349, #350 and #355, are closed) remain open, with #312 and #339 closed as shipped in #333 and #334 folded into #353; the new-chat, run-profile and restore defects #359-#361 are scheduled by the release contracts |
-| Platform | **COMPLETE** | #273 Wails v3.0.0-beta.16 host migration shipped via PRs #274/#280; macOS floor raised to 12, Linux pinned to WebKit2GTK 4.1 (GTK3); #527 moved CI off the retiring `ubuntu-22.04` image and raised the Linux floor to glibc 2.39 (Ubuntu 24.04); #281 (GTK4 + WebKitGTK 6.0, gates v3.1) and #282 hygiene follow-ups open |
+| Platform | **COMPLETE** | #273 Wails v3.0.0-beta.16 host migration shipped via PRs #274/#280; macOS floor raised to 12, Linux pinned to WebKit2GTK 4.1 (GTK3); #527 moved CI off the retiring `ubuntu-22.04` image and raised the Linux floor to glibc 2.39 (Ubuntu 24.04); #526 moves the pin to v3.1.0, whose tree still ships GTK3; #281 (GTK4 + WebKitGTK 6.0) and #282 hygiene follow-ups open |
 | Bug Fixes | **COMPLETE** | #33, #34, #194, and #204 closed; linked-worktree Git isolation shipped via PR #197; editor nav-scroll (#216/#218) and clipped run-profile adopt button (#227) fixed |
 
 ---
@@ -164,8 +164,9 @@ the previous wave are listed first:
    Linux stays on WebKit2GTK 4.1 behind the `gtk3` tag. Golem contract results
    are validated on the raw wire payload through nine `Call.ByID` adapter
    overrides, because v3 generated constructors default missing required fields
-   before the validators run. Linux must move to GTK4/WebKitGTK 6.0 (#281)
-   before v3.1, which drops the GTK3 path.
+   before the validators run. The move to GTK4/WebKitGTK 6.0 is #281. Wails
+   v3.1.0 still ships the GTK3 path (#526 adopts it), so GTK3 is checked in
+   each tag's tree rather than assumed gone from v3.1.
 2. **#263 — Golem configuration workspace, via PRs #269/#270/#272:** Phase 1
    read-only projection and diagnostics, Slice A complete projection with typed
    diagnostics, and Slice B transactional writes. Shipped next, in
@@ -270,7 +271,7 @@ PR #227 additionally fixed a clipped adopt button in the run-profile card action
 | P2 | #264 Golem durable multi-conversation | Persist and switch between conversations; the New chat reset shipped with #226 is the in-memory slice of this, and #361 (v0.14.0) makes it reset the backend thread too. Its design moves to v0.16.0 (v0.15.0 amendment, 2026-10-24). |
 | P3 | #265 Golem token and context usage | Blocked: needs go-llm to emit usage on its run events first. |
 | Closed | #273 Wails v3 migration | Shipped via PRs #274/#280 in v0.12.0; host access confined to the `frontend/src/wails/` adapter, macOS floor 12, Linux on WebKit2GTK 4.1 behind the `gtk3` tag. |
-| P1 | #281 Linux GTK4 + WebKitGTK 6.0 | Required before Wails v3.1, which removes the gtk3 path v0.12.0 targets. Do not adopt v3.1 first. |
+| P1 | #281 Linux GTK4 + WebKitGTK 6.0 | Wails v3.1.0 still ships the gtk3 path (#526 adopts it), but upstream may remove it in a future release: check each Wails tag's tree for it before adopting the tag. Follows #526 and #527. |
 | Closed | #373 Go toolchain past 1.25 | Shipped via PR #420 on 2026-10-10 (v0.14.0 Stretch): `toolchain go1.27.2`, golangci-lint v2.14.0, garble v0.18.0 hint, bindings regenerated; `govulncheck` reports no vulnerabilities on 1.27.2. |
 | Closed | #376 `govulncheck` in CI | Shipped via PR #412 on 2026-10-03: a scheduled and pull-request scan of a release-tagged Linux build with govulncheck v1.8.0 in binary mode. Its first red run (2026-10-09, ten go1.25.14 standard-library findings) is what triggered #373. |
 | P2 | #282 Wails v3 hygiene | The open items from the #273 review triage. |

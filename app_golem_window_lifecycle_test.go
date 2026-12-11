@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1473,9 +1474,9 @@ func TestQuitDuringTransfer(t *testing.T) {
 	h.transferBackToMain(90, true)
 
 	// The real path: the close drain permits the quit and saves the frame
-	// before asking the platform to quit. beta.16's shutdown never dispatches
-	// the satellite's WindowClosing hook (cleanup nils the window map under the
-	// lock the event consumer needs), so nothing else would save it.
+	// before asking the platform to quit. Wails' shutdown, as of v3.1.0, never
+	// dispatches the satellite's WindowClosing hook (cleanup nils the window map
+	// under the lock the event consumer needs), so nothing else would save it.
 	h.app.quitFn = func() {}
 	h.app.permitAndQuit()
 	if !h.app.quitPermitted() {
@@ -2150,8 +2151,11 @@ func TestLoadGolemWindowPreferenceMarksRestorePending(t *testing.T) {
 		t.Fatalf("second OpenGolemWindow: %v", err)
 	}
 	options := h.lastOptions()
-	if options.X != 40 || options.Y != 50 || options.Width != 500 || options.Height != 760 {
-		t.Fatalf("restored options = %+v, want the persisted frame", options)
+	// The persisted 500x760, asked of Wails through golemCreateSize.
+	width, height := golemCreateSize(500, 760, goruntime.GOOS)
+	if options.X != 40 || options.Y != 50 || options.Width != width || options.Height != height {
+		t.Fatalf("restored options = %+v, want the persisted frame at (40,50) asking for %dx%d",
+			options, width, height)
 	}
 	if options.MinWidth != golemWindowMinWidth || options.MinHeight != golemWindowMinHeight {
 		t.Fatalf("minimums = %dx%d, want %dx%d",
@@ -2446,9 +2450,13 @@ func TestFirstUndockPersistsPlacedFrame(t *testing.T) {
 	if got.Width <= 0 || got.Height <= 0 {
 		t.Fatalf("saved frame = %+v, want a real frame, not an empty one", got)
 	}
-	want := appstate.GolemWindow{X: options.X, Y: options.Y, Width: options.Width, Height: options.Height}
-	if got.X != want.X || got.Y != want.Y || got.Width != want.Width || got.Height != want.Height {
-		t.Fatalf("saved frame = %+v, want the placed frame %+v", got, want)
+	// The options ask Wails for golemCreateSize of the placed frame, so the
+	// saved frame is the one whose corrected size the options carry.
+	width, height := golemCreateSize(got.Width, got.Height, goruntime.GOOS)
+	want := appstate.GolemWindow{X: options.X, Y: options.Y, Width: got.Width, Height: got.Height}
+	if got.X != options.X || got.Y != options.Y || width != options.Width || height != options.Height {
+		t.Fatalf("saved frame = %+v, want the placed frame behind the creation request (%d,%d) %dx%d",
+			got, options.X, options.Y, options.Width, options.Height)
 	}
 	if held := h.app.golemLastNormalFrame(); held != want {
 		t.Fatalf("lastNormal = %+v, want the placed frame %+v", held, want)

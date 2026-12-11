@@ -132,7 +132,7 @@ project does not keep; see
 | `frontend/package-lock.json` | the top-level `version` and `packages[""].version` only; no test guards them |
 | `build/darwin/Info.plist` | `CFBundleShortVersionString`, `CFBundleVersion` |
 | `build/darwin/Info.dev.plist` | `CFBundleShortVersionString`, `CFBundleVersion` |
-| `build/windows/info.json` | `fixed.file_version`, `info.0000.ProductVersion` |
+| `build/windows/info.json` | `fixed.file_version`, `fixed.product_version`, `info.0409.FileVersion`, `info.0409.ProductVersion` |
 | `build/windows/wails.exe.manifest` | `assemblyIdentity` version, as `X.Y.Z.0` |
 | `CHANGELOG.md` | the release section and the comparison links |
 

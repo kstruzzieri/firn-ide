@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	goruntime "runtime"
 	"strings"
 	"testing"
+
+	"firn/internal/appstate"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -116,5 +123,71 @@ func TestValidateGolemWindowMessageRoles(t *testing.T) {
 				t.Fatalf("err = %v, want containing %q", err, tc.err)
 			}
 		})
+	}
+}
+
+// Firn saves the Golem window's real size and creates it at that size on the
+// next launch, so a window created even one point short shrinks on every
+// restart. Wails creates macOS windows a point short in each direction, and
+// golemCreateSize asks for one more there and nowhere else.
+func TestGolemCreateSizeCancelsTheMacOSShortfall(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		goos          string
+		width, height int
+	}{
+		{goos: "darwin", width: 481, height: 721},
+		{goos: "linux", width: 480, height: 720},
+		{goos: "windows", width: 480, height: 720},
+	} {
+		width, height := golemCreateSize(480, 720, tc.goos)
+		if width != tc.width || height != tc.height {
+			t.Errorf("golemCreateSize(480, 720, %q) = %dx%d, want %dx%d",
+				tc.goos, width, height, tc.width, tc.height)
+		}
+	}
+
+	options := golemWindowOptions(appstate.GolemWindow{X: 10, Y: 20, Width: 480, Height: 720})
+	wantWidth, wantHeight := 480, 720
+	if goruntime.GOOS == "darwin" {
+		wantWidth, wantHeight = 481, 721
+	}
+	if options.Width != wantWidth || options.Height != wantHeight {
+		t.Fatalf("golemWindowOptions on %s asks for %dx%d, want %dx%d",
+			goruntime.GOOS, options.Width, options.Height, wantWidth, wantHeight)
+	}
+	// The minimums and the position are the placed frame's own: only the size
+	// Wails is asked for makes up the shortfall.
+	if options.X != 10 || options.Y != 20 || options.MinWidth != golemWindowMinWidth ||
+		options.MinHeight != golemWindowMinHeight {
+		t.Fatalf("golemWindowOptions position and minimums = (%d,%d) %dx%d, want (10,20) %dx%d",
+			options.X, options.Y, options.MinWidth, options.MinHeight,
+			golemWindowMinWidth, golemWindowMinHeight)
+	}
+}
+
+// golemCreateSize compensates for one line of the pinned Wails module. When
+// Wails stops creating macOS windows a point short, this fails, and
+// golemCreateSize's darwin case has to go: left in, it would grow the Golem
+// window by a point on every restart.
+func TestWailsStillCreatesMacOSWindowsAPointShort(t *testing.T) {
+	t.Parallel()
+
+	// The source this test binary was compiled against, found through a Wails
+	// function's recorded file, not through `go list`: TestMain moves HOME,
+	// and with it the default module cache.
+	pc := reflect.ValueOf(application.NewWindow).Pointer()
+	file, _ := goruntime.FuncForPC(pc).FileLine(pc)
+	dir := filepath.Dir(file)
+	src, err := os.ReadFile(filepath.Join(dir, "webview_window_darwin.go"))
+	if err != nil {
+		t.Fatalf("read the Wails macOS window source beside %s: %v", file, err)
+	}
+	const shortfall = "NSRect contentRect = NSMakeRect(0, 0, width-1, height-1);"
+	if !bytes.Contains(src, []byte(shortfall)) {
+		t.Fatalf("%s no longer contains %q: re-check how this Wails sizes a macOS window, "+
+			"and if it no longer comes out a point short, remove golemCreateSize's darwin case",
+			dir, shortfall)
 	}
 }

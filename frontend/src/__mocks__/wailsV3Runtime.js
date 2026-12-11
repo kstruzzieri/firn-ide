@@ -27,7 +27,7 @@ const Call = {
   ByName: jest.fn(() => CancellablePromise.resolve()),
 };
 // The creation functions below are a verbatim copy of the shipped
-// node_modules/@wailsio/runtime/dist/create.js (@wailsio/runtime 3.0.0-beta.16,
+// node_modules/@wailsio/runtime/dist/create.js (@wailsio/runtime 3.1.0,
 // pinned in frontend/package.json). The generated bindings run them for real,
 // so a test that parses a generated instance is only as faithful as this copy:
 // any divergence from the shipped file is a bug, not a licence.

@@ -81,7 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GitHub is retiring, and each Linux build now checks that it was built on
   that glibc and that the binary needs no newer one. (#527)
 
+- Firn runs on Wails v3.1.0, a stable release of the desktop framework it is
+  built on, instead of the v3.0.0-beta.16 preview. Linux keeps GTK 3 and
+  WebKitGTK 4.1, so the same libraries run Firn as before. On Windows, the file
+  properties of `firn.exe` show its version and product details. (#526)
+
 ### Fixed
+
+- On macOS, the undocked Golem window keeps its saved size across restarts.
+  Before, it came back a point narrower and shorter every time Firn started.
+  (#526)
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,

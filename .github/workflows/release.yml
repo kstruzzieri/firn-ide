@@ -38,7 +38,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Install Wails
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.16
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 
       # The Taskfile's common:install:frontend:deps step installs frontend
       # deps exactly once inside wails3 task <os>:build; a second install
@@ -92,7 +92,7 @@ jobs:
       # The CLI links WebKit itself on Linux; without -tags gtk3 it wants
       # GTK4/WebKitGTK 6.0 rather than the WebKit2GTK 4.1 Firn targets (#281).
       - name: Install Wails
-        run: go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.16
+        run: go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 
       # The Taskfile's common:install:frontend:deps step installs frontend
       # deps exactly once inside wails3 task <os>:build; a second install
@@ -136,7 +136,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Install Wails
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.16
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 
       # The Taskfile's common:install:frontend:deps step installs frontend
       # deps exactly once inside wails3 task <os>:build; a second install

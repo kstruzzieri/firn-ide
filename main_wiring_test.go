@@ -22,6 +22,10 @@ import (
 //     bindings resolve to nothing and the entire frontend API is dead.
 //   - ShouldQuit: app.shouldQuit: the §5.5 close handshake's OS edge. Absent,
 //     Cmd+Q quits immediately and skips the drain.
+//   - DisableDefaultSignalHandler: true: Wails v3.1.0 starts a SIGINT/SIGTERM
+//     handler that asks for one quit and then stops reading signals, so once
+//     a user cancels that quit, every later signal is swallowed and only
+//     SIGKILL ends Firn. Disabled, a signal ends Firn at once, as on beta.16.
 //   - app.v3app and app.mainWindow: the handles (*App).emit, (*App).quit,
 //     ToggleMaximize and OpenFolderDialog need; unset, they all no-op.
 //   - the events.Common.WindowClosing hook calling app.handleMainWindowClosing:
@@ -213,8 +217,8 @@ func callsMenuSet(node ast.Node) bool {
 
 // menuSetSkipsLinux reports whether node sets the application menu inside
 // `if goruntime.GOOS != "linux"` (#645). On GTK3 Wails draws any application
-// menu as a classic menu bar under the title bar, and its accelerators are
-// never wired there, so Linux gets no menu at all.
+// menu as a classic menu bar under the title bar, which Firn leaves off, so
+// Linux gets no menu at all.
 func menuSetSkipsLinux(node ast.Node) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -250,6 +254,9 @@ func scanMainWiring(fn *ast.FuncDecl) []string {
 
 	if shouldQuit := fieldValue(fn.Body, "ShouldQuit"); selectorPath(shouldQuit) != "app.shouldQuit" {
 		missing = append(missing, "Options.ShouldQuit must be app.shouldQuit")
+	}
+	if noSignals := fieldValue(fn.Body, "DisableDefaultSignalHandler"); selectorPath(noSignals) != "true" {
+		missing = append(missing, "Options must set DisableDefaultSignalHandler: true")
 	}
 	if !assignsTo(fn.Body, "app.v3app") {
 		missing = append(missing, "main must assign app.v3app")
@@ -385,6 +392,7 @@ func main() {
 	wapp := application.New(application.Options{
 		Services:   []application.Service{application.NewService(app)},
 		ShouldQuit: app.shouldQuit,
+		DisableDefaultSignalHandler: true,
 	})
 	app.v3app = wapp
 	app.golemWindowFactory = newGolemWindow
@@ -418,6 +426,7 @@ func main() {
 		"hook handler gutted":          "app.handleMainWindowClosing(e.Cancel)",
 		"services removed":             "Services:   []application.Service{application.NewService(app)},",
 		"should-quit removed":          "ShouldQuit: app.shouldQuit,",
+		"signal handler re-enabled":    "DisableDefaultSignalHandler: true,",
 		"v3app unassigned":             "app.v3app = wapp",
 		"main window unassigned":       "app.mainWindow = win",
 		"menu set removed":             "wapp.Menu.Set(buildAppMenu(app, wapp))",
