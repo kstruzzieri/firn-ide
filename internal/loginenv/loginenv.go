@@ -56,11 +56,14 @@ const resolvingVar = "FIRN_RESOLVING_ENVIRONMENT"
 const maxOutput = 4 << 20
 
 // sessionOnly lists variables that describe the resolving shell itself, not
-// the user's environment.
+// the user's environment. ZDOTDIR is where zsh found that shell's startup
+// files: a terminal's first zsh starts without it and reads ~/.zshenv, which
+// may set it, so a Firn terminal must start without it too.
 var sessionOnly = map[string]bool{
 	"OLDPWD":     true,
 	"PWD":        true,
 	"SHLVL":      true,
+	"ZDOTDIR":    true,
 	"_":          true,
 	resolvingVar: true,
 }

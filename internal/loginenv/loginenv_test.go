@@ -284,6 +284,7 @@ func TestStartAppliesTheLoginEnvironmentOnMacOSAndLinux(t *testing.T) {
 		t.Run(goos, func(t *testing.T) {
 			shell := fakeShell(t, `export FROM_RC=yes SAW_RESOLVING="$FIRN_RESOLVING_ENVIRONMENT"
 export PATH="/opt/homebrew/bin:$PATH"
+export ZDOTDIR="$HOME/.config/zsh"
 cd /
 OLDPWD=/tmp SHLVL=7
 export OLDPWD SHLVL
@@ -305,7 +306,10 @@ eval "$cmd"`)
 			if got["SAW_RESOLVING"] != "1" {
 				t.Errorf("shell saw FIRN_RESOLVING_ENVIRONMENT=%q, want 1", got["SAW_RESOLVING"])
 			}
-			for _, key := range []string{"FIRN_RESOLVING_ENVIRONMENT", "PWD", "OLDPWD", "SHLVL", "_", "KEEP"} {
+			// ZDOTDIR is where zsh looked for this shell's startup files. A
+			// terminal's first zsh starts without it and finds ~/.zshenv; given
+			// it, Firn's zsh would skip ~/.zshenv.
+			for _, key := range []string{"FIRN_RESOLVING_ENVIRONMENT", "PWD", "OLDPWD", "SHLVL", "_", "ZDOTDIR", "KEEP"} {
 				if v, ok := got[key]; ok {
 					t.Errorf("%s=%q applied; it describes the resolving shell or is unchanged", key, v)
 				}
