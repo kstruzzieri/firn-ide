@@ -642,6 +642,20 @@ type foundRead struct {
 // projected or logged.
 type transientKeys map[string]foundRead
 
+// stillFound is the keys whose ticket c still holds (credentialCache.stillFound).
+func (k transientKeys) stillFound(c *credentialCache) transientKeys {
+	var out transientKeys
+	for account, key := range k {
+		if c.stillFound(account, key.read) {
+			if out == nil {
+				out = transientKeys{}
+			}
+			out[account] = key
+		}
+	}
+	return out
+}
+
 // stillFound reports whether account's entry is still the found answer read
 // or written at ticket read, outside an Apply window: what a transient key
 // needs to stand for the account's current key. Anything else (a newer read

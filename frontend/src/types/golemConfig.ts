@@ -2070,8 +2070,10 @@ const providerMove = (
  *   joining role's new type is there, so the two can differ when the types
  *   differ.
  * - when the draft moves its provider to another endpoint or API format: only
- *   what does not depend on the endpoint counts, the list's answers and, while
- *   the format stays, the type's; a saved answer belongs to the old endpoint.
+ *   what does not depend on the endpoint counts, the list's and the catalog's
+ *   answers and, while the format stays, the type's; a saved answer belongs
+ *   to the old endpoint. A type answer a saved one outranked is not projected,
+ *   so the page can read it as not verified where Apply passes.
  *   Taken together with a list removal, nothing is known to be answered.
  */
 export const factsAfterDraft = (
@@ -2099,7 +2101,11 @@ export const factsAfterDraft = (
       : (model.unlistedFacts ?? { caps: [], knownCaps: [] });
   }
   if (moved === undefined) return model.capabilityFacts;
-  const sources: readonly EvidenceSource[] = moved.format ? ['explicit'] : ['explicit', 'type'];
+  // The list and go-llm's catalog (by model name) answer wherever the
+  // provider points; the type tier holds only while the format stays.
+  const sources: readonly EvidenceSource[] = moved.format
+    ? ['explicit', 'catalog']
+    : ['explicit', 'catalog', 'type'];
   const counted = model.capabilityFacts.evidence.filter(
     (entry) => entry.unsaved !== true && sources.includes(entry.source)
   );
@@ -2116,8 +2122,8 @@ export const factsAfterDraft = (
  * group's assertion; else, for a model the projection defines, what that
  * model answers on the draft (`factsAfterDraft`), never the facts it was
  * staged with, which a later departure (or its withdrawal) or a newly saved
- * answer overtakes; else, for a model the file does not define yet, the
- * facts it was staged with.
+ * answer overtakes, joined by what the change's own type derives; else, for a
+ * model the file does not define yet, the facts it was staged with.
  */
 export const stagedAnswersOf = (
   base: DraftBaseProjection,
@@ -2129,7 +2135,21 @@ export const stagedAnswersOf = (
     (model) =>
       model.provider === change.modelFacts.provider && model.modelName === change.modelFacts.model
   );
-  return onto === undefined ? answersOf(change) : factsAfterDraft(base, changes, onto);
+  if (onto === undefined) return answersOf(change);
+  const after = factsAfterDraft(base, changes, onto);
+  // The change's own type joins the model's roles, and go-llm's type answers
+  // are the union over them: what that type derives, as the change was staged
+  // with it, answers wherever the model's evidence has not.
+  const joined = TYPE_DERIVED_CAPABILITIES[change.modelFacts.type].filter(
+    (cap) => change.capabilityFacts.caps.includes(cap) && !after.knownCaps.includes(cap)
+  );
+  if (joined.length === 0) return after;
+  return {
+    caps: CAPABILITY_NAMES.filter((cap) => after.caps.includes(cap) || joined.includes(cap)),
+    knownCaps: CAPABILITY_NAMES.filter(
+      (cap) => after.knownCaps.includes(cap) || joined.includes(cap)
+    ),
+  };
 };
 
 /**

@@ -55,7 +55,7 @@ type evidenceStore struct {
 	root     string
 	store    *fingerprint.SharedStore
 	openedAt time.Time
-	warned   string // the last status opened, so a retry that falls back the same way stays quiet
+	warned   string // the last state logged, so a retry that falls back the same way stays quiet
 	closed   bool
 }
 
@@ -100,16 +100,22 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 		s, err := fingerprint.OpenSharedStore(ctx, e.getenv, e.root)
 		if err != nil {
 			// Misuse only (a nil ctx or getenv); never the normal fallback.
-			log.Printf("ai: capability store not opened: %v", err)
+			log.Printf("ai: capability store not opened") // no cause (§5.4)
 			fn(nil, capabilityStoreDisabled)
 			return
 		}
-		// The status only: go-llm's warning names paths, which stay out of
-		// the host log (§5.4). Logged once per fallback, not per retry.
-		if st := string(s.Status()); st != capabilityStoreFile && st != e.warned {
+		// The status, and whether go-llm warned, only: its warning names
+		// paths, which stay out of the host log (§5.4). A file store opens
+		// with one when pruning found damage. Logged once per state, not per
+		// retry.
+		st := string(s.Status())
+		if s.Warning() != "" {
+			st += " with a warning"
+		}
+		if st != capabilityStoreFile && st != e.warned {
 			log.Printf("ai: capability store is %s", st)
 		}
-		e.warned = string(s.Status())
+		e.warned = st
 		e.store, e.openedAt = s, e.now()
 	}
 	status := string(e.store.Status())

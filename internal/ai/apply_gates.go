@@ -77,6 +77,18 @@ func (g *applyGates) keepListDecision(role string, decide func() bool) (keep, dr
 	return keep, false
 }
 
+// widenScope adds useCases to the floors the finished document is checked
+// for. A nil scope (a whole-document source) already checks every default; the
+// dry run has none to widen.
+func (g *applyGates) widenScope(useCases []string) {
+	if g == nil || g.dry || g.scope == nil {
+		return
+	}
+	for _, useCase := range useCases {
+		g.scope[useCase] = true
+	}
+}
+
 // evidence is the capability evidence for cfg, every model.
 func (g *applyGates) evidence(cfg *config.Config) capabilityEvidence {
 	var e evidenceExplainer

@@ -1987,3 +1987,19 @@ func TestStillFoundHoldsAKeyToItsOwnWrite(t *testing.T) {
 		t.Fatal("the newer answer does not hold to its own read")
 	}
 }
+
+func TestTransientKeysKeepOnlyThoseStillStanding(t *testing.T) {
+	c := newCredentialCache()
+	a := c.put("acct-a", credEntry{State: credFound, Key: "sk-a"})
+	b := c.put("acct-b", credEntry{State: credFound, Key: "sk-b"})
+	keys := transientKeys{"acct-a": {key: "sk-a", read: a}, "acct-b": {key: "sk-b", read: b}}
+	if held := keys.stillFound(c); len(held) != 2 {
+		t.Fatalf("held = %v, want both", held)
+	}
+	read := c.begin()
+	c.publish("acct-b", read, read, credEntry{State: credFound, Key: "sk-b2"}, false)
+	held := keys.stillFound(c)
+	if _, ok := held["acct-b"]; ok || len(held) != 1 {
+		t.Fatalf("held = %v, want only acct-a after acct-b rotated", held)
+	}
+}

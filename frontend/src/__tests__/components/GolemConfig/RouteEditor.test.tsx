@@ -3175,6 +3175,28 @@ describe('RouteEditor', () => {
     expect(legend).toHaveClass('srOnly');
   });
 
+  it('[#459] lets Apply judge a hand-declared Ollama model its type alone does not answer', async () => {
+    // nomic-embed-text on Ollama: no type floor offline, but go-llm's catalog
+    // answers embed, which the page cannot see. The declaration, ticks equal
+    // to its type, stages without a list and carries its ticks; Apply decides.
+    const local = providerRow({
+      name: 'local',
+      endpoint: 'http://127.0.0.1:11434',
+      classification: 'local',
+      apiFormat: 'ollama',
+    });
+    const { onStage } = renderRouting({ providers: [local] });
+    await openRoute('embedding', 'Assign');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'local');
+    await declareModel('nomic-embed-text');
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'embedding');
+    expect(screen.queryByText(/is not verified for/)).not.toBeInTheDocument();
+    await stage();
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.assertCapabilities).toBeUndefined();
+    expect(sent.capabilityFacts).toEqual({ caps: ['embed'], knownCaps: ['embed'] });
+  });
+
   it('[#459] asserts a hand declaration only for ticks beyond its declared type', async () => {
     const { onStage } = renderRouting({ providers: [providerRow()] });
     await openRoute('embedding', 'Assign');

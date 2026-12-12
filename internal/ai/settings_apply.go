@@ -2126,6 +2126,16 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	if keep {
 		return nil // the list answers differently from the evidence: go-llm's refusal stands
 	}
+	// The survivors' routes answer from the evidence alone once the list is
+	// gone: they join the finished-document check, so a store that turns
+	// unreadable (or an answer that changes) before it refuses the Apply
+	// instead of leaving them unverified outside its scope.
+	routed, _ := roleUsage(cfg)
+	for other, sibling := range cfg.Models {
+		if other != role && (modelSelector{provider: sibling.Provider, model: sibling.Name}) == selector {
+			gates.widenScope(routed[other])
+		}
+	}
 	caps, known := gates.selectorMasks(unlisted, selector, m.Type, role)
 	if _, err := doc.SetRoleModel(role, config.ModelFacts{
 		Key:           provider.ModelKey{Provider: m.Provider, Model: m.Name},

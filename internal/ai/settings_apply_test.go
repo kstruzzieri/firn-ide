@@ -3473,6 +3473,15 @@ func TestRemovalGuardRefusesWhenTheEvidenceDriftsBetweenRuns(t *testing.T) {
 	if got := listOf(same); len(got) != 0 {
 		t.Fatalf("gated run without drift kept %v", got)
 	}
+	// Dropping the list puts the survivor's route in the finished-document
+	// check, so a later evidence change there refuses instead of slipping by.
+	scoped := &applyGates{explain: drop, keepsList: dry.keepsList, confirmed: map[string]bool{}, scope: map[string]bool{useCaseAgent: true}}
+	if res := dropRedundantListBeforeRemoval(parse(), "old-m", scoped); res != nil {
+		t.Fatalf("scoped gated run: %+v", res)
+	}
+	if !scoped.inScope("chat") {
+		t.Fatal("the survivor's chat route is outside the finished-document check after its list was dropped")
+	}
 }
 
 // mixedTypeMaskJSON: old-m, routed by nothing, holds the dense list on

@@ -1027,8 +1027,17 @@ func (s *Service) liveProjection(sn *loadedSnapshot, keys transientKeys) Setting
 	if sn.loadErr != nil || sn.loaded.Config == nil {
 		return sn.projection.clone()
 	}
-	ev := s.explainerWith(sn.loaded.Origin == originWorkingDirectory, keys).explain(sn.loaded.Config, nil, forPage)
-	return buildSettingsProjection(sn.loaded, nil, ev)
+	for {
+		ev := s.explainerWith(sn.loaded.Origin == originWorkingDirectory, keys).explain(sn.loaded.Config, nil, forPage)
+		// A key that stopped standing during the read (a newer read or write,
+		// a lock) may have shaped a listing or access answer: read again
+		// without it. Each pass drops at least one key, so this ends.
+		held := keys.stillFound(s.creds)
+		if len(held) == len(keys) {
+			return buildSettingsProjection(sn.loaded, nil, ev)
+		}
+		keys = held
+	}
 }
 
 // ensureAgentCredential looks up the active openai-compat agent's stored key
@@ -2991,7 +3000,7 @@ func (s *Service) shutdown(cancels []context.CancelFunc) {
 	}
 	s.baseCancel()
 	if err := s.evidence.close(); err != nil {
-		log.Printf("ai: capability store close: %v", err)
+		log.Printf("ai: capability store close failed") // no cause: it can name a path (§5.4)
 	}
 	// Runner close errors carry runtime/transport text that can embed paths;
 	// host-log the raw joined cause and publish only its fixed projection.

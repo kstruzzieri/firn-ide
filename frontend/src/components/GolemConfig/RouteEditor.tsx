@@ -349,22 +349,21 @@ const declarationKey = (caps: readonly CapabilityName[]): string => `manual\u000
 /**
  * [#459] What a hand-declared model answers in the request. Asserted, the
  * checked set is the user's statement over the full vocabulary (§4.4).
- * Unasserted, it writes no list, so Apply reads what go-llm answers offline
- * for a model it has no other answer for: the type's set on an openai-compat
- * provider, nothing on any other.
+ * Unasserted (the ticks equal what its type derives), it writes no list: the
+ * ticks stand as yes with nothing else known, so the page judges the
+ * declaration as declared, while Apply, which reads go-llm's evidence for the
+ * model (its catalog, a saved check, the type), decides; the page cannot see
+ * the catalog, and judging by the type alone would block a model it knows.
+ * Reopened, the ticks come back from these facts.
  */
 function manualFacts(
   manual: ManualModel,
-  assertion: readonly CapabilityName[] | undefined,
-  apiFormat: string | undefined
+  assertion: readonly CapabilityName[] | undefined
 ): CapabilityFacts {
-  if (assertion !== undefined)
-    return { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] };
-  const typed =
-    manual.type !== '' && apiFormat === 'openai-compat'
-      ? [...TYPE_DERIVED_CAPABILITIES[manual.type]]
-      : [];
-  return { caps: typed, knownCaps: [...typed] };
+  const ticks = canonicalCaps(manual.caps);
+  return assertion !== undefined
+    ? { caps: ticks, knownCaps: [...CAPABILITY_NAMES] }
+    : { caps: ticks, knownCaps: [...ticks] };
 }
 
 function seedFrom(
@@ -655,10 +654,19 @@ export function RouteEditor({
   const [arrivalExposed, setArrivalExposed] = useState<CapabilityName[]>(() =>
     canonicalCaps(seed.exposed)
   );
+  /**
+   * [#459] Whether the checklist holds the user's own choice: ticked since it
+   * was last seeded, or reopened on this route's staged change, which is an
+   * earlier choice kept as staged.
+   */
+  const [checklistEdited, setChecklistEdited] = useState(
+    () => preselect === undefined && staged?.kind === 'route'
+  );
   if (factsKey !== seenKey) {
     setSeenKey(factsKey);
     setExposed(canonicalCaps(offeredCaps));
     setArrivalExposed(canonicalCaps(offeredCaps));
+    setChecklistEdited(false);
     // A manual join adopts staged values in onManual; ordinary declaration
     // edits still seed from their own capabilities.
     setThink(manual === null ? (authority?.thinkMode ?? defined?.thinkMode ?? '') : '');
@@ -676,6 +684,17 @@ export function RouteEditor({
       setArrivalExposed(liveExposed);
     }
     if (liveThink !== think) setThink(liveThink);
+  }
+  // [#459] An ordinary editor whose checklist the user has not touched follows
+  // the draft as well: a later staging elsewhere (an owner leaving with its
+  // list) changes what the model holds, and an untouched Done must never
+  // assert the set it held when the editor opened.
+  if (golem === undefined && manual === null && factsKey === seenKey && !checklistEdited) {
+    const liveExposed = canonicalCaps(offeredCaps);
+    if (liveExposed.join(',') !== exposed.join(',')) {
+      setExposed(liveExposed);
+      setArrivalExposed(liveExposed);
+    }
   }
 
   // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
@@ -743,7 +762,7 @@ export function RouteEditor({
         );
   const capabilityFacts: CapabilityFacts | null =
     manual !== null
-      ? manualFacts(manual, assertion, providers.find((row) => row.name === provider)?.apiFormat)
+      ? manualFacts(manual, assertion)
       : defined === null || facts === null
         ? null
         : afterDraft !== null && afterDraft !== defined.capabilityFacts
@@ -1580,6 +1599,7 @@ export function RouteEditor({
                 baseline={baseline.exposed}
                 mode={manual !== null ? 'declaration' : 'assertion'}
                 onToggle={(cap, on) => {
+                  setChecklistEdited(true);
                   setExposed((currentCaps) =>
                     canonicalCaps(
                       on ? [...currentCaps, cap] : currentCaps.filter((other) => other !== cap)

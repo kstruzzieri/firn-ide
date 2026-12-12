@@ -258,7 +258,7 @@ const GRANT_UNAVAILABLE =
 const GRANT_GRANTED = 'Destinations approved. Your configuration was not changed.';
 const GRANT_UNCERTAIN =
   'Golem could not confirm whether the approval was saved. Try approving again.';
-const GRANT_CONFLICT = `The configuration or a model capability answer changed while this approval was open, so nothing was approved. Choose ${APPROVE_ACTION} again to review the current set.`;
+const GRANT_CONFLICT = `This approval no longer matches: the configuration or a model capability answer changed, or it expired. Nothing was approved. Choose ${APPROVE_ACTION} again to review the current set.`;
 const GRANT_EXPIRED = `The approval request expired. Nothing was approved. Choose ${APPROVE_ACTION} again.`;
 const GRANT_CANCELLED = 'The approval request was cancelled. Nothing was approved.';
 

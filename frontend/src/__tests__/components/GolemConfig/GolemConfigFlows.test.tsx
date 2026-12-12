@@ -1394,7 +1394,7 @@ describe('grant-only destination approval', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Approve 2 destinations' }));
 
     expect(
-      await screen.findByText(/a model capability answer changed while this approval was open/, {
+      await screen.findByText(/a model capability answer changed, or it expired/, {
         selector: 'p',
       })
     ).toBeVisible();
