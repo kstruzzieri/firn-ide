@@ -211,6 +211,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Linux without a Secret Service, Settings warns that a key will be saved in
   `models.json` before it is. (#435)
 
+- The git commands Firn runs for you, such as the Source Control panel's
+  background status, no longer use a bare repository that git finds by
+  searching up from the folder. A command run in Golem's sandbox could leave
+  such a folder with settings that start a program, and Firn's git could have
+  started it on your machine. Opening a bare repository as a folder now shows
+  that Source Control does not use it, in place of advice to run
+  `git config core.bare false`; with git 2.44 or newer, a folder named `.git`
+  still gets that advice. Hooks that git runs for Firn, such as on commit or
+  push, get the same setting. Git older than 2.38 does not know the setting, so
+  with it Source Control turns off and names the version it found; installing
+  a newer git turns it back on without restarting Firn. (#605)
+
 ## [0.16.0] - 2026-12-07
 
 Golem Configuration opens on a Golem model card that changes the model running
