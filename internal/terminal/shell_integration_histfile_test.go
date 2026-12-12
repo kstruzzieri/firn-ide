@@ -48,12 +48,9 @@ func writeRC(t *testing.T, dir, name, content string) {
 	}
 }
 
-// TestIntegratedZshUsesSameHistfileAsPlainZsh: Firn starts zsh with ZDOTDIR on
-// its wrapper directory, and the system-wide zshrc runs before the wrapper
-// .zshrc can point ZDOTDIR back at the user's. Stock macOS and the grml config
-// set HISTFILE from ZDOTDIR there, which put the history of every Firn terminal
-// in Firn's cache directory (#560). Whatever this host's system-wide zshrc
-// does, a Firn shell must end up with the HISTFILE a plain zsh gets.
+// TestIntegratedZshUsesSameHistfileAsPlainZsh: the wrapper .zshenv must
+// restore the user's ZDOTDIR before the system zshrc sets HISTFILE (#560).
+// Compare with the host's zsh, since system startup files differ.
 func TestIntegratedZshUsesSameHistfileAsPlainZsh(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
@@ -71,7 +68,7 @@ func TestIntegratedZshUsesSameHistfileAsPlainZsh(t *testing.T) {
 		// Whether a .zshenv value survives is the system zshrc's call, not
 		// Firn's: stock macOS replaces it in a plain zsh too, Ubuntu and
 		// Alpine keep it. Either way Firn must agree with the plain shell.
-		// TestZshWrapperMovesHistfileOutOfWrapperDir pins the "kept" half.
+		// TestZshWrapperHandsZdotdirBackBeforeTheSystemFiles checks ZDOTDIR directly.
 		{name: "HISTFILE in the user's .zshenv", zshenv: `HISTFILE="$HOME/from_zshenv"`},
 		{name: "HISTFILE in the user's .zshrc", zshrc: `HISTFILE="$HOME/from_zshrc"`},
 	}

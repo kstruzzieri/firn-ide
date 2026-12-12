@@ -276,6 +276,38 @@ func TestIntegratedBashReadsTheFilesATerminalsBashReads(t *testing.T) {
 	}
 }
 
+// A guarded test can leave the profile's status nonzero without triggering
+// errexit. An unguarded failure inside the profile must still stop execution.
+func TestIntegratedBashLoginProfileErrexit(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed")
+	}
+	requirePTY(t)
+	withLoginShells(t, true)
+	for _, tc := range []struct {
+		name, last    string
+		reachesPrompt bool
+	}{
+		{"missing optional file", `[[ -f "$HOME/.optional" ]] && source "$HOME/.optional"`, true},
+		{"failed command", "false\necho ran-after-failure", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			writeRC(t, home, ".bash_profile", "set -e\necho profile-started\n"+tc.last+"\n")
+			cmd := integratedCommand(bash, t.TempDir())
+			login, _ := envValue(cmd.Env, "FIRN_BASH_LOGIN")
+			cmd.Env = zshEnv(home, "TERM=xterm-256color", "FIRN_BASH_LOGIN="+login)
+			got := ptyOutput(t, cmd, "echo prompt-$((1+1))\nexit\n", "prompt-2")
+			if !strings.Contains(got, "profile-started") || strings.Contains(got, "ran-after-failure") ||
+				strings.Contains(got, "prompt-2") != tc.reachesPrompt {
+				t.Errorf("unexpected profile execution: %q", got)
+			}
+		})
+	}
+}
+
 // firnZshMarks starts Firn's zsh for a home with these startup files, runs
 // `true` and `false`, and returns what the terminal showed.
 func firnZshMarks(t *testing.T, zshenv, zshrc string) string {
@@ -406,6 +438,23 @@ func TestIntegratedZshMarksCommandsWithoutSched(t *testing.T) {
 				t.Errorf("marks %q; the terminal showed %q", markers(got), got)
 			}
 		})
+	}
+}
+
+func TestIntegratedZshMarksWithoutSchedAfterPromptReset(t *testing.T) {
+	const noSched = "zmodload zsh/sched\ndisable sched\n"
+	got := firnZshMarks(t, noSched, `precmd() { print user-prompt }
+precmd_functions=()
+preexec_functions=()`)
+	if !marksTrueThenFalse(got) || !strings.Contains(got, "user-prompt") {
+		t.Errorf("missing command marks or user hook: %q", got)
+	}
+
+	// If the user's widget already owns the redraw, leave it in place.
+	got = firnZshMarks(t, noSched+`user_widget() { print user-redraw }
+zle -N zle-line-pre-redraw user_widget`, "")
+	if !marksTrueThenFalse(got) || !strings.Contains(got, "user-redraw") {
+		t.Errorf("missing command marks or user widget: %q", got)
 	}
 }
 

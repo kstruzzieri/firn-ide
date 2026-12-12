@@ -59,6 +59,19 @@ if [[ -o interactive && -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     if ! { zmodload zsh/sched && builtin sched +0 __firn_install } 2>/dev/null; then
       typeset -ga precmd_functions
       precmd_functions+=(__firn_install)
+      # If .zshrc replaces the array, the first redraw can still install
+      # the hooks before the first command. Leave existing widgets alone,
+      # including any that take over this name during startup.
+      if zmodload zsh/zleparameter 2>/dev/null && (( ! $+widgets[zle-line-pre-redraw] )); then
+        __firn_first_redraw() {
+          emulate -L zsh
+          if [[ ${widgets[zle-line-pre-redraw]-} == user:__firn_first_redraw ]]; then
+            builtin zle -D zle-line-pre-redraw
+          fi
+          __firn_install || :
+        }
+        builtin zle -N zle-line-pre-redraw __firn_first_redraw 2>/dev/null || :
+      fi
     fi
   }
 fi

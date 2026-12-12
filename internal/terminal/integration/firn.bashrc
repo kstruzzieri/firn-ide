@@ -8,10 +8,16 @@
 # Elsewhere it reads ~/.bashrc, as a terminal's bash does.
 if [[ "${FIRN_BASH_LOGIN-}" == 1 ]]; then
   unset FIRN_BASH_LOGIN
-  [[ -f /etc/profile ]] && source /etc/profile
+  # A profile can set -e and end with a guarded test (e.g. an optional
+  # file is absent). Guard the result of loading it. The extra builtin
+  # matters: "source file || :" also suppresses errexit *inside* the file
+  # on newer bash, allowing commands after a real failure to run.
+  if [[ -f /etc/profile ]]; then
+    builtin source /etc/profile || :
+  fi
   for __firn_login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
     if [[ -f "$__firn_login_file" ]]; then
-      source "$__firn_login_file"
+      builtin source "$__firn_login_file" || :
       break
     fi
   done
