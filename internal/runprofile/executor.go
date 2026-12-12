@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"firn/internal/loginenv"
 	"firn/internal/textstream"
 )
 
@@ -321,6 +322,9 @@ func (e *Executor) startReservedProcess(prepared *preparedProcess, reservation *
 }
 
 func prepareProcess(profile RunProfile, workspaceRoot string) (*preparedProcess, error) {
+	// buildEnv starts from the user's login environment (#562). No lock is
+	// held here, and callers check admission again after.
+	loginenv.Wait()
 	if workspaceRoot == "" {
 		return nil, fmt.Errorf("no workspace loaded")
 	}

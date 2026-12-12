@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"firn/internal/loginenv/loginenvtest"
 )
 
 // compoundSnapshots extracts all run:compound payloads emitted to the spy.
@@ -628,6 +630,30 @@ func TestExecutor_StopCompoundMidStep(t *testing.T) {
 		if strings.Contains(string(content), "a") {
 			t.Errorf("order.txt = %q, want it to NOT contain \"a\" (slow step was stopped before its append)", string(content))
 		}
+	}
+}
+
+// TestExecutor_StopAllWhileACompoundWaitsForTheLoginEnvironment: a compound
+// run started while Firn still resolves the login environment has no process
+// yet. Stopping everything, as a workspace switch or quit does within its
+// budget, must end its coordinator at once, and no step may start afterwards.
+func TestExecutor_StopAllWhileACompoundWaitsForTheLoginEnvironment(t *testing.T) {
+	loginenvtest.Start(t, 3*time.Second, "FIRN_LOGIN_MARK=from-login")
+	exec := NewExecutor(noopStatus, nil)
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran.txt")
+	step := newTestProfile("step", "printf ran > "+marker)
+
+	if err := exec.StartCompound(dir, compoundProfile("ci", "step"), []RunProfile{step}); err != nil {
+		t.Fatalf("StartCompound returned error: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond) // the coordinator reaches its first step
+	if ok := exec.StopAllWithReason(time.Second, "workspace-switch"); !ok {
+		t.Error("StopAll did not finish within its budget while the run waited for the login environment")
+	}
+	time.Sleep(3500 * time.Millisecond) // past the resolution: nothing may start late
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the step ran after StopAll")
 	}
 }
 

@@ -2029,6 +2029,8 @@ type scriptedProv struct {
 	mu         sync.Mutex
 	installed  bool
 	calls      int
+	// resolving, when set, runs during server lookup before reading the cache.
+	resolving func()
 	// published, when set, runs after Install marks the server installed and
 	// before a final progress report, as the gopls installer publishes its
 	// cache before reporting 100%.
@@ -2040,6 +2042,9 @@ type scriptedProv struct {
 func (p *scriptedProv) Family() string { return p.family }
 
 func (p *scriptedProv) Resolve() provision.Resolution {
+	if p.resolving != nil {
+		p.resolving()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.installed && p.installRes.State == provision.StateAvailable {
@@ -2200,6 +2205,76 @@ func TestManager_provisionsOnMiss(t *testing.T) {
 	if got := prov.installCalls(); got != 1 {
 		t.Errorf("Install called %d times, want 1 (single-flight)", got)
 	}
+}
+
+// Switch just before lookup returns a miss, as can happen during the
+// login environment wait, without depending on the scheduler or sleeps.
+func TestOpenAcrossWorkspaceSwitchProvisionsOnlyActiveWorkspace(t *testing.T) {
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), hold: hold}
+	mgr, collector, first := newProvisionManager(t, prov)
+	t.Cleanup(release)
+	second := t.TempDir()
+	prov.resolving = sync.OnceFunc(func() {
+		mgr.ShutdownAll(time.Second)
+		mgr.ActivateWorkspace(second, nil)
+	})
+
+	// Both documents need the same managed install. If the stale request
+	// claims it, its completion will only try to restart the old workspace.
+	open := map[string]string{}
+	oldURI := openPy(t, mgr, first, "a.py", open)
+	if s, ok := latestPythonStatus(collector); ok {
+		t.Fatalf("stale open started work for %q: %s", s.Workspace, s.SetupState)
+	}
+	if queuedRefs(mgr, serverKey{family: "python", workspace: first}, oldURI) != 0 {
+		t.Fatal("stale open queued a document after teardown")
+	}
+	uri := openPy(t, mgr, second, "b.py", open)
+	release()
+	waitFor(t, 5*time.Second, "active document reconnect", func() bool {
+		docs := reconnectDocsSince(collector, second, 0)
+		return len(docs) == 1 && docs[0] == uri
+	})
+	if got := prov.installCalls(); got != 1 {
+		t.Errorf("installs = %d, want 1", got)
+	}
+}
+
+// An install that was already running when the switch canceled it may
+// still be unwinding when the active workspace opens its first document.
+func TestCanceledInstallDoesNotBlockTheNextWorkspace(t *testing.T) {
+	prov := &scriptedProv{family: "python", installRes: provision.Resolution{State: provision.StateOffline}}
+	mgr, collector, first := newProvisionManager(t, prov)
+	finishing, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	prov.published = sync.OnceFunc(func() {
+		close(finishing)
+		<-release
+	})
+	open := map[string]string{}
+	openPy(t, mgr, first, "a.py", open)
+	select {
+	case <-finishing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first install never started")
+	}
+
+	second := t.TempDir()
+	mgr.ShutdownAll(time.Second)
+	mgr.ActivateWorkspace(second, nil)
+	openPy(t, mgr, second, "b.py", open)
+	if s, ok := latestPythonStatus(collector); !ok || s.Workspace != second {
+		t.Fatal("canceled install blocked provisioning in the active workspace")
+	}
+	finish()
+	waitFor(t, 5*time.Second, "active workspace installation result", func() bool {
+		s, ok := latestPythonStatus(collector)
+		return ok && s.Workspace == second && s.SetupState == "offline"
+	})
 }
 
 func TestManager_provisionOfflineSurfacesCard(t *testing.T) {
@@ -3140,7 +3215,7 @@ func TestRemovedServerReady_doesNotLandLast(t *testing.T) {
 	started := make(chan struct{})
 	go func() {
 		defer close(started)
-		mgr.restartFamily("python", workspace)
+		mgr.restartFamily(mgr.workspaceContext(), "python", workspace)
 	}()
 	waitFor(t, 5*time.Second, "Retry to register a server", func() bool { return mgr.serverRunning(key) })
 	// A file open on it, so the restart below replaces it.
@@ -3264,8 +3339,8 @@ func TestInstallProgressAfterServerReady_doesNotLandLast(t *testing.T) {
 	open := map[string]string{}
 	openPy(t, mgr, workspace, "a.py", open)
 	waitFor(t, 5*time.Second, "install to finish", func() bool {
-		mgr.provisionMu.Lock()
-		defer mgr.provisionMu.Unlock()
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
 		return prov.installCalls() == 1 && !mgr.provisioning["python"]
 	})
 

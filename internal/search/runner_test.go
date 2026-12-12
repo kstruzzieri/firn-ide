@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"firn/internal/loginenv/loginenvtest"
 )
 
 // TestBuildArgs verifies the option-to-argument mapping is exact and that
@@ -500,5 +502,58 @@ func TestValidateRequest(t *testing.T) {
 				t.Errorf("message %q does not contain %q", gotMsg, tc.wantSubstr)
 			}
 		})
+	}
+}
+
+// TestRunRipgrepWaitsForTheLoginEnvironment: a search run while Firn is still
+// resolving the login environment finds the ripgrep the user's PATH names,
+// such as Homebrew's, instead of reporting it missing (#562 A3).
+func TestRunRipgrepWaitsForTheLoginEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("login environments are not resolved on Windows")
+	}
+	bin := t.TempDir()
+	// A ripgrep only the login PATH holds; it finds nothing (exit status 1).
+	if err := os.WriteFile(filepath.Join(bin, "firn-login-rg"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevName := rgBinaryName
+	t.Cleanup(func() { rgBinaryName = prevName })
+	rgBinaryName = "firn-login-rg"
+	loginenvtest.Start(t, 500*time.Millisecond, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	outcome := runRipgrep(context.Background(), runnerConfig{MatchCap: 10, Timeout: 10 * time.Second},
+		SearchRequest{RequestID: "login-env", Root: t.TempDir(), Query: "needle"}, nil,
+		func(string, LineMatch) bool { return true })
+
+	if outcome.Err != nil {
+		t.Errorf("search did not use the login PATH: %v", outcome.Err)
+	}
+}
+
+// TestRunRipgrepCanceledWhileWaitingForTheLoginEnvironment: a search canceled
+// before the login environment is ready reports cancellation at once, not a
+// missing ripgrep seconds later.
+func TestRunRipgrepCanceledWhileWaitingForTheLoginEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("login environments are not resolved on Windows")
+	}
+	prevName := rgBinaryName
+	t.Cleanup(func() { rgBinaryName = prevName })
+	rgBinaryName = "firn-no-such-rg"
+	loginenvtest.Start(t, 3*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	began := time.Now()
+	outcome := runRipgrep(ctx, runnerConfig{MatchCap: 10, Timeout: 10 * time.Second},
+		SearchRequest{RequestID: "canceled", Root: t.TempDir(), Query: "needle"}, nil,
+		func(string, LineMatch) bool { return true })
+
+	if !errors.Is(outcome.Err, errCanceled) {
+		t.Errorf("outcome error = %v, want errCanceled", outcome.Err)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("runRipgrep took %s after cancel", took)
 	}
 }
