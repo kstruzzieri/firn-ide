@@ -967,6 +967,48 @@ describe('a join that writes no capability list (#512)', () => {
     expect(row).toHaveTextContent('needs embed');
   });
 
+  it('[#459] reads a staged route Ready again once the departure that took its list is withdrawn', () => {
+    // planning was staged onto shared-model while agent's departure took the
+    // list (so it carries the unlisted facts); the departure is withdrawn.
+    // The list answers again: the row reads it, not the facts it was staged with.
+    const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const open = { caps: derivedDense, knownCaps: derivedDense };
+    const owner: ModelProjection = {
+      ...model,
+      role: 'agent-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: agentList,
+      capabilityFacts: listedFacts(agentList),
+      unlistedFacts: open,
+      exposedCapabilities: agentList,
+      capabilityOverride: agentList,
+      routedUseCases: ['agent'],
+    };
+    const planner: ModelProjection = {
+      ...model,
+      role: 'plan-role',
+      modelName: 'plan-model',
+      routedUseCases: ['planning'],
+    };
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'planning', role: 'plan-role' },
+      ],
+      [owner, planner],
+      change({
+        useCase: 'planning',
+        modelFacts: { provider: 'hosted', model: 'shared-model', type: 'dense' },
+        capabilityFacts: { caps: [...derivedDense], knownCaps: [...derivedDense] },
+        exposedCaps: derivedDense,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      })
+    );
+    const row = screen.getByTestId('route-row-planning');
+    expect(within(row).queryByText('Not verified')).not.toBeInTheDocument();
+  });
+
   it('[#459] reads a staged route Not verified once a later departure takes its list away', () => {
     // planning was staged onto shared-model while agent-role's list (tool_call
     // yes) was there; agent is staged away after. The staged row reads what
@@ -1148,6 +1190,62 @@ describe('Defined models — Assign (wave 4d)', () => {
       }
     }
   );
+
+  it('[#459] judges Assign on what the model answers once the draft takes its list away', async () => {
+    // chat-role holds spare-m's only list (tool_call yes) and routes chat;
+    // chat is staged away, so spare-m answers what it says without a list:
+    // no tool_call. agent is not offered, as the picker would not offer it.
+    const p = props();
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const open = {
+      caps: ['chat', 'generate', 'stream'] as CapabilityName[],
+      knownCaps: ['chat', 'generate', 'stream'] as CapabilityName[],
+    };
+    const owner: ModelProjection = {
+      ...model,
+      modelName: 'spare-m',
+      effectiveCapabilities: list,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+      capabilityOverride: list,
+      routedUseCases: ['chat'],
+    };
+    const target: ModelProjection = {
+      ...spare,
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+    };
+    const away: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const draft = stageChange(p.draft, away, new KeyVault(new Map()));
+    const models = [owner, target];
+    const projected = projectDraft({ routes: p.routes, models }, draft);
+    render(
+      <RoutingCard
+        {...p}
+        models={models}
+        draft={draft}
+        changes={projected.changes}
+        rows={projected.routeRows}
+        selectorUseCases={projected.selectorUseCases}
+        routeReach={projected.routeReach}
+        reachGroups={projected.reachGroups}
+      />
+    );
+    await userEvent.click(assign());
+    expect(optionNamed('agent')).toHaveAttribute('aria-disabled', 'true');
+    expect(optionNamed('agent')).toHaveTextContent('agent needs tool_call');
+  });
 
   // #348: the band's description joins it through `.subgroup + .empty`, an
   // adjacency the stylesheet cannot see. Anything rendered between the two

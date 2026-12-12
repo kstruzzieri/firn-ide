@@ -2043,9 +2043,10 @@ export const withoutAssertions = (changes: readonly Change[]): Change[] =>
  * staged assertion writes: its projected evidence, except that when the
  * draft takes its selector's only explicit list away, what go-llm answers
  * without the list (`unlistedFacts`, which the backend explains with every
- * list on the selector removed). The type tier there is the union over the
- * roles on the selector now, so a draft that also moves a role of another
- * type off it can differ from Apply's reading.
+ * list on the selector removed). Its type tier is the union over the roles
+ * on the selector now, the departing holder's type included; Apply reads the
+ * finished document, where a departed role's type is gone and a joining
+ * role's new type is there, so the two can differ when the types differ.
  */
 export const factsAfterDraft = (
   base: DraftBaseProjection,
@@ -2069,6 +2070,27 @@ export const factsAfterDraft = (
   // The backend projects unlistedFacts for every role on a listed selector;
   // a projection without it names no answer, so nothing is verified.
   return model.unlistedFacts ?? { caps: [], knownCaps: [] };
+};
+
+/**
+ * [#459] What a staged change's model answers once the draft is applied: its
+ * group's assertion; else, for a model the projection defines, what that
+ * model answers on the draft (`factsAfterDraft`), never the facts it was
+ * staged with, which a later departure (or its withdrawal) or a newly saved
+ * answer overtakes; else, for a model the file does not define yet, the
+ * facts it was staged with.
+ */
+export const stagedAnswersOf = (
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  change: RouteChange
+): CapabilityAnswers => {
+  if (change.assertCapabilities !== undefined) return answersOf(change);
+  const onto = base.models.find(
+    (model) =>
+      model.provider === change.modelFacts.provider && model.modelName === change.modelFacts.model
+  );
+  return onto === undefined ? answersOf(change) : factsAfterDraft(base, changes, onto);
 };
 
 /**
@@ -2613,7 +2635,7 @@ function reachGroupsOf(
         exposedCaps: canonicalCapList(authority.exposedCaps),
         thinkMode: authority.thinkMode,
       },
-      answers: answersOf(authority),
+      answers: stagedAnswersOf(base, changes, authority),
       asserts: authority.assertCapabilities !== undefined,
       edited,
       joins,
@@ -2947,11 +2969,11 @@ export function editReachFor(
 
 /**
  * The change the editor would stage for a defined model before any exposure
- * edit: the selector's staged exposure when present, else the model's own.
- * This is the question
- * `governedUseCasesOf` asks per card — the picker's verdicts and the Assign
- * list's reasons — and a floor that exposure misses is the verdict, never
- * something the probe asserts on the user's behalf.
+ * edit, from the staged changes alone: the selector authority's exposure,
+ * assertion and Think when present, else the model's own, with the model's
+ * applied facts. The picker's cards and the Assign list read it through
+ * `draftProbe`, which judges it on the draft; a floor that exposure misses
+ * is the verdict, never something the probe asserts on the user's behalf.
  */
 export function probeRouteChange(
   useCase: string,
@@ -2974,6 +2996,48 @@ export function probeRouteChange(
       : { assertCapabilities: authority.assertCapabilities }),
     thinkMode: authority?.thinkMode ?? model.thinkMode,
     confirmUnknown: false,
+  };
+}
+
+/**
+ * [#459] The draft a pick of `model` for `useCase` joins: everything staged
+ * except the route's own staging, which counts only while it targets the
+ * model (a re-pick restores it; a pick elsewhere replaces it).
+ */
+export const keptForPick = (
+  changes: readonly Change[],
+  useCase: string,
+  model: Pick<ModelProjection, 'provider' | 'modelName'>
+): Change[] =>
+  changes.filter(
+    (change) =>
+      !(
+        change.kind === 'route' &&
+        change.useCase === useCase &&
+        (change.modelFacts.provider !== model.provider ||
+          change.modelFacts.model !== model.modelName)
+      )
+  );
+
+/**
+ * [#459] The probe of picking `model` for `useCase`, judged on the draft it
+ * joins (`keptForPick`): what the model holds there (`exposureAfter`) and
+ * what it answers then (`factsAfterDraft`: a list the draft takes away no
+ * longer counts). The picker's cards and the Assign list's reasons read it,
+ * so both give the verdict the pick itself would get.
+ */
+export function draftProbe(
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  useCase: string,
+  model: ModelProjection
+): RouteChange {
+  const kept = keptForPick(changes, useCase, model);
+  const exposed = exposureAfter(base, kept, model);
+  return {
+    ...probeRouteChange(useCase, model, changes),
+    exposedCaps: CAPABILITY_NAMES.filter((cap) => exposed.includes(cap)),
+    capabilityFacts: requestFactsFrom(factsAfterDraft(base, kept, model)),
   };
 }
 

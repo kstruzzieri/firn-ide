@@ -61,7 +61,9 @@ import {
   changeStableID,
   exposureAfter,
   answersOf,
+  draftProbe,
   factsAfterDraft,
+  keptForPick,
   requestFactsFrom,
   type CapabilityAnswers,
   withoutAssertions,
@@ -499,16 +501,7 @@ export function RouteEditor({
    * restores it), never once it moves elsewhere (a re-pick returns).
    */
   const keptFor = useCallback(
-    (target: ModelProjection): Change[] =>
-      draft.changes.filter(
-        (change) =>
-          !(
-            change.kind === 'route' &&
-            change.useCase === useCase &&
-            (change.modelFacts.provider !== target.provider ||
-              change.modelFacts.model !== target.modelName)
-          )
-      ),
+    (target: ModelProjection): Change[] => keptForPick(draft.changes, useCase, target),
     [draft, useCase]
   );
   const ownHeld = useMemo(
@@ -585,26 +578,6 @@ export function RouteEditor({
           : modelFactsOf(defined);
 
   /**
-   * A manual declaration is authoritative: `caps` is the checked set and
-   * `knownCaps` the full vocabulary shown (§4.4). A defined model carries the
-   * facts the projection already computed.
-   */
-  const afterDraft = defined === null ? null : factsAfterDraft(base, others, defined);
-  const capabilityFacts: CapabilityFacts | null =
-    manual !== null
-      ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
-      : defined === null || facts === null
-        ? null
-        : afterDraft !== null && afterDraft !== defined.capabilityFacts
-          ? // The draft takes the model's list away: its answers are open again.
-            requestFactsFrom(afterDraft)
-          : routeFactsOf(
-              defined,
-              facts.type,
-              providers.find((row) => row.name === facts.provider)?.apiFormat
-            );
-
-  /**
    * What arrives checked for a selection. §4.5's "declared caps arrive checked"
    * governs a selector Firn has never persisted an exposure for — a manual
    * declaration. A DEFINED model's `exposedCapabilities` already IS that
@@ -627,7 +600,7 @@ export function RouteEditor({
     (defined === null
       ? undefined
       : canonicalCaps(exposureAfter(base, keptFor(defined), defined))) ??
-    capabilityFacts?.caps ??
+    (manual === null ? undefined : canonicalCaps(manual.caps)) ??
     [];
 
   // Choosing a different model re-seeds the checklist from ITS exposure. Manual
@@ -711,6 +684,43 @@ export function RouteEditor({
         : untouchedExposure !== null && !sameCaps(exposed, untouchedExposure)
           ? exposed
           : undefined;
+
+  /**
+   * A manual declaration is authoritative: `caps` is the checked set and
+   * `knownCaps` the full vocabulary shown (§4.4). A defined model carries what
+   * it answers on the draft with this pick staged as Apply will see it: the
+   * pick joins its model's group as the authority, so whether it asserts
+   * decides whether a list the rest of the draft takes away is gone.
+   */
+  const afterDraft =
+    defined === null || facts === null
+      ? null
+      : factsAfterDraft(
+          base,
+          [
+            ...others,
+            {
+              ...probeRouteChange(useCase, defined, others),
+              modelFacts: facts,
+              exposedCaps: exposed,
+              assertCapabilities: assertion,
+            },
+          ],
+          defined
+        );
+  const capabilityFacts: CapabilityFacts | null =
+    manual !== null
+      ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
+      : defined === null || facts === null
+        ? null
+        : afterDraft !== null && afterDraft !== defined.capabilityFacts
+          ? // The draft takes the model's list away: its answers are open again.
+            requestFactsFrom(afterDraft)
+          : routeFactsOf(
+              defined,
+              facts.type,
+              providers.find((row) => row.name === facts.provider)?.apiFormat
+            );
 
   const candidate: RouteChange | null =
     facts === null || capabilityFacts === null
@@ -1192,16 +1202,9 @@ export function RouteEditor({
    * no longer counted).
    */
   const cardProbe = useCallback(
-    (model: ModelProjection): RouteChange => {
-      const role = cardRole(model);
-      const kept = keptFor(role);
-      return {
-        ...probeRouteChange(useCase, role, draft.changes),
-        exposedCaps: canonicalCaps(exposureAfter(base, kept, role)),
-        capabilityFacts: requestFactsFrom(factsAfterDraft(base, kept, role)),
-      };
-    },
-    [cardRole, keptFor, useCase, draft, base]
+    (model: ModelProjection): RouteChange =>
+      draftProbe(base, draft.changes, useCase, cardRole(model)),
+    [cardRole, useCase, draft, base]
   );
 
   /**

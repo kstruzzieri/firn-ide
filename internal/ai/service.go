@@ -922,7 +922,7 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 	// The floor reads the store now, not when the snapshot was built: an
 	// answer golem saved, or one that expired, counts from this send (#459).
 	sel := modelSelector{provider: sn.target.destination.Provider, model: sn.target.destination.Model}
-	if err := agentFloorError(s.snapshotExplainer(sn).explain(sn.loaded.Config, &sel, false), *sn.target); err != nil {
+	if err := agentFloorError(s.snapshotExplainer(sn).explain(sn.loaded.Config, &sel, forGate), *sn.target); err != nil {
 		return nil, 0, err
 	}
 	return sn.target, sn.epoch, nil
@@ -954,11 +954,11 @@ func (s *Service) profileExplainer() evidenceExplainer {
 }
 
 func (s *Service) explainerKeyed(keys func(*config.Config) func(string) string) evidenceExplainer {
-	return func(cfg *config.Config, only *modelSelector, listings bool) capabilityEvidence {
+	return func(cfg *config.Config, only *modelSelector, purpose explainPurpose) capabilityEvidence {
 		var ev capabilityEvidence
 		s.evidence.read(s.baseCtx, func(r fingerprint.EvidenceReader, status string) {
 			var err error
-			if ev, err = explainEvidence(s.baseCtx, cfg, keys(cfg), r, status, listings, only); err != nil {
+			if ev, err = explainEvidence(s.baseCtx, cfg, keys(cfg), r, status, purpose, only); err != nil {
 				ev = capabilityEvidence{} // the Service is closing
 			}
 		})
@@ -1027,7 +1027,7 @@ func (s *Service) liveProjection(sn *loadedSnapshot, keys transientKeys) Setting
 	if sn.loadErr != nil || sn.loaded.Config == nil {
 		return sn.projection.clone()
 	}
-	ev := s.explainerWith(sn.loaded.Origin == originWorkingDirectory, keys).explain(sn.loaded.Config, nil, true)
+	ev := s.explainerWith(sn.loaded.Origin == originWorkingDirectory, keys).explain(sn.loaded.Config, nil, forPage)
 	return buildSettingsProjection(sn.loaded, nil, ev)
 }
 
@@ -2480,8 +2480,8 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	// Both destination sets come from the freshly prepared documents, never
 	// from a draft or a cached snapshot.
 	explain := s.explainer(prepared.target.origin == originWorkingDirectory)
-	preSet := reachableDestinations(prepared.prior, explain.explain(prepared.prior, nil, false))
-	postSet := reachableDestinations(prepared.doc.Config(), explain.explain(prepared.doc.Config(), nil, false))
+	preSet := reachableDestinations(prepared.prior, explain.explain(prepared.prior, nil, forGate))
+	postSet := reachableDestinations(prepared.doc.Config(), explain.explain(prepared.doc.Config(), nil, forGate))
 	targetDigest := prepared.target.identityDigest()
 	requestDigest := canonicalApplyDigest(req, mode, targetDigest, destinationsOf(preSet), destinationsOf(postSet))
 
@@ -2811,7 +2811,7 @@ func (s *Service) PrepareDestinationGrants() (DestinationGrantsResult, error) {
 		return DestinationGrantsResult{Status: "config_invalid"}, nil
 	}
 	explain := s.explainer(loaded.Origin == originWorkingDirectory)
-	grants := newRemoteDestinations(nil, reachableDestinations(loaded.Config, explain.explain(loaded.Config, nil, false)), s.consent)
+	grants := newRemoteDestinations(nil, reachableDestinations(loaded.Config, explain.explain(loaded.Config, nil, forGate)), s.consent)
 	if len(grants) == 0 {
 		return DestinationGrantsResult{Status: "none"}, nil
 	}

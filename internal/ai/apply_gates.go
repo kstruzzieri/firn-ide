@@ -57,13 +57,30 @@ type applyGates struct {
 	keepsList map[string]bool
 }
 
+// keepListDecision says whether removed role's redundant list stays: the dry
+// run's decision where it made one (and this is the gated run), else decide's,
+// which the dry run records for the gated run. Nil gates decide alone.
+func (g *applyGates) keepListDecision(role string, decide func() bool) bool {
+	if g == nil {
+		return decide()
+	}
+	if keep, ok := g.keepsList[role]; ok && !g.dry {
+		return keep
+	}
+	keep := decide()
+	if g.keepsList != nil {
+		g.keepsList[role] = keep
+	}
+	return keep
+}
+
 // evidence is the capability evidence for cfg, every model.
 func (g *applyGates) evidence(cfg *config.Config) capabilityEvidence {
 	var e evidenceExplainer
 	if g != nil {
 		e = g.explain
 	}
-	return e.explain(cfg, nil, false)
+	return e.explain(cfg, nil, forGate)
 }
 
 // selectorMasks is the counted evidence for sel as it will stand once a role
@@ -75,7 +92,7 @@ func (g *applyGates) selectorMasks(cfg *config.Config, sel modelSelector, modelT
 	if g != nil {
 		e = g.explain
 	}
-	return e.explain(withSelector(cfg, sel, modelType, role), &sel, false).masks(sel)
+	return e.explain(withSelector(cfg, sel, modelType, role), &sel, forGate).masks(sel)
 }
 
 func (g *applyGates) changedSet() map[string]bool {

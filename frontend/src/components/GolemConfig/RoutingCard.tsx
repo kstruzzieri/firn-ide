@@ -33,13 +33,13 @@ import {
   exposureAfter,
   answersAfter,
   answersOf,
-  factsAfterDraft,
+  stagedAnswersOf,
   type CapabilityAnswers,
   floorShortfalls,
   governedUseCasesOf,
   leavingRoutes,
   overridesSelector,
-  probeRouteChange,
+  draftProbe,
   sameModelFacts,
   shortfallLine,
   withReach,
@@ -497,7 +497,7 @@ export function RoutingCard({
   const assignOptions = (model: ModelProjection): AssignOption[] =>
     routeUseCases(routes).map((useCase) => {
       if (open.has(useCase)) return { useCase, reason: 'editor open' };
-      const probe = probeRouteChange(useCase, model, draft.changes);
+      const probe = draftProbe(base, draft.changes, useCase, model);
       const short = withReach(
         floorShortfalls(answersOf(probe), governedUseCasesOf(base, draft, probe)),
         base,
@@ -563,22 +563,6 @@ export function RoutingCard({
     return clauses.length === 0 ? text : `${text} ${clauses.join('; ')}.`;
   };
 
-  /**
-   * [#459] What a staged route's model answers: its group's assertion, else
-   * the facts it was staged with, unless the draft has since taken the
-   * destination's list away (`factsAfterDraft`), which a staging made before
-   * that departure cannot know.
-   */
-  const stagedAnswers = (change: RouteChange): CapabilityAnswers => {
-    if (change.assertCapabilities !== undefined) return answersOf(change);
-    const onto = base.models.find(
-      (model) =>
-        model.provider === change.modelFacts.provider && model.modelName === change.modelFacts.model
-    );
-    const after = onto === undefined ? undefined : factsAfterDraft(base, changes, onto);
-    return after === undefined || after === onto?.capabilityFacts ? answersOf(change) : after;
-  };
-
   /** One route row and its detail rows, as one table renders it. */
   const renderRoute = (useCase: string, index: number) => {
     const role = byUseCase.get(useCase) ?? null;
@@ -592,7 +576,7 @@ export function RoutingCard({
             model: staged.modelFacts.model,
             think: staged.thinkMode,
             caps: staged.exposedCaps,
-            answers: stagedAnswers(staged),
+            answers: stagedAnswersOf(base, changes, staged),
           }
         : staged?.kind === 'route-unassign' || applied === null
           ? null

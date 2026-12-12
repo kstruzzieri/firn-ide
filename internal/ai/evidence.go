@@ -207,8 +207,24 @@ var loadCatalog = sync.OnceValue(func() *provider.Catalog {
 	return c
 })
 
-// explainEvidence explains every model in cfg, and with listings every
-// provider's listing, through go-llm's offline readers (go-llm#736). It sends
+// explainPurpose says what an explain covers beyond each model's counted
+// answers, which is all a gate reads.
+type explainPurpose uint8
+
+const (
+	// forGate: each model's counted answers, for a verdict.
+	forGate explainPurpose = iota
+	// forProfile: a page projection with no keys held (a saved profile): adds
+	// each listed selector's unlisted answers.
+	forProfile
+	// forPage: a page projection: adds the unlisted answers and each
+	// provider's current-key listing.
+	forPage
+)
+
+// explainEvidence explains every model in cfg through go-llm's offline readers
+// (go-llm#736), and what purpose adds: for a page, each listed selector's
+// answers with its lists removed, and each provider's listing. It sends
 // nothing: each reader makes one store read and no other I/O.
 //
 // keyFor returns the credential to explain a provider under (evidenceKeyFor);
@@ -220,7 +236,7 @@ var loadCatalog = sync.OnceValue(func() *provider.Catalog {
 // only, when non-nil, limits the read to that one selector (a gate that needs
 // one model's answer reads one model).
 func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name string) string,
-	reader fingerprint.EvidenceReader, status string, listings bool, only *modelSelector,
+	reader fingerprint.EvidenceReader, status string, purpose explainPurpose, only *modelSelector,
 ) (capabilityEvidence, error) {
 	ev := capabilityEvidence{status: status, models: map[modelSelector]modelEvidence{}}
 	if cfg == nil {
@@ -233,17 +249,29 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 		private.Providers[name] = pc
 	}
 	catalog := loadCatalog()
+	var listed map[modelSelector][]string
+	if purpose != forGate {
+		listed = selectorCapabilityOverrides(cfg)
+	}
 	for _, m := range cfg.Models {
 		sel := modelSelector{provider: m.Provider, model: m.Name}
 		if _, done := ev.models[sel]; done || m.Provider == "" || m.Name == "" || (only != nil && sel != *only) {
 			continue
 		}
 		key := provider.ModelKey{Provider: m.Provider, Model: m.Name}
-		exp, err := configview.ExplainCapabilities(ctx, private, reader, catalog, key)
-		if errors.Is(err, provider.ErrEvidenceUnreadable) {
-			ev.status = capabilityStoreUnreadable
-			exp, err = configview.ExplainCapabilities(ctx, private, nil, catalog, key)
+		// read is this model's reader: nil once the store has failed it, so
+		// the second read below does not try a store the first could not read.
+		read := reader
+		explain := func(c config.Config) (configview.CapabilityExplanation, error) {
+			exp, err := configview.ExplainCapabilities(ctx, c, read, catalog, key)
+			if errors.Is(err, provider.ErrEvidenceUnreadable) {
+				ev.status = capabilityStoreUnreadable
+				read = nil
+				exp, err = configview.ExplainCapabilities(ctx, c, nil, catalog, key)
+			}
+			return exp, err
 		}
+		exp, err := explain(private)
 		if cerr := ctx.Err(); cerr != nil {
 			return capabilityEvidence{}, cerr
 		}
@@ -253,19 +281,23 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 		}
 		yes, no := countedMasks(exp.Capabilities)
 		me := modelEvidence{facts: exp.Capabilities, access: exp.Access, yes: yes, no: no}
-		if holdsList(cfg, sel) {
-			open, oerr := configview.ExplainCapabilities(ctx, *withoutLists(&private, sel), reader, catalog, key)
-			if errors.Is(oerr, provider.ErrEvidenceUnreadable) {
-				open, oerr = configview.ExplainCapabilities(ctx, *withoutLists(&private, sel), nil, catalog, key)
+		if _, ok := listed[sel]; ok {
+			open, oerr := explain(*withoutLists(&private, sel))
+			if cerr := ctx.Err(); cerr != nil {
+				return capabilityEvidence{}, cerr
 			}
-			if oerr == nil {
+			if oerr != nil {
+				// Backend log only. The page reads the missing answers as not
+				// verified, which never lets a draft through that Apply refuses.
+				log.Printf("ai: capability evidence for %s/%s without its list: %v", sel.provider, sel.model, oerr)
+			} else {
 				me.unlisted = true
 				me.unlistedYes, me.unlistedNo = countedMasks(open.Capabilities)
 			}
 		}
 		ev.models[sel] = me
 	}
-	if !listings {
+	if purpose != forPage {
 		return ev, nil
 	}
 	ev.listings = map[string]*ProviderListing{}
@@ -288,23 +320,28 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 // configOnlyEvidence explains cfg with no store: the explicit list, the
 // catalog and the type. It is what Firn's gates read where no store is in
 // reach (a package-level caller with no Service, a test).
+// It covers a profile page's projection too (forProfile); with no store that
+// costs no I/O.
 func configOnlyEvidence(cfg *config.Config) capabilityEvidence {
-	ev, _ := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, false, nil)
+	ev, _ := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, forProfile, nil)
 	return ev
 }
 
 // evidenceExplainer reads the capability evidence for a config: the
 // Service's store read (Service.explainer), or nil for configOnlyEvidence.
-// only limits the read to one selector; listings adds each provider's
-// current-key listing.
-type evidenceExplainer func(cfg *config.Config, only *modelSelector, listings bool) capabilityEvidence
+// only limits the read to one selector; purpose says what it covers.
+type evidenceExplainer func(cfg *config.Config, only *modelSelector, purpose explainPurpose) capabilityEvidence
 
-func (e evidenceExplainer) explain(cfg *config.Config, only *modelSelector, listings bool) capabilityEvidence {
+func (e evidenceExplainer) explain(cfg *config.Config, only *modelSelector, purpose explainPurpose) capabilityEvidence {
 	if e == nil {
-		ev, _ := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, false, only)
+		// No store: the listing needs one, so a page reads as a profile does.
+		if purpose == forPage {
+			purpose = forProfile
+		}
+		ev, _ := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, purpose, only)
 		return ev
 	}
-	return e(cfg, only, listings)
+	return e(cfg, only, purpose)
 }
 
 // prospectiveRole names the stand-in role withSelector adds. It is not a
@@ -353,16 +390,6 @@ func keyAsLoaded(cfg *config.Config) func(string) string {
 
 // withoutLists returns a shallow copy of cfg in which no role on sel holds an
 // explicit list: what go-llm will answer for sel once its list is removed.
-// holdsList reports whether any role on sel authors an explicit list.
-func holdsList(cfg *config.Config, sel modelSelector) bool {
-	for _, m := range cfg.Models {
-		if m.Provider == sel.provider && m.Name == sel.model && len(m.Capabilities) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func withoutLists(cfg *config.Config, sel modelSelector) *config.Config {
 	out := *cfg
 	out.Models = maps.Clone(cfg.Models)

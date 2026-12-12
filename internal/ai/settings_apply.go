@@ -792,7 +792,7 @@ func LoadGolemProfile(ctx context.Context, id string, explain evidenceExplainer)
 	// First read of the document, and it is already scrubbed. ReadOnly stays
 	// false by construction: a read-only document could not have been scrubbed.
 	p := buildSettingsProjection(loadedAgentConfig{Config: doc.Config(), Revision: revision}, nil,
-		explain.explain(doc.Config(), nil, false))
+		explain.explain(doc.Config(), nil, forProfile))
 	return GolemProfileLoadResult{
 		Status: "loaded", ProfileID: id, SourceRevision: revision,
 		Projection: &ProfileDraftProjection{
@@ -1363,7 +1363,7 @@ func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode
 		if loaded.Config == nil {
 			return nil, conflictTarget(nil), buildCredentialRows(loaded)
 		}
-		projection := buildSettingsProjection(loaded, nil, explainFor(loaded.Origin).explain(loaded.Config, nil, true))
+		projection := buildSettingsProjection(loaded, nil, explainFor(loaded.Origin).explain(loaded.Config, nil, forPage))
 		return nil, conflictTarget(&projection), buildCredentialRows(loaded)
 	}
 	if result != nil {
@@ -1514,7 +1514,7 @@ func verifyTargetRevision(target settingsWriteTarget) error {
 // that DID reload safely may carry a projection.
 func loadApplyTarget(mode applyMode, wantRevision *string, explainFor func(sourceOrigin) evidenceExplainer) (settingsWriteTarget, *config.Document, loadedAgentConfig, *SettingsApplyResult) {
 	conflictProjection := func(loaded loadedAgentConfig) SettingsProjection {
-		return buildSettingsProjection(loaded, nil, explainFor(loaded.Origin).explain(loaded.Config, nil, true))
+		return buildSettingsProjection(loaded, nil, explainFor(loaded.Origin).explain(loaded.Config, nil, forPage))
 	}
 	doc, loaded, err := loadAgentConfigDocument()
 	if mode == applyModeCreate {
@@ -2116,14 +2116,9 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	// The facts for upstream's gate are what the selector will answer once
 	// the list is gone: go-llm's evidence without it (#459).
 	unlisted := withoutLists(cfg, selector)
-	keep, decided := gates.keepsList[role]
-	if !decided || gates.dry {
-		keep = !sameSurvivorVerdicts(cfg, unlisted, role, selector, gates)
-		if gates.keepsList != nil {
-			gates.keepsList[role] = keep
-		}
-	}
-	if keep {
+	if gates.keepListDecision(role, func() bool {
+		return !sameSurvivorVerdicts(cfg, unlisted, role, selector, gates)
+	}) {
 		return nil // the list answers differently from the evidence: go-llm's refusal stands
 	}
 	caps, known := gates.selectorMasks(unlisted, selector, m.Type, role)

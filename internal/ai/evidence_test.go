@@ -73,7 +73,7 @@ func explainWith(t *testing.T, cfgJSON string, s *fingerprint.SharedStore) capab
 	if s != nil {
 		reader, status = s.Log(), string(s.Status())
 	}
-	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), reader, status, true, nil)
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), reader, status, forPage, nil)
 	if err != nil {
 		t.Fatalf("explainEvidence: %v", err)
 	}
@@ -192,6 +192,66 @@ func TestEvidenceUnlistedAnswersAreWhatTheModelSaysWithoutItsList(t *testing.T) 
 	}
 }
 
+// secondReadReader answers its first read from inner and runs onSecond on
+// the second (the explain of a listed selector without its list).
+type secondReadReader struct {
+	fingerprint.EvidenceReader
+	reads    int
+	onSecond func(context.Context) error
+}
+
+func (r *secondReadReader) ReadSnapshot(ctx context.Context, endpoint, adapter string, account *string, digest string, models []string, now time.Time) (fingerprint.EvidenceSnapshot, error) {
+	r.reads++
+	if r.reads == 2 {
+		if err := r.onSecond(ctx); err != nil {
+			return fingerprint.EvidenceSnapshot{}, err
+		}
+	}
+	return r.EvidenceReader.ReadSnapshot(ctx, endpoint, adapter, account, digest, models, now)
+}
+
+func TestEvidenceUnlistedReadHandlesAFailedOrCancelledStore(t *testing.T) {
+	listed := strings.Replace(hostedDenseNoList, `"type": "dense"}`, `"type": "dense", "capabilities": ["chat", "stream"]}`, 1)
+	cfg := loadFixtureConfig(t, listed)
+	s := openTestEvidenceStore(t, t.TempDir())
+
+	// The store fails only the second read: the page is told it is
+	// unreadable, and the unlisted answers come from the config alone.
+	locked := &secondReadReader{EvidenceReader: s.Log(), onSecond: func(context.Context) error {
+		return errors.New("database is locked")
+	}}
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), locked, capabilityStoreFile, forPage, nil)
+	if err != nil {
+		t.Fatalf("explainEvidence: %v", err)
+	}
+	if ev.status != capabilityStoreUnreadable {
+		t.Fatalf("status = %q after a failed second read, want unreadable", ev.status)
+	}
+	if m := ev.models[hostedSel]; !m.unlisted || m.unlistedYes.Has(provider.CapToolCall) {
+		t.Fatalf("unlisted = %v yes=%v, want the config-only answers", m.unlisted, capabilityList(m.unlistedYes))
+	}
+
+	// A ctx done during the second read is the error, never a silent gap.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelling := &secondReadReader{EvidenceReader: s.Log(), onSecond: func(context.Context) error {
+		cancel()
+		return nil
+	}}
+	if _, err := explainEvidence(ctx, cfg, keyAsLoaded(cfg), cancelling, capabilityStoreFile, forProfile, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	// A gate never pays for the second read.
+	counting := &secondReadReader{EvidenceReader: s.Log(), onSecond: func(context.Context) error { return nil }}
+	if _, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), counting, capabilityStoreFile, forGate, nil); err != nil {
+		t.Fatalf("explainEvidence(forGate): %v", err)
+	}
+	if counting.reads != 1 {
+		t.Fatalf("a gate read the store %d times, want 1", counting.reads)
+	}
+}
+
 func TestEvidenceStaleNameOnlyYesStillCounts(t *testing.T) {
 	s := openTestEvidenceStore(t, t.TempDir())
 	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")
@@ -278,7 +338,7 @@ func (failingReader) ReadSnapshot(context.Context, string, string, *string, stri
 
 func TestEvidenceUnreadableStoreFallsBackToConfigCatalogAndType(t *testing.T) {
 	cfg := loadFixtureConfig(t, hostedDenseNoList)
-	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), failingReader{}, capabilityStoreFile, true, nil)
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), failingReader{}, capabilityStoreFile, forPage, nil)
 	if err != nil {
 		t.Fatalf("explainEvidence: %v", err)
 	}
@@ -300,7 +360,7 @@ func TestEvidenceBadBindingIsPerModel(t *testing.T) {
 	pc := cfg.Providers["bad"]
 	pc.BaseURL = "ftp://nowhere"
 	cfg.Providers["bad"] = pc
-	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, false, nil)
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, forGate, nil)
 	if err != nil {
 		t.Fatalf("explainEvidence: %v", err)
 	}
@@ -321,7 +381,7 @@ func TestEvidenceAccessIsTheCurrentKeysOnly(t *testing.T) {
 	}
 	cfg := loadFixtureConfig(t, hostedDenseNoList)
 	read := func(key string) capabilityEvidence {
-		ev, err := explainEvidence(context.Background(), cfg, func(string) string { return key }, s.Log(), string(s.Status()), false, nil)
+		ev, err := explainEvidence(context.Background(), cfg, func(string) string { return key }, s.Log(), string(s.Status()), forGate, nil)
 		if err != nil {
 			t.Fatalf("explainEvidence: %v", err)
 		}
@@ -464,7 +524,7 @@ func (unsavedReader) ReadSnapshot(_ context.Context, endpoint, adapter string, _
 // agent target and Apply's floor read the capability as unknown (#459).
 func TestEvidenceUnsavedAnswerOpensNoGate(t *testing.T) {
 	cfg := loadFixtureConfig(t, hostedDenseNoList)
-	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), unsavedReader{}, capabilityStoreFile, false, nil)
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), unsavedReader{}, capabilityStoreFile, forGate, nil)
 	if err != nil {
 		t.Fatalf("explainEvidence: %v", err)
 	}

@@ -3438,9 +3438,9 @@ func TestRemovalGuardGatedRunReusesTheDryRunsDecision(t *testing.T) {
 	// or without the list, so chat-m's verdict holds and the list may go.
 	var drop evidenceExplainer
 	// Without the list nothing answers chat: chat-m's verdict would change.
-	keep := evidenceExplainer(func(cfg *config.Config, _ *modelSelector, _ bool) capabilityEvidence {
+	keep := evidenceExplainer(func(cfg *config.Config, _ *modelSelector, _ explainPurpose) capabilityEvidence {
 		ev := configOnlyEvidence(cfg)
-		if !holdsList(cfg, sel) {
+		if ownedList(cfg, sel) == nil {
 			ev.models[sel] = modelEvidence{}
 		}
 		return ev

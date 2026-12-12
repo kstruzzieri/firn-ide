@@ -1773,6 +1773,48 @@ describe('RouteEditor', () => {
     );
   });
 
+  it('[#459] judges its own pick on the draft as it will be staged, withdrawal included', async () => {
+    // agent-role holds gpt-5's only list and agent is staged away; without
+    // it no source answers for gpt-5. analysis joined gpt-5 asserting OWNED.
+    // chat picks gpt-5 (seeded on OWNED) and edits back to what gpt-5 holds
+    // untouched: that withdraws the group's assertion, the list is gone, and
+    // gpt-5 is not verified for chat or stream.
+    // (Stable-id order: agent leaves before either join, so no lock.)
+    const none: CapabilityFacts = { caps: [], knownCaps: [] };
+    const analysisJoin: RouteChange = {
+      kind: 'route',
+      useCase: 'analysis',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: OWNED,
+      assertCapabilities: OWNED,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'analysis', role: 'analysis-role' },
+        { useCase: 'chat', role: 'chat-role' },
+      ],
+      models: [
+        gpt5Owner({ role: 'agent-role', routedUseCases: ['agent'], unlistedFacts: none }),
+        model({ role: 'analysis-role', modelName: 'gpt-5-a', routedUseCases: ['analysis'] }),
+        model({ routedUseCases: ['chat'] }),
+      ],
+      draft: draftWith(routedAway('agent'), analysisJoin),
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(screen.getByLabelText(/^tool_call/)).toBeChecked();
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
+    await userEvent.click(screen.getByLabelText(/^generate/));
+    expect(screen.getByLabelText(/^tool_call/)).not.toBeChecked();
+    expect(screen.getByText(/is not verified for/)).toHaveTextContent('chat, stream');
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+  });
+
   it('[#459] judges a card on what its model answers once the draft takes its list away', async () => {
     // chat-role holds gpt-5's only list (tool_call yes) and routes chat;
     // chat is staged away, so gpt-5 answers what it says without a list,
