@@ -1,4 +1,4 @@
-import type { ProfileTag, RunProfile } from '../types/runProfile';
+import type { ProfileTag, ProfileType, RunProfile } from '../types/runProfile';
 
 export interface EnvRow {
   key: string;
@@ -6,6 +6,7 @@ export interface EnvRow {
 }
 
 export interface RunProfileFormValues {
+  type?: ProfileType;
   name: string;
   command: string;
   workingDir: string;
@@ -13,9 +14,13 @@ export interface RunProfileFormValues {
   envFile: string;
   tags: ProfileTag[];
   workspaceId: string;
+  steps?: string[];
 }
 
-export type FormState = null | { mode: 'create' } | { mode: 'edit'; profile: RunProfile };
+export type FormState =
+  | null
+  | { mode: 'create'; workspaceId?: string }
+  | { mode: 'edit'; profile: RunProfile };
 
 /** Seed a descriptive name: "<Workspace> — <command>", or the bare name for
  *  repo-root / workspace-less profiles. */
@@ -85,27 +90,40 @@ function defaultGenId(): string {
  *  profile.id and carries through variants/order/workspace metadata. */
 export function buildProfileFromForm(
   values: RunProfileFormValues,
-  base: { mode: 'create' } | { mode: 'edit'; profile: RunProfile },
+  base: { mode: 'create'; workspaceId?: string } | { mode: 'edit'; profile: RunProfile },
   genId: () => string = defaultGenId
 ): RunProfile {
   const carried = base.mode === 'edit' ? base.profile : undefined;
-  const workingDir = values.workingDir.trim();
-  const envFile = values.envFile.trim();
-  return {
+  const profileType: ProfileType = values.type ?? 'single';
+  const baseFields = {
     id: base.mode === 'create' ? genId() : base.profile.id,
     name: values.name.trim(),
-    command: values.command.trim(),
-    type: 'single',
-    source: 'user',
-    workingDir: workingDir || undefined,
-    env: envRowsToMap(values.envRows),
-    envFile: envFile || undefined,
+    type: profileType,
+    source: 'user' as const,
     tags: values.tags.length > 0 ? [...values.tags] : undefined,
     workspaceId: values.workspaceId,
-    envVariants: carried?.envVariants,
-    activeVariant: carried?.activeVariant,
     order: carried?.order,
     workspaceName: carried?.workspaceName,
     workspaceRelDir: carried?.workspaceRelDir,
+  };
+
+  if (profileType === 'compound') {
+    const steps = (values.steps ?? []).filter((s) => s.trim() !== '');
+    return {
+      ...baseFields,
+      steps,
+    };
+  }
+
+  const workingDir = values.workingDir.trim();
+  const envFile = values.envFile.trim();
+  return {
+    ...baseFields,
+    command: values.command.trim(),
+    workingDir: workingDir || undefined,
+    env: envRowsToMap(values.envRows),
+    envFile: envFile || undefined,
+    envVariants: carried?.envVariants,
+    activeVariant: carried?.activeVariant,
   };
 }

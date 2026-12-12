@@ -1,0 +1,347 @@
+/* RunProfileRow — Quiet 1A row inside Workspace Wells (post-#697 compliant:
+   zero curved edge bars, zero status dots, zero coloured glows). */
+
+.row {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.row:hover {
+  background: var(--surface-hover);
+}
+
+.row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.selectedTarget {
+  background: var(--surface-elevated);
+}
+
+.selectedTarget:hover {
+  background: var(--surface-hover);
+}
+
+.dormant .name {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.lead {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+  color: var(--text-muted);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.lead svg {
+  width: 12px;
+  height: 12px;
+}
+
+.hoverIcon {
+  display: none;
+}
+
+.restIcon {
+  display: grid;
+  place-items: center;
+}
+
+.row:hover .lead,
+.lead:focus-visible {
+  background: var(--surface-panel);
+  border-color: var(--surface-border);
+  color: var(--text-primary);
+}
+
+.row:hover .lead .restIcon,
+.lead:focus-visible .restIcon {
+  display: none;
+}
+
+.row:hover .lead .hoverIcon,
+.lead:focus-visible .hoverIcon {
+  display: grid;
+  place-items: center;
+}
+
+.row:hover .leadRunning,
+.leadRunning:focus-visible {
+  color: var(--status-error);
+  border-color: color-mix(in srgb, var(--status-error) 45%, transparent);
+}
+
+.lead[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.metric {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  flex: none;
+  white-space: nowrap;
+}
+
+.metricRunning {
+  color: var(--text-secondary);
+}
+
+.metricFailed {
+  color: var(--status-error);
+  font-weight: 600;
+}
+
+.metricStopping {
+  color: var(--status-warning);
+}
+
+.inspectBtn {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  padding: 0;
+  line-height: 1;
+  opacity: 0;
+  transition:
+    opacity 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.inspectBtn svg {
+  width: 11px;
+  height: 11px;
+}
+
+.row:hover .inspectBtn,
+.row:focus-within .inspectBtn,
+.selectedTarget .inspectBtn {
+  opacity: 1;
+}
+
+.inspectBtn:hover {
+  background: var(--surface-panel);
+  color: var(--text-primary);
+}
+
+.sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 29px;
+  min-width: 0;
+}
+
+.subText {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.sourceTag {
+  margin-left: 6px;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.subLink {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #fca5a5;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  line-height: 1.3;
+}
+
+.subLink:hover {
+  text-decoration: underline;
+  color: #fecaca;
+}
+
+.subLinkMuted {
+  color: var(--text-muted);
+}
+
+.subLinkMuted:hover {
+  color: var(--text-primary);
+}
+
+.portLink {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  line-height: 1.3;
+}
+
+.portLink svg {
+  width: 10px;
+  height: 10px;
+  flex: none;
+}
+
+.portLink:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.envWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+}
+
+.envSelect {
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--surface-base);
+  border: 1px solid var(--surface-border-subtle);
+  border-radius: 4px;
+  height: 20px;
+  padding: 0 20px 0 7px;
+  line-height: 1;
+  cursor: pointer;
+  max-width: 112px;
+  text-overflow: ellipsis;
+}
+
+.envSelect:hover,
+.envSelect:focus-visible {
+  color: var(--text-primary);
+  border-color: var(--surface-border);
+  background: var(--surface-panel);
+  outline: none;
+}
+
+.envChevron {
+  position: absolute;
+  right: 5px;
+  width: 10px;
+  height: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.stopTrack {
+  margin: 4px 0 0 29px;
+  height: 2px;
+  background: var(--surface-border-subtle);
+  overflow: hidden;
+}
+
+.stopFill {
+  height: 100%;
+  background: var(--status-warning);
+  transition: width 250ms linear;
+}
+
+.compoundInline {
+  margin: 4px 0 2px 29px;
+  padding-left: 10px;
+  border-left: 1px solid var(--surface-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.compoundStepRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.compoundStepRunning {
+  color: var(--text-primary);
+}
+
+.compoundStepFailed {
+  color: var(--status-error);
+}
+
+.compoundStepName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

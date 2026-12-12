@@ -1,0 +1,708 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import golemIcon from '../../assets/branding/golem-icon.svg';
+import { RunStateGlyph } from '../RunOutput/RunStateGlyph';
+import {
+  CheckIcon,
+  ChevronLeftIcon,
+  DiffIcon,
+  ExternalLinkIcon,
+  MoreHorizontalIcon,
+  PenIcon,
+  PlayIcon,
+  PlusIcon,
+  RestartIcon,
+  StopIcon,
+} from '../icons';
+import {
+  AdoptRunProfile,
+  PinRunProfile,
+  SetActiveVariant,
+  UnadoptRunProfile,
+  UnpinRunProfile,
+} from '../../wails/bindings';
+import { BrowserOpenURL } from '../../wails/runtime';
+import { compareRunHistorySummaries, useIDEStore } from '../../stores/ideStore';
+import { useProfileActions } from '../../hooks/useProfileActions';
+import { formatDuration } from '../../utils/formatDuration';
+import { detectLoopbackUrl } from '../../utils/loopbackUrl';
+import { askGolemAboutFailure } from '../../utils/askGolemFailure';
+import { accentVar } from '../../utils/accent';
+import { historySelectionId } from '../../types/runOutput';
+import type { CompoundRun, RunHistoryEntry, RunOutput, VisualState } from '../../types/runOutput';
+import type { RunProfile } from '../../types/runProfile';
+import type { ProfileSection } from '../../utils/groupProfiles';
+import { getStopProgressPercent, STOP_GRACE_PERIOD_MS, useElapsedTimer } from './useElapsedTimer';
+import styles from './ProfileDetail.module.css';
+
+const PREVIEW_TAIL_LINES = 20;
+
+export interface ProfileDetailProps {
+  profile: RunProfile;
+  workspaceName: string;
+  workspaceAccent?: string;
+  visualState: VisualState;
+  runOutput: RunOutput | undefined;
+  compoundRun: CompoundRun | undefined;
+  runHistory: RunHistoryEntry[];
+  section?: ProfileSection;
+  isSelectedTarget: boolean;
+  canRunAnother: boolean;
+  liveRunCount: number;
+  allProfiles: RunProfile[];
+  onBack: () => void;
+  onFocusOutput: (profileId: string) => void;
+}
+
+function formatHistoryTimestamp(tsMs: number): string {
+  if (!tsMs) return '';
+  const diffMs = Date.now() - tsMs;
+  if (diffMs >= 0 && diffMs < 60_000) return 'Just now';
+  if (diffMs >= 60_000 && diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m ago`;
+  if (diffMs >= 3_600_000 && diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)}h ago`;
+  const d = new Date(tsMs);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export function ProfileDetail({
+  profile,
+  workspaceName,
+  workspaceAccent,
+  visualState,
+  runOutput,
+  compoundRun,
+  runHistory,
+  section,
+  isSelectedTarget,
+  canRunAnother,
+  liveRunCount,
+  allProfiles,
+  onBack,
+  onFocusOutput,
+}: ProfileDetailProps) {
+  const showToast = useIDEStore((s) => s.showToast);
+  const openRunProfileForm = useIDEStore((s) => s.openRunProfileForm);
+  const setSelectedProfile = useIDEStore((s) => s.setSelectedProfile);
+  const hideProfile = useIDEStore((s) => s.hideProfile);
+  const setActiveRunOutput = useIDEStore((s) => s.setActiveRunOutput);
+  const setRunOutputViewMode = useIDEStore((s) => s.setRunOutputViewMode);
+  const revealCenterPanel = useIDEStore((s) => s.revealCenterPanel);
+  const activeRunOutputId = useIDEStore((s) => s.activeRunOutputId);
+  const runOutputViewMode = useIDEStore((s) => s.runOutputViewMode);
+  const runInstanceIdsByProfile = useIDEStore((s) => s.runInstanceIdsByProfile);
+  const runHistorySummaries = useIDEStore((s) => s.runHistorySummaries);
+
+  const startTs = useIDEStore(
+    (s) => s.runStartTimestamps[runOutput?.runInstanceId ?? ''] ?? s.runStartTimestamps[profile.id]
+  );
+  const stopRequestTs = useIDEStore(
+    (s) =>
+      s.stopRequestTimestamps[runOutput?.runInstanceId ?? ''] ?? s.stopRequestTimestamps[profile.id]
+  );
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement>(null);
+  const tailRef = useRef<HTMLDivElement>(null);
+
+  const isRunningOrStopping = visualState === 'running' || visualState === 'stopping';
+  const elapsed = useElapsedTimer(isRunningOrStopping ? startTs : undefined, 1000);
+  const stopElapsed = useElapsedTimer(visualState === 'stopping' ? stopRequestTs : undefined, 250);
+
+  const { start, stop, restart } = useProfileActions(profile);
+
+  // Close options menu on outside click or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [menuOpen]);
+
+  const tailEntries = useMemo(
+    () => (runOutput?.entries ?? []).slice(-PREVIEW_TAIL_LINES),
+    [runOutput?.entries]
+  );
+
+  useLayoutEffect(() => {
+    const el = tailRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [tailEntries]);
+
+  const archivedSummaries = useMemo(
+    () =>
+      Object.values(runHistorySummaries)
+        .filter((s) => s.profileId === profile.id && s.outputAvailable)
+        .sort(compareRunHistorySummaries),
+    [runHistorySummaries, profile.id]
+  );
+
+  const retainedRunCount = (runInstanceIdsByProfile[profile.id] ?? []).length;
+  const canDiff = profile.type === 'single' && retainedRunCount >= 2;
+  const isDiffActive =
+    runOutputViewMode === 'diff' &&
+    activeRunOutputId !== null &&
+    (runInstanceIdsByProfile[profile.id] ?? []).includes(activeRunOutputId);
+
+  const loopback = visualState === 'running' ? detectLoopbackUrl(runOutput?.entries) : null;
+  const lastHistory = runHistory.length > 0 ? runHistory[runHistory.length - 1] : undefined;
+  const stopRemainingSecs = Math.max(1, Math.ceil((STOP_GRACE_PERIOD_MS - stopElapsed) / 1000));
+  const stopPct =
+    visualState === 'stopping' ? getStopProgressPercent(stopElapsed, STOP_GRACE_PERIOD_MS) : 0;
+
+  const metricText =
+    visualState === 'running'
+      ? formatDuration(elapsed)
+      : visualState === 'stopping'
+        ? `${stopRemainingSecs}s`
+        : lastHistory
+          ? formatDuration(lastHistory.duration)
+          : '';
+
+  const stateWord =
+    visualState === 'running'
+      ? 'Running'
+      : visualState === 'stopping'
+        ? 'Stopping'
+        : visualState === 'failed'
+          ? `Failed · exit ${runOutput?.exitCode ?? 1}`
+          : visualState === 'success'
+            ? 'Passed'
+            : visualState === 'stopped'
+              ? 'Stopped'
+              : 'Ready';
+
+  const handleOpenDiff = () => {
+    onFocusOutput(profile.id);
+    setRunOutputViewMode('diff');
+  };
+
+  const handleOpenArchivedRun = (historyId: string) => {
+    setActiveRunOutput(historySelectionId(historyId));
+    revealCenterPanel('files');
+  };
+
+  const handleVariantPick = (variantName: string) => {
+    SetActiveVariant(profile.id, variantName).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Failed to switch environment for "${profile.name}": ${msg}`, 'error');
+    });
+  };
+
+  const handleToggleWorkingSet = () => {
+    setMenuOpen(false);
+    const fn = section === 'activated' ? UnadoptRunProfile : AdoptRunProfile;
+    fn(profile.id).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Failed to update Working Set for "${profile.name}": ${msg}`, 'error');
+    });
+  };
+
+  const handleTogglePin = () => {
+    setMenuOpen(false);
+    const fn = profile.source === 'detected' ? PinRunProfile : UnpinRunProfile;
+    fn(profile.id).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Failed to update pin for "${profile.name}": ${msg}`, 'error');
+    });
+  };
+
+  const handleHide = () => {
+    setMenuOpen(false);
+    hideProfile(profile.id);
+    onBack();
+  };
+
+  const handleEdit = () => {
+    setMenuOpen(false);
+    openRunProfileForm({ mode: 'edit', profile });
+  };
+
+  const handleAskGolem = () => {
+    setMenuOpen(false);
+    askGolemAboutFailure(profile, runOutput);
+  };
+
+  const handleTailKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onFocusOutput(profile.id);
+    }
+  };
+
+  const envVariants = profile.envVariants ?? [];
+  const profileNameById = useMemo(
+    () => new Map(allProfiles.map((p) => [p.id, p.name])),
+    [allProfiles]
+  );
+
+  const stageRows = useMemo(() => {
+    if (compoundRun && compoundRun.steps.length > 0) {
+      return compoundRun.steps.map((s) => ({
+        key: `${s.idx}:${s.profileId}`,
+        name: s.name,
+        state: s.state,
+        meta: s.durationMs ? formatDuration(s.durationMs) : s.state,
+      }));
+    }
+    return (profile.steps ?? []).map((stepId, idx) => ({
+      key: `${idx}:${stepId}`,
+      name: profileNameById.get(stepId) ?? stepId,
+      state: 'idle',
+      meta: 'pending',
+    }));
+  }, [compoundRun, profile.steps, profileNameById]);
+
+  const historyCount = archivedSummaries.length > 0 ? archivedSummaries.length : runHistory.length;
+
+  return (
+    <div
+      className={styles.subview}
+      data-profile-detail={profile.id}
+      tabIndex={-1}
+      style={{ ['--region-accent' as string]: accentVar(workspaceAccent) } as React.CSSProperties}
+    >
+      <div className={styles.crumb}>
+        <button
+          type="button"
+          className={styles.crumbBack}
+          onClick={onBack}
+          aria-label="Back to all profiles"
+        >
+          <ChevronLeftIcon aria-hidden="true" />
+          <span>Profiles</span>
+        </button>
+        <span className={styles.crumbSep} aria-hidden="true">
+          /
+        </span>
+        <span className={styles.crumbWs} title={`Workspace: ${workspaceName}`}>
+          <span className={styles.wsBar} aria-hidden="true" />
+          <span className={styles.crumbWsName}>{workspaceName}</span>
+        </span>
+      </div>
+
+      <div className={styles.hero}>
+        <div className={styles.idRow}>
+          <span className={styles.idGlyph}>
+            <RunStateGlyph state={visualState} tone="quiet" />
+          </span>
+          <div className={styles.idText}>
+            <div className={styles.titleBar}>
+              <span className={styles.title}>{profile.name}</span>
+              {metricText && <span className={styles.titleMetric}>{metricText}</span>}
+            </div>
+            <div className={styles.statusLine}>
+              <span
+                className={[
+                  styles.statusWord,
+                  visualState === 'failed' ? styles.statusFailed : '',
+                  visualState === 'stopping' ? styles.statusStopping : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                {stateWord}
+              </span>
+              {liveRunCount > 1 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{liveRunCount} instances</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.lifecycleBar} role="toolbar" aria-label="Profile lifecycle controls">
+          {visualState === 'running' ? (
+            <button
+              type="button"
+              className={`${styles.primaryBtn} ${styles.primaryStop}`}
+              onClick={stop}
+            >
+              <StopIcon aria-hidden="true" />
+              <span>Stop</span>
+            </button>
+          ) : visualState === 'stopping' ? (
+            <button
+              type="button"
+              className={`${styles.primaryBtn} ${styles.primaryStopping}`}
+              aria-disabled="true"
+            >
+              <span>Stopping…</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              onClick={visualState === 'failed' || visualState === 'stopped' ? restart : start}
+            >
+              {visualState === 'failed' || visualState === 'stopped' ? (
+                <RestartIcon aria-hidden="true" />
+              ) : (
+                <PlayIcon aria-hidden="true" />
+              )}
+              <span>
+                {visualState === 'failed' || visualState === 'stopped' ? 'Restart' : 'Run'}
+              </span>
+            </button>
+          )}
+
+          {visualState === 'running' && (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={restart}
+              title="Restart"
+              aria-label={`Restart ${profile.name}`}
+            >
+              <RestartIcon aria-hidden="true" />
+            </button>
+          )}
+
+          {visualState === 'running' && canRunAnother && (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={start}
+              title="Run another instance"
+              aria-label={`Run another instance of ${profile.name}`}
+            >
+              <PlusIcon aria-hidden="true" />
+            </button>
+          )}
+
+          <div className={styles.menuWrap} ref={menuWrapRef}>
+            <button
+              type="button"
+              className={styles.iconBtn}
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="More options"
+              aria-label={`More options for ${profile.name}`}
+            >
+              <MoreHorizontalIcon aria-hidden="true" />
+            </button>
+
+            {menuOpen && (
+              <div className={styles.menu} role="menu" aria-label="Profile options">
+                {visualState === 'failed' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={handleAskGolem}
+                  >
+                    <span>Ask Golem to diagnose</span>
+                    <img src={golemIcon} alt="" className={styles.golemImg} aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onFocusOutput(profile.id);
+                  }}
+                >
+                  <span>Open Output tab</span>
+                </button>
+                {!isSelectedTarget && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSelectedProfile(profile.id);
+                    }}
+                  >
+                    <span>Set as ⌘R target</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  onClick={handleEdit}
+                >
+                  <span>
+                    {profile.source === 'detected' ? 'Customize profile…' : 'Edit profile…'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  onClick={handleToggleWorkingSet}
+                >
+                  <span>
+                    {section === 'activated' ? 'Remove from Working Set' : 'Add to Working Set'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  onClick={handleTogglePin}
+                >
+                  <span>{profile.source === 'detected' ? 'Pin profile' : 'Unpin profile'}</span>
+                </button>
+                <hr className={styles.menuDivider} aria-hidden="true" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`${styles.menuItem} ${styles.menuDanger}`}
+                  onClick={handleHide}
+                >
+                  <span>Hide profile</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {visualState === 'stopping' && (
+          <div className={styles.stopTrack}>
+            <div className={styles.stopFill} style={{ width: `${stopPct}%` }} />
+          </div>
+        )}
+      </div>
+
+      <div className={styles.body}>
+        <section className={styles.card} aria-label="Configuration">
+          <div className={styles.cardHead}>
+            <span className={styles.secLabel}>Configuration</span>
+            <button type="button" className={styles.headLink} onClick={handleEdit}>
+              <PenIcon aria-hidden="true" />
+              <span>{profile.source === 'detected' ? 'Customize' : 'Edit'}</span>
+            </button>
+          </div>
+          <div className={styles.kvList}>
+            {profile.command && (
+              <div className={styles.kvBlock}>
+                <span className={styles.kvKey}>Command</span>
+                <span className={styles.kvVal}>{profile.command}</span>
+              </div>
+            )}
+            {loopback && (
+              <div className={styles.kvRow}>
+                <span className={styles.kvRowKey}>Endpoint</span>
+                <button
+                  type="button"
+                  className={styles.endpointLink}
+                  onClick={() => BrowserOpenURL(loopback.url)}
+                  title={`Open ${loopback.url} in browser`}
+                >
+                  <span>:{loopback.port}</span>
+                  <ExternalLinkIcon aria-hidden="true" />
+                </button>
+              </div>
+            )}
+            <div className={styles.kvRow}>
+              <span className={styles.kvRowKey}>Directory</span>
+              <span className={styles.kvRowVal}>{profile.workingDir || '.'}</span>
+            </div>
+            <div className={styles.kvRow}>
+              <span className={styles.kvRowKey}>Source</span>
+              <span className={styles.kvRowVal}>{profile.detectedFrom || 'User profile'}</span>
+            </div>
+          </div>
+        </section>
+
+        {profile.type === 'compound' && stageRows.length > 0 && (
+          <section className={styles.card} aria-label="Pipeline stages">
+            <div className={styles.cardHead}>
+              <span className={styles.secLabel}>Pipeline Stages</span>
+              <span className={styles.headMeta}>{stageRows.length} steps</span>
+            </div>
+            <div className={styles.histList}>
+              {stageRows.map((stage) => (
+                <div key={stage.key} className={`${styles.histRow} ${styles.histRowStatic}`}>
+                  <RunStateGlyph state={stage.state} tone="quiet" />
+                  <span className={`${styles.histWhen} ${styles.stepName}`}>{stage.name}</span>
+                  <span>{stage.meta}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {envVariants.length > 0 && (
+          <section className={styles.card} aria-label="Environment">
+            <div className={styles.cardHead}>
+              <span className={styles.secLabel}>Environment</span>
+              <span className={styles.headMeta}>{profile.activeVariant || 'base'}</span>
+            </div>
+            <div className={styles.envList} role="radiogroup" aria-label="Environment variant">
+              <button
+                type="button"
+                className={styles.envOpt}
+                role="radio"
+                aria-checked={!profile.activeVariant}
+                onClick={() => handleVariantPick('')}
+              >
+                <span className={styles.envCheck} aria-hidden="true">
+                  {!profile.activeVariant && <CheckIcon />}
+                </span>
+                <span>base</span>
+                <span className={styles.envFile}>default</span>
+              </button>
+              {envVariants.map((v) => {
+                const checked = profile.activeVariant === v.name;
+                return (
+                  <button
+                    key={v.name}
+                    type="button"
+                    className={styles.envOpt}
+                    role="radio"
+                    aria-checked={checked}
+                    onClick={() => handleVariantPick(v.name)}
+                  >
+                    <span className={styles.envCheck} aria-hidden="true">
+                      {checked && <CheckIcon />}
+                    </span>
+                    <span>{v.name}</span>
+                    <span className={styles.envFile}>{v.envFile}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {tailEntries.length > 0 && (
+          <section className={styles.card} aria-label="Recent output">
+            <div className={styles.cardHead}>
+              <span className={styles.secLabel}>Recent Output</span>
+              <span className={styles.headGroup}>
+                {visualState === 'failed' && (
+                  <button
+                    type="button"
+                    className={`${styles.headIconBtn} ${styles.headIconGolem}`}
+                    onClick={handleAskGolem}
+                    title="Ask Golem to diagnose failure"
+                    aria-label="Ask Golem to diagnose failure"
+                  >
+                    <img src={golemIcon} alt="" className={styles.golemImg} aria-hidden="true" />
+                  </button>
+                )}
+                {canDiff && (
+                  <button
+                    type="button"
+                    className={`${styles.headIconBtn} ${isDiffActive ? styles.headIconBtnActive : ''}`}
+                    onClick={handleOpenDiff}
+                    title="Diff against previous run"
+                    aria-label="Diff against previous run"
+                  >
+                    <DiffIcon aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={styles.headIconBtn}
+                  onClick={() => onFocusOutput(profile.id)}
+                  title="Open in Output panel"
+                  aria-label="Open in Output panel"
+                >
+                  <ExternalLinkIcon aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+            <div
+              ref={tailRef}
+              className={styles.tail}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                if ((window.getSelection()?.toString().length ?? 0) > 0) return;
+                onFocusOutput(profile.id);
+              }}
+              onKeyDown={handleTailKeyDown}
+              aria-label={`Open full output for ${profile.name}`}
+            >
+              {tailEntries.map((entry, i) => (
+                <div key={i} className={entry.stream === 'stderr' ? styles.tailErr : undefined}>
+                  {entry.text}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {historyCount > 0 && (
+          <section className={styles.card} aria-label="Run history">
+            <div className={styles.cardHead}>
+              <span className={styles.secLabel}>Run History</span>
+              {canDiff ? (
+                <button type="button" className={styles.headLink} onClick={handleOpenDiff}>
+                  <DiffIcon aria-hidden="true" />
+                  <span>Diff last 2</span>
+                </button>
+              ) : (
+                <span className={styles.headMeta}>
+                  {historyCount} {historyCount === 1 ? 'run' : 'runs'}
+                </span>
+              )}
+            </div>
+            <div className={styles.histList}>
+              {archivedSummaries.length > 0
+                ? archivedSummaries.slice(0, 5).map((summary) => {
+                    const selId = historySelectionId(summary.historyId);
+                    const isActive = activeRunOutputId === selId;
+                    return (
+                      <button
+                        key={summary.historyId}
+                        type="button"
+                        className={`${styles.histRow} ${isActive ? styles.histRowActive : ''}`}
+                        onClick={() => handleOpenArchivedRun(summary.historyId)}
+                        title="View archived run output"
+                      >
+                        <RunStateGlyph state={summary.state} tone="quiet" />
+                        <span className={styles.histWhen}>
+                          {formatHistoryTimestamp(summary.completedAt || summary.startedAt)}
+                        </span>
+                        <span>
+                          {summary.completedAt > summary.startedAt
+                            ? formatDuration(summary.completedAt - summary.startedAt)
+                            : ''}
+                        </span>
+                      </button>
+                    );
+                  })
+                : [...runHistory]
+                    .reverse()
+                    .slice(0, 5)
+                    .map((entry, idx) => (
+                      <div
+                        key={`${entry.timestamp}:${idx}`}
+                        className={`${styles.histRow} ${styles.histRowStatic}`}
+                      >
+                        <RunStateGlyph state={entry.state} tone="quiet" />
+                        <span className={styles.histWhen}>
+                          {formatHistoryTimestamp(entry.timestamp)}
+                        </span>
+                        <span>{formatDuration(entry.duration)}</span>
+                      </div>
+                    ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

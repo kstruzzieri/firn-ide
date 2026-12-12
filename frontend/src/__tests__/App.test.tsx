@@ -13,6 +13,7 @@ import { clearWorkspaceTreeCache } from '../utils/workspaceTreeCache';
 import { useSearchStore } from '../stores/searchStore';
 import { resetLSPDocumentSyncState } from '../utils/lspDocumentSync';
 import { __resetEnsurePathLoaded } from '../hooks/useEnsurePathLoaded';
+import { installVirtualLayout } from './helpers/virtualTree';
 import type { FileEvent } from '../types/watcher';
 
 const mockReadDirectory = jest.fn();
@@ -494,184 +495,189 @@ describe('App Component', () => {
   });
 
   it('keeps run capture alive while the bottom panel is collapsed', async () => {
-    useIDEStore.setState({
-      ...useIDEStore.getInitialState(),
-      activeTerminalTab: 'output',
-      isBottomPanelCollapsed: false,
-      runProfiles: [
-        {
-          id: 'build',
-          name: 'Build',
-          type: 'single',
-          source: 'user',
-          command: 'go build ./...',
-        },
-        {
-          id: 'ci',
+    const restoreLayout = installVirtualLayout();
+    try {
+      useIDEStore.setState({
+        ...useIDEStore.getInitialState(),
+        activeTerminalTab: 'output',
+        isBottomPanelCollapsed: false,
+        runProfiles: [
+          {
+            id: 'build',
+            name: 'Build',
+            type: 'single',
+            source: 'user',
+            command: 'go build ./...',
+          },
+          {
+            id: 'ci',
+            name: 'CI',
+            type: 'compound',
+            source: 'user',
+            steps: ['build'],
+          },
+        ],
+        workspaceEpoch: 7,
+      });
+
+      await act(async () => {
+        render(
+          <StrictMode>
+            <App />
+          </StrictMode>
+        );
+      });
+      expect(screen.getByRole('tablist', { name: 'Terminal panels' })).toBeInTheDocument();
+
+      act(() => {
+        useIDEStore.getState().toggleBottomPanel();
+      });
+      expect(screen.queryByRole('tablist', { name: 'Terminal panels' })).not.toBeInTheDocument();
+
+      act(() => {
+        emitRunEvent('run:status', {
+          runInstanceId: 'ordinary-run',
+          profileId: 'build',
+          stepIdx: 0,
+          launchSeq: 1,
+          workspaceEpoch: 7,
+          state: 'running',
+          exitCode: 0,
+          timestamp: 100,
+        });
+        emitRunEvent('run:output', {
+          runInstanceId: 'ordinary-run',
+          profileId: 'build',
+          stepIdx: 0,
+          launchSeq: 1,
+          workspaceEpoch: 7,
+          stream: 'stdout',
+          data: 'captured while hidden\n',
+          timestamp: 110,
+        });
+        emitRunEvent('run:status', {
+          runInstanceId: 'ordinary-run',
+          profileId: 'build',
+          stepIdx: 0,
+          launchSeq: 1,
+          workspaceEpoch: 7,
+          state: 'success',
+          exitCode: 0,
+          timestamp: 120,
+        });
+        emitRunEvent('run:status', {
+          runInstanceId: 'compound-run',
+          profileId: 'ci',
+          stepIdx: 0,
+          launchSeq: 2,
+          workspaceEpoch: 7,
+          state: 'running',
+          exitCode: 0,
+          timestamp: 200,
+        });
+        emitRunEvent('run:compound', {
+          runInstanceId: 'compound-run',
+          compoundId: 'ci',
+          launchSeq: 2,
+          workspaceEpoch: 7,
           name: 'CI',
-          type: 'compound',
-          source: 'user',
-          steps: ['build'],
+          state: 'running',
+          currentStep: 0,
+          steps: [
+            {
+              idx: 0,
+              runInstanceId: 'compound-step',
+              profileId: 'build',
+              name: 'Build',
+              state: 'running',
+              exitCode: 0,
+              workingDir: '/repo',
+              durationMs: 0,
+              startedAt: 210,
+            },
+          ],
+        });
+        emitRunEvent('run:output', {
+          runInstanceId: 'compound-step',
+          parentRunInstanceId: 'compound-run',
+          profileId: 'build',
+          stepIdx: 0,
+          launchSeq: 0,
+          workspaceEpoch: 7,
+          stream: 'stdout',
+          data: 'compound output while hidden\n',
+          timestamp: 220,
+        });
+        emitRunEvent('run:compound', {
+          runInstanceId: 'compound-run',
+          compoundId: 'ci',
+          launchSeq: 2,
+          workspaceEpoch: 7,
+          name: 'CI',
+          state: 'success',
+          currentStep: 1,
+          steps: [
+            {
+              idx: 0,
+              runInstanceId: 'compound-step',
+              profileId: 'build',
+              name: 'Build',
+              state: 'success',
+              exitCode: 0,
+              workingDir: '/repo',
+              durationMs: 40,
+              startedAt: 210,
+              endedAt: 250,
+            },
+          ],
+        });
+        emitRunEvent('run:status', {
+          runInstanceId: 'compound-run',
+          profileId: 'ci',
+          stepIdx: 0,
+          launchSeq: 2,
+          workspaceEpoch: 7,
+          state: 'success',
+          exitCode: 0,
+          timestamp: 260,
+        });
+      });
+
+      const hiddenState = useIDEStore.getState();
+      expect(hiddenState.runOutputs['ordinary-run']?.entries).toEqual([
+        { stream: 'stdout', text: 'captured while hidden', timestamp: 110 },
+      ]);
+      expect(hiddenState.runCompounds.ci).toMatchObject({
+        runInstanceId: 'compound-run',
+        state: 'success',
+        stepOutputs: {
+          0: [{ stream: 'stdout', text: 'compound output while hidden', timestamp: 220 }],
         },
-      ],
-      workspaceEpoch: 7,
-    });
+      });
+      expect(hiddenState.runHistory.build).toHaveLength(2);
+      expect(hiddenState.runHistory.ci).toHaveLength(1);
 
-    await act(async () => {
-      render(
-        <StrictMode>
-          <App />
-        </StrictMode>
-      );
-    });
-    expect(screen.getByRole('tablist', { name: 'Terminal panels' })).toBeInTheDocument();
+      await waitFor(() => {
+        expect(mockAppendRunHistoryRecord).toHaveBeenCalledTimes(3);
+        expect(Object.keys(useIDEStore.getState().runHistorySummaries)).toHaveLength(3);
+      });
+      expect(mockAppendRunHistoryRecord.mock.calls.map(([record]) => record.kind).sort()).toEqual([
+        'compound-aggregate',
+        'compound-step',
+        'ordinary',
+      ]);
 
-    act(() => {
-      useIDEStore.getState().toggleBottomPanel();
-    });
-    expect(screen.queryByRole('tablist', { name: 'Terminal panels' })).not.toBeInTheDocument();
+      act(() => {
+        useIDEStore.setState({ activeRunOutputId: 'ordinary-run' });
+        useIDEStore.getState().toggleBottomPanel();
+      });
 
-    act(() => {
-      emitRunEvent('run:status', {
-        runInstanceId: 'ordinary-run',
-        profileId: 'build',
-        stepIdx: 0,
-        launchSeq: 1,
-        workspaceEpoch: 7,
-        state: 'running',
-        exitCode: 0,
-        timestamp: 100,
-      });
-      emitRunEvent('run:output', {
-        runInstanceId: 'ordinary-run',
-        profileId: 'build',
-        stepIdx: 0,
-        launchSeq: 1,
-        workspaceEpoch: 7,
-        stream: 'stdout',
-        data: 'captured while hidden\n',
-        timestamp: 110,
-      });
-      emitRunEvent('run:status', {
-        runInstanceId: 'ordinary-run',
-        profileId: 'build',
-        stepIdx: 0,
-        launchSeq: 1,
-        workspaceEpoch: 7,
-        state: 'success',
-        exitCode: 0,
-        timestamp: 120,
-      });
-      emitRunEvent('run:status', {
-        runInstanceId: 'compound-run',
-        profileId: 'ci',
-        stepIdx: 0,
-        launchSeq: 2,
-        workspaceEpoch: 7,
-        state: 'running',
-        exitCode: 0,
-        timestamp: 200,
-      });
-      emitRunEvent('run:compound', {
-        runInstanceId: 'compound-run',
-        compoundId: 'ci',
-        launchSeq: 2,
-        workspaceEpoch: 7,
-        name: 'CI',
-        state: 'running',
-        currentStep: 0,
-        steps: [
-          {
-            idx: 0,
-            runInstanceId: 'compound-step',
-            profileId: 'build',
-            name: 'Build',
-            state: 'running',
-            exitCode: 0,
-            workingDir: '/repo',
-            durationMs: 0,
-            startedAt: 210,
-          },
-        ],
-      });
-      emitRunEvent('run:output', {
-        runInstanceId: 'compound-step',
-        parentRunInstanceId: 'compound-run',
-        profileId: 'build',
-        stepIdx: 0,
-        launchSeq: 0,
-        workspaceEpoch: 7,
-        stream: 'stdout',
-        data: 'compound output while hidden\n',
-        timestamp: 220,
-      });
-      emitRunEvent('run:compound', {
-        runInstanceId: 'compound-run',
-        compoundId: 'ci',
-        launchSeq: 2,
-        workspaceEpoch: 7,
-        name: 'CI',
-        state: 'success',
-        currentStep: 1,
-        steps: [
-          {
-            idx: 0,
-            runInstanceId: 'compound-step',
-            profileId: 'build',
-            name: 'Build',
-            state: 'success',
-            exitCode: 0,
-            workingDir: '/repo',
-            durationMs: 40,
-            startedAt: 210,
-            endedAt: 250,
-          },
-        ],
-      });
-      emitRunEvent('run:status', {
-        runInstanceId: 'compound-run',
-        profileId: 'ci',
-        stepIdx: 0,
-        launchSeq: 2,
-        workspaceEpoch: 7,
-        state: 'success',
-        exitCode: 0,
-        timestamp: 260,
-      });
-    });
-
-    const hiddenState = useIDEStore.getState();
-    expect(hiddenState.runOutputs['ordinary-run']?.entries).toEqual([
-      { stream: 'stdout', text: 'captured while hidden', timestamp: 110 },
-    ]);
-    expect(hiddenState.runCompounds.ci).toMatchObject({
-      runInstanceId: 'compound-run',
-      state: 'success',
-      stepOutputs: {
-        0: [{ stream: 'stdout', text: 'compound output while hidden', timestamp: 220 }],
-      },
-    });
-    expect(hiddenState.runHistory.build).toHaveLength(2);
-    expect(hiddenState.runHistory.ci).toHaveLength(1);
-
-    await waitFor(() => {
-      expect(mockAppendRunHistoryRecord).toHaveBeenCalledTimes(3);
-      expect(Object.keys(useIDEStore.getState().runHistorySummaries)).toHaveLength(3);
-    });
-    expect(mockAppendRunHistoryRecord.mock.calls.map(([record]) => record.kind).sort()).toEqual([
-      'compound-aggregate',
-      'compound-step',
-      'ordinary',
-    ]);
-
-    act(() => {
-      useIDEStore.setState({ activeRunOutputId: 'ordinary-run' });
-      useIDEStore.getState().toggleBottomPanel();
-    });
-
-    expect(screen.getByText('captured while hidden')).toBeInTheDocument();
-    for (const event of ['run:output', 'run:status', 'run:compound']) {
-      expect(mockRunEventCallbacks.get(event)?.size).toBe(1);
+      expect(screen.getByText('captured while hidden')).toBeInTheDocument();
+      for (const event of ['run:output', 'run:status', 'run:compound']) {
+        expect(mockRunEventCallbacks.get(event)?.size).toBe(1);
+      }
+    } finally {
+      restoreLayout();
     }
   });
 });

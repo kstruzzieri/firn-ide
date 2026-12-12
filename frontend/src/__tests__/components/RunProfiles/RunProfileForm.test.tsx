@@ -484,3 +484,39 @@ it('preserves saved-user tags when command changes', async () => {
   const saved = (SaveRunProfile as jest.Mock).mock.calls[0][0] as RunProfile;
   expect(saved.tags).toEqual(['dev']);
 });
+
+describe('Pipeline builder mode', () => {
+  it('switches to Pipeline mode, adds/reorders steps, and saves a compound profile', async () => {
+    (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    const stepB: RunProfile = {
+      id: 'd2',
+      name: 'lint',
+      type: 'single',
+      source: 'detected',
+      command: 'npm run lint',
+      workspaceId: 'ws-fe',
+      workspaceName: 'frontend',
+    };
+    useIDEStore.setState({ runProfiles: [detected, stepB] });
+
+    render(<RunProfileForm state={{ mode: 'create', workspaceId: 'ws-fe' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Pipeline' }));
+    fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'Pre-Push Check' } });
+
+    const picker = screen.getByLabelText('Add pipeline step');
+    fireEvent.change(picker, { target: { value: detected.id } });
+    fireEvent.change(picker, { target: { value: stepB.id } });
+
+    // Move second step up to index 0
+    fireEvent.click(screen.getByRole('button', { name: 'Move step 2 up' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(SaveRunProfile).toHaveBeenCalledTimes(1));
+
+    const saved = (SaveRunProfile as jest.Mock).mock.calls[0][0] as RunProfile;
+    expect(saved.type).toBe('compound');
+    expect(saved.name).toBe('Pre-Push Check');
+    expect(saved.steps).toEqual([stepB.id, detected.id]);
+    expect(saved.workspaceId).toBe('ws-fe');
+  });
+});

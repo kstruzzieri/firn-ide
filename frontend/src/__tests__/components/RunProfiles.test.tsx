@@ -239,6 +239,8 @@ describe('RunProfiles panel header counter', () => {
 
     expect(screen.getByText(/1 running/i)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Stop Dev' }).length).toBeGreaterThan(0);
+    // Open Profile Detail to inspect the trailing output preview of the live run.
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect Dev' }));
     expect(screen.getByText('live output')).toBeInTheDocument();
     expect(screen.queryByText('failed output')).not.toBeInTheDocument();
   });
@@ -259,7 +261,8 @@ describe('RunProfiles panel header counter', () => {
 
     render(<RunProfiles />);
 
-    const runAnother = screen.getByRole('button', { name: 'Run another Dev' });
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect Dev' }));
+    const runAnother = screen.getByRole('button', { name: 'Run another instance of Dev' });
     fireEvent.click(runAnother);
     expect(mockStartProfile).toHaveBeenCalledWith(pinnedProfile.id);
 
@@ -276,7 +279,9 @@ describe('RunProfiles panel header counter', () => {
       });
     });
 
-    expect(screen.queryByRole('button', { name: 'Run another Dev' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Run another instance of Dev' })
+    ).not.toBeInTheDocument();
   });
 
   it('badges the card only once a profile has more than one live execution', () => {
@@ -296,7 +301,7 @@ describe('RunProfiles panel header counter', () => {
     render(<RunProfiles />);
 
     // A retained terminal sibling is not a concurrent run, so no badge yet.
-    expect(screen.queryByText('2 running')).not.toBeInTheDocument();
+    expect(screen.queryByText('×2')).not.toBeInTheDocument();
 
     act(() => {
       setRunIdentityState({
@@ -311,9 +316,9 @@ describe('RunProfiles panel header counter', () => {
       });
     });
 
-    // Both live: the card's status and Stop track only the newest, so the badge
-    // is what tells the user a sibling survives a Stop.
-    expect(screen.getByText('2 running')).toBeInTheDocument();
+    // Both live: the row's status and Stop track only the newest, so ×2 tells
+    // the user a sibling survives a Stop.
+    expect(screen.getByText('×2')).toBeInTheDocument();
 
     act(() => {
       setRunIdentityState({
@@ -324,7 +329,7 @@ describe('RunProfiles panel header counter', () => {
       });
     });
 
-    expect(screen.queryByText('2 running')).not.toBeInTheDocument();
+    expect(screen.queryByText('×2')).not.toBeInTheDocument();
   });
 
   it('counts a compound through its aggregate run instance without an ordinary output', () => {
@@ -484,7 +489,7 @@ describe('RunProfiles panel — project view', () => {
 
   // #697: no colour dot before the workspace name and no bullet before the
   // group's running count.
-  it('renders workspace group headers without a dot or a bullet', () => {
+  it('renders workspace well headers without a dot or a bullet', () => {
     useIDEStore.setState({
       runOutputs: { r1: makeRunOutput(pinnedProfile.id, 'running') },
       runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
@@ -492,18 +497,19 @@ describe('RunProfiles panel — project view', () => {
     });
     render(<RunProfiles />);
 
-    const header = screen.getByText('Frontend').parentElement as HTMLElement;
-    expect(header.firstElementChild).toHaveTextContent('Frontend');
-    // Panel counter plus the Frontend group header.
+    expect(screen.getByText('Frontend')).toBeInTheDocument();
+    // Panel counter plus the Frontend well header.
     expect(screen.getAllByText('1 running')).toHaveLength(2);
     expect(screen.queryByText(/●/)).not.toBeInTheDocument();
   });
 
-  it('renders the Detected section inside a <details> element', () => {
-    const { container } = render(<RunProfiles />);
-    // In project view, renderSection is called with collapseDetected=true,
-    // so any group with key 'detected' renders as <details>.
-    expect(container.querySelector('details')).toBeInTheDocument();
+  it('renders the Detected section inside a collapsible tray toggle', () => {
+    render(<RunProfiles />);
+    const detectedToggles = screen.getAllByRole('button', { name: /Detected/i });
+    expect(detectedToggles.length).toBeGreaterThan(0);
+    expect(detectedToggles[0]).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(detectedToggles[0]);
+    expect(detectedToggles[0]).toHaveAttribute('aria-expanded', 'true');
   });
 });
 
@@ -941,32 +947,25 @@ describe('RunProfiles panel — load warnings notice', () => {
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
   });
 
-  it('sizes Reload and Retry for their labels with the shared textButton modifier', () => {
-    // Both buttons reuse createButton, a fixed 22px icon square, so each also
-    // carries textButton. jsdom resolves no module CSS: the guard below reads
-    // the stylesheet. A bare `.textButton` has the same specificity as
-    // `.createButton` and loses to its width and font size whenever it is
-    // declared first, so the override is scoped under `.panelBody`, the one
-    // ancestor both buttons share (Reload sits beside the status region above the
-    // list, Retry inside it).
+  it('sizes Reload and Retry for their labels with auto width', () => {
     useIDEStore.setState({ profilesLoadWarnings: ['Saved profiles could not be loaded'] });
     const { unmount } = render(<RunProfiles />);
     const reload = screen.getByRole('button', { name: 'Reload' });
-    expect(reload).toHaveClass('createButton', 'textButton');
+    expect(reload).toHaveClass('reloadButton');
     expect(reload.closest('.panelBody')).not.toBeNull();
     unmount();
 
     useIDEStore.setState({ profilesError: 'boom', profilesLoadWarnings: [] });
     render(<RunProfiles />);
     const retry = screen.getByRole('button', { name: 'Retry' });
-    expect(retry).toHaveClass('createButton', 'textButton');
+    expect(retry).toHaveClass('reloadButton');
     expect(retry.closest('.panelBody')).not.toBeNull();
 
     const css = readFileSync(
       resolve(__dirname, '../../components/RunProfiles/RunProfiles.module.css'),
       'utf8'
     );
-    expect(cssRule(css, '.panelBody .textButton')).toMatch(/width:\s*auto/);
+    expect(cssRule(css, '.reloadButton')).toMatch(/width:\s*auto/);
   });
 
   it('still offers Retry when loading failed outright, and Retry takes the full load path', async () => {
@@ -982,7 +981,7 @@ describe('RunProfiles panel — load warnings notice', () => {
   });
 });
 
-test('marks the effective run target card as selected', () => {
+test('marks the effective run target row as selected', () => {
   useIDEStore.setState({
     runProfiles: [{ id: 'p1', name: 'dev', type: 'single', source: 'user', workspaceId: WS }],
     runProfileState: {},
@@ -991,10 +990,80 @@ test('marks the effective run target card as selected', () => {
     selectedProfileId: 'p1',
   });
   render(<RunProfiles />);
-  expect(screen.getByRole('button', { name: /Run target: dev/i })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  );
+  const row = screen.getByRole('option', { name: 'dev' });
+  expect(row).toHaveAttribute('aria-selected', 'true');
+  expect(row).toHaveAttribute('data-selected-target', 'true');
+});
+
+describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () => {
+  beforeEach(() => {
+    useIDEStore.setState({
+      runProfiles: [pinnedProfile, detectedProfile, goUserProfile],
+      runProfileState: {},
+      workspaces: [
+        { id: 'project', name: 'Project', relDir: '', accent: 'project' },
+        { id: WS, name: 'Frontend', relDir: 'frontend', accent: 'frontend' },
+        { id: 'go', name: 'Go', relDir: 'go', accent: 'go' },
+      ] as never,
+      activeWorkspaceId: 'project',
+      selectedProfileId: pinnedProfile.id,
+      runOutputs: {},
+      runInstanceIdsByProfile: {},
+      latestRunInstanceIdByProfile: {},
+      runLaunchSeqByInstance: {},
+      runHistory: {},
+      runStartTimestamps: {},
+      hiddenProfileIds: [],
+      stoppingProfileIds: [],
+      restartingProfileIds: [],
+      isLoadingProfiles: false,
+      profilesError: null,
+      profilesLoadWarnings: [],
+      runProfileForm: null,
+    });
+  });
+
+  it('opens a workspace-prebound create form from the workspace well + button', () => {
+    render(<RunProfiles />);
+    fireEvent.click(screen.getByRole('button', { name: 'New profile in Go' }));
+    expect(useIDEStore.getState().runProfileForm).toEqual({ mode: 'create', workspaceId: 'go' });
+  });
+
+  it('stops all running profiles in a workspace from the well header Stop all button', () => {
+    useIDEStore.setState({
+      runOutputs: { r1: makeRunOutput(goUserProfile.id, 'running') },
+      runInstanceIdsByProfile: { [goUserProfile.id]: ['r1'] },
+      latestRunInstanceIdByProfile: { [goUserProfile.id]: 'r1' },
+    });
+    render(<RunProfiles />);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop all in Go' }));
+    expect(mockStopProfile).toHaveBeenCalledWith(goUserProfile.id);
+  });
+
+  it('filters profiles live and supports ArrowDown, ArrowRight, ArrowLeft, and Enter', () => {
+    render(<RunProfiles />);
+    const devRow = screen.getByRole('option', { name: 'Dev' });
+    devRow.focus();
+
+    fireEvent.keyDown(devRow, { key: 'ArrowDown' });
+    expect(useIDEStore.getState().selectedProfileId).toBe(goUserProfile.id);
+
+    const goRow = screen.getByRole('option', { name: 'Go Test' });
+    fireEvent.keyDown(goRow, { key: 'Enter' });
+    expect(mockStartProfile).toHaveBeenCalledWith(goUserProfile.id);
+
+    fireEvent.keyDown(goRow, { key: 'ArrowRight' });
+    expect(screen.getByRole('button', { name: 'Back to all profiles' })).toBeInTheDocument();
+
+    const detail = document.querySelector('[data-profile-detail]') as HTMLElement;
+    fireEvent.keyDown(detail, { key: 'ArrowLeft' });
+    expect(screen.queryByRole('button', { name: 'Back to all profiles' })).not.toBeInTheDocument();
+
+    const filter = screen.getByLabelText('Filter run profiles');
+    fireEvent.change(filter, { target: { value: 'go test' } });
+    expect(screen.getByRole('option', { name: 'Go Test' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Dev' })).not.toBeInTheDocument();
+  });
 });
 
 describe('RunProfiles panel — create form', () => {
