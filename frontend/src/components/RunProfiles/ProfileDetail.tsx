@@ -30,7 +30,6 @@ import { accentVar } from '../../utils/accent';
 import { historySelectionId } from '../../types/runOutput';
 import type { CompoundRun, RunHistoryEntry, RunOutput, VisualState } from '../../types/runOutput';
 import type { RunProfile } from '../../types/runProfile';
-import type { ProfileSection } from '../../utils/groupProfiles';
 import { getStopProgressPercent, STOP_GRACE_PERIOD_MS, useElapsedTimer } from './useElapsedTimer';
 import styles from './ProfileDetail.module.css';
 
@@ -44,7 +43,6 @@ export interface ProfileDetailProps {
   runOutput: RunOutput | undefined;
   compoundRun: CompoundRun | undefined;
   runHistory: RunHistoryEntry[];
-  section?: ProfileSection;
   isSelectedTarget: boolean;
   canRunAnother: boolean;
   liveRunCount: number;
@@ -71,7 +69,6 @@ export function ProfileDetail({
   runOutput,
   compoundRun,
   runHistory,
-  section,
   isSelectedTarget,
   canRunAnother,
   liveRunCount,
@@ -85,7 +82,7 @@ export function ProfileDetail({
   const hideProfile = useIDEStore((s) => s.hideProfile);
   const setActiveRunOutput = useIDEStore((s) => s.setActiveRunOutput);
   const setRunOutputViewMode = useIDEStore((s) => s.setRunOutputViewMode);
-  const revealCenterPanel = useIDEStore((s) => s.revealCenterPanel);
+  const isAdopted = useIDEStore((s) => s.runProfileState[profile.id]?.adopted);
   const activeRunOutputId = useIDEStore((s) => s.activeRunOutputId);
   const runOutputViewMode = useIDEStore((s) => s.runOutputViewMode);
   const runInstanceIdsByProfile = useIDEStore((s) => s.runInstanceIdsByProfile);
@@ -144,8 +141,8 @@ export function ProfileDetail({
   const archivedSummaries = useMemo(
     () =>
       Object.values(runHistorySummaries)
-        .filter((s) => s.profileId === profile.id && s.outputAvailable)
-        .sort(compareRunHistorySummaries),
+        .filter((s) => s.profileId === profile.id && s.kind === 'ordinary' && s.outputAvailable)
+        .sort((a, b) => compareRunHistorySummaries(b, a)),
     [runHistorySummaries, profile.id]
   );
 
@@ -190,8 +187,10 @@ export function ProfileDetail({
   };
 
   const handleOpenArchivedRun = (historyId: string) => {
+    // Focusing the dock selects the current run, so select the archive afterwards.
+    onFocusOutput(profile.id);
     setActiveRunOutput(historySelectionId(historyId));
-    revealCenterPanel('files');
+    if (runOutputViewMode === 'diff') setRunOutputViewMode('merged');
   };
 
   const handleVariantPick = (variantName: string) => {
@@ -203,7 +202,7 @@ export function ProfileDetail({
 
   const handleToggleWorkingSet = () => {
     setMenuOpen(false);
-    const fn = section === 'activated' ? UnadoptRunProfile : AdoptRunProfile;
+    const fn = isAdopted ? UnadoptRunProfile : AdoptRunProfile;
     fn(profile.id).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`Failed to update Working Set for "${profile.name}": ${msg}`, 'error');
@@ -232,7 +231,7 @@ export function ProfileDetail({
 
   const handleAskGolem = () => {
     setMenuOpen(false);
-    askGolemAboutFailure(profile, runOutput);
+    void askGolemAboutFailure(profile, runOutput);
   };
 
   const handleTailKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -450,9 +449,7 @@ export function ProfileDetail({
                   className={styles.menuItem}
                   onClick={handleToggleWorkingSet}
                 >
-                  <span>
-                    {section === 'activated' ? 'Remove from Working Set' : 'Add to Working Set'}
-                  </span>
+                  <span>{isAdopted ? 'Remove from Working Set' : 'Add to Working Set'}</span>
                 </button>
                 <button
                   type="button"

@@ -110,7 +110,10 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const isUserProfile = state.mode === 'edit' && state.profile.source === 'user';
   const profileType: ProfileType = values.type ?? 'single';
   const isPipeline = profileType === 'compound';
-  const title = !isEdit ? 'New Profile' : customizing ? 'Customize Profile' : 'Edit Profile';
+  const saveAsNew = isEdit && state.profile.type !== profileType;
+  const saveLabel = saveAsNew ? 'Save as new' : 'Save';
+  const title =
+    !isEdit || saveAsNew ? 'New Profile' : customizing ? 'Customize Profile' : 'Edit Profile';
 
   const detectedOptions = useMemo(() => {
     const selected = workspaces.find((w) => w.id === values.workspaceId);
@@ -123,20 +126,21 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     );
   }, [allProfiles, workspaces, values.workspaceId]);
 
-  const singleProfiles = useMemo(
-    () => allProfiles.filter((p) => p.type === 'single'),
-    [allProfiles]
-  );
-
+  const editingId = isEdit && !saveAsNew ? state.profile.id : undefined;
   const stepIds = useMemo(() => values.steps ?? [], [values.steps]);
   const availableSteps = useMemo(
-    () => singleProfiles.filter((p) => !stepIds.includes(p.id)),
-    [singleProfiles, stepIds]
+    () =>
+      allProfiles.filter(
+        (p) => p.type === 'single' && p.id !== editingId && !stepIds.includes(p.id)
+      ),
+    [allProfiles, editingId, stepIds]
   );
+  const selfReference = editingId !== undefined && stepIds.includes(editingId);
+  const stepsError = selfReference ? 'Remove this pipeline from its own steps.' : fieldErrors.steps;
 
   const dupKeys = duplicateEnvKeys(values.envRows);
   const formComplete = isPipeline
-    ? values.name.trim() !== '' && stepIds.length > 0
+    ? values.name.trim() !== '' && stepIds.length > 0 && !selfReference
     : values.name.trim() !== '' && values.command.trim() !== '' && dupKeys.length === 0;
   const canSave = formComplete && !saving;
 
@@ -249,16 +253,15 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     setFormError(null);
     setFieldErrors({});
 
-    const reassigning =
-      state.mode === 'edit' &&
-      state.profile.source === 'user' &&
-      (state.profile.workspaceId ?? '') !== (values.workspaceId ?? '');
-
     try {
       const profile = buildProfileFromForm(values, state);
 
-      if (reassigning) {
-        const original = (state as { mode: 'edit'; profile: RunProfile }).profile;
+      if (
+        isUserProfile &&
+        profile.id === state.profile.id &&
+        (state.profile.workspaceId ?? '') !== (profile.workspaceId ?? '')
+      ) {
+        const original = state.profile;
         await DeleteRunProfile(original.id);
         let result: runprofile.ValidationResult;
         try {
@@ -328,9 +331,9 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
           onClick={onSave}
           disabled={!formComplete}
           aria-disabled={saving}
-          aria-label={saving ? 'Saving' : 'Save'}
+          aria-label={saving ? 'Saving' : saveLabel}
         >
-          {saving ? 'Saving…' : 'Save'}
+          {saving ? 'Saving…' : saveLabel}
         </button>
       </div>
 
@@ -406,6 +409,11 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
 
         {/* Always mounted so VoiceOver announces toolchain warnings as changes. */}
         <div role="status">
+          {saveAsNew && (
+            <div className={styles.warning}>
+              Changing type creates a new profile. The original profile and its runs stay unchanged.
+            </div>
+          )}
           {mismatchWarning && <div className={styles.warning}>{mismatchWarning}</div>}
         </div>
 
@@ -483,7 +491,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
                 ))}
               </select>
             )}
-            {fieldErrors.steps && <span className={styles.fieldError}>{fieldErrors.steps}</span>}
+            {stepsError && <span className={styles.fieldError}>{stepsError}</span>}
           </div>
         ) : (
           <>
@@ -593,7 +601,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
         )}
       </div>
 
-      {(isUserProfile || variantCount > 0) && (
+      {!saveAsNew && (isUserProfile || variantCount > 0) && (
         <div className={styles.deleteRow} ref={deleteRow}>
           {isUserProfile &&
             (confirmingDelete ? (

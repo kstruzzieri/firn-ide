@@ -43,19 +43,32 @@ export type AskGolemResult =
  * without auto-sending (keeping the user in the loop and honoring #271's
  * docked/undocked draft ownership boundary).
  */
-export function askGolemAboutFailure(
+export async function askGolemAboutFailure(
   profile: Pick<RunProfile, 'name' | 'command' | 'workingDir'>,
   runOutput: Pick<RunOutput, 'exitCode' | 'entries'> | undefined
-): AskGolemResult {
+): Promise<AskGolemResult> {
   const prompt = buildFailurePrompt(profile, runOutput);
   const golem = useGolemStore.getState();
   const ide = useIDEStore.getState();
 
   if (golem.windowState.mode !== 'docked') {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(prompt).catch(() => {});
+    // Keep the IDE focused until the write completes. A WebView may lack
+    // clipboard access altogether or reject the write after a permission check.
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      ide.showToast('Could not copy failure context. Dock Golem and try again.', 'error');
+      return { status: 'unavailable' };
     }
-    FocusGolemWindow().catch(() => {});
+    try {
+      await FocusGolemWindow();
+    } catch {
+      ide.showToast(
+        'Copied failure context but could not focus Golem. Switch to its window and paste.',
+        'error'
+      );
+      return { status: 'unavailable' };
+    }
     ide.showToast(
       `Copied "${profile.name}" failure context — paste into the undocked Golem window.`,
       'info'
@@ -71,7 +84,9 @@ export function askGolemAboutFailure(
     return { status: 'unavailable' };
   }
 
-  useDraftStore.getState().setDraft(convId, prompt);
+  const { drafts, setDraft } = useDraftStore.getState();
+  const draft = drafts[convId];
+  setDraft(convId, draft ? draft + '\n\n' + prompt : prompt);
   golem.requestComposerFocus();
   return { status: 'seeded', conversationId: convId };
 }

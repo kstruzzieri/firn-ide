@@ -138,6 +138,17 @@ describe('buildProfileFromForm', () => {
     expect(p.order).toBe(7);
   });
 
+  it('gives a new pipeline a distinct ID even when it runs the original command', () => {
+    const single: RunProfile = { ...detected, id: 'dev', source: 'user' };
+    const pipeline = buildProfileFromForm(
+      { ...values, type: 'compound', steps: [single.id] },
+      { mode: 'edit', profile: single },
+      () => 'pipeline'
+    );
+    expect(pipeline).toMatchObject({ id: 'pipeline', type: 'compound', steps: [single.id] });
+    expect(pipeline.command).toBeUndefined();
+  });
+
   it('omits empty optional fields', () => {
     const p = buildProfileFromForm(
       { ...values, workingDir: '   ', envRows: [], envFile: '', tags: [] },

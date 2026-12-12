@@ -486,6 +486,86 @@ it('preserves saved-user tags when command changes', async () => {
 });
 
 describe('Pipeline builder mode', () => {
+  const pipeline: RunProfile = {
+    id: 'check',
+    name: 'Check',
+    type: 'compound',
+    source: 'user',
+    steps: [detected.id],
+    workspaceId: 'frontend',
+  };
+
+  it('saves a type change as a new pipeline without overwriting or moving the running command', async () => {
+    (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    const profile: RunProfile = { ...detected, id: 'my-dev', source: 'user' };
+    useIDEStore.setState({ runProfiles: [profile, detected] });
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pipeline' }));
+    expect(screen.getByRole('status')).toHaveTextContent(/original profile/i);
+    expect(screen.queryByRole('button', { name: 'Delete profile' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'project' } });
+    fireEvent.change(screen.getByLabelText('Add pipeline step'), { target: { value: profile.id } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save as new' }));
+    await waitFor(() => expect(SaveRunProfile).toHaveBeenCalledTimes(1));
+    const saved = (SaveRunProfile as jest.Mock).mock.calls[0][0] as RunProfile;
+    expect(saved.id).toBeTruthy();
+    expect(saved.id).not.toBe(profile.id);
+    expect(saved).toMatchObject({ type: 'compound', workspaceId: 'project', steps: [profile.id] });
+    expect(DeleteRunProfile).not.toHaveBeenCalled();
+  });
+
+  it('saves a new command separately from an existing pipeline', async () => {
+    (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    render(<RunProfileForm state={{ mode: 'edit', profile: pipeline }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Single' }));
+    fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'npm run build' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save as new' }));
+    await waitFor(() => expect(SaveRunProfile).toHaveBeenCalledTimes(1));
+    const saved = (SaveRunProfile as jest.Mock).mock.calls[0][0] as RunProfile;
+    expect(saved.id).not.toBe(pipeline.id);
+    expect(saved).toMatchObject({ type: 'single', command: 'npm run build' });
+    expect(DeleteRunProfile).not.toHaveBeenCalled();
+  });
+
+  it('can edit and reorder a saved pipeline without converting it to a command', async () => {
+    (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    useIDEStore.setState({ runProfiles: [pipeline, detected, rootDetected] });
+    render(<RunProfileForm state={{ mode: 'edit', profile: pipeline }} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Single' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pipeline' }));
+    expect(screen.queryByLabelText('Command')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Add pipeline step'), {
+      target: { value: rootDetected.id },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Move step 2 up' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(SaveRunProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: pipeline.id,
+          type: 'compound',
+          steps: [rootDetected.id, detected.id],
+        })
+      )
+    );
+  });
+
+  it('blocks saving a self-referencing pipeline until the invalid step is removed', () => {
+    const profile = { ...pipeline, steps: [detected.id, pipeline.id] };
+    useIDEStore.setState({ runProfiles: [profile, detected, rootDetected] });
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const save = screen.getByRole('button', { name: 'Save' });
+
+    expect(save).toBeDisabled();
+    expect(screen.getByText(/its own steps/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove step 2' }));
+    expect(save).toBeEnabled();
+    expect(screen.queryByText(/its own steps/)).not.toBeInTheDocument();
+  });
+
   it('switches to Pipeline mode, adds/reorders steps, and saves a compound profile', async () => {
     (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
     const stepB: RunProfile = {

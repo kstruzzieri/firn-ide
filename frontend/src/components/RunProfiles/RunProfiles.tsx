@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import { useEffectiveRunTarget } from '../../hooks/useEffectiveRunTarget';
 import { Panel, PanelAction } from '../layout';
 import { ChevronRightIcon, PlayIcon, PlusIcon, SearchIcon, StopIcon } from '../icons';
@@ -25,14 +33,13 @@ import {
 } from '../../stores/ideStore';
 import { getVisualState } from '../../utils/visualState';
 import { estimateRemaining } from '../../utils/estimateCompletion';
+import { groupProfiles, SECTION_LABEL } from '../../utils/groupProfiles';
 import {
-  groupProfiles,
-  SECTION_LABEL,
-  type ProfileSection,
-  type SectionGroup,
-  type WorkspaceGroup,
-} from '../../utils/groupProfiles';
-import { startProfile, stopProfile, restartProfile } from '../../utils/profileActions';
+  startProfile,
+  stopProfile,
+  stopRunInstance,
+  restartProfile,
+} from '../../utils/profileActions';
 import { accentVar } from '../../utils/accent';
 import type { RunProfile } from '../../types/runProfile';
 import type { RunOutput } from '../../types/runOutput';
@@ -209,22 +216,6 @@ export function RunProfiles() {
     [sortedFiltered, runProfileState, viewMode, activeWorkspaceId]
   );
 
-  // Map profileId -> section key so ProfileDetail knows whether it's in Working Set.
-  const sectionByProfileId = useMemo(() => {
-    const map = new Map<string, ProfileSection>();
-    const addSections = (sections: SectionGroup[]) => {
-      for (const s of sections) {
-        for (const p of s.profiles) map.set(p.id, s.key);
-      }
-    };
-    if (viewMode === 'project') {
-      for (const wg of grouped.workspaceGroups) addSections(wg.sections);
-    } else {
-      addSections(grouped.sections);
-    }
-    return map;
-  }, [grouped, viewMode]);
-
   // Flat keyboard-navigation order matching currently visible rows.
   const navOrder = useMemo(() => {
     const out: RunProfile[] = [];
@@ -297,15 +288,37 @@ export function RunProfiles() {
     [detailProfileId, visibleProfiles]
   );
 
-  const focusRow = useCallback((profileId: string) => {
-    requestAnimationFrame(() => {
-      const row = panelBodyRef.current?.querySelector<HTMLElement>(
+  const findRow = useCallback(
+    (profileId: string) =>
+      panelBodyRef.current?.querySelector<HTMLElement>(
         `[data-profile-row="${CSS.escape(profileId)}"]`
-      );
-      row?.focus({ preventScroll: true });
-      row?.scrollIntoView?.({ block: 'nearest' });
-    });
-  }, []);
+      ),
+    []
+  );
+
+  const focusRow = useCallback(
+    (profileId: string) => {
+      requestAnimationFrame(() => {
+        const row = findRow(profileId);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView?.({ block: 'nearest' });
+      });
+    },
+    [findRow]
+  );
+
+  // The first launch can move a detected row into Recent, remounting it
+  // under a different parent. Restore focus only if that removal lost it.
+  const focusedRow = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const previous = focusedRow.current;
+    if (!previous || previous.isConnected) return;
+    focusedRow.current = null;
+    const id = previous.dataset.profileRow;
+    if (id && document.activeElement === document.body) {
+      findRow(id)?.focus({ preventScroll: true });
+    }
+  }, [navOrder, detailProfile, runProfileForm, findRow]);
 
   const focusDetail = useCallback(() => {
     requestAnimationFrame(() => {
@@ -314,20 +327,12 @@ export function RunProfiles() {
     });
   }, []);
 
-  const handleSelectProfile = useCallback(
-    (profileId: string) => {
-      setSelectedProfile(profileId);
-    },
-    [setSelectedProfile]
-  );
-
   const handleInspectProfile = useCallback(
     (profileId: string) => {
-      setSelectedProfile(profileId);
       setDetailProfileId(profileId);
       focusDetail();
     },
-    [setSelectedProfile, focusDetail]
+    [focusDetail]
   );
 
   const handleBackFromDetail = useCallback(() => {
@@ -336,17 +341,26 @@ export function RunProfiles() {
     if (returnId) focusRow(returnId);
   }, [detailProfileId, effectiveTargetId, focusRow]);
 
-  const handleStopWorkspace = useCallback(
-    (wg: WorkspaceGroup) => {
-      const items = wg.sections.flatMap((s) => s.profiles);
-      for (const p of items) {
-        if (currentVisualState(p.id) === 'running') {
-          stopProfile(p.id, p.name);
+  // Workspace actions include profiles outside the current filter. Ordinary
+  // runs have independent stop controls, while a pipeline owns its steps.
+  const liveByWorkspace = useMemo(() => {
+    const groups = new Map<string, { profile: RunProfile; runId?: string }[]>();
+    for (const profile of profiles) {
+      const ws = profile.workspaceId ?? '';
+      const runs = groups.get(ws) ?? [];
+      if (profile.type === 'compound') {
+        if (currentVisualState(profile.id) === 'running') runs.push({ profile });
+      } else {
+        for (const runId of runInstanceIdsByProfile[profile.id] ?? []) {
+          if (isLiveRunState(runOutputs[runId]?.state) && !stoppingRunIds.includes(runId)) {
+            runs.push({ profile, runId });
+          }
         }
       }
-    },
-    [currentVisualState]
-  );
+      if (runs.length) groups.set(ws, runs);
+    }
+    return groups;
+  }, [profiles, currentVisualState, runInstanceIdsByProfile, runOutputs, stoppingRunIds]);
 
   const triggerPrimaryByKeyboard = useCallback(
     (profile: RunProfile) => {
@@ -413,7 +427,6 @@ export function RunProfiles() {
           const delta = e.key === 'ArrowDown' ? 1 : -1;
           const next = navOrder[(curIdx + delta + navOrder.length) % navOrder.length];
           setDetailProfileId(next.id);
-          setSelectedProfile(next.id);
           focusDetail();
         }
         return;
@@ -429,9 +442,10 @@ export function RunProfiles() {
     }
 
     if (navOrder.length === 0) return;
+    const rowId = target?.closest<HTMLElement>('[data-profile-row]')?.dataset.profileRow;
     const curIdx = Math.max(
       0,
-      navOrder.findIndex((p) => p.id === effectiveTargetId)
+      navOrder.findIndex((p) => p.id === (rowId ?? effectiveTargetId))
     );
 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -520,11 +534,6 @@ export function RunProfiles() {
 
   const renderRow = (profile: RunProfile) => {
     const data = profileDataFor(profile);
-    const ws = workspaces.find((w) => w.id === profile.workspaceId);
-    const wsPath =
-      rootWorkspace?.path && ws?.relDir
-        ? `${rootWorkspace.path}/${ws.relDir}`
-        : rootWorkspace?.path;
     return (
       <RunProfileRow
         key={profile.id}
@@ -537,8 +546,8 @@ export function RunProfiles() {
         isDuplicate={(nameCounts.get(profile.name) ?? 0) > 1}
         isSelectedTarget={effectiveTargetId === profile.id}
         liveRunCount={data.liveRunCount}
-        workspacePath={wsPath}
-        onSelect={handleSelectProfile}
+        workspacePath={rootWorkspace?.path}
+        onSelect={setSelectedProfile}
         onInspect={handleInspectProfile}
       />
     );
@@ -583,6 +592,12 @@ export function RunProfiles() {
         className={styles.panelBody}
         tabIndex={-1}
         onKeyDown={handlePanelKeyDown}
+        onFocusCapture={(e) => {
+          focusedRow.current = e.target.closest<HTMLElement>('[data-profile-row]');
+        }}
+        onBlurCapture={(e) => {
+          if (e.relatedTarget) focusedRow.current = null;
+        }}
       >
         <div
           className={
@@ -637,7 +652,6 @@ export function RunProfiles() {
             runOutput={detailData.runOutput}
             compoundRun={detailData.compoundRun}
             runHistory={detailData.history}
-            section={sectionByProfileId.get(detailProfile.id)}
             isSelectedTarget={effectiveTargetId === detailProfile.id}
             canRunAnother={detailData.canRunAnother}
             liveRunCount={detailData.liveRunCount}
@@ -685,7 +699,8 @@ export function RunProfiles() {
               ) : viewMode === 'project' ? (
                 grouped.workspaceGroups.map((wg) => {
                   const allItems = wg.sections.flatMap((s) => s.profiles);
-                  const live = countRunning(allItems);
+                  const runs = liveByWorkspace.get(wg.workspaceId) ?? [];
+                  const live = runs.length;
                   const failed = countFailed(allItems);
                   const primary = wg.sections
                     .filter((s) => s.key !== 'detected')
@@ -760,7 +775,12 @@ export function RunProfiles() {
                                 className={`${styles.wellAct} ${styles.wellActStop}`}
                                 title={`Stop all in ${wg.workspaceName}`}
                                 aria-label={`Stop all in ${wg.workspaceName}`}
-                                onClick={() => handleStopWorkspace(wg)}
+                                onClick={() => {
+                                  for (const { profile, runId } of runs) {
+                                    if (runId) stopRunInstance(runId, profile.name);
+                                    else stopProfile(profile.id, profile.name);
+                                  }
+                                }}
                               >
                                 <StopIcon aria-hidden="true" />
                               </button>

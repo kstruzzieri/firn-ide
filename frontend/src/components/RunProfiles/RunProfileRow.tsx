@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type MouseEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
 import { RunStateGlyph } from '../RunOutput/RunStateGlyph';
 import {
   ChevronDownIcon,
@@ -32,7 +32,7 @@ export interface RunProfileRowProps {
   isSelectedTarget: boolean;
   liveRunCount?: number;
   workspacePath?: string;
-  onSelect: (profileId: string) => void;
+  onSelect: (profileId: string | null) => void;
   onInspect: (profileId: string) => void;
 }
 
@@ -94,6 +94,7 @@ export function RunProfileRow({
       s.stopRequestTimestamps[runOutput?.runInstanceId ?? ''] ?? s.stopRequestTimestamps[profile.id]
   );
 
+  const targetBeforeClick = useRef<string | null>(null);
   const [compoundExpanded, setCompoundExpanded] = useState(false);
 
   const isRunningOrStopping = visualState === 'running' || visualState === 'stopping';
@@ -169,7 +170,11 @@ export function RunProfileRow({
   const handleJumpToFailure = (e: MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!failRef) return;
-    const resolved = resolveFileReferencePath(failRef.path, profile.workingDir, workspacePath);
+    const resolved = resolveFileReferencePath(
+      failRef.path,
+      runOutput?.workingDir ?? profile.workingDir,
+      workspacePath
+    );
     navigateToEditorLocation(resolved, failRef.line, failRef.column).catch(() => {});
   };
 
@@ -258,8 +263,19 @@ export function RunProfileRow({
       role="option"
       aria-selected={isSelectedTarget}
       aria-label={profile.name}
-      onClick={() => onSelect(profile.id)}
-      onDoubleClick={() => onInspect(profile.id)}
+      onClick={(e) => {
+        // A double-click delivers two clicks before the inspect gesture.
+        // Keep single-click selection immediate, then undo it on the second.
+        if (e.detail === 2) {
+          onSelect(targetBeforeClick.current);
+          return;
+        }
+        targetBeforeClick.current = useIDEStore.getState().selectedProfileId;
+        onSelect(profile.id);
+      }}
+      onDoubleClick={(e) => {
+        if (!(e.target as Element).closest('button, select')) onInspect(profile.id);
+      }}
     >
       <div className={styles.top}>
         <button

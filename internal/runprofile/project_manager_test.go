@@ -251,6 +251,51 @@ func TestProjectManagerSaveRejectsCrossWorkspaceDuplicateID(t *testing.T) {
 	}
 }
 
+func TestProjectManagerRejectsProfileConversion(t *testing.T) {
+	single := RunProfile{ID: "custom", Name: "Dev", WorkspaceID: "frontend", Type: ProfileTypeSingle, Command: "npm run dev"}
+	pipeline := RunProfile{
+		ID: single.ID, Name: "Check", WorkspaceID: single.WorkspaceID, Type: ProfileTypeCompound,
+		Steps: []string{scopedDetectedID("root:go", "go.mod", "test")},
+	}
+	self := pipeline
+	self.Steps = []string{pipeline.Steps[0], single.ID}
+
+	for _, tc := range []struct {
+		name           string
+		original, edit RunProfile
+		field          string
+	}{
+		{"self reference replacing command", single, self, "steps"},
+		{"self reference in pipeline", pipeline, self, "steps"},
+		{"command to pipeline", single, pipeline, "type"},
+		{"pipeline to command", pipeline, single, "type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pm := NewProjectManager(newProjectTestFS(monorepoFixture()), "/repo")
+			if err := pm.Load(); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := pm.SaveProfile(tc.original); err != nil || !result.Valid {
+				t.Fatalf("save original: %v, %+v", err, result)
+			}
+			before := findProfile(pm.GetAllProfiles(), tc.original.ID)
+			assertHasFieldError(t, pm.ValidateProfile(tc.edit), tc.field)
+			result, err := pm.SaveProfile(tc.edit)
+			if err != nil || result.Valid {
+				t.Fatalf("expected validation failure: %v, %+v", err, result)
+			}
+			assertHasFieldError(t, result, tc.field)
+			if err := pm.Load(); err != nil {
+				t.Fatal(err)
+			}
+			got := findProfile(pm.GetAllProfiles(), tc.original.ID)
+			if got == nil || !reflect.DeepEqual(got, before) {
+				t.Fatalf("original changed on disk: %+v", got)
+			}
+		})
+	}
+}
+
 func TestProjectManagerPinRoutesToOwningWorkspace(t *testing.T) {
 	files := monorepoFixture()
 	pm := NewProjectManager(newProjectTestFS(files), "/repo")

@@ -3,6 +3,7 @@ import { useIDEStore } from '../../stores/ideStore';
 import { useGolemStore } from '../../stores/golemStore';
 import { useDraftStore } from '../../golem/draftStore';
 
+const profile = { name: 'go test', command: 'go test ./...' };
 const mockFocusGolemWindow = jest.fn(() => Promise.resolve());
 
 jest.mock('../../wails/bindings', () => ({
@@ -46,12 +47,12 @@ describe('askGolemFailure', () => {
     expect(prompt).not.toContain('running tests');
   });
 
-  it('seeds the docked Golem composer draft and reveals Golem without auto-sending', () => {
+  it('seeds the docked Golem composer draft and reveals Golem without auto-sending', async () => {
     const revealSpy = jest.spyOn(useIDEStore.getState(), 'revealCenterPanel');
-    const result = askGolemAboutFailure(
-      { name: 'go test', command: 'go test ./...' },
-      { exitCode: 1, entries: [{ stream: 'stderr', text: 'boom', timestamp: 1 }] }
-    );
+    const result = await askGolemAboutFailure(profile, {
+      exitCode: 1,
+      entries: [{ stream: 'stderr', text: 'boom', timestamp: 1 }],
+    });
 
     expect(result).toEqual({ status: 'seeded', conversationId: 'ws.conv-1' });
     expect(revealSpy).toHaveBeenCalledWith('golem');
@@ -60,20 +61,94 @@ describe('askGolemFailure', () => {
     revealSpy.mockRestore();
   });
 
-  it('focuses the undocked Golem window and shows a toast when undocked', () => {
-    useGolemStore.setState({
-      windowState: {
-        mode: 'undocked',
-        phase: 'ready',
-        instance: 1,
-        restorePending: false,
-        stateRevision: 2,
-        handoff: 1,
-      },
+  it('appends context without changing the unsent text or another chat’s draft', async () => {
+    const unsent = 'First question\n  still editing  ';
+    useDraftStore.getState().installAll({ 'ws.conv-1': unsent, 'ws.conv-2': 'Other chat' });
+
+    await askGolemAboutFailure(profile, undefined);
+
+    expect(useDraftStore.getState().drafts).toEqual({
+      'ws.conv-1': unsent + '\n\n' + buildFailurePrompt(profile, undefined),
+      'ws.conv-2': 'Other chat',
     });
-    const result = askGolemAboutFailure({ name: 'go test', command: 'go test ./...' }, undefined);
-    expect(result).toEqual({ status: 'undocked' });
-    expect(mockFocusGolemWindow).toHaveBeenCalledTimes(1);
-    expect(useIDEStore.getState().toast?.type).toBe('info');
+    expect(useGolemStore.getState().composerFocusRevision).toBe(1);
+  });
+
+  describe('undocked Golem', () => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const writeText = jest.fn<Promise<void>, [string]>();
+
+    beforeEach(() => {
+      useGolemStore.setState({
+        windowState: {
+          mode: 'undocked',
+          phase: 'ready',
+          instance: 1,
+          restorePending: false,
+          stateRevision: 2,
+          handoff: 1,
+        },
+      });
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    });
+
+    afterEach(() => {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    });
+
+    it('waits for a successful copy before focusing the window or announcing success', async () => {
+      let finishCopy!: () => void;
+      writeText.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishCopy = resolve;
+        })
+      );
+
+      const request = askGolemAboutFailure(profile, undefined);
+
+      expect(writeText).toHaveBeenCalledWith(buildFailurePrompt(profile, undefined));
+      expect(mockFocusGolemWindow).not.toHaveBeenCalled();
+      expect(useIDEStore.getState().toast).toBeNull();
+      finishCopy();
+      expect(await request).toEqual({ status: 'undocked' });
+      expect(mockFocusGolemWindow).toHaveBeenCalledTimes(1);
+      expect(useIDEStore.getState().toast).toMatchObject({
+        type: 'info',
+        message: expect.stringContaining('Copied'),
+      });
+      expect(useDraftStore.getState().drafts).toEqual({});
+    });
+
+    it.each(['missing', 'denied'])(
+      'reports a %s clipboard without asking the user to paste',
+      async (failure) => {
+        if (failure === 'missing') Reflect.deleteProperty(navigator, 'clipboard');
+        else writeText.mockRejectedValueOnce(new Error('Permission denied'));
+
+        const result = await askGolemAboutFailure(profile, undefined);
+
+        expect(result).toEqual({ status: 'unavailable' });
+        expect(mockFocusGolemWindow).not.toHaveBeenCalled();
+        expect(useIDEStore.getState().toast).toMatchObject({
+          type: 'error',
+          message: expect.stringContaining('Could not copy'),
+        });
+        expect(useIDEStore.getState().toast?.message).not.toMatch(/paste|copied/i);
+        expect(useDraftStore.getState().drafts).toEqual({});
+      }
+    );
+
+    it('explains how to use the copied prompt when focusing the window fails', async () => {
+      writeText.mockResolvedValueOnce(undefined);
+      mockFocusGolemWindow.mockRejectedValueOnce(new Error('Focus failed'));
+
+      await askGolemAboutFailure(profile, undefined);
+
+      expect(useIDEStore.getState().toast).toMatchObject({
+        type: 'error',
+        message: expect.stringMatching(/Copied.*could not focus/),
+      });
+    });
   });
 });

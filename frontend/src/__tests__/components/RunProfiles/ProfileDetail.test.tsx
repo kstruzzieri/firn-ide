@@ -1,10 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ProfileDetail } from '../../../components/RunProfiles/ProfileDetail';
 import { useIDEStore } from '../../../stores/ideStore';
 import { useGolemStore } from '../../../stores/golemStore';
 import { useDraftStore } from '../../../golem/draftStore';
 import type { RunProfile } from '../../../types/runProfile';
-import type { RunOutput } from '../../../types/runOutput';
+import { ALL_PROFILES_ID, type RunOutput } from '../../../types/runOutput';
+import { AdoptRunProfile, runhistory, UnadoptRunProfile } from '../../../wails/bindings';
 
 const mockStart = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
 const mockStop = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
@@ -13,6 +14,7 @@ const mockSetActiveVariant = jest.fn<Promise<void>, [string, string]>(() => Prom
 const mockBrowserOpenURL = jest.fn();
 
 jest.mock('../../../wails/bindings', () => ({
+  runhistory: jest.requireActual('../../../wails/bindings').runhistory,
   StartRunProfile: (id: string) => mockStart(id),
   StopRunProfile: (id: string) => mockStop(id),
   RestartRunProfile: (id: string) => mockRestart(id),
@@ -54,13 +56,14 @@ describe('ProfileDetail', () => {
     jest.clearAllMocks();
     useDraftStore.getState().installAll({});
     useIDEStore.setState({
+      runProfileState: {},
       runInstanceIdsByProfile: { 'p-go': ['r1', 'r2'] },
       runOutputViewMode: 'merged',
       activeRunOutputId: null,
       runHistorySummaries: {
         'h-1': {
           historyId: 'h-1',
-          kind: 'ordinary',
+          kind: runhistory.RecordKind.RecordKindOrdinary,
           profileId: 'p-go',
           profileName: 'go test ./provider/...',
           state: 'success',
@@ -68,7 +71,7 @@ describe('ProfileDetail', () => {
           startedAt: 1000,
           completedAt: 4200,
           outputAvailable: true,
-        } as never,
+        },
       },
     });
     useGolemStore.setState({
@@ -85,10 +88,7 @@ describe('ProfileDetail', () => {
     });
   });
 
-  it('renders Ask Golem, Diff, clickable Run History, and more options menu on a failed profile', () => {
-    const onBack = jest.fn();
-    const onFocusOutput = jest.fn();
-
+  function renderFailedProfile(onFocusOutput = useIDEStore.getState().focusProfileOutput) {
     render(
       <ProfileDetail
         profile={failedProfile}
@@ -102,10 +102,15 @@ describe('ProfileDetail', () => {
         canRunAnother={false}
         liveRunCount={0}
         allProfiles={[failedProfile]}
-        onBack={onBack}
+        onBack={jest.fn()}
         onFocusOutput={onFocusOutput}
       />
     );
+  }
+
+  it('renders Ask Golem, Diff, and more options on a failed profile', () => {
+    const onFocusOutput = jest.fn();
+    renderFailedProfile(onFocusOutput);
 
     // Ask Golem icon button seeds Golem draft
     fireEvent.click(screen.getByRole('button', { name: 'Ask Golem to diagnose failure' }));
@@ -116,14 +121,82 @@ describe('ProfileDetail', () => {
     expect(onFocusOutput).toHaveBeenCalledWith('p-go');
     expect(useIDEStore.getState().runOutputViewMode).toBe('diff');
 
-    // Clicking archived run opens history:<id>
-    fireEvent.click(screen.getByTitle('View archived run output'));
-    expect(useIDEStore.getState().activeRunOutputId).toBe('history:h-1');
-
     // More options menu exposes Set as Cmd+R target
     fireEvent.click(screen.getByRole('button', { name: /More options/i }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Set as ⌘R target/i }));
     expect(useIDEStore.getState().selectedProfileId).toBe('p-go');
+  });
+
+  it.each([
+    ['diff', 'merged'],
+    ['timeline', 'merged'],
+    ['lanes', 'lanes'],
+  ] as const)(
+    'opens archived output from %s in %s mode and reveals the dock',
+    (mode, expectedMode) => {
+      useIDEStore.setState({
+        activeRunOutputId: mode === 'timeline' ? ALL_PROFILES_ID : 'r2',
+        runOutputViewMode: mode,
+        activeTerminalTab: 'terminal',
+        isBottomPanelCollapsed: true,
+        isFilesPanelCollapsed: true,
+        centerReveal: 'golem',
+      });
+      renderFailedProfile();
+
+      fireEvent.click(screen.getByTitle('View archived run output'));
+
+      expect(useIDEStore.getState()).toMatchObject({
+        activeRunOutputId: 'history:h-1',
+        runOutputViewMode: expectedMode,
+        activeTerminalTab: 'output',
+        isBottomPanelCollapsed: false,
+        isFilesPanelCollapsed: false,
+        centerReveal: 'files',
+      });
+    }
+  );
+
+  it('shows the newest five readable runs first and opens the clicked archive', () => {
+    const summary = useIDEStore.getState().runHistorySummaries['h-1'];
+    const archives = Array.from({ length: 6 }, (_, i) => ({
+      ...summary,
+      historyId: `h-${i + 1}`,
+      completedAt: summary.completedAt + i * 1000,
+    }));
+    useIDEStore.setState({
+      runHistorySummaries: {
+        ...Object.fromEntries(archives.map((entry) => [entry.historyId, entry])),
+        redacted: { ...summary, historyId: 'redacted', completedAt: 10000, outputAvailable: false },
+        step: {
+          ...summary,
+          historyId: 'step',
+          completedAt: 11000,
+          kind: runhistory.RecordKind.RecordKindCompoundStep,
+        },
+      },
+    });
+    renderFailedProfile();
+
+    const rows = screen.getAllByTitle('View archived run output');
+    expect(rows).toHaveLength(5);
+    fireEvent.click(rows[0]);
+    expect(useIDEStore.getState().activeRunOutputId).toBe('history:h-6');
+    fireEvent.click(rows[4]);
+    expect(useIDEStore.getState().activeRunOutputId).toBe('history:h-2');
+  });
+
+  it('updates the Working Set action when a saved user profile is adopted', () => {
+    renderFailedProfile();
+    const more = screen.getByRole('button', { name: /More options/i });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add to Working Set' }));
+    expect(AdoptRunProfile).toHaveBeenCalledWith(failedProfile.id);
+
+    act(() => useIDEStore.getState().adoptProfileLocal(failedProfile.id));
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from Working Set' }));
+    expect(UnadoptRunProfile).toHaveBeenCalledWith(failedProfile.id);
   });
 
   it('opens a detected loopback endpoint in the browser when running', () => {

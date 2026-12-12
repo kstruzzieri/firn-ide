@@ -1,6 +1,7 @@
 package runprofile
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -37,10 +38,10 @@ func Validate(profile RunProfile) ValidationResult {
 	case ProfileTypeCompound:
 		if len(profile.Steps) == 0 {
 			errs = append(errs, ValidationError{Field: "steps", Message: "compound profiles must have at least one step"})
+		} else if slices.Contains(profile.Steps, profile.ID) {
+			errs = append(errs, ValidationError{Field: "steps", Message: "Remove this pipeline from its own steps."})
 		}
-		// Note: Step ID references are not validated here because the full
-		// profile list is not available. The execution engine (Issue #15) will
-		// validate step references at runtime.
+		// ResolveSteps checks other references against the current profiles at launch.
 	default:
 		errs = append(errs, ValidationError{Field: "type", Message: "type must be \"single\" or \"compound\""})
 	}

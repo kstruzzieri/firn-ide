@@ -86,17 +86,18 @@ function defaultGenId(): string {
   return 'user-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
-/** Build a RunProfile from form values. Create mints a fresh id; edit reuses
- *  profile.id and carries through variants/order/workspace metadata. */
+/** Only same-type edits can reuse an ID. Live runs and retained output
+ *  rely on that ID to distinguish commands from pipelines. */
 export function buildProfileFromForm(
   values: RunProfileFormValues,
   base: { mode: 'create'; workspaceId?: string } | { mode: 'edit'; profile: RunProfile },
   genId: () => string = defaultGenId
 ): RunProfile {
-  const carried = base.mode === 'edit' ? base.profile : undefined;
-  const profileType: ProfileType = values.type ?? 'single';
+  const original = base.mode === 'edit' ? base.profile : undefined;
+  const profileType = values.type ?? original?.type ?? 'single';
+  const carried = original?.type === profileType ? original : undefined;
   const baseFields = {
-    id: base.mode === 'create' ? genId() : base.profile.id,
+    id: carried?.id ?? genId(),
     name: values.name.trim(),
     type: profileType,
     source: 'user' as const,
