@@ -11,17 +11,18 @@ import (
 	"strings"
 )
 
-const integrationVersion = "v1"
+// integrationVersion names the directory the scripts are written to. v2 has
+// no wrapper .zshrc (#562): a v1 directory another Firn still uses keeps its
+// own files.
+const integrationVersion = "v2"
 
 //go:embed integration/zdotdir/.zshenv
-//go:embed integration/zdotdir/.zshrc
 //go:embed integration/firn.bashrc
 var integrationFS embed.FS
 
 // wrapperFiles maps the on-disk name to its embedded source path.
 var wrapperFiles = map[string]string{
 	".zshenv":     "integration/zdotdir/.zshenv",
-	".zshrc":      "integration/zdotdir/.zshrc",
 	"firn.bashrc": "integration/firn.bashrc",
 }
 
@@ -98,6 +99,9 @@ func integratedCommand(shellPath, cacheRoot string) *exec.Cmd {
 		cmd.Env = os.Environ()
 	}
 	cmd.Env = terminalEnv(cmd.Env)
+	if loginShells && slices.Contains(cmd.Args, "--rcfile") {
+		cmd.Env = append(cmd.Env, "FIRN_BASH_LOGIN=1")
+	}
 	return cmd
 }
 
@@ -111,6 +115,9 @@ func integratedCommand(shellPath, cacheRoot string) *exec.Cmd {
 var parentTerminal = []string{
 	"ITERM_PROFILE", "ITERM_SESSION_ID", "LC_TERMINAL", "LC_TERMINAL_VERSION",
 	"STY", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TMUX", "TMUX_PANE",
+	// A Firn started from a Firn terminal inherits that shell's state; it
+	// must decide nothing here. integratedCommand sets FIRN_BASH_LOGIN anew.
+	"FIRN_BASH_LOGIN", "FIRN_SHELL_INTEGRATION",
 }
 
 // terminalEnv is env as a terminal's shell gets it. TERM and COLORTERM
@@ -159,11 +166,21 @@ func lookupEnv(env []string, key string) string {
 	return ""
 }
 
+// loginShells says whether a terminal's shell is a login shell. A macOS
+// terminal starts one, and so it reads ~/.zprofile, where Homebrew's
+// installer writes its PATH line, and /etc/zprofile; a Linux terminal does
+// not (#562 B).
+var loginShells = runtime.GOOS == "darwin"
+
 // shellCommand builds the shell command with OSC 133 integration when the
 // shell is supported and wrapper setup succeeds. It is FAIL-OPEN: any failure
 // yields a plain shell command so terminal creation never breaks on integration.
+//
+// A shell is told it is a login shell the way login(1) tells it, by a "-"
+// before its name. A login bash ignores --rcfile, so bash is told by
+// FIRN_BASH_LOGIN instead and firn.bashrc reads the login files itself.
 func shellCommand(shellPath, cacheRoot string) *exec.Cmd {
-	plain := exec.Command(shellPath)
+	plain := loginCommand(shellPath)
 
 	kind := shellKind(shellPath)
 	if kind == "" || cacheRoot == "" {
@@ -176,7 +193,7 @@ func shellCommand(shellPath, cacheRoot string) *exec.Cmd {
 
 	switch kind {
 	case "zsh":
-		cmd := exec.Command(shellPath)
+		cmd := loginCommand(shellPath)
 		userZdotdir := os.Getenv("ZDOTDIR")
 		if userZdotdir == "" {
 			userZdotdir = os.Getenv("HOME")
@@ -191,6 +208,15 @@ func shellCommand(shellPath, cacheRoot string) *exec.Cmd {
 	default:
 		return plain
 	}
+}
+
+// loginCommand runs shellPath, as a login shell where terminals start one.
+func loginCommand(shellPath string) *exec.Cmd {
+	cmd := exec.Command(shellPath)
+	if loginShells {
+		cmd.Args[0] = "-" + filepath.Base(shellPath)
+	}
+	return cmd
 }
 
 // shellKind returns "zsh", "bash", or "" (unsupported) for a shell path.

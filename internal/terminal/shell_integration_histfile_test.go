@@ -48,12 +48,9 @@ func writeRC(t *testing.T, dir, name, content string) {
 	}
 }
 
-// TestIntegratedZshUsesSameHistfileAsPlainZsh: Firn starts zsh with ZDOTDIR on
-// its wrapper directory, and the system-wide zshrc runs before the wrapper
-// .zshrc can point ZDOTDIR back at the user's. Stock macOS and the grml config
-// set HISTFILE from ZDOTDIR there, which put the history of every Firn terminal
-// in Firn's cache directory (#560). Whatever this host's system-wide zshrc
-// does, a Firn shell must end up with the HISTFILE a plain zsh gets.
+// TestIntegratedZshUsesSameHistfileAsPlainZsh: the wrapper .zshenv must
+// restore the user's ZDOTDIR before the system zshrc sets HISTFILE (#560).
+// Compare with the host's zsh, since system startup files differ.
 func TestIntegratedZshUsesSameHistfileAsPlainZsh(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
@@ -71,7 +68,7 @@ func TestIntegratedZshUsesSameHistfileAsPlainZsh(t *testing.T) {
 		// Whether a .zshenv value survives is the system zshrc's call, not
 		// Firn's: stock macOS replaces it in a plain zsh too, Ubuntu and
 		// Alpine keep it. Either way Firn must agree with the plain shell.
-		// TestZshWrapperMovesHistfileOutOfWrapperDir pins the "kept" half.
+		// TestZshWrapperHandsZdotdirBackBeforeTheSystemFiles checks ZDOTDIR directly.
 		{name: "HISTFILE in the user's .zshenv", zshenv: `HISTFILE="$HOME/from_zshenv"`},
 		{name: "HISTFILE in the user's .zshrc", zshrc: `HISTFILE="$HOME/from_zshrc"`},
 	}
@@ -95,6 +92,9 @@ func TestIntegratedZshUsesSameHistfileAsPlainZsh(t *testing.T) {
 			}
 
 			plain := exec.Command(zsh, "-ic", printHistfile)
+			if loginShells {
+				plain.Args[0] = "-zsh" // as Firn's, a login shell on macOS
+			}
 			plain.Env = zshEnv(home, userEnv...)
 			want := reportedHistfile(t, plain)
 
@@ -114,106 +114,84 @@ func TestIntegratedZshUsesSameHistfileAsPlainZsh(t *testing.T) {
 	}
 }
 
-// TestZshWrapperMovesHistfileOutOfWrapperDir drives the wrapper .zshrc on its
-// own, with the test standing in for the system-wide zshrc. That exercises the
-// repair on hosts whose own zshrc leaves HISTFILE alone (Ubuntu, Alpine), where
-// the test above cannot fail.
-func TestZshWrapperMovesHistfileOutOfWrapperDir(t *testing.T) {
+// TestZshWrapperHandsZdotdirBackBeforeTheSystemFiles: the system-wide
+// .zprofile and .zshrc run right after the user's .zshenv. They must find the
+// ZDOTDIR a plain zsh gives them, not Firn's directory: stock macOS and the
+// grml config set HISTFILE from it there, which put the history of every Firn
+// terminal in Firn's cache (#560). The test above cannot fail on hosts whose
+// own zshrc leaves HISTFILE alone (Ubuntu, Alpine), so this one looks at what
+// the end of the user's .zshenv sees, which is what the system files see.
+func TestZshWrapperHandsZdotdirBackBeforeTheSystemFiles(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skip("zsh not installed")
 	}
-	wrapper, err := ensureWrapperFiles(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	const seen = `print -r -- "ZDOTDIR=${ZDOTDIR-<unset>}" > "$HOME/seen"`
 	cases := []struct {
-		name     string
-		systemRC string // what the system-wide zshrc did, ZDOTDIR being the wrapper
-		zshrc    string // the user's .zshrc
-		want     string // {home} and {wrapper} stand for the two directories
+		name       string
+		envZdotdir bool   // the user exports ZDOTDIR before starting Firn
+		zshenv     string // the user's .zshenv, before it records ZDOTDIR
 	}{
-		{
-			name:     "derived from ZDOTDIR as on macOS",
-			systemRC: `HISTFILE="$ZDOTDIR/.zsh_history"`,
-			want:     "{home}/.zsh_history",
-		},
-		{
-			name:     "a nested path under ZDOTDIR",
-			systemRC: `HISTFILE="$ZDOTDIR/.cache/history"`,
-			want:     "{home}/.cache/history",
-		},
-		{
-			name:     "user's .zshrc overrides the system default",
-			systemRC: `HISTFILE="$ZDOTDIR/.zsh_history"`,
-			zshrc:    `HISTFILE="$HOME/from_zshrc"`,
-			want:     "{home}/from_zshrc",
-		},
-		{
-			name:     "user's .zshrc already sees the moved default",
-			systemRC: `HISTFILE="$ZDOTDIR/.zsh_history"`,
-			zshrc:    `[[ "$HISTFILE" == "$HOME/.zsh_history" ]] && HISTFILE="$HOME/saw_default"`,
-			want:     "{home}/saw_default",
-		},
-		{
-			name:     "set by the user's .zshenv and left alone by the system zshrc",
-			systemRC: `HISTFILE="$HOME/elsewhere/.zsh_history"`,
-			want:     "{home}/elsewhere/.zsh_history",
-		},
-		{
-			name:     "sibling directory sharing the wrapper's prefix",
-			systemRC: `HISTFILE="$ZDOTDIR-old/.zsh_history"`,
-			want:     "{wrapper}-old/.zsh_history",
-		},
-		{
-			name:     "left unset as on Ubuntu and Alpine",
-			systemRC: `unset HISTFILE`,
-			want:     "<unset>",
-		},
-		{
-			// NO_UNSET makes a bare $HISTFILE an error that would end the
-			// wrapper before it reaches the user's .zshrc. That .zshrc turns
-			// the option off again because the hook block further down still
-			// trips over it, which is older than this test.
-			name:     "unset, with NO_UNSET from the user's .zshenv",
-			systemRC: `setopt NO_UNSET; unset HISTFILE`,
-			zshrc:    `unsetopt NO_UNSET; HISTFILE="$HOME/from_zshrc"`,
-			want:     "{home}/from_zshrc",
-		},
-		{
-			name:     "wrapper sourced by hand, without ZDOTDIR",
-			systemRC: `unset ZDOTDIR; HISTFILE="$HOME/.zsh_history"`,
-			want:     "{home}/.zsh_history",
-		},
+		{name: "user sets nothing"},
+		{name: "ZDOTDIR in the environment", envZdotdir: true},
+		{name: "ZDOTDIR set in .zshenv", zshenv: `ZDOTDIR="$HOME/.config/zsh"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			run := func(cmd *exec.Cmd, home string, env ...string) string {
+				t.Helper()
+				// Each run must write its own record: a Firn zsh that never
+				// read .zshenv would otherwise find the plain one's.
+				_ = os.Remove(filepath.Join(home, "seen"))
+				cmd.Args = append(cmd.Args, "-ic", "true")
+				cmd.Env = zshEnv(home, env...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%v: %v\n%s", cmd.Args, err, out)
+				}
+				got, err := os.ReadFile(filepath.Join(home, "seen"))
+				if err != nil {
+					t.Fatalf("the user's .zshenv did not run: %v", err)
+				}
+				return strings.TrimSpace(string(got))
+			}
 			home := t.TempDir()
-			writeRC(t, home, ".zshrc", c.zshrc+"\n")
-			want := strings.NewReplacer("{home}", home, "{wrapper}", wrapper).Replace(c.want)
+			userDir, userEnv := home, []string(nil)
+			t.Setenv("HOME", home)
+			t.Setenv("ZDOTDIR", "")
+			if c.envZdotdir {
+				userDir = filepath.Join(home, "zdot")
+				userEnv = []string{"ZDOTDIR=" + userDir}
+				t.Setenv("ZDOTDIR", userDir)
+			}
+			writeRC(t, userDir, ".zshenv", "skip_global_compinit=1\n"+c.zshenv+"\n"+seen+"\n")
+			writeRC(t, userDir, ".zshrc", "\n")
 
-			// -f: of the startup files only the system zshenv is read; the
-			// script is the rest of the startup sequence.
-			cmd := exec.Command(zsh, "-f", "-c",
-				c.systemRC+`; source "$WRAPPER/.zshrc"; `+printHistfile)
-			cmd.Env = zshEnv(home, "ZDOTDIR="+wrapper, "USER_ZDOTDIR="+home, "WRAPPER="+wrapper)
+			plain := exec.Command(zsh)
+			if loginShells {
+				plain.Args[0] = "-zsh" // as Firn's, a login shell on macOS
+			}
+			want := run(plain, home, userEnv...)
 
-			if got := reportedHistfile(t, cmd); got != want {
-				t.Errorf("HISTFILE = %q, want %q", got, want)
+			firn := integratedCommand(zsh, t.TempDir())
+			wrapper, _ := envValue(firn.Env, "ZDOTDIR")
+			userZdotdir, _ := envValue(firn.Env, "USER_ZDOTDIR")
+			got := run(firn, home, "ZDOTDIR="+wrapper, "USER_ZDOTDIR="+userZdotdir)
+
+			if got != want {
+				t.Errorf("after the user's .zshenv, a Firn zsh has %s, a plain zsh %s", got, want)
 			}
 		})
 	}
 }
 
 // TestIntegratedZshLeavesAppleTerminalSessionsOff: a Firn started from a shell
-// inside Apple's Terminal hands its own shells TERM_PROGRAM and TERM_SESSION_ID.
-// /etc/zshrc then loads Terminal's per-tab session support, which copies
-// HISTFILE and builds its .zsh_sessions paths while ZDOTDIR is still the
-// wrapper directory, and switches HISTFILE to them at the first prompt, after
-// the wrapper .zshrc has repaired it (#560). The shell has to reach a prompt
-// for that to show, so this one needs a terminal. On other systems the two
-// variables mean nothing and the test passes on the default alone.
+// inside Apple's Terminal inherits TERM_PROGRAM and TERM_SESSION_ID. Passed on,
+// they make /etc/zshrc load Terminal's per-tab session support, which switches
+// HISTFILE to a per-tab file at the first prompt, so every Firn terminal
+// shared one tab's history (#560). Firn's shells are told they run in Firn
+// instead (#562 A5). The shell has to reach a prompt for that to show, so this
+// one needs a terminal. On other systems the two variables mean nothing and
+// the test passes on the default alone.
 func TestIntegratedZshLeavesAppleTerminalSessionsOff(t *testing.T) {
 	requirePTY(t)
 	zsh, err := exec.LookPath("zsh")
@@ -229,16 +207,28 @@ func TestIntegratedZshLeavesAppleTerminalSessionsOff(t *testing.T) {
 
 	// What a terminal that is not Apple's gives a plain zsh.
 	plain := exec.Command(zsh, "-ic", printHistfile)
+	if loginShells {
+		plain.Args[0] = "-zsh" // as Firn's, a login shell on macOS
+	}
 	plain.Env = zshEnv(home)
 	want := reportedHistfile(t, plain)
 
+	// Firn itself started from a shell in Apple's Terminal.
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	t.Setenv("TERM_SESSION_ID", "firn-560-test")
 	cmd := integratedCommand(zsh, t.TempDir())
 	wrapper, _ := envValue(cmd.Env, "ZDOTDIR")
 	if wrapper == "" || wrapper == home {
 		t.Fatalf("integratedCommand did not point ZDOTDIR at a wrapper directory: %q", wrapper)
 	}
-	cmd.Env = zshEnv(home, "ZDOTDIR="+wrapper, "USER_ZDOTDIR="+home, "TERM=xterm-256color",
-		"TERM_PROGRAM=Apple_Terminal", "TERM_SESSION_ID=firn-560-test")
+	// Only what integratedCommand passes on of those two (#562 A5).
+	firnEnv := []string{"ZDOTDIR=" + wrapper, "USER_ZDOTDIR=" + home, "TERM=xterm-256color"}
+	for _, key := range []string{"TERM_PROGRAM", "TERM_SESSION_ID"} {
+		if v, ok := envValue(cmd.Env, key); ok {
+			firnEnv = append(firnEnv, key+"="+v)
+		}
+	}
+	cmd.Env = zshEnv(home, firnEnv...)
 
 	ptmx, err := pty.Start(cmd)
 	if err != nil {

@@ -2,10 +2,18 @@
 
 Firn's terminal marks each bash command so it can draw a success or failure
 bar beside it. To do that, Firn starts bash with its own rc file,
-`internal/terminal/integration/firn.bashrc`. That file sources your
-`~/.bashrc`, then puts Firn's step at the front of `PROMPT_COMMAND`. Your own
-prompt commands stay after it, and bash runs them as usual. Firn finds where a
-command starts in one of two ways:
+`internal/terminal/integration/firn.bashrc`. That file reads what a terminal's
+bash reads, then puts Firn's step at the front of `PROMPT_COMMAND`. On Linux
+that is your `~/.bashrc`. On macOS, where a terminal starts bash as a login
+shell, it is `/etc/profile` and then the first of `~/.bash_profile`,
+`~/.bash_login` and `~/.profile`. Your own prompt commands stay after Firn's
+step, and bash runs them as usual.
+
+bash ignores `--rcfile` in a login shell, so on macOS Firn's bash is not one:
+it reads those files itself. `shopt login_shell` reports off, `logout` does
+not end it (use `exit`), and `~/.bash_logout` is not read.
+
+Firn finds where a command starts in one of two ways:
 
 - **bash 4.4 and newer** (Linux, Homebrew bash on macOS): a marker in `PS0`.
   Firn sets no DEBUG trap.
@@ -106,7 +114,7 @@ Firn does not support the following setups, and they can break the terminal:
 Include:
 
 - the output of `echo "$BASH_VERSION"`;
-- the lines of `~/.bashrc` that touch `PROMPT_COMMAND`, `PS0`, `trap`, `set`
-  or `shopt`;
+- the lines of `~/.bashrc` (on macOS, of `~/.bash_profile` and what it reads)
+  that touch `PROMPT_COMMAND`, `PS0`, `trap`, `set` or `shopt`;
 - what plain bash does with the same file. Run `bash --rcfile ~/.bashrc -i`
-  in another terminal app.
+  in another terminal app, or `bash -l` on macOS.
