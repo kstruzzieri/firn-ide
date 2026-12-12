@@ -1394,7 +1394,7 @@ describe('grant-only destination approval', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Approve 2 destinations' }));
 
     expect(
-      await screen.findByText(/configuration changed while this approval was open/, {
+      await screen.findByText(/a model capability answer changed while this approval was open/, {
         selector: 'p',
       })
     ).toBeVisible();
@@ -1779,7 +1779,7 @@ describe('alert regions mounted before their messages', () => {
 
     await waitFor(() =>
       expect(region).toHaveTextContent(
-        'The configuration moved while this draft was open, so models.json was not written.'
+        'The configuration or a model capability answer changed while this draft was open, so models.json was not written.'
       )
     );
     expect(screen.getByTestId('golem-conflict-alert')).toBe(region);

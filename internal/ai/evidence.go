@@ -77,7 +77,7 @@ func (e *evidenceStore) rebind(root string) {
 	e.root = root
 	e.warned = "" // a new root's fallback is news even when it is the same
 	if err := e.closeLocked(); err != nil {
-		log.Printf("ai: capability store close on rebind: %v", err)
+		log.Printf("ai: capability store close on rebind failed") // no cause: it can name a path (§5.4)
 	}
 }
 
@@ -93,7 +93,7 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 	}
 	if e.store != nil && e.store.Status() != fingerprint.StoreFile && e.now().Sub(e.openedAt) >= storeRetryInterval {
 		if err := e.closeLocked(); err != nil {
-			log.Printf("ai: capability store close before retry: %v", err)
+			log.Printf("ai: capability store close before retry failed") // no cause (§5.4)
 		}
 	}
 	if e.store == nil {

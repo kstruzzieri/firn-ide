@@ -674,6 +674,16 @@ describe('parseSettingsProjection', () => {
     expect(p.models[0].exposedCapabilities).toContain('tool_call');
   });
 
+  it('[#459] reads a type answer from several role types, as go-llm names it', () => {
+    // go-llm joins the distinct types of the roles on a model with "+".
+    const value = validProjection();
+    const facts = (value.models as Record<string, unknown>[])[0].capabilityFacts as {
+      evidence: Record<string, unknown>[];
+    };
+    facts.evidence[0] = { ...facts.evidence[0], method: 'type:dense+embedding' };
+    expect(() => parseSettingsProjection(value)).not.toThrow();
+  });
+
   it('[#459] reads access, unlisted facts, listing and the store status back', () => {
     const value = validProjection();
     value.capabilityStore = 'memory-only';

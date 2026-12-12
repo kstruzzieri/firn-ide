@@ -479,11 +479,15 @@ describe('Use model', () => {
     expect(picker()).not.toContainElement(region);
     await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
     expect(
-      await within(picker()).findByText(/The configuration moved while this draft was open/)
+      await within(picker()).findByText(
+        /The configuration or a model capability answer changed while this draft was open/
+      )
     ).toBeInTheDocument();
     expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
     await waitFor(() =>
-      expect(region).toHaveTextContent(/The configuration moved while this draft was open/)
+      expect(region).toHaveTextContent(
+        /The configuration or a model capability answer changed while this draft was open/
+      )
     );
   });
 
@@ -535,7 +539,9 @@ describe('Use model', () => {
       await act(async () => jest.advanceTimersByTime(1));
       expect(published).toHaveLength(1);
       expect(published[0].focus).toBe(moveFocus ? title : changeButton());
-      expect(published[0].text).toContain('The configuration moved while this draft was open');
+      expect(published[0].text).toContain(
+        'The configuration or a model capability answer changed while this draft was open'
+      );
       expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
       expect(within(picker()).getByRole('button', { name: 'Reload & review draft' })).toBeEnabled();
 

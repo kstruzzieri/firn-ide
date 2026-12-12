@@ -198,7 +198,7 @@ const REVIEW_GATE =
   'Apply is unavailable until every change marked Needs review is re-staged or discarded.';
 /** A `target` or `profile_source` conflict: a document moved under the draft. */
 const DOCUMENT_CONFLICT =
-  'The configuration moved while this draft was open, so models.json was not written. Reload and re-stage each retained change against the fresh document, or discard the draft.';
+  'The configuration or a model capability answer changed while this draft was open, so models.json was not written. Reload and re-stage each retained change against the fresh document, or discard the draft.';
 /**
  * A `challenge` conflict is a different animal: nothing moved, the approval
  * simply no longer matches the request it was granted for. The token is spent
@@ -258,7 +258,7 @@ const GRANT_UNAVAILABLE =
 const GRANT_GRANTED = 'Destinations approved. Your configuration was not changed.';
 const GRANT_UNCERTAIN =
   'Golem could not confirm whether the approval was saved. Try approving again.';
-const GRANT_CONFLICT = `The configuration changed while this approval was open, so nothing was approved. Choose ${APPROVE_ACTION} again to review the current set.`;
+const GRANT_CONFLICT = `The configuration or a model capability answer changed while this approval was open, so nothing was approved. Choose ${APPROVE_ACTION} again to review the current set.`;
 const GRANT_EXPIRED = `The approval request expired. Nothing was approved. Choose ${APPROVE_ACTION} again.`;
 const GRANT_CANCELLED = 'The approval request was cancelled. Nothing was approved.';
 
