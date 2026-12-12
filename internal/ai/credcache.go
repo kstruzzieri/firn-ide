@@ -509,9 +509,14 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // disproved. ctx ends the whole refresh: a probe or Get it cuts short is no
 // answer, so neither that row nor any later one is published, and the summary
 // counts only what was answered. Must be called with NO Service lock held.
-func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) {
+//
+// It returns the key bytes it read, by account, each with the ticket of its
+// read: for the calling Settings or Reload's own projection only (#459), which
+// uses one only while the cache still holds that read as the account's found
+// answer (stillFound). The caller never keeps them.
+func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) (found transientKeys) {
 	if ctx.Err() != nil {
-		return // ended before it began: no store call, nothing published
+		return nil // ended before it began: no store call, nothing published
 	}
 	summary := ""
 	var at uint64 // the ticket of the latest answer the summary counts
@@ -586,6 +591,10 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
 			s.creds.publish(row.Account, batch, read, credEntry{State: credFound, Key: val, prompted: prompt}, false)
+			if found == nil {
+				found = transientKeys{}
+			}
+			found[row.Account] = foundRead{key: val, read: read}
 		case errors.Is(err, ErrCredentialNotFound):
 			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
@@ -613,6 +622,33 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			return
 		}
 	}
+	return found
+}
+
+// foundRead is one key a store read or write produced, for one call's
+// projection (#459). read is the ticket of the read; 0 marks a key the call
+// itself wrote, which stands while the account's entry is found.
+type foundRead struct {
+	key  string
+	read uint64
+}
+
+// transientKeys are the key bytes one Settings, Reload or Apply call read or
+// wrote, by account. They are used for that call's capability explanation
+// only, so the current key's access and listing show for a provider whose
+// key the cache keeps no bytes for; they are never cached, kept in a snapshot,
+// projected or logged.
+type transientKeys map[string]foundRead
+
+// stillFound reports whether account's entry is still the found answer read
+// at read (any found answer, for read 0), outside an Apply window: what a
+// transient key needs to stand for the account's current key. Anything else
+// (a newer read, a lock, a deletion, a window) leaves the key uncertain.
+func (c *credentialCache) stillFound(account string, read uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.entries[account].State == credFound && !c.inWindow[account] &&
+		(read == 0 || c.foundAt[account] == read)
 }
 
 // A confirmed collection or item lock revokes cached keys. A failed probe,

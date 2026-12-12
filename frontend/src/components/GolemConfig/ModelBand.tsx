@@ -185,8 +185,8 @@ export interface ModelBandProps {
 export interface GolemBand {
   /** The model Golem runs now, marked `current`. */
   current: ModelProjection | null;
-  /** The strip's body for the card it reads out, with every card naming that model. */
-  strip: (model: ModelProjection, cards: readonly ModelProjection[]) => ReactNode;
+  /** The strip's body for the card it reads out. */
+  strip: (model: ModelProjection) => ReactNode;
   /** A typed name nothing lists: open the agent route editor on it. */
   onNotListed: (name: string) => void;
 }
@@ -1204,10 +1204,7 @@ export function ModelBand({
             <div className={styles.detailBody}>
               {golem !== undefined ? (
                 // #490: the summary and Details for whichever card the strip reads.
-                golem.strip(
-                  detail,
-                  models.filter((model) => same(detail, model))
-                )
+                golem.strip(detail)
               ) : previewed === undefined ? (
                 /*
                  * Bound to the SELECTION (or the hand declaration), never to a
@@ -1230,7 +1227,7 @@ export function ModelBand({
                     readOnly
                   />
                   <span className={styles.detailCard}>
-                    {`${detail.modelName}'s card lists: ${abilitiesLine(detail.capabilityFacts.caps)}`}
+                    {`${detail.modelName} answers yes for: ${abilitiesLine(detail.capabilityFacts.caps)}`}
                   </span>
                 </>
               )}

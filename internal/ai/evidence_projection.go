@@ -81,11 +81,14 @@ type ModelAccess struct {
 }
 
 // ProviderListing is the current key's listing for a provider: the listed
-// model names only, never an owner, never the endpoint's named models.
+// model names only, never an owner, never the endpoint's named models. Total
+// is how many models the listing holds; Models is at most maxListingModels of
+// them, those that read as a model identifier, so a page can say how many it
+// cannot show (#495 decides how).
 type ProviderListing struct {
-	ListedAt  string   `json:"listedAt,omitempty"`
-	Models    []string `json:"models"`
-	Truncated bool     `json:"truncated,omitempty"`
+	ListedAt string   `json:"listedAt,omitempty"`
+	Models   []string `json:"models"`
+	Total    int      `json:"total"`
 }
 
 // maxListingModels bounds a projected listing.
@@ -232,33 +235,41 @@ func capabilityList(mask provider.Capability) []string {
 	return out
 }
 
-// projectListing keeps a listing's model names that read as a model
-// identifier: bounded, unchanged by the identifier scrub, no whitespace, not
-// shaped like a file path, and not containing the key it was listed under.
-// A dropped name sets Truncated, as the bound does.
+// projectListing keeps, up to the bound, a listing's model names that read as
+// a model identifier: bounded, unchanged by the identifier scrub, no
+// whitespace, not a file path, and not containing the key it was listed
+// under. A namespaced name (zai-org/GLM-5.2) is a model identifier. Total
+// counts every listed model, shown or not.
 func projectListing(l configview.ListingExplanation, key string) *ProviderListing {
 	if !l.HasListing {
 		return nil
 	}
-	out := &ProviderListing{ListedAt: projectTime(l.ListedAt), Models: []string{}}
+	out := &ProviderListing{ListedAt: projectTime(l.ListedAt), Models: []string{}, Total: len(l.Models)}
 	for _, m := range l.Models {
-		if len(out.Models) == maxListingModels || !listedModelName(m.Model, key) {
-			out.Truncated = true
-			continue
+		if len(out.Models) < maxListingModels && listedModelName(m.Model, key) {
+			out.Models = append(out.Models, m.Model)
 		}
-		out.Models = append(out.Models, m.Model)
 	}
 	return out
 }
 
+// listedModelName reports whether a listed name reads as a model identifier
+// rather than a file path: no leading "/" or "~", no backslash, no drive
+// letter, no "." or ".." segment.
 func listedModelName(name, key string) bool {
 	switch {
 	case !validRequestIdentifier(name),
 		strings.ContainsFunc(name, unicode.IsSpace),
 		strings.HasPrefix(name, "/"), strings.HasPrefix(name, "~"),
-		strings.Contains(name, `\`), strings.Contains(name, ".."),
+		strings.Contains(name, `\`),
+		len(name) >= 2 && name[1] == ':' && unicode.IsLetter(rune(name[0])),
 		len(key) >= 8 && strings.Contains(name, key):
 		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "." || seg == ".." || seg == "" {
+			return false
+		}
 	}
 	return true
 }

@@ -1,9 +1,15 @@
 import fs from 'fs';
 import path from 'path';
-import { golemModelVerdict, GOLEM_FLOOR } from '../../../components/GolemConfig/golemModel';
+import {
+  capabilityAnswers,
+  golemModelVerdict,
+  golemSummary,
+  GOLEM_FLOOR,
+} from '../../../components/GolemConfig/golemModel';
 import { roleChain } from '../../../components/GolemConfig/routingRows';
-import { CAPABILITY_NAMES, type ModelProjection } from '../../../types/golem';
+import { type ModelProjection } from '../../../types/golem';
 import { cssRule } from '../../helpers/cssRule';
+import { derivedFacts, listedFacts } from '../../helpers/capabilityFacts';
 
 const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   role: 'r',
@@ -11,7 +17,7 @@ const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'p',
   type: 'dense',
   effectiveCapabilities: ['chat', 'generate', 'stream'],
-  capabilityFacts: { caps: ['chat', 'generate', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'generate', 'stream']),
   exposedCapabilities: ['chat', 'generate', 'stream'],
   thinkMode: '',
   routedUseCases: [],
@@ -32,17 +38,23 @@ describe('golemModelVerdict', () => {
     expect(golemModelVerdict(model(), [])).toEqual({ eligible: true });
   });
 
-  it('says a missing tool_call is not verified, never that the model lacks it', () => {
+  it('[#459] says an unanswered tool_call is not verified, never that the model lacks it', () => {
+    expect(
+      golemModelVerdict(model(), [{ cap: 'tool_call', useCases: ['agent'], unverified: true }])
+    ).toEqual({ eligible: false, reason: 'Tool support not verified' });
+  });
+
+  it('[#459] names a definite no as one', () => {
     expect(golemModelVerdict(model(), [{ cap: 'tool_call', useCases: ['agent'] }])).toEqual({
       eligible: false,
-      reason: 'Tool support not verified',
+      reason: 'No tool support',
     });
   });
 
   it('names an embedding model by its type', () => {
     const embedding = model({
       type: 'embedding',
-      capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['embed']),
       exposedCapabilities: ['embed'],
     });
     const short = (['chat', 'stream', 'tool_call'] as const).map((cap) => ({
@@ -59,10 +71,58 @@ describe('golemModelVerdict', () => {
     expect(
       golemModelVerdict(model(), [
         { cap: 'chat', useCases: ['agent'] },
-        { cap: 'stream', useCases: ['agent'] },
-        { cap: 'tool_call', useCases: ['agent'] },
+        { cap: 'stream', useCases: ['agent'], unverified: true },
+        { cap: 'tool_call', useCases: ['agent'], unverified: true },
       ])
-    ).toEqual({ eligible: false, reason: "Can't chat · Can't stream · Tool support not verified" });
+    ).toEqual({
+      eligible: false,
+      reason: "Can't chat · Streaming not verified · Tool support not verified",
+    });
+  });
+});
+
+describe('golemSummary', () => {
+  it('[#459] leads with what is not a plain yes, and never calls a missing answer no', () => {
+    const facts = derivedFacts(['chat', 'stream']);
+    expect(golemSummary(facts)).toBe('tool_call: not verified · chat, stream: yes');
+    expect(golemSummary(listedFacts(['chat', 'stream']))).toBe('tool_call: no · chat, stream: yes');
+  });
+});
+
+describe('capabilityAnswers', () => {
+  it('[#459] says each answer and where it came from', () => {
+    const facts = derivedFacts(['chat', 'generate', 'stream']);
+    facts.evidence[4] = {
+      capability: 'tool_call',
+      state: 'yes',
+      source: 'probe',
+      stale: true,
+      checkedAt: '2026-10-01T00:00:00Z',
+    };
+    const lines = capabilityAnswers(model({ capabilityFacts: facts }));
+    expect(lines.find(({ cap }) => cap === 'chat')).toEqual({
+      cap: 'chat',
+      answer: 'yes',
+      source: 'assumed from type dense',
+    });
+    expect(lines.find(({ cap }) => cap === 'tool_call')).toEqual({
+      cap: 'tool_call',
+      answer: 'yes, may have changed',
+      source: 'checked with a test request',
+    });
+    expect(lines.find(({ cap }) => cap === 'thinking')).toEqual({
+      cap: 'thinking',
+      answer: 'not verified',
+      source: 'no source has answered',
+    });
+  });
+
+  it('[#459] shows an answer whose save failed as not saved', () => {
+    const facts = derivedFacts(['chat']);
+    facts.evidence[4] = { capability: 'tool_call', state: 'yes', source: 'probe', unsaved: true };
+    expect(capabilityAnswers(model({ capabilityFacts: facts }))[4].answer).toBe(
+      'not saved, so Firn cannot use it yet'
+    );
   });
 });
 

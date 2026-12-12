@@ -932,8 +932,14 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 // keychain, so its keyless providers are keyless). It only reads: nothing is
 // listed or probed (#459).
 func (s *Service) explainer(workingDirectory bool) evidenceExplainer {
+	return s.explainerWith(workingDirectory, nil)
+}
+
+// explainerWith is explainer with the key bytes the calling Settings, Reload
+// or Apply read or wrote (transientKeys), for that call's projection only.
+func (s *Service) explainerWith(workingDirectory bool, keys transientKeys) evidenceExplainer {
 	return s.explainerKeyed(func(cfg *config.Config) func(string) string {
-		return s.evidenceKeyFor(cfg, workingDirectory)
+		return s.evidenceKeyFor(cfg, workingDirectory, keys)
 	})
 }
 
@@ -970,11 +976,13 @@ func (s *Service) snapshotExplainer(sn *loadedSnapshot) evidenceExplainer {
 }
 
 // evidenceKeyFor is the credential each provider of cfg is explained under:
-// the key as loaded (env or file); for a keychain provider, the agent key the
-// cache holds, no key when the store holds none (what a send would use), or
-// keyNotHeld when Firn holds no key bytes for it; a provider with neither is
-// keyless. Access rows and listings are therefore the current key's only.
-func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool) func(string) string {
+// the key as loaded (env or file); for a keychain provider, the key bytes the
+// cache holds (the agent's), else one this call read or wrote while the cache
+// still holds that answer (keys, #459), no key when the store holds none (what
+// a send would use), or keyNotHeld when the key is uncertain; a provider with
+// neither is keyless. Access rows and listings are therefore the current
+// key's only, and an uncertain key shows neither.
+func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool, keys transientKeys) func(string) string {
 	return func(name string) string {
 		pc := cfg.Providers[name]
 		if pc.APIKey != "" {
@@ -991,6 +999,10 @@ func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool) func
 			switch {
 			case e.State == credFound && e.Key != "":
 				return e.Key
+			case e.State == credFound:
+				if k, ok := keys[account]; ok && s.creds.stillFound(account, k.read) {
+					return k.key
+				}
 			case e.State == credNotFound || e.State == credUnavailable:
 				return ""
 			}
@@ -1001,11 +1013,14 @@ func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool) func
 
 // liveProjection is the snapshot's projection with the capability evidence
 // read now (#459).
-func (s *Service) liveProjection(sn *loadedSnapshot) SettingsProjection {
+//
+// keys are the key bytes the calling Settings, Reload or Apply read or wrote,
+// for this projection only; nil uses only what the cache holds.
+func (s *Service) liveProjection(sn *loadedSnapshot, keys transientKeys) SettingsProjection {
 	if sn.loadErr != nil || sn.loaded.Config == nil {
 		return sn.projection.clone()
 	}
-	ev := s.snapshotExplainer(sn).explain(sn.loaded.Config, nil, true)
+	ev := s.explainerWith(sn.loaded.Origin == originWorkingDirectory, keys).explain(sn.loaded.Config, nil, true)
 	return buildSettingsProjection(sn.loaded, nil, ev)
 }
 
@@ -1900,8 +1915,9 @@ func (s *Service) Settings() (SettingsProjection, error) {
 	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 
+	var found transientKeys
 	if !skipStore {
-		s.refreshCredentials(s.storeCtx, rows, false, ticket)
+		found = s.refreshCredentials(s.storeCtx, rows, false, ticket)
 	}
 
 	s.bindingGate.RLock()
@@ -1910,7 +1926,7 @@ func (s *Service) Settings() (SettingsProjection, error) {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(s.liveProjection(sn), sn.credRows, s.creds, s.credStore.Backend()), nil
+	return mergeCredentialProjection(s.liveProjection(sn, found), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // RetryCredentials prompts the OS credential store for any store-eligible
@@ -1962,7 +1978,7 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(s.liveProjection(sn), sn.credRows, s.creds, s.credStore.Backend()), nil
+	return mergeCredentialProjection(s.liveProjection(sn, nil), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
@@ -1996,10 +2012,11 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		skipStore = skipStore || s.applying.Load()
 		ticket := s.creds.begin()
 		s.bindingGate.Unlock()
+		var found transientKeys
 		if !skipStore {
-			s.refreshCredentials(s.storeCtx, rows, false, ticket)
+			found = s.refreshCredentials(s.storeCtx, rows, false, ticket)
 		}
-		cur := mergeCredentialProjection(s.liveProjection(sn), rows, s.creds, s.credStore.Backend())
+		cur := mergeCredentialProjection(s.liveProjection(sn, found), rows, s.creds, s.credStore.Backend())
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
 	}
 
@@ -2015,12 +2032,13 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	s.retireCachedRunners("settings-reload")
 	s.bindingGate.Unlock()
 
+	var found transientKeys
 	if !skipStore {
-		s.refreshCredentials(s.storeCtx, rows, false, ticket)
+		found = s.refreshCredentials(s.storeCtx, rows, false, ticket)
 	}
 
 	s.emit(EventGolemStatusChanged, nil)
-	proj := mergeCredentialProjection(s.liveProjection(sn), rows, s.creds, s.credStore.Backend())
+	proj := mergeCredentialProjection(s.liveProjection(sn, found), rows, s.creds, s.credStore.Backend())
 	return SettingsReloadResult{Busy: false, Projection: proj}, nil
 }
 
@@ -2504,14 +2522,15 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			s.bindingGate.Unlock()
 			gateHeld = false
 
+			var found transientKeys
 			if !skipStore {
-				s.refreshCredentials(storeCtx, rows, false, ticket)
+				found = s.refreshCredentials(storeCtx, rows, false, ticket)
 			}
 
 			s.bindingGate.RLock()
 			if !s.isClosing() {
 				sn2 := s.snapshotOrBuild()
-				merged := mergeCredentialProjection(s.liveProjection(sn2), sn2.credRows, s.creds, s.credStore.Backend())
+				merged := mergeCredentialProjection(s.liveProjection(sn2, found), sn2.credRows, s.creds, s.credStore.Backend())
 				res.Projection = &merged
 			}
 			s.bindingGate.RUnlock()
@@ -2606,14 +2625,25 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		s.bindingGate.Unlock()
 		gateHeld = false
 
+		var found transientKeys
 		if !skipStore && len(unsettled) > 0 {
-			s.refreshCredentials(storeCtx, unsettled, false, ticket)
+			found = s.refreshCredentials(storeCtx, unsettled, false, ticket)
+		}
+		// The keys this Apply stored stand for their accounts in its own
+		// projection while the cache holds them as found (#459).
+		for _, op := range doneOps {
+			if op.Kind == storeOpSet || op.Kind == storeOpMigrate {
+				if found == nil {
+					found = transientKeys{}
+				}
+				found[op.Account] = foundRead{key: op.Secret}
+			}
 		}
 
 		s.bindingGate.RLock()
 		if !s.isClosing() {
 			sn2 := s.snapshotOrBuild()
-			merged := mergeCredentialProjection(s.liveProjection(sn2), sn2.credRows, s.creds, s.credStore.Backend())
+			merged := mergeCredentialProjection(s.liveProjection(sn2, found), sn2.credRows, s.creds, s.credStore.Backend())
 			res.Projection = &merged
 		}
 		s.bindingGate.RUnlock()
@@ -2675,7 +2705,7 @@ func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode app
 	s.snapshotMu.Unlock()
 	s.retireCachedRunners("settings-write")
 	*after = append(*after, EventGolemStatusChanged)
-	projection := s.liveProjection(sn)
+	projection := s.liveProjection(sn, nil)
 	return SettingsApplyResult{Status: "applied", Projection: &projection, Warning: warning}
 }
 

@@ -1823,6 +1823,8 @@ func verifySelectorGroups(plans []routePlan) *SettingsApplyResult {
 
 func sameSelectorFields(a, b Change) bool {
 	return slices.Equal(a.ExposedCaps, b.ExposedCaps) &&
+		(a.AssertCapabilities == nil) == (b.AssertCapabilities == nil) &&
+		slices.Equal(a.AssertCapabilities, b.AssertCapabilities) &&
 		slices.Equal(a.CapabilityFacts.Caps, b.CapabilityFacts.Caps) &&
 		slices.Equal(a.CapabilityFacts.KnownCaps, b.CapabilityFacts.KnownCaps) &&
 		slices.Equal(a.ConfirmUnknownUseCases, b.ConfirmUnknownUseCases) &&

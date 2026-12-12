@@ -32,6 +32,15 @@ const validProjection = (): Record<string, unknown> => ({
       capabilityFacts: {
         caps: ['chat', 'stream', 'tool_call'],
         knownCaps: ['chat', 'generate', 'stream', 'embed', 'tool_call', 'thinking', 'insert'],
+        evidence: [
+          { capability: 'chat', state: 'yes', source: 'explicit' },
+          { capability: 'generate', state: 'no', source: 'explicit' },
+          { capability: 'stream', state: 'yes', source: 'explicit' },
+          { capability: 'embed', state: 'no', source: 'explicit' },
+          { capability: 'tool_call', state: 'yes', source: 'explicit' },
+          { capability: 'thinking', state: 'no', source: 'explicit' },
+          { capability: 'insert', state: 'no', source: 'explicit' },
+        ],
       },
       exposedCapabilities: ['chat', 'stream', 'tool_call'],
       thinkMode: '',
@@ -305,12 +314,86 @@ describe('parseSettingsProjection', () => {
       },
     ],
     [
-      'a capability outside knownCaps',
+      // [#459] caps and knownCaps are exactly the evidence's saved answers.
+      'caps that disagree with the evidence',
       (v: Record<string, unknown>) => {
-        const model = (v.models as Record<string, unknown>[])[0];
-        model.capabilityFacts = { caps: ['chat'], knownCaps: ['chat', 'stream'] };
-        model.effectiveCapabilities = ['chat'];
-        model.exposedCapabilities = ['chat', 'embed'];
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[4] = {
+          capability: 'tool_call',
+          state: 'no',
+          source: 'explicit',
+        };
+      },
+    ],
+    [
+      'evidence one entry short',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        facts.evidence = (facts.evidence as unknown[]).slice(0, 6);
+      },
+    ],
+    [
+      'evidence out of canonical order',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        const evidence = facts.evidence as unknown[];
+        [evidence[0], evidence[1]] = [evidence[1], evidence[0]];
+      },
+    ],
+    [
+      'an unreviewed evidence source',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[1] = {
+          capability: 'generate',
+          state: 'no',
+          source: 'oracle',
+        };
+      },
+    ],
+    [
+      'an evidence time that is not RFC 3339 UTC',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          checkedAt: 'yesterday',
+        };
+      },
+    ],
+    [
+      'an access status outside 4xx',
+      (v: Record<string, unknown>) => {
+        (v.models as Record<string, unknown>[])[0].access = { state: 'refused', status: 500 };
+      },
+    ],
+    [
+      'a listing showing more models than it counts',
+      (v: Record<string, unknown>) => {
+        (v.providers as Record<string, unknown>[])[0].listing = { models: ['a', 'b'], total: 1 };
+      },
+    ],
+    [
+      'an unknown capability store status',
+      (v: Record<string, unknown>) => {
+        v.capabilityStore = 'cloud';
       },
     ],
     [
@@ -421,6 +504,51 @@ describe('parseSettingsProjection', () => {
     const over = validProjection();
     over.diagnostics = makeDiagnostics(258);
     expect(() => parseSettingsProjection(over)).toThrow(GolemContractError);
+  });
+
+  it('[#459] reads a model whose exposure goes beyond what any source has answered', () => {
+    const value = validProjection();
+    const model = (value.models as Record<string, unknown>[])[0];
+    model.capabilityFacts = {
+      caps: ['chat', 'stream'],
+      knownCaps: ['chat', 'stream'],
+      evidence: ['chat', 'generate', 'stream', 'embed', 'tool_call', 'thinking', 'insert'].map(
+        (capability) =>
+          capability === 'chat' || capability === 'stream'
+            ? { capability, state: 'yes', source: 'type', method: 'type:dense' }
+            : { capability, state: 'unknown', source: 'none' }
+      ),
+    };
+    const p = parseSettingsProjection(value);
+    expect(p.models[0].capabilityFacts.knownCaps).toEqual(['chat', 'stream']);
+    expect(p.models[0].exposedCapabilities).toContain('tool_call');
+  });
+
+  it('[#459] reads access, listing and the store status back', () => {
+    const value = validProjection();
+    value.capabilityStore = 'memory-only';
+    (value.models as Record<string, unknown>[])[0].access = {
+      state: 'refused',
+      at: '2026-10-29T12:00:00Z',
+      status: 403,
+    };
+    (value.providers as Record<string, unknown>[])[0].listing = {
+      listedAt: '2026-12-01T09:30:00Z',
+      models: ['zai-org/GLM-5.2'],
+      total: 812,
+    };
+    const p = parseSettingsProjection(value);
+    expect(p.capabilityStore).toBe('memory-only');
+    expect(p.models[0].access).toEqual({
+      state: 'refused',
+      at: '2026-10-29T12:00:00Z',
+      status: 403,
+    });
+    expect(p.providers[0].listing).toEqual({
+      listedAt: '2026-12-01T09:30:00Z',
+      models: ['zai-org/GLM-5.2'],
+      total: 812,
+    });
   });
 
   it('treats empty collections as empty arrays', () => {

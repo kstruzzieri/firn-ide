@@ -28,6 +28,9 @@ func sandboxAgentConfigEnv(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("AppData", filepath.Join(home, "AppData", "Roaming"))
+	// go-llm's shared capability store (#459), per sandbox, so evidence one
+	// test writes never answers in another.
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	unsetenv(t, "GO_LLM_CONFIG")
 	return home
 }

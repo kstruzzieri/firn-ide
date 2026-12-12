@@ -60,7 +60,10 @@ import {
   narrowingFor,
   changeStableID,
   exposureAfter,
+  answersOf,
+  type CapabilityAnswers,
   floorShortfalls,
+  routeFactsOf,
   governedUseCasesOf,
   isFallbackTarget,
   routedOnto,
@@ -355,15 +358,9 @@ function seedFrom(
     // (a declaration widened by hand, or a sibling's) and keeps the card's own
     // facts — context window, parameters, dimensions — which a declaration
     // rebuilt from the record alone would lose.
-    const defined =
-      listed === null || sameCaps(listed.capabilityFacts.caps, staged.capabilityFacts.caps)
-        ? listed
-        : {
-            ...listed,
-            capabilityFacts: staged.capabilityFacts,
-            // The projection's invariant, kept: effective equals declared.
-            effectiveCapabilities: staged.capabilityFacts.caps,
-          };
+    // [#459] The card is the projection's own: its evidence is live, and what
+    // the user declared by hand rides on the change as its assertion.
+    const defined = listed;
     return {
       provider: facts.provider,
       defined,
@@ -590,7 +587,13 @@ export function RouteEditor({
   const capabilityFacts: CapabilityFacts | null =
     manual !== null
       ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
-      : (defined?.capabilityFacts ?? null);
+      : defined === null || facts === null
+        ? null
+        : routeFactsOf(
+            defined,
+            facts.type,
+            providers.find((row) => row.name === facts.provider)?.apiFormat
+          );
 
   /**
    * What arrives checked for a selection. §4.5's "declared caps arrive checked"
@@ -683,6 +686,15 @@ export function RouteEditor({
           capabilityFacts,
           // The checked set, nothing added: what the checklist shows is what is sent.
           exposedCaps: exposed,
+          // [#459] A declaration, or an exposure other than the model's own
+          // projected one (an edit here, or a selector's staged assertion it
+          // arrived with), is an assertion and writes a list. One equal to the
+          // model's own asserts nothing, so its evidence keeps deciding, and
+          // unticking back to it withdraws an assertion.
+          ...(manual !== null ||
+          (defined !== null && !sameCaps(exposed, defined.exposedCapabilities))
+            ? { assertCapabilities: exposed }
+            : {}),
           // The select's value while `thinking` is exposed; cleared once a
           // `thinking` the selected model arrived with is unticked; kept as
           // held behind a `thinking` nothing removed ([#311], the same rule
@@ -750,7 +762,7 @@ export function RouteEditor({
   const short =
     candidate === null
       ? []
-      : withReach(floorShortfalls(exposed, governed), base, candidate.modelFacts, [
+      : withReach(floorShortfalls(answersOf(candidate), governed), base, candidate.modelFacts, [
           useCase,
           ...routedOnto(draft.changes, candidate.modelFacts),
         ]);
@@ -1133,7 +1145,7 @@ export function RouteEditor({
       if (cached !== undefined) return cached;
       const probe = cardProbe(model);
       const verdict = withReach(
-        floorShortfalls(probe.exposedCaps, governedBy(probe)),
+        floorShortfalls(answersOf(probe), governedBy(probe)),
         base,
         probe.modelFacts,
         [useCase, ...routedOnto(draft.changes, probe.modelFacts)]
@@ -1152,7 +1164,12 @@ export function RouteEditor({
   const previewFor = useMemo(() => {
     const cache = new Map<
       string,
-      { required: CapabilityName[]; owners: string[]; offered: CapabilityName[] }
+      {
+        required: CapabilityName[];
+        owners: string[];
+        offered: CapabilityName[];
+        answers: CapabilityAnswers;
+      }
     >();
     return (model: ModelProjection) => {
       const cached = cache.get(model.role);
@@ -1163,6 +1180,7 @@ export function RouteEditor({
         required: [...unionFloor(governedByCard)],
         owners: governedByCard.filter((other) => (USE_CASE_FLOORS.get(other) ?? []).length > 0),
         offered: canonicalCaps(probe.exposedCaps),
+        answers: answersOf(probe),
       };
       cache.set(model.role, verdict);
       return verdict;
@@ -1174,12 +1192,12 @@ export function RouteEditor({
    * would expose against Golem's floor, then Details: every capability, its
    * answer and source, each card's where this model's cards disagree.
    */
-  const golemStrip = (model: ModelProjection, cards: readonly ModelProjection[]): ReactNode => {
+  const golemStrip = (model: ModelProjection): ReactNode => {
     const card = cardRole(model);
     return (
       <>
         <p className={styles.detailCard} data-testid="golem-summary">
-          {golemSummary(previewFor(card).offered)}
+          {golemSummary(previewFor(card).answers)}
         </p>
         <button
           type="button"
@@ -1194,11 +1212,10 @@ export function RouteEditor({
         </button>
         <div id={`${id}-details`} hidden={!detailsOpen}>
           <ul role="list" className={styles.answers}>
-            {capabilityAnswers(card, cards).map(({ cap, yes, source, agreement }) => (
+            {capabilityAnswers(card).map(({ cap, answer, source }) => (
               <li key={cap}>
                 <span className={styles.identifier}>{cap}</span>
-                {`: ${yes ? 'yes' : 'no'}, ${source}`}
-                {agreement !== undefined && ` · ${agreement}`}
+                {`: ${answer}, ${source}`}
               </li>
             ))}
           </ul>
@@ -1470,7 +1487,7 @@ export function RouteEditor({
                   its STAGED card here, not the list card's. */}
               {manual === null && facts !== null && (
                 <span className={styles.detailCard} data-testid="card-readout">
-                  {`${facts.model}'s card lists: ${abilitiesLine(capabilityFacts?.caps ?? [])}`}
+                  {`${facts.model} answers yes for: ${abilitiesLine(capabilityFacts?.caps ?? [])}`}
                 </span>
               )}
 

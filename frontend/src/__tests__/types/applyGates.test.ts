@@ -21,7 +21,9 @@ import {
   affectedUseCases,
   cleanDraft,
   exposureAfter,
+  answersOf,
   floorShortfalls,
+  routeFactsOf,
   governedUseCasesOf,
   projectDraft,
   stageChange,
@@ -57,16 +59,48 @@ const baseOf = (name: string): DraftBaseProjection => {
   return { routes, models };
 };
 
-/** The change the editor stages for the card, before any acknowledgement. */
-const changeOf = ({ useCase, card }: GateCase): RouteChange => ({
-  kind: 'route',
-  useCase,
-  modelFacts: { provider: card.provider, model: card.model, type: card.type },
-  capabilityFacts: { caps: [...card.exposedCaps], knownCaps: [...CAPABILITY_NAMES] },
-  exposedCaps: CAPABILITY_NAMES.filter((cap) => card.exposedCaps.includes(cap)),
-  thinkMode: '',
-  confirmUnknown: false,
-});
+/** What a model type derives (go-llm's type floor, openai-compat). */
+const derivedOf = (type: ModelType): CapabilityName[] =>
+  type === 'embedding' ? ['embed'] : ['chat', 'generate', 'stream'];
+
+/**
+ * The change the editor stages for the card, before any acknowledgement, as
+ * apply_gates_test.go stages it (#459): the card's projected evidence when the
+ * base holds the model, else what its type gives offline (yes only, nothing
+ * else known); an exposure other than the type's own set is the user's
+ * assertion (assertIfEdited).
+ */
+const changeOf = (
+  { useCase, card, base: baseName }: GateCase,
+  base: DraftBaseProjection
+): RouteChange => {
+  const exposedCaps = CAPABILITY_NAMES.filter((cap) => card.exposedCaps.includes(cap));
+  const projected = base.models.find(
+    (model) => model.provider === card.provider && model.modelName === card.model
+  );
+  const derived = derivedOf(card.type);
+  const edited =
+    exposedCaps.length !== derived.length || exposedCaps.some((cap) => !derived.includes(cap));
+  return {
+    kind: 'route',
+    useCase,
+    modelFacts: { provider: card.provider, model: card.model, type: card.type },
+    capabilityFacts:
+      projected === undefined
+        ? { caps: derived, knownCaps: derived }
+        : routeFactsOf(
+            projected,
+            card.type,
+            parseSettingsProjection(projections[baseName]).providers.find(
+              (row) => row.name === card.provider
+            )?.apiFormat
+          ),
+    exposedCaps,
+    ...(edited ? { assertCapabilities: exposedCaps } : {}),
+    thinkMode: '',
+    confirmUnknown: false,
+  };
+};
 
 const sorted = (values: Iterable<string>): string[] => [...values].sort();
 
@@ -74,7 +108,7 @@ describe('the shared gate fixture', () => {
   it.each(cases.map((gate) => [gate.name, gate] as const))('%s', (_name, gate) => {
     const base = baseOf(gate.base);
     const draft = cleanDraft();
-    const change = changeOf(gate);
+    const change = changeOf(gate, base);
 
     expect(sorted(touchedUseCasesOf(base, [change]))).toEqual(gate.touched);
 
@@ -88,7 +122,7 @@ describe('the shared gate fixture', () => {
     expect(sent.confirmUnknownUseCases).toEqual(gate.asks.length > 0 ? gate.asks : undefined);
 
     // The picker's verdict for the card.
-    const short = floorShortfalls(change.exposedCaps, governedUseCasesOf(base, draft, change));
+    const short = floorShortfalls(answersOf(change), governedUseCasesOf(base, draft, change));
     expect(sorted(new Set(short.flatMap(({ useCases }) => useCases)))).toEqual(gate.picker);
     const card = { type: gate.card.type } as ModelProjection;
     expect(golemModelVerdict(card, short).eligible).toBe(gate.picker.length === 0);

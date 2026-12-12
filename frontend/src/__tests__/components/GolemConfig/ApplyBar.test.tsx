@@ -11,6 +11,7 @@ import {
   type DraftBaseProjection,
   type RouteChange,
 } from '../../../types/golemConfig';
+import { listedFacts } from '../../helpers/capabilityFacts';
 
 // ---------------------------------------------------------------------------
 // Wave 6: the bar groups route changes by the model they land on and says
@@ -24,7 +25,7 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -37,7 +38,7 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
 });
 const caps = (list: CapabilityName[]) => ({
   effectiveCapabilities: list,
-  capabilityFacts: { caps: list, knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(list),
   exposedCapabilities: list,
 });
 // agent-role and analysis-role share gpt-5; completion reaches gpt-5 only through

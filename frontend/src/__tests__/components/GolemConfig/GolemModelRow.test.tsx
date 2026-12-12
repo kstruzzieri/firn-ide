@@ -179,8 +179,17 @@ describe('the picker', () => {
     await mount();
     const fold = await openPicker();
     const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
+    // [#459] go-llm's catalog says yes to tool calls for the two qwen3 models
+    // with no list; an explicit list answers for the rest.
     expect(optionNames(can).sort()).toEqual(
-      ['gemma4:31b', 'moonshotai/Kimi-K2.7-Code', 'qwen3.6:35b-a3b', 'zai-org/GLM-5.2'].sort()
+      [
+        'gemma4:31b',
+        'moonshotai/Kimi-K2.7-Code',
+        'qwen3-coder-next:latest',
+        'qwen3.5:9b-mtp',
+        'qwen3.6:35b-a3b',
+        'zai-org/GLM-5.2',
+      ].sort()
     );
     // The current model is marked.
     expect(within(optionNamed(can, 'qwen3.6:35b-a3b')).getByText('current')).toBeInTheDocument();
@@ -193,7 +202,7 @@ describe('the picker', () => {
       within(within(fold).getByLabelText('Provider')).getByRole('option', { name: 'All providers' })
     ).toBeInTheDocument();
 
-    const toggle = within(fold).getByRole('button', { name: "9 can't run Golem" });
+    const toggle = within(fold).getByRole('button', { name: "7 can't run Golem" });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     const cannot = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     expect(cannot).not.toBeVisible();
@@ -202,7 +211,7 @@ describe('the picker', () => {
     expect(document.activeElement).toBe(toggle);
     expect(cannot).toBeVisible();
     const items = within(cannot).getAllByRole('listitem');
-    expect(items).toHaveLength(9);
+    expect(items).toHaveLength(7);
     const reasonOf = (name: string) =>
       items
         .find((item) => item.querySelector('[data-model-name]')?.textContent === name)
@@ -215,12 +224,10 @@ describe('the picker', () => {
       'xai/grok-4.6',
       'gpt-5.6-luna',
       'xiaomi/mimo-v2.5-pro',
-      'qwen3-coder-next:latest',
-      'qwen3.5:9b-mtp',
     ])
       expect(reasonOf(name)).toBe('Tool support not verified');
 
-    // 4 + 9: thirteen models, each once.
+    // 6 + 7: thirteen models, each once.
     const all = [
       ...optionNames(can),
       ...items.map((item) => item.querySelector('[data-model-name]')?.textContent),
@@ -243,14 +250,18 @@ describe('the picker', () => {
     await mount();
     const fold = await openPicker();
     const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
-    // gemma4:31b backs three cards; only one lists tool_call. The change the
-    // picker stages carries that card's facts, so the entry can run Golem.
+    // gemma4:31b backs three cards; one lists tool_call, and go-llm answers
+    // for the whole model from that list (#459), so every card agrees.
     await userEvent.click(optionNamed(can, 'gemma4:31b'));
     const details = within(fold).getByRole('button', { name: 'Details of gemma4:31b' });
     await userEvent.click(details);
     const table = document.getElementById(details.getAttribute('aria-controls')!)!;
     expect(table).toBeVisible();
-    expect(within(table).getByText(/1 of 3 cards for this model says yes/)).toBeInTheDocument();
+    expect(
+      within(table)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toContain('tool_call: yes, listed in the configuration');
 
     (ApplyGolemSettings as jest.Mock).mockResolvedValue({
       status: 'diagnostics',
@@ -696,7 +707,11 @@ describe('Codex round 1', () => {
     expect(optionNames(can).filter((name) => name === 'gemma4:31b')).toHaveLength(1);
     await userEvent.click(optionNamed(can, 'gemma4:31b'));
     await userEvent.click(within(fold).getByRole('button', { name: 'Details of gemma4:31b' }));
-    expect(within(fold).getByText(/1 of 3 cards for this model says yes/)).toBeInTheDocument();
+    expect(
+      within(fold)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toContain('tool_call: yes, listed in the configuration');
   });
 });
 
@@ -882,7 +897,7 @@ describe('Codex round 3', () => {
       await mount();
       const fold = await openPicker();
       expect(optionNames(can())).not.toContain('qwen3.6:35b-a3b');
-      await userEvent.click(within(fold).getByRole('button', { name: "10 can't run Golem" }));
+      await userEvent.click(within(fold).getByRole('button', { name: "8 can't run Golem" }));
       expect(within(fold).getByText('Held back by the verdict')).toBeInTheDocument();
     } finally {
       verdict.mockRestore();

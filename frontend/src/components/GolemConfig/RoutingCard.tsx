@@ -31,6 +31,7 @@ import {
 import {
   changeStableID,
   exposureAfter,
+  answersOf,
   floorShortfalls,
   governedUseCasesOf,
   leavingRoutes,
@@ -493,7 +494,7 @@ export function RoutingCard({
       if (open.has(useCase)) return { useCase, reason: 'editor open' };
       const probe = probeRouteChange(useCase, model, draft.changes);
       const short = withReach(
-        floorShortfalls(probe.exposedCaps, governedUseCasesOf(base, draft, probe)),
+        floorShortfalls(answersOf(probe), governedUseCasesOf(base, draft, probe)),
         base,
         probe.modelFacts,
         [useCase, ...routedOnto(draft.changes, probe.modelFacts)]
@@ -539,14 +540,15 @@ export function RoutingCard({
       diagnostic.subjectKind,
       diagnostic.subjectName
     );
-    if (diagnostic.code !== 'eligibility_ineligible') return text;
+    if (diagnostic.code !== 'eligibility_ineligible' && diagnostic.code !== 'eligibility_unknown')
+      return text;
     const clauses = reachGroups.flatMap((group) => {
       // Gate membership, not displayed change: a join onto an owned selector
       // with the owner's own exposure changes nothing anyone can see and still
       // gates every route the selector's roles reach.
       if (!group.governed.includes(useCase)) return [];
       const short = withReach(
-        floorShortfalls(group.staged.exposedCaps, [useCase]),
+        floorShortfalls(group.answers, [useCase]),
         base,
         { provider: group.provider, model: group.model },
         group.edited.map((edit) => edit.useCase)

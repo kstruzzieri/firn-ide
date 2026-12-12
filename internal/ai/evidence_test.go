@@ -3,10 +3,13 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/kstruzzieri/go-llm/configview"
 	"github.com/kstruzzieri/go-llm/fingerprint"
 	"github.com/kstruzzieri/go-llm/provider"
 )
@@ -317,4 +320,121 @@ func TestEvidenceStoreClosedReadsAsDisabled(t *testing.T) {
 			t.Fatalf("closed store: reader=%v status=%q, want nil and disabled", r, status)
 		}
 	})
+}
+
+func TestListedModelNameKeepsNamespacedIDsAndRefusesPaths(t *testing.T) {
+	const key = "sk-listing-key-1234"
+	for name, want := range map[string]bool{
+		"zai-org/GLM-5.2":                true,
+		"qwen3:8b":                       true,
+		"moonshotai/Kimi-K2.7-Code":      true,
+		"deepseek/deepseek-v4-pro":       true,
+		"/Users/someone/.ssh/id_ed25519": false,
+		"~/secrets":                      false,
+		`C:\models\x`:                    false,
+		"C:x":                            false,
+		"a/../b":                         false,
+		"./model":                        false,
+		"org//model":                     false,
+		"has space":                      false,
+		"echo-" + key:                    false,
+		"bidi\u202emodel":                false,
+	} {
+		if got := listedModelName(name, key); got != want {
+			t.Errorf("listedModelName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestProjectListingCountsEveryModelAndBoundsTheList(t *testing.T) {
+	exp := configview.ListingExplanation{HasListing: true, ListedAt: time.Now()}
+	for i := 0; i < maxListingModels+3; i++ {
+		exp.Models = append(exp.Models, configview.ListedModel{Model: fmt.Sprintf("org/model-%03d", i)})
+	}
+	exp.Models = append(exp.Models, configview.ListedModel{Model: "/etc/passwd"})
+	got := projectListing(exp, "")
+	if got.Total != maxListingModels+4 || len(got.Models) != maxListingModels {
+		t.Fatalf("listing total=%d shown=%d, want %d and %d", got.Total, len(got.Models), maxListingModels+4, maxListingModels)
+	}
+	if projectListing(configview.ListingExplanation{}, "") != nil {
+		t.Fatal("no listing must project none")
+	}
+}
+
+// Every value go-llm's explanation can give lies in Firn's closed mirror, so
+// a value a later go-llm adds is caught here, not read as an answer (#459).
+func TestEvidenceVocabulariesMatchGoLLM(t *testing.T) {
+	recipe, _ := fingerprint.RecipeFor(fingerprint.MethodChatStreamTools)
+	now := time.Now()
+	rows := fingerprint.AnswerRows("http://x.test", fingerprint.AdapterOpenAICompat, "m", "", recipe,
+		[]fingerprint.ProbeAnswer{{Capability: "tool_call", Source: fingerprint.EvidenceSourceProbe,
+			Kind: fingerprint.EvidenceKindAnswer, State: fingerprint.CapProbeYes}}, now.Add(-time.Minute))
+	catalog := loadCatalog()
+	inputs := []provider.EvidenceInputs{
+		{Adapter: fingerprint.AdapterOpenAICompat, Now: now, Explicit: []string{"chat"}},
+		{Adapter: fingerprint.AdapterOpenAICompat, Now: now, Rows: rows},
+		{Adapter: fingerprint.AdapterOpenAICompat, Now: now, Catalog: catalog.ProfileFor("qwen3:8b", "")},
+		{Adapter: fingerprint.AdapterOpenAICompat, Now: now, TypeCaps: provider.CapChat, TypeNames: []string{"dense"}},
+		{Adapter: fingerprint.AdapterOpenAICompat, Now: now, Legacy: &fingerprint.CapProbe{BackendID: "p", Capability: "tool_call", State: fingerprint.CapProbeYes}},
+		{Adapter: fingerprint.AdapterOpenAICompat, Now: now},
+	}
+	sources := map[string]bool{}
+	for _, in := range inputs {
+		for _, f := range provider.ExplainEvidence(in) {
+			sources[f.Source] = true
+			if !slices.Contains(factStates, f.State) || !slices.Contains(factSources, f.Source) ||
+				(f.Identity != "" && !slices.Contains(identities, f.Identity)) || projectMethod(f.Method) == detailOther {
+				t.Errorf("fact %+v falls outside Firn's mirror", f)
+			}
+		}
+	}
+	for _, want := range []string{"explicit", "probe", "catalog", "type", "history", "none"} {
+		if !sources[want] {
+			t.Errorf("no input produced source %q; the pin no longer exercises it", want)
+		}
+	}
+	if projectFact(provider.CapabilityFact{Capability: "chat", State: "maybe", Source: "oracle"}) !=
+		(CapabilityEvidence{Capability: "chat", State: "unknown", Source: "none"}) {
+		t.Error("an unreviewed state or source must read unknown from no source")
+	}
+}
+
+// unsavedReader serves one tool_call yes whose save failed (a negative id, as
+// a registry keeps a failed append in memory).
+type unsavedReader struct{ fingerprint.EvidenceReader }
+
+func (unsavedReader) ReadSnapshot(_ context.Context, endpoint, adapter string, _ *string, _ string, models []string, now time.Time) (fingerprint.EvidenceSnapshot, error) {
+	recipe, _ := fingerprint.RecipeFor(fingerprint.MethodChatStreamTools)
+	rows := fingerprint.AnswerRows(endpoint, adapter, models[0], "", recipe, []fingerprint.ProbeAnswer{{
+		Capability: "tool_call", Source: fingerprint.EvidenceSourceProbe,
+		Kind: fingerprint.EvidenceKindAnswer, State: fingerprint.CapProbeYes,
+	}}, now.Add(-time.Minute))
+	for i := range rows {
+		rows[i].ID = -1
+	}
+	return fingerprint.EvidenceSnapshot{Rows: rows, Legacy: map[string]*fingerprint.CapProbe{}, Access: map[string]*fingerprint.ModelAccess{}}, nil
+}
+
+// An answer whose save failed is shown as not saved and opens no gate: the
+// agent target and Apply's floor read the capability as unknown (#459).
+func TestEvidenceUnsavedAnswerOpensNoGate(t *testing.T) {
+	cfg := loadFixtureConfig(t, hostedDenseNoList)
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), unsavedReader{}, capabilityStoreFile, false, nil)
+	if err != nil {
+		t.Fatalf("explainEvidence: %v", err)
+	}
+	f := factFor(t, ev, hostedSel, "tool_call")
+	if f.State != "yes" || !f.Unsaved {
+		t.Fatalf("tool_call = %+v, want go-llm's unsaved yes", f)
+	}
+	if v := ev.verdict(hostedSel, requiredAgentCaps); v != provider.CapUnknown {
+		t.Fatalf("verdict = %v, want unknown: an unsaved answer opens no gate", v)
+	}
+	if _, err := ResolveAgentTarget(cfg, ev); err == nil {
+		t.Fatal("the agent target resolved on an unsaved answer")
+	}
+	facts, _ := projectEvidence(ev.models[hostedSel])
+	if slices.Contains(facts.Caps, "tool_call") || !facts.Evidence[4].Unsaved {
+		t.Fatalf("projected facts = %+v, want tool_call shown as not saved and not counted", facts)
+	}
 }

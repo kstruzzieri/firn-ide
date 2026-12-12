@@ -620,6 +620,7 @@ export type SettingsDiagnosticCode =
   | 'config_invalid'
   | 'agent_role_missing'
   | 'agent_capabilities_insufficient'
+  | 'agent_capabilities_unverified'
   | 'provider_endpoint_unsupported'
   | 'projection_limited'
   | 'duplicate_keys'
@@ -671,9 +672,133 @@ export interface RouteProjection {
   role: string;
 }
 
+/** An Apply request's capability facts for a route's model (two masks). */
 export interface CapabilityFacts {
   caps: CapabilityName[];
   knownCaps: CapabilityName[];
+}
+
+/** [#459] Closed vocabularies of go-llm's capability evidence, as Firn projects them. */
+export const EVIDENCE_STATES = ['yes', 'no', 'inconclusive', 'unknown'] as const;
+export const EVIDENCE_ANSWER_STATES = ['yes', 'no', 'inconclusive'] as const;
+export const EVIDENCE_SOURCES = [
+  'explicit',
+  'probe',
+  'observed',
+  'provider',
+  'catalog',
+  'type',
+  'history',
+  'none',
+] as const;
+export const EVIDENCE_IDENTITIES = ['content-digest', 'name-only'] as const;
+export const EVIDENCE_ADAPTERS = ['ollama', 'openai-compat'] as const;
+export const EVIDENCE_DETAILS = [
+  'tool_called',
+  'tool_ignored',
+  'tool_not_called',
+  'request_rejected',
+  'cut_off',
+  'tool_call_invalid',
+  'check_failed',
+  'run_refused',
+  'other',
+] as const;
+export const EVIDENCE_PROBE_METHODS = ['chat-stream-tools', 'chat-stream', 'ollama-show'] as const;
+export const ACCESS_STATES = ['answered', 'refused'] as const;
+export const CAPABILITY_STORE_STATUSES = ['file', 'memory-only', 'disabled', 'unreadable'] as const;
+/** Bound on a projected listing's model names. */
+export const MAX_LISTING_MODELS = 500;
+
+export type EvidenceState = (typeof EVIDENCE_STATES)[number];
+export type EvidenceAnswerState = (typeof EVIDENCE_ANSWER_STATES)[number];
+export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number];
+export type EvidenceIdentity = (typeof EVIDENCE_IDENTITIES)[number];
+export type EvidenceAdapter = (typeof EVIDENCE_ADAPTERS)[number];
+export type EvidenceDetail = (typeof EVIDENCE_DETAILS)[number];
+export type AccessState = (typeof ACCESS_STATES)[number];
+export type CapabilityStoreStatus = (typeof CAPABILITY_STORE_STATUSES)[number];
+
+/** A stored answer or attempt shown beside a fact's winner. */
+export interface EvidenceAnswer {
+  state: EvidenceAnswerState;
+  method?: string;
+  detail?: EvidenceDetail;
+  at?: string;
+  unsaved?: boolean;
+}
+
+/** A problem seen with the capability in use; never changes the state. */
+export interface EvidenceFlag {
+  cause: EvidenceDetail;
+  at?: string;
+  status?: 400 | 422;
+  unsaved?: boolean;
+}
+
+/** An answer stored through the other API at the same endpoint; never counts. */
+export interface EvidenceOtherAdapter {
+  adapter: EvidenceAdapter;
+  state: EvidenceAnswerState;
+  method?: string;
+  at?: string;
+  unsaved?: boolean;
+}
+
+/** The legacy tool_call verdict, filed under a provider name; never counts. */
+export interface EvidenceHistory {
+  provider: string;
+  state: EvidenceAnswerState;
+  at?: string;
+}
+
+/** [#459] Where one capability's answer comes from. Times are RFC 3339, UTC. */
+export interface CapabilityEvidence {
+  capability: CapabilityName;
+  state: EvidenceState;
+  source: EvidenceSource;
+  method?: string;
+  detail?: EvidenceDetail;
+  identity?: EvidenceIdentity;
+  checkedAt?: string;
+  freshUntil?: string;
+  expiresAt?: string;
+  stale?: boolean;
+  unsaved?: boolean;
+  lastCheck?: EvidenceAnswer;
+  lastAttempt?: EvidenceAnswer;
+  flag?: EvidenceFlag;
+  otherAdapter?: EvidenceOtherAdapter;
+  history?: EvidenceHistory;
+}
+
+/**
+ * [#459] What go-llm's evidence says about a model: `caps` the saved yes
+ * answers, `knownCaps` the saved yes and no answers, `evidence` one entry per
+ * canonical capability, in canonical order.
+ */
+export interface ModelCapabilityFacts {
+  caps: CapabilityName[];
+  knownCaps: CapabilityName[];
+  evidence: CapabilityEvidence[];
+}
+
+/** [#459] The newest access answer for a model under the provider's current key. */
+export interface ModelAccess {
+  state: AccessState;
+  at?: string;
+  status?: number;
+}
+
+/**
+ * [#459] A provider's model listing for its current key: `total` models
+ * listed, of which `models` holds at most MAX_LISTING_MODELS that read as a
+ * model identifier.
+ */
+export interface ProviderListing {
+  listedAt?: string;
+  models: string[];
+  total: number;
 }
 
 export interface ModelProjection {
@@ -686,7 +811,9 @@ export interface ModelProjection {
   contextWindow?: number;
   dimensions?: number;
   effectiveCapabilities: CapabilityName[];
-  capabilityFacts: CapabilityFacts;
+  capabilityFacts: ModelCapabilityFacts;
+  /** [#459] Access for the provider's current key; absent when none or not held. */
+  access?: ModelAccess;
   exposedCapabilities: CapabilityName[];
   /**
    * This role's own EXPLICIT capability override (#335); absent for a role
@@ -723,6 +850,8 @@ export interface ProviderProjection {
   credentialState: CredentialState;
   credentialSource: CredentialSource;
   keyMigratable: boolean;
+  /** [#459] The current key's listing; absent when none or the key is not held. */
+  listing?: ProviderListing;
 }
 
 export interface SettingsDiagnostic {
@@ -739,6 +868,8 @@ export interface SettingsProjection {
   readOnly: boolean;
   editable: boolean;
   credentialStore?: CredentialStoreProjection;
+  /** [#459] What backs go-llm's capability store; absent when none was read. */
+  capabilityStore?: CapabilityStoreStatus;
   routes: RouteProjection[];
   models: ModelProjection[];
   providers: ProviderProjection[];
@@ -815,6 +946,7 @@ const DIAGNOSTIC_CODES: readonly SettingsDiagnosticCode[] = [
   'config_invalid',
   'agent_role_missing',
   'agent_capabilities_insufficient',
+  'agent_capabilities_unverified',
   'provider_endpoint_unsupported',
   'projection_limited',
   'duplicate_keys',
@@ -990,23 +1122,221 @@ function readRoute(value: unknown): RouteProjection | null {
   return { useCase: value.useCase, role: value.role };
 }
 
-function readCapabilityFacts(value: unknown): CapabilityFacts | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['caps', 'knownCaps'])) return null;
+/** RFC 3339 in UTC, second precision, as the producer formats every time. */
+const EVIDENCE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+function isOptionalTime(value: Record<string, unknown>, key: string): boolean {
+  return (
+    !hasPresentKey(value, key) || (typeof value[key] === 'string' && EVIDENCE_TIME.test(value[key]))
+  );
+}
+
+/** A producer-omitted false: present only as true. */
+function isOptionalTrue(value: Record<string, unknown>, key: string): boolean {
+  return !hasPresentKey(value, key) || value[key] === true;
+}
+
+/** A probe method, `type`, `catalog:<family>`, `type:<types>`, or `other`. */
+function isEvidenceMethod(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (isOneOf(value, EVIDENCE_PROBE_METHODS) || value === 'type' || value === 'other') return true;
+  const match = /^(catalog|type):(.+)$/.exec(value);
+  return match !== null && isIdentifier(match[2]);
+}
+
+function isOptionalMethod(value: Record<string, unknown>): boolean {
+  return !hasPresentKey(value, 'method') || isEvidenceMethod(value.method);
+}
+
+function isOptionalDetail(value: Record<string, unknown>, key = 'detail'): boolean {
+  return !hasPresentKey(value, key) || isOneOf(value[key], EVIDENCE_DETAILS);
+}
+
+/** Copies the keys `value` holds a defined value for, and no other. */
+function presentKeys<T>(value: Record<string, unknown>, keys: readonly string[]): T {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (hasPresentKey(value, key)) out[key] = value[key];
+  }
+  return out as T;
+}
+
+const ANSWER_KEYS = ['state', 'method', 'detail', 'at', 'unsaved'] as const;
+
+function readEvidenceAnswer(value: unknown): EvidenceAnswer | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ANSWER_KEYS)) return null;
+  if (
+    !isOneOf(value.state, EVIDENCE_ANSWER_STATES) ||
+    !isOptionalMethod(value) ||
+    !isOptionalDetail(value) ||
+    !isOptionalTime(value, 'at') ||
+    !isOptionalTrue(value, 'unsaved')
+  )
+    return null;
+  return presentKeys<EvidenceAnswer>(value, ANSWER_KEYS);
+}
+
+const EVIDENCE_KEYS = [
+  'capability',
+  'state',
+  'source',
+  'method',
+  'detail',
+  'identity',
+  'checkedAt',
+  'freshUntil',
+  'expiresAt',
+  'stale',
+  'unsaved',
+] as const;
+
+function readEvidence(value: unknown, capability: CapabilityName): CapabilityEvidence | null {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      ...EVIDENCE_KEYS,
+      'lastCheck',
+      'lastAttempt',
+      'flag',
+      'otherAdapter',
+      'history',
+    ])
+  )
+    return null;
+  if (
+    value.capability !== capability ||
+    !isOneOf(value.state, EVIDENCE_STATES) ||
+    !isOneOf(value.source, EVIDENCE_SOURCES) ||
+    !isOptionalMethod(value) ||
+    !isOptionalDetail(value) ||
+    (hasPresentKey(value, 'identity') && !isOneOf(value.identity, EVIDENCE_IDENTITIES)) ||
+    !['checkedAt', 'freshUntil', 'expiresAt'].every((key) => isOptionalTime(value, key)) ||
+    !isOptionalTrue(value, 'stale') ||
+    !isOptionalTrue(value, 'unsaved')
+  )
+    return null;
+  const out = presentKeys<CapabilityEvidence>(value, EVIDENCE_KEYS);
+  for (const key of ['lastCheck', 'lastAttempt'] as const) {
+    if (!hasPresentKey(value, key)) continue;
+    const answer = readEvidenceAnswer(value[key]);
+    if (answer === null) return null;
+    out[key] = answer;
+  }
+  if (hasPresentKey(value, 'flag')) {
+    const flag = value.flag;
+    const keys = ['cause', 'at', 'status', 'unsaved'] as const;
+    if (
+      !isRecord(flag) ||
+      !hasOnlyKeys(flag, keys) ||
+      !isOneOf(flag.cause, EVIDENCE_DETAILS) ||
+      !isOptionalTime(flag, 'at') ||
+      (hasPresentKey(flag, 'status') && flag.status !== 400 && flag.status !== 422) ||
+      !isOptionalTrue(flag, 'unsaved')
+    )
+      return null;
+    out.flag = presentKeys<EvidenceFlag>(flag, keys);
+  }
+  if (hasPresentKey(value, 'otherAdapter')) {
+    const other = value.otherAdapter;
+    const keys = ['adapter', 'state', 'method', 'at', 'unsaved'] as const;
+    if (
+      !isRecord(other) ||
+      !hasOnlyKeys(other, keys) ||
+      !isOneOf(other.adapter, EVIDENCE_ADAPTERS) ||
+      !isOneOf(other.state, EVIDENCE_ANSWER_STATES) ||
+      !isOptionalMethod(other) ||
+      !isOptionalTime(other, 'at') ||
+      !isOptionalTrue(other, 'unsaved')
+    )
+      return null;
+    out.otherAdapter = presentKeys<EvidenceOtherAdapter>(other, keys);
+  }
+  if (hasPresentKey(value, 'history')) {
+    const history = value.history;
+    const keys = ['provider', 'state', 'at'] as const;
+    if (
+      !isRecord(history) ||
+      !hasOnlyKeys(history, keys) ||
+      !isIdentifier(history.provider) ||
+      !isOneOf(history.state, EVIDENCE_ANSWER_STATES) ||
+      !isOptionalTime(history, 'at')
+    )
+      return null;
+    out.history = presentKeys<EvidenceHistory>(history, keys);
+  }
+  return out;
+}
+
+/**
+ * [#459] The model's evidence: exactly one entry per canonical capability, in
+ * canonical order, and caps / knownCaps exactly the saved yes / yes-or-no
+ * answers it holds (so caps ⊆ knownCaps). The config's effective and exposed
+ * sets are not bounded by it.
+ */
+function readCapabilityFacts(value: unknown): ModelCapabilityFacts | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['caps', 'knownCaps', 'evidence'])) return null;
   const caps = readCappedArray(value.caps, CAPABILITY_NAMES.length, (cap) =>
     isOneOf(cap, CAPABILITY_NAMES) ? cap : null
   );
   const knownCaps = readCappedArray(value.knownCaps, CAPABILITY_NAMES.length, (cap) =>
     isOneOf(cap, CAPABILITY_NAMES) ? cap : null
   );
+  if (!Array.isArray(value.evidence) || value.evidence.length !== CAPABILITY_NAMES.length)
+    return null;
+  const evidence: CapabilityEvidence[] = [];
+  for (const [index, entry] of value.evidence.entries()) {
+    const read = readEvidence(entry, CAPABILITY_NAMES[index]);
+    if (read === null) return null;
+    evidence.push(read);
+  }
+  if (caps === null || knownCaps === null) return null;
+  const counted = evidence.filter((entry) => entry.unsaved !== true);
+  const yes = counted.filter((entry) => entry.state === 'yes').map((entry) => entry.capability);
+  const known = counted
+    .filter((entry) => entry.state === 'yes' || entry.state === 'no')
+    .map((entry) => entry.capability);
+  const same = (a: readonly string[], b: readonly string[]): boolean =>
+    a.length === b.length && a.every((item, index) => item === b[index]);
+  if (!same(caps, yes) || !same(knownCaps, known)) return null;
+  return { caps, knownCaps, evidence };
+}
+
+function readAccess(value: unknown): ModelAccess | null {
+  const keys = ['state', 'at', 'status'] as const;
+  if (!isRecord(value) || !hasOnlyKeys(value, keys)) return null;
+  if (!isOneOf(value.state, ACCESS_STATES) || !isOptionalTime(value, 'at')) return null;
   if (
-    caps === null ||
-    knownCaps === null ||
-    !isCanonicalCapabilities(caps) ||
-    !isCanonicalCapabilities(knownCaps) ||
-    knownCaps.length !== CAPABILITY_NAMES.length
+    hasPresentKey(value, 'status') &&
+    !(
+      Number.isInteger(value.status) &&
+      (value.status as number) >= 400 &&
+      (value.status as number) <= 499
+    )
   )
     return null;
-  return { caps, knownCaps };
+  return presentKeys<ModelAccess>(value, keys);
+}
+
+function readListing(value: unknown): ProviderListing | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['listedAt', 'models', 'total'])) return null;
+  if (!isOptionalTime(value, 'listedAt')) return null;
+  const { total } = value;
+  const models = readCappedArray(value.models, MAX_LISTING_MODELS, (model) =>
+    isIdentifier(model) ? model : null
+  );
+  // Total counts every listed model; the list shows at most the bound of them.
+  if (
+    models === null ||
+    typeof total !== 'number' ||
+    !Number.isInteger(total) ||
+    total < models.length
+  )
+    return null;
+  return {
+    ...(hasPresentKey(value, 'listedAt') ? { listedAt: value.listedAt as string } : {}),
+    models,
+    total,
+  };
 }
 
 function readModel(value: unknown): ModelProjection | null {
@@ -1023,6 +1353,7 @@ function readModel(value: unknown): ModelProjection | null {
       'dimensions',
       'effectiveCapabilities',
       'capabilityFacts',
+      'access',
       'exposedCapabilities',
       'capabilityOverride',
       'thinkMode',
@@ -1095,15 +1426,18 @@ function readModel(value: unknown): ModelProjection | null {
     routedUseCases === null ||
     !isCanonicalCapabilities(effectiveCapabilities) ||
     !isCanonicalCapabilities(exposedCapabilities) ||
-    capabilityFacts.caps.length !== effectiveCapabilities.length ||
-    capabilityFacts.caps.some((cap, index) => cap !== effectiveCapabilities[index]) ||
-    // caps ⊆ knownCaps (§5.6), stated rather than left implied by the
-    // full-vocabulary rule in readCapabilityFacts.
-    !effectiveCapabilities.every((cap) => capabilityFacts.knownCaps.includes(cap)) ||
-    !exposedCapabilities.every((cap) => capabilityFacts.knownCaps.includes(cap)) ||
+    !isCanonicalCapabilities(capabilityFacts.caps) ||
+    !isCanonicalCapabilities(capabilityFacts.knownCaps) ||
     !isStrictlyOrdered(routedUseCases, compareString)
   )
     return null;
+
+  let access: ModelAccess | undefined;
+  if (hasPresentKey(value, 'access')) {
+    const read = readAccess(value.access);
+    if (read === null) return null;
+    access = read;
+  }
 
   let capabilityOverride: CapabilityName[] | undefined;
   if (hasPresentKey(value, 'capabilityOverride')) {
@@ -1150,6 +1484,7 @@ function readModel(value: unknown): ModelProjection | null {
     ...(hasDimensions ? { dimensions: value.dimensions as number } : {}),
     effectiveCapabilities,
     capabilityFacts,
+    ...(access === undefined ? {} : { access }),
     exposedCapabilities,
     ...(capabilityOverride === undefined ? {} : { capabilityOverride }),
     thinkMode,
@@ -1174,9 +1509,16 @@ function readProvider(value: unknown): ProviderProjection | null {
       'credentialState',
       'credentialSource',
       'keyMigratable',
+      'listing',
     ])
   )
     return null;
+  let listing: ProviderListing | undefined;
+  if (hasPresentKey(value, 'listing')) {
+    const read = readListing(value.listing);
+    if (read === null) return null;
+    listing = read;
+  }
   const {
     name,
     endpoint,
@@ -1209,6 +1551,7 @@ function readProvider(value: unknown): ProviderProjection | null {
     credentialState,
     credentialSource,
     keyMigratable,
+    ...(listing === undefined ? {} : { listing }),
   };
 }
 
@@ -1240,6 +1583,7 @@ export function parseSettingsProjection(value: unknown): SettingsProjection {
       'readOnly',
       'editable',
       'credentialStore',
+      'capabilityStore',
       'routes',
       'models',
       'providers',
@@ -1301,6 +1645,9 @@ export function parseSettingsProjection(value: unknown): SettingsProjection {
     if (parsed === null) return contractError();
     credentialStore = parsed;
   }
+  const hasCapabilityStore = hasPresentKey(value, 'capabilityStore');
+  if (hasCapabilityStore && !isOneOf(value.capabilityStore, CAPABILITY_STORE_STATUSES))
+    return contractError();
 
   return {
     state: value.state,
@@ -1309,6 +1656,9 @@ export function parseSettingsProjection(value: unknown): SettingsProjection {
     readOnly: value.readOnly,
     editable: value.editable,
     ...(credentialStore !== undefined ? { credentialStore } : {}),
+    ...(hasCapabilityStore
+      ? { capabilityStore: value.capabilityStore as CapabilityStoreStatus }
+      : {}),
     routes,
     models,
     providers,

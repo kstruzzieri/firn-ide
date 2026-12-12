@@ -17,6 +17,7 @@ import {
   cleanDraft,
   draftChangeCount,
   effectiveRoutes,
+  answersOf,
   floorShortfalls,
   governedUseCasesOf,
   TYPE_DERIVED_CAPABILITIES,
@@ -64,6 +65,7 @@ import {
   narrowingOf,
   touchedUseCasesOf,
 } from '../../types/golemConfig';
+import { listedFacts } from '../helpers/capabilityFacts';
 
 const corpusDir = path.resolve(
   __dirname,
@@ -509,7 +511,7 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -1098,7 +1100,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     role: 'agent-role',
     modelName: 'agent-model',
     effectiveCapabilities: OWNED,
-    capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(OWNED),
     exposedCapabilities: OWNED,
     capabilityOverride: OWNED,
     routedUseCases: ['agent'],
@@ -1108,7 +1110,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     role: 'pro-role',
     modelName: 'deepseek',
     effectiveCapabilities: DERIVED,
-    capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(DERIVED),
     exposedCapabilities: DERIVED,
     routedUseCases: ['agent', 'analysis'],
     fallbacks: ['mimo-role'],
@@ -1118,7 +1120,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     modelName: 'mimo',
     type: 'moe',
     effectiveCapabilities: DERIVED,
-    capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(DERIVED),
     exposedCapabilities: DERIVED,
     routedUseCases: ['agent'],
   });
@@ -1175,7 +1177,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     const narrower = modelRow({
       ...mimo,
       effectiveCapabilities: NARROW,
-      capabilityFacts: { caps: NARROW, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(NARROW),
       exposedCapabilities: NARROW,
       capabilityOverride: NARROW,
     });
@@ -1201,7 +1203,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'own-role',
       modelName: 'shared-model',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       capabilityOverride: DERIVED,
       routedUseCases: ['chat'],
@@ -1210,7 +1212,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'side-role',
       modelName: 'shared-model',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       routedUseCases: ['agent'],
     });
@@ -1246,7 +1248,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
         role,
         modelName: 'shared-model',
         effectiveCapabilities: DERIVED,
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         exposedCapabilities: DERIVED,
         capabilityOverride: DERIVED,
         routedUseCases: [useCase],
@@ -1260,7 +1262,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'spare-role',
       modelName: 'shared-model',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       routedUseCases: ['agent'],
     });
@@ -1335,7 +1337,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
         role: 'own-role',
         modelName: 'shared-model',
         effectiveCapabilities: DERIVED,
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         exposedCapabilities: DERIVED,
         capabilityOverride: DERIVED,
         routedUseCases: ['chat'],
@@ -1396,7 +1398,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
         role,
         modelName: 'shared',
         effectiveCapabilities: OWNED,
-        capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(OWNED),
         exposedCapabilities: OWNED,
         capabilityOverride: OWNED,
         routedUseCases: [useCase],
@@ -1406,7 +1408,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'spare-role',
       modelName: 'shared',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: OWNED,
       routedUseCases: ['agent'],
     });
@@ -1456,7 +1458,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
   const deriving = (over: Partial<ModelProjection>): ModelProjection =>
     modelRow({
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       ...over,
     });
@@ -1484,7 +1486,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
           role: 'agent-role',
           modelName: 'agent-model',
           effectiveCapabilities: OWNED,
-          capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(OWNED),
           exposedCapabilities: OWNED,
           capabilityOverride: OWNED,
           routedUseCases: ['agent'],
@@ -1526,7 +1528,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
           role: 'agent-role',
           modelName: 'agent-model',
           effectiveCapabilities: OWNED,
-          capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(OWNED),
           exposedCapabilities: OWNED,
           capabilityOverride: OWNED,
           routedUseCases: ['agent'],
@@ -1536,7 +1538,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
           role: 'analysis-role',
           modelName: 'shared',
           effectiveCapabilities: OWNED,
-          capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(OWNED),
           exposedCapabilities: OWNED,
           capabilityOverride: OWNED,
           routedUseCases: ['analysis'],
@@ -1702,10 +1704,7 @@ describe('floors across a selector (wave 4c)', () => {
         role: 'agent-role',
         modelName: 'gpt-5',
         effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-        capabilityFacts: {
-          caps: ['chat', 'stream', 'tool_call'],
-          knownCaps: [...CAPABILITY_NAMES],
-        },
+        capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
         exposedCapabilities: ['chat', 'stream', 'tool_call'],
         routedUseCases: ['agent'],
       }),
@@ -1800,15 +1799,35 @@ describe('floors across a selector (wave 4c)', () => {
   });
 
   it('names each missing capability with the use cases that need it', () => {
-    expect(floorShortfalls(['chat', 'stream'], ['reasoning', 'agent', 'chat'])).toEqual([
+    const listed = (caps: CapabilityName[]) => ({ caps, knownCaps: CAPABILITY_NAMES });
+    expect(floorShortfalls(listed(['chat', 'stream']), ['reasoning', 'agent', 'chat'])).toEqual([
       { cap: 'tool_call', useCases: ['agent'] },
     ]);
-    expect(floorShortfalls(['embed'], ['chat', 'agent'])).toEqual([
+    expect(floorShortfalls(listed(['embed']), ['chat', 'agent'])).toEqual([
       { cap: 'chat', useCases: ['chat', 'agent'] },
       { cap: 'stream', useCases: ['chat', 'agent'] },
       { cap: 'tool_call', useCases: ['agent'] },
     ]);
-    expect(floorShortfalls(['chat', 'stream', 'tool_call'], ['reasoning', 'agent'])).toEqual([]);
+    expect(
+      floorShortfalls(listed(['chat', 'stream', 'tool_call']), ['reasoning', 'agent'])
+    ).toEqual([]);
+  });
+
+  it('[#459] marks a capability no source answered as not verified, never a no', () => {
+    const derived = {
+      caps: ['chat', 'stream'] as CapabilityName[],
+      knownCaps: ['chat', 'stream'] as CapabilityName[],
+    };
+    expect(floorShortfalls(derived, ['agent'])).toEqual([
+      { cap: 'tool_call', useCases: ['agent'], unverified: true },
+    ]);
+  });
+
+  it('[#459] reads an assertion as answering every capability, else the evidence', () => {
+    const change = probeRouteChange('agent', byRole('agent-role'));
+    expect(answersOf(change)).toBe(change.capabilityFacts);
+    const asserted = { ...change, assertCapabilities: ['chat', 'stream'] as CapabilityName[] };
+    expect(answersOf(asserted)).toEqual({ caps: ['chat', 'stream'], knownCaps: CAPABILITY_NAMES });
   });
 
   it("carries every optional fact and the model's own exposure into the probe", () => {
@@ -2064,7 +2083,7 @@ describe('retargetOf', () => {
 describe('reach (wave 6): what a staged model change reaches, by projected configuration', () => {
   const caps = (list: CapabilityName[]) => ({
     effectiveCapabilities: list,
-    capabilityFacts: { caps: list, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(list),
     exposedCapabilities: list,
   });
   const GPT5: CapabilityName[] = ['chat', 'stream', 'tool_call', 'thinking'];
@@ -2668,7 +2687,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
       provider: 'opencode',
       type: 'moe',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       routedUseCases: REACHED,
       ...over,
@@ -2690,7 +2709,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
       chainRow('embed-role', 'embed-model', {
         type: 'embedding',
         effectiveCapabilities: ['embed'],
-        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['embed']),
         exposedCapabilities: ['embed'],
         routedUseCases: ['embedding'],
       }),
@@ -2771,7 +2790,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
         modelName: 'mixed-model',
         type: 'embedding',
         effectiveCapabilities: ['embed'],
-        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['embed']),
         exposedCapabilities: ['embed'],
         routedUseCases,
       });
@@ -2817,7 +2836,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
     const onGpt5 = (over: Partial<ModelProjection>) =>
       modelRow({
         modelName: 'gpt-5',
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         effectiveCapabilities: DERIVED,
         exposedCapabilities: OWN,
         ...over,
@@ -2875,7 +2894,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
         modelName: 'shared-model',
         type,
         effectiveCapabilities: EMBED,
-        capabilityFacts: { caps: EMBED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(EMBED),
         exposedCapabilities: EMBED,
         capabilityOverride: EMBED,
         routedUseCases: [useCase],
@@ -2918,7 +2937,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
           role: 'analysis-role',
           modelName: 'solo-model',
           effectiveCapabilities: DERIVED,
-          capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(DERIVED),
           exposedCapabilities: DERIVED,
           routedUseCases: ['analysis'],
         }),
@@ -2957,7 +2976,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
           role: 'planning-role',
           modelName: 'gpt-5',
           effectiveCapabilities: DERIVED,
-          capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(DERIVED),
           exposedCapabilities: DERIVED,
           routedUseCases: ['planning'],
         }),
@@ -2993,7 +3012,7 @@ describe('narrowing (#350)', () => {
     role: 'fast-role',
     modelName: 'fast',
     effectiveCapabilities: ALL,
-    capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(ALL),
     exposedCapabilities: ALL,
     capabilityOverride: ALL,
     thinkMode: 'toggle',
@@ -3059,7 +3078,7 @@ describe('the group that narrows asks (#350, Codex round 1)', () => {
   const listed = (over: Partial<ModelProjection>): ModelProjection =>
     modelRow({
       effectiveCapabilities: ALL,
-      capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(ALL),
       exposedCapabilities: ALL,
       capabilityOverride: ALL,
       ...over,
@@ -3120,7 +3139,7 @@ describe('a departure asks in the retarget, and a grown set needs a new acknowle
         role: 'chat-role',
         modelName: 'mixed',
         effectiveCapabilities: DERIVED,
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         exposedCapabilities: DERIVED,
         capabilityOverride: DERIVED,
         routedUseCases: ['chat'],
@@ -3130,7 +3149,7 @@ describe('a departure asks in the retarget, and a grown set needs a new acknowle
         modelName: 'mixed',
         type: 'embedding',
         effectiveCapabilities: ['embed'],
-        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['embed']),
         exposedCapabilities: DERIVED,
         routedUseCases: ['completion'],
       }),

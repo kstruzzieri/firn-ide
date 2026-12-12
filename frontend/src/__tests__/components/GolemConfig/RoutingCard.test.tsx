@@ -17,6 +17,7 @@ import {
   type RouteChange,
 } from '../../../types/golemConfig';
 import { expectSpansMatchHeaders, headerLabels } from '../../helpers/tableHeaders';
+import { listedFacts } from '../../helpers/capabilityFacts';
 
 const model: ModelProjection = {
   role: 'chat-role',
@@ -24,7 +25,7 @@ const model: ModelProjection = {
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -378,7 +379,7 @@ describe('route editor Done (firn-ide#284)', () => {
 const thinking = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   ...model,
   effectiveCapabilities: ['chat', 'stream', 'thinking'],
-  capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
   exposedCapabilities: ['chat', 'stream', 'thinking'],
   thinkMode: 'auto',
   ...over,
@@ -922,7 +923,7 @@ describe('a join that writes no capability list (#512)', () => {
       ...model,
       modelName: 'chat-model',
       effectiveCapabilities: derivedDense,
-      capabilityFacts: { caps: derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(derivedDense),
       exposedCapabilities: derivedDense,
     },
     {
@@ -931,7 +932,7 @@ describe('a join that writes no capability list (#512)', () => {
       modelName: 'shared-model',
       type: 'embedding',
       effectiveCapabilities: ['embed'],
-      capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['embed']),
       exposedCapabilities: ['embed'],
       routedUseCases: ['embedding'],
     },
@@ -972,7 +973,7 @@ describe('a join that writes no capability list (#512)', () => {
       role,
       modelName: 'shared-model',
       effectiveCapabilities: list ?? derivedDense,
-      capabilityFacts: { caps: list ?? derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(list ?? derivedDense),
       exposedCapabilities: agentList,
       ...(list === undefined ? {} : { capabilityOverride: list }),
       routedUseCases: [useCase],
@@ -1056,6 +1057,8 @@ describe('Defined models — Assign (wave 4d)', () => {
         modelFacts: { provider: 'hosted', model: spare.modelName, type: 'dense' },
         capabilityFacts: spare.capabilityFacts,
         exposedCaps: [...(eligible ? wide : narrow)],
+        // [#459] The other route's checklist was edited: it asserts this set.
+        assertCapabilities: [...(eligible ? wide : narrow)],
         thinkMode: '',
         confirmUnknown: false,
       };
@@ -1175,7 +1178,7 @@ describe('Defined models — Assign (wave 4d)', () => {
       role: 'agent-role',
       modelName: 'agent-model',
       effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
       exposedCapabilities: ['chat', 'stream', 'tool_call'],
       routedUseCases: ['agent'],
       fallbacks: ['mid-role'],

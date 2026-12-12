@@ -117,8 +117,19 @@ export interface RouteChange {
   kind: 'route';
   useCase: string;
   modelFacts: ModelFacts;
+  /**
+   * [#459] The model's counted evidence when the change was staged (or a
+   * manual declaration's own set). Display only: the backend reads its own
+   * evidence for every gate, never these.
+   */
   capabilityFacts: CapabilityFacts;
   exposedCaps: CapabilityName[];
+  /**
+   * [#459] The list the user stated by hand in the exposure checklist,
+   * present only then. It alone writes an explicit `capabilities` list; a
+   * change without it leaves the model's evidence deciding.
+   */
+  assertCapabilities?: CapabilityName[];
   thinkMode: ThinkMode;
   confirmUnknown: boolean;
   confirmUnknownUseCases?: string[];
@@ -450,6 +461,7 @@ function readRouteChange(value: Record<string, unknown>): Change | null {
       'modelFacts',
       'capabilityFacts',
       'exposedCaps',
+      'assertCapabilities',
       'thinkMode',
       'confirmUnknown',
       'confirmUnknownUseCases',
@@ -472,7 +484,15 @@ function readRouteChange(value: Record<string, unknown>): Change | null {
   // a nil override and the model's capabilities would derive from its type
   // again — never the empty set the checklist showed (§4.4).
   if (exposedCaps.length === 0) return null;
-  if (!isSubsetOf(exposedCaps, capabilityFacts.knownCaps)) return null;
+  // [#459] Neither the exposure (the config's set, for display) nor an
+  // assertion (which may name a capability no source has answered) is
+  // bounded by the facts' known set. An assertion, when present, is a
+  // non-empty canonical list.
+  const assertCapabilities = readOptional(value, 'assertCapabilities', (raw) => {
+    const list = isCapabilityList(raw);
+    return list === null || list.length === 0 ? null : list;
+  });
+  if (assertCapabilities === null) return null;
 
   // Confirmation arrays are omitted when empty; an explicit [] is a break.
   const confirmUnknownUseCases = readOptional(
@@ -488,6 +508,7 @@ function readRouteChange(value: Record<string, unknown>): Change | null {
     modelFacts,
     capabilityFacts,
     exposedCaps,
+    ...(assertCapabilities.present ? { assertCapabilities: assertCapabilities.value } : {}),
     thinkMode,
     confirmUnknown,
     ...(confirmUnknownUseCases.present
@@ -1535,6 +1556,8 @@ export interface ReachGroup {
   think: ThinkMode | null;
   /** The authority's values: what the bar prints for a selector nothing sat on, or that nothing visible changes on. */
   staged: { exposedCaps: CapabilityName[]; thinkMode: ThinkMode };
+  /** [#459] What the selector will answer once applied (answersOf the authority). */
+  answers: CapabilityAnswers;
   /** Staging order. */
   edited: ReachEdit[];
   /** Edited use cases whose applied model is not this selector. Sorted. */
@@ -2325,6 +2348,9 @@ const coalesceRouteChange = (
   // Selector-scoped (§3.3): byte-identical across the whole group.
   capabilityFacts: authority.capabilityFacts,
   exposedCaps: authority.exposedCaps,
+  ...(authority.assertCapabilities === undefined
+    ? {}
+    : { assertCapabilities: authority.assertCapabilities }),
   thinkMode: authority.thinkMode,
   confirmUnknown: acknowledges(authority, unknownUseCases),
   ...(unknownUseCases.length > 0 ? { confirmUnknownUseCases: [...unknownUseCases] } : {}),
@@ -2508,6 +2534,7 @@ function reachGroupsOf(
         exposedCaps: canonicalCapList(authority.exposedCaps),
         thinkMode: authority.thinkMode,
       },
+      answers: answersOf(authority),
       edited,
       joins,
       sameModel: sameModel.sort(compareString),
@@ -2857,9 +2884,14 @@ export function probeRouteChange(
     kind: 'route',
     useCase,
     modelFacts: modelFactsOf(model),
-    capabilityFacts: model.capabilityFacts,
+    capabilityFacts: requestFactsOf(model),
     // Canonical order, as every capability array crosses the transport.
     exposedCaps: CAPABILITY_NAMES.filter((cap) => exposed.includes(cap)),
+    // [#459] A selector's staged assertion answers for the model, as it will
+    // once applied.
+    ...(authority?.assertCapabilities === undefined
+      ? {}
+      : { assertCapabilities: authority.assertCapabilities }),
     thinkMode: authority?.thinkMode ?? model.thinkMode,
     confirmUnknown: false,
   };
@@ -2885,6 +2917,8 @@ export const selectorAuthority = (
 export interface FloorShortfall {
   cap: CapabilityName;
   useCases: string[];
+  /** [#459] No source has answered `cap`: not verified, never a no. */
+  unverified?: true;
   /**
    * [#311] Per use case, the roles it passes through to reach the selector —
    * its own role first, the role on the selector last — when it does not run
@@ -2980,16 +3014,86 @@ export const withReach = (
  * capability order; the use cases keep the order they were given (the edited
  * one first, from `governedUseCasesOf`). Empty means the model can serve them all.
  */
+/**
+ * [#459] What a route change's model will answer for each capability: the
+ * user's assertion, which answers every capability, else the model's counted
+ * evidence (an owner's list on the selector is in that evidence as explicit).
+ */
+export interface CapabilityAnswers {
+  readonly caps: readonly CapabilityName[];
+  readonly knownCaps: readonly CapabilityName[];
+}
+
+export const answersOf = (change: RouteChange): CapabilityAnswers =>
+  change.assertCapabilities === undefined
+    ? change.capabilityFacts
+    : { caps: change.assertCapabilities, knownCaps: CAPABILITY_NAMES };
+
+/** go-llm's offline type floor (config's derived capabilities by type), openai-compat only. */
+const TYPE_FLOOR: Record<ModelType, readonly CapabilityName[]> = {
+  dense: ['chat', 'generate', 'stream'],
+  moe: ['chat', 'generate', 'stream'],
+  embedding: ['embed'],
+};
+
+/**
+ * [#459] What a model will answer once a role of `type` joins its selector:
+ * its projected evidence, plus the type floor go-llm adds offline for an
+ * openai-compat provider wherever no explicit list answers and no source has
+ * said no (a type outranks only an inconclusive attempt or nothing). The
+ * selector Apply explains is the same (withSelector); the shared gate fixture
+ * pins the two together. For the card's own type it adds nothing.
+ */
+export function routeFactsOf(
+  model: Pick<ModelProjection, 'capabilityFacts'>,
+  type: ModelType,
+  apiFormat: string | undefined
+): CapabilityFacts {
+  const facts = requestFactsOf(model);
+  const evidence = model.capabilityFacts.evidence;
+  if (apiFormat !== 'openai-compat' || evidence.some((entry) => entry.source === 'explicit')) {
+    return facts;
+  }
+  const typed = new Set(
+    TYPE_FLOOR[type].filter((cap) => {
+      const entry = evidence.find((e) => e.capability === cap);
+      return entry === undefined || entry.state === 'unknown' || entry.state === 'inconclusive';
+    })
+  );
+  return {
+    caps: CAPABILITY_NAMES.filter((cap) => facts.caps.includes(cap) || typed.has(cap)),
+    knownCaps: CAPABILITY_NAMES.filter((cap) => facts.knownCaps.includes(cap) || typed.has(cap)),
+  };
+}
+
+/** [#459] A projected model's counted evidence as a request's two masks. */
+export const requestFactsOf = (
+  model: Pick<ModelProjection, 'capabilityFacts'>
+): CapabilityFacts => ({
+  caps: [...model.capabilityFacts.caps],
+  knownCaps: [...model.capabilityFacts.knownCaps],
+});
+
+/**
+ * Every floor capability `answers` does not say yes to, with the use cases
+ * that need it. One no source answered is `unverified` — not verified, never a
+ * no, and Apply refuses it all the same (#459).
+ */
 export function floorShortfalls(
-  caps: readonly CapabilityName[],
+  answers: CapabilityAnswers,
   useCases: readonly string[]
 ): FloorShortfall[] {
   return CAPABILITY_NAMES.flatMap((cap) => {
-    if (caps.includes(cap)) return [];
+    if (answers.caps.includes(cap)) return [];
     const needing = useCases.filter((useCase) =>
       (USE_CASE_FLOORS.get(useCase) ?? []).includes(cap)
     );
-    return needing.length === 0 ? [] : [{ cap, useCases: needing }];
+    if (needing.length === 0) return [];
+    return [
+      answers.knownCaps.includes(cap)
+        ? { cap, useCases: needing }
+        : { cap, useCases: needing, unverified: true as const },
+    ];
   });
 }
 
@@ -3010,6 +3114,12 @@ export const shortfallLine = (short: readonly FloorShortfall[]): string =>
       return `${named.join(', ')} need${useCases.length === 1 ? 's' : ''} ${cap}`;
     })
     .join('; ');
+
+/** [#459] A shortfall line that says which answers are missing rather than no. */
+export const shortfallLineWithState = (short: readonly FloorShortfall[]): string => {
+  const line = shortfallLine(short);
+  return short.some((s) => s.unverified === true) ? `${line} (not verified)` : line;
+};
 
 /**
  * The request the draft currently means, validated by the same parser that
