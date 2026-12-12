@@ -1125,9 +1125,7 @@ describe('passive selector updates in the Golem picker', () => {
 });
 
 describe('#435: the picker during a credential Retry', () => {
-  // A Retry holds the write gate, so the picker only stages: nothing is sent
-  // behind it, to land after a discard or remount an editor opened meanwhile.
-  it('reads Done and leaves the pick staged, before and after the Retry', async () => {
+  function lockedHybrid() {
     const reload = hybrid();
     reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
     const providers = reload.projection.providers as Array<Record<string, unknown>>;
@@ -1136,6 +1134,51 @@ describe('#435: the picker during a credential Retry', () => {
         ? { ...provider, credentialSource: 'none', credentialState: 'store_locked' }
         : provider
     );
+    return reload;
+  }
+
+  it('[#459] refreshes an open editor and its baseline when Retry returns new evidence', async () => {
+    const reload = lockedHybrid();
+    const models = reload.projection.models as Array<Record<string, unknown>>;
+    const agent = {
+      ...models.find((model) => model.role === 'cc-luna')!,
+      routedUseCases: ['agent'],
+    };
+    reload.projection.models = [agent];
+    reload.projection.routes = [{ useCase: 'agent', role: 'cc-luna' }];
+    await mount(reload);
+    await userEvent.click(sharedToggle());
+    await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
+    const editor = within(screen.getByRole('group', { name: 'Route agent' }));
+    expect(editor.getByText(/is not verified for/)).toHaveTextContent('tool_call');
+
+    // A CLI check updated the shared store without changing the file revision.
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce({
+      ...reload.projection,
+      models: [
+        {
+          ...agent,
+          capabilityFacts: derivedFacts(['chat', 'generate', 'stream', 'tool_call'], 'probe'),
+        },
+      ],
+    });
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider commandcode' })
+    );
+    expect(editor.queryByText(/is not verified for/)).not.toBeInTheDocument();
+    expect(editor.getByTestId('card-readout')).toHaveTextContent('tool_call');
+    expect(editor.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(editor.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    const fold = await openPicker();
+    expect(optionNames(within(fold).getByRole('listbox', { name: 'Can run Golem' }))).toContain(
+      'gpt-5.6-luna'
+    );
+  });
+
+  // A Retry holds the write gate, so the picker only stages: nothing is sent
+  // behind it, to land after a discard or remount an editor opened meanwhile.
+  it('reads Done and leaves the pick staged, before and after the Retry', async () => {
+    const reload = lockedHybrid();
     let settleRetry: (value: unknown) => void = () => {};
     (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
       new Promise((resolve) => {

@@ -1,11 +1,9 @@
 /**
  * One chip per capability (#263, mockup rev 7): selected = exposed to the
- * route, locked when a required chip is on AND the card lists it (§4.4: the
- * lock is the card's, not the tick's — a required chip turned on by hand is an
- * assertion the user may take back, and Done still refuses a floor miss; in
- * the declaration form the chips ARE the card, so there every selected
- * required chip is locked), an asterisk and a footnote for a selected chip the
- * model's card does not list. Real checkboxes under the chips:
+ * route, locked when a required chip was already exposed. A required chip
+ * turned on by hand can be taken back even if evidence verifies it. The
+ * declaration form locks every selected required chip. A selected chip the
+ * model's card does not list carries an asterisk and a footnote. Real checkboxes under the chips:
  * keyboard, screen-reader state and label clicks are the platform's. The
  * input carries the whole accessible name — jsdom's name computation puts a
  * space between child spans, and the face is decoration.
@@ -32,6 +30,8 @@ export interface AbilityChipsProps {
   owners: readonly string[];
   /** The model's card. In `assertion` mode a selected chip outside it carries the footnote mark. */
   declared: readonly CapabilityName[];
+  /** The unedited exposure determines which required chips are locked. */
+  held?: readonly CapabilityName[];
   /** The model the footnote names. */
   model: string;
   selected: readonly CapabilityName[];
@@ -57,6 +57,7 @@ export function AbilityChips({
   required,
   owners,
   declared,
+  held = declared,
   model,
   selected,
   baseline,
@@ -74,8 +75,7 @@ export function AbilityChips({
     const on = selected.includes(cap);
     const isRequired = required.includes(cap);
     // A preview has nothing to take back, so its required chips read as locked.
-    const locked =
-      isRequired && on && (readOnly || mode === 'declaration' || declared.includes(cap));
+    const locked = isRequired && on && (readOnly || mode === 'declaration' || held.includes(cap));
     const isAsserted = asserted.includes(cap);
     const changed = !readOnly && baseline !== undefined && on !== baseline.includes(cap);
     const title = readOnly

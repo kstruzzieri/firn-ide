@@ -559,19 +559,8 @@ func TestApplyResultUsesTheKeyItStored(t *testing.T) {
 	}
 }
 
-// A local Ollama agent with no list reads its answers through the listing's
-// content digest. Firn explains it under the key a send would use (none, for
-// a local destination it has not looked a key up for), so Golem is available
-// from the first Status, before any Settings call (#459).
-func TestOllamaDigestAnswersCountBeforeAnyKeyLookup(t *testing.T) {
-	h := newApplyHarness(t, `{
-  "providers": {"local": {"base_url": "http://127.0.0.1:11434"}},
-  "models": {"agent-m": {"name": "acme-local:8b", "provider": "local", "type": "dense"}},
-  "defaults": {"agent": "agent-m"}
-}`)
-	store := sharedStoreOf(t)
-	ep := evidenceEndpoint(t, "http://127.0.0.1:11434", "")
-	const digest = "sha256:0123456789abcdef"
+func publishOllamaDigest(t *testing.T, store fingerprint.EvidenceStore, ep, key, digest, extraModel string, support fingerprint.CapProbeState) {
+	t.Helper()
 	now := time.Now().Add(-time.Minute)
 	var facts []fingerprint.EvidenceRow
 	for _, capability := range []string{"chat", "stream", "tool_call"} {
@@ -579,22 +568,103 @@ func TestOllamaDigestAnswersCountBeforeAnyKeyLookup(t *testing.T) {
 			KeyVersion: fingerprint.EvidenceKeyVersion, Endpoint: ep, Adapter: fingerprint.AdapterOllama,
 			Model: "acme-local:8b", Digest: digest, Capability: capability,
 			Source: fingerprint.EvidenceSourceProvider, Kind: fingerprint.EvidenceKindAnswer,
-			State: fingerprint.CapProbeYes, Method: fingerprint.MethodOllamaShow, MethodVersion: 1, ObservedAt: now,
+			State: support, Method: fingerprint.MethodOllamaShow, MethodVersion: 1, ObservedAt: now,
 		})
 	}
-	if err := store.Log().PublishListings(context.Background(), []fingerprint.ListingPublish{{
-		Endpoint: ep, Adapter: fingerprint.AdapterOllama, StartedAt: now,
-		Members: []fingerprint.ListingMember{{Model: "acme-local:8b", Digest: digest}}, Facts: facts,
+	if err := store.PublishListings(context.Background(), []fingerprint.ListingPublish{{
+		Endpoint: ep, Adapter: fingerprint.AdapterOllama, APIKey: key, StartedAt: now,
+		Members: []fingerprint.ListingMember{{Model: "acme-local:8b", Digest: digest}, {Model: extraModel}}, Facts: facts,
 	}}); err != nil {
 		t.Fatalf("PublishListings: %v", err)
 	}
-	repoID, _, err := h.svc.BindRepository(newRepo(t))
-	if err != nil {
-		t.Fatalf("BindRepository: %v", err)
-	}
-	st, err := h.svc.Status(StatusRequest{RepoEpoch: repoID.RepoEpoch, WorkspaceID: "project"})
-	if err != nil || !st.Available {
-		t.Fatalf("Status = %+v, %v; want available on Ollama's digest answers", st, err)
+}
+
+// Native Ollama calls are anonymous on loopback and the LAN. Reading a
+// different key for Settings must change only the listing and access row,
+// never the digest used for the model's capabilities.
+func TestOllamaDigestAnswersCountBeforeAnyKeyLookup(t *testing.T) {
+	const local = "http://127.0.0.1:11434"
+	const lan = "http://192.168.1.10:11434"
+	for _, tc := range []struct {
+		name, endpoint string
+		storedKey      bool
+	}{
+		{"loopback", local, false},
+		{"LAN", lan, false},
+		{"loopback with stored key", local, true},
+		{"LAN with stored key", lan, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, fmt.Sprintf(`{
+  "providers": {"local": {"base_url": %q}},
+  "models": {"agent-m": {"name": "acme-local:8b", "provider": "local", "type": "dense"}},
+  "defaults": {"agent": "agent-m"}
+}`, tc.endpoint))
+			h.svc.newRunner = (&fakeFactory{}).factory()
+			store := sharedStoreOf(t).Log()
+			ep := evidenceEndpoint(t, tc.endpoint, "")
+			publishOllamaDigest(t, store, ep, "", "sha256:0123456789abcdef", "anonymous-only", fingerprint.CapProbeYes)
+			publishOllamaDigest(t, store, ep, ccKeyA, "sha256:fedcba9876543210", "key-only", fingerprint.CapProbeNo)
+			if err := store.RecordModelAccess(t.Context(), ep, "", "acme-local:8b", fingerprint.AccessAnswered, 0, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.RecordModelAccess(t.Context(), ep, ccKeyA, "acme-local:8b", fingerprint.AccessRefused, 403, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			wantMember, wantAccess := "anonymous-only", "answered"
+			account, _ := credentialAccountForURL("local", tc.endpoint)
+			if tc.storedKey {
+				h.credStore.items[account] = ccKeyA
+				wantMember, wantAccess = "key-only", "refused"
+			}
+			repoID, _, err := h.svc.BindRepository(newRepo(t))
+			if err != nil {
+				t.Fatalf("BindRepository: %v", err)
+			}
+			checkStatus := func() {
+				t.Helper()
+				st, err := h.svc.Status(StatusRequest{RepoEpoch: repoID.RepoEpoch, WorkspaceID: "project"})
+				if err != nil || !st.Available {
+					t.Fatalf("Status = %+v, %v; want available on Ollama's anonymous digest", st, err)
+				}
+			}
+			checkStatus()
+			p, err := h.svc.Settings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkStatus()
+			m := modelByRole(t, p, "agent-m")
+			if e := evidenceOf(m, "tool_call"); e.State != "yes" || e.Identity != "content-digest" {
+				t.Fatalf("Settings tool_call = %+v, want anonymous digest's yes", e)
+			}
+			if a := m.Access; a == nil || a.State != wantAccess {
+				t.Fatalf("access = %+v, want %s", a, wantAccess)
+			}
+			if l := p.Providers[0].Listing; l == nil || !slices.Equal(l.Models, []string{"acme-local:8b", wantMember}) {
+				t.Fatalf("listing = %+v, want only the current key's models", l)
+			}
+			if tc.storedKey {
+				// The keychain read has ended. Neither account's data may
+				// appear in a projection without that transient key.
+				hidden := h.svc.liveProjection(h.svc.snapshotOrBuild(), nil)
+				if hidden.Providers[0].Listing != nil || modelByRole(t, hidden, "agent-m").Access != nil {
+					t.Fatal("listing or access projected without the stored key")
+				}
+			}
+			route := routeChange("chat", m.Provider, m.ModelName, m.ExposedCapabilities...)
+			if result, err := h.svc.ApplySettings(h.request(t, route)); err != nil || result.Status != "applied" {
+				t.Fatalf("ApplySettings = %+v, %v; want chat on the anonymous digest", result, err)
+			}
+			adm, err := h.svc.StartTurn(t.Context(), turnFor(runIdentityFor(repoID, "project")))
+			want := "accepted"
+			if tc.endpoint != local {
+				want = "needs_consent"
+			}
+			if err != nil || adm.State != want {
+				t.Fatalf("StartTurn = %+v, %v; want %s", adm, err, want)
+			}
+		})
 	}
 }
 

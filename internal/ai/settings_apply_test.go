@@ -3489,6 +3489,34 @@ func TestRemovalGuardRefusesWhenTheEvidenceDriftsBetweenRuns(t *testing.T) {
 	}
 }
 
+// A refresh just after the gated comparison must not replace the verdict the
+// finished document compares against, even if every later read agrees with it.
+func TestRemovalGuardHoldsTheVerdictThatAllowedTheDrop(t *testing.T) {
+	h := newApplyHarness(t, orphanedMaskJSON)
+	req := h.request(t, Change{Kind: changeKindRoleRemove, Role: "old-m"})
+	sel := modelSelector{provider: "ollama", model: "chat-model"}
+	comparisons := 0
+	explain := func(cfg *config.Config, only *modelSelector, _ explainPurpose) capabilityEvidence {
+		ev := configOnlyEvidence(cfg)
+		if ownedList(cfg, sel) == nil {
+			if comparisons >= 2 {
+				// Both the dry and gated runs saw verified chat on the
+				// unlisted selector. From here on its evidence is gone.
+				ev.models[sel] = modelEvidence{}
+			}
+			if only == nil {
+				comparisons++
+			}
+		}
+		return ev
+	}
+	prepared, result, _ := prepareSettingsApplyFor(context.Background(), req, applyModeExisting, storeAvailable, nil,
+		func(bool) evidenceExplainer { return explain })
+	if prepared != nil || result == nil || result.Status != "conflict" || result.Conflict != "target" {
+		t.Fatalf("removal after evidence changed = %+v, want a target conflict", result)
+	}
+}
+
 // mixedTypeMaskJSON: old-m, routed by nothing, holds the dense list on
 // chat-model beside a list-less dense sibling AND a list-less embedding
 // sibling. go-llm reads old-m's list as the selector-wide mask: the

@@ -462,7 +462,8 @@ describe('GolemConfigWorkspace', () => {
     // inside the shell's <main>, where a <header> is a section header.
     const masthead = await screen.findByTestId('golem-config-masthead');
     expect(within(masthead).getByRole('heading', { name: 'Golem Configuration' })).toBeVisible();
-    expect(within(masthead).getByText('Ready')).toBeInTheDocument();
+    // The masthead mounts before the asynchronous settings load finishes.
+    expect(await within(masthead).findByText('Ready')).toBeInTheDocument();
     expect(within(masthead).getByText('User configuration directory')).toBeInTheDocument();
     expect(within(masthead).getByText(`rev ${testRevision.slice(0, 12)}`)).toHaveAttribute(
       'title',

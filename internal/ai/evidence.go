@@ -234,9 +234,10 @@ const (
 // answers with its lists removed, and each provider's listing. It sends
 // nothing: each reader makes one store read and no other I/O.
 //
-// keyFor returns the credential to explain a provider under (evidenceKeyFor);
-// it is applied to a private copy of cfg, so a keyNotHeld marker never reaches
-// a config anything sends with. A failed read re-explains with no store (the
+// keyFor selects the account whose listing and access may be shown. The
+// capability digest follows the credential the transport actually sends.
+// Both use private copies, so a keyNotHeld marker never reaches a config
+// anything sends with. A failed read re-explains with no store (the
 // explicit list, the catalog, the type) and reports the store unreadable. A
 // done ctx is the only error.
 //
@@ -249,11 +250,34 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 	if cfg == nil {
 		return ev, ctx.Err()
 	}
-	private := *cfg
-	private.Providers = maps.Clone(cfg.Providers)
-	for name, pc := range private.Providers {
+	// Limited projections omit every model and listing. Read just the agent
+	// for its diagnostic, keeping all roles in cfg for selector-wide policy.
+	// Apply's gates still need the complete set of affected models.
+	if purpose != forGate && only == nil && exceedsProjectionBounds(cfg) {
+		role, ok := cfg.RoleForUseCase(useCaseAgent)
+		m := cfg.RoleConfig(role)
+		if !ok || m == nil {
+			return ev, ctx.Err()
+		}
+		only = &modelSelector{provider: m.Provider, model: m.Name}
+		purpose = forGate
+	}
+	private, caller := *cfg, *cfg
+	private.Providers = make(map[string]config.ProviderConfig)
+	caller.Providers = make(map[string]config.ProviderConfig)
+	for name, pc := range cfg.Providers {
+		if purpose == forGate && only != nil && name != only.provider {
+			continue
+		}
 		pc.APIKey = keyFor(name)
 		private.Providers[name] = pc
+		// buildProviderOn sends native Ollama requests anonymously, even
+		// on the LAN or with a key in Settings. Its model digest therefore
+		// comes from the anonymous listing before and after a key lookup.
+		if pc.APIFormat == "" || pc.APIFormat == fingerprint.AdapterOllama {
+			pc.APIKey = ""
+		}
+		caller.Providers[name] = pc
 	}
 	catalog := loadCatalog()
 	var listed map[modelSelector][]string
@@ -278,7 +302,7 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 			}
 			return exp, err
 		}
-		exp, err := explain(private)
+		exp, err := explain(caller)
 		if cerr := ctx.Err(); cerr != nil {
 			return capabilityEvidence{}, cerr
 		}
@@ -289,7 +313,7 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 		yes, no := countedMasks(exp.Capabilities)
 		me := modelEvidence{facts: exp.Capabilities, access: exp.Access, yes: yes, no: no}
 		if _, ok := listed[sel]; ok {
-			open, oerr := explain(*withoutLists(&private, sel))
+			open, oerr := explain(*withoutLists(&caller, sel))
 			if cerr := ctx.Err(); cerr != nil {
 				return capabilityEvidence{}, cerr
 			}
@@ -301,6 +325,20 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 			} else {
 				me.unlisted = true
 				me.unlistedYes, me.unlistedNo = countedMasks(open.Capabilities)
+			}
+		}
+		if accountKey := private.Providers[m.Provider].APIKey; accountKey != caller.Providers[m.Provider].APIKey {
+			// Never show the anonymous account's access for another key.
+			// Only a page holding that key needs the separate access read.
+			me.access = nil
+			if purpose == forPage && accountKey != keyNotHeld && read != nil {
+				account, err := explain(private)
+				if cerr := ctx.Err(); cerr != nil {
+					return capabilityEvidence{}, cerr
+				}
+				if err == nil {
+					me.access = account.Access
+				}
 			}
 		}
 		ev.models[sel] = me

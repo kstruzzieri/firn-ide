@@ -224,6 +224,49 @@ func TestApplyRetargetTakingTheOnlyListAwayChecksTheRoutesLeftBehind(t *testing.
 	}
 }
 
+// Moving analysis takes the only list on chat-model with it. The surviving
+// role's dense type exposes exactly the same names, but on native Ollama the
+// type alone verifies neither chat nor streaming.
+func TestApplyRetargetLosingAListWithUnchangedExposure(t *testing.T) {
+	hosted := strings.Replace(orphanedMaskJSON, `"analysis": "pro-m"`, `"analysis": "old-m"`, 1)
+	native := strings.Replace(hosted, "openai-compat", "ollama", 1)
+	fallback := strings.Replace(native, `"chat": "chat-m"`, `"chat": "primary-m"`, 1)
+	fallback = strings.Replace(fallback, `"models": {`, `"models": {
+    "primary-m": {"name": "primary", "provider": "ollama", "type": "dense",
+      "capabilities": ["chat", "stream"], "fallbacks": ["chat-m"]},`, 1)
+	for _, tc := range []struct {
+		name, body string
+		refuse     bool
+	}{
+		{"primary loses verification", native, true},
+		{"fallback loses verification", fallback, true},
+		{"type still verifies chat", hosted, false},
+		{"embedding already lacked its floor", strings.Replace(native, `"chat": "chat-m"`, `"embedding": "chat-m"`, 1), false},
+		{"another role keeps the list", strings.Replace(native, `"chat-m": {`, `"chat-m": {"capabilities": ["chat", "generate", "stream"],`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, tc.body)
+			before := h.targetBytes(t)
+			change := routeChange("analysis", "ollama", "coder-model", "chat", "stream", "tool_call")
+			change.AssertCapabilities = nil // pick an existing model without editing its checklist
+			accepted, _, res := applyOutcome(t, h, change)
+			if !tc.refuse {
+				if !accepted {
+					t.Fatalf("retarget introduced no shortfall: %+v", res)
+				}
+				return
+			}
+			want := Diagnostic{Code: codeEligibilityUnknown, SubjectKind: "use_case", SubjectName: "chat", Blocking: true}
+			if res.Status != "diagnostics" || !slices.Equal(res.Diagnostics, []Diagnostic{want}) {
+				t.Fatalf("retarget = %+v, want a blocking unverified chat diagnostic", res)
+			}
+			if !bytes.Equal(h.targetBytes(t), before) {
+				t.Fatal("a refused retarget rewrote the configuration")
+			}
+		})
+	}
+}
+
 // Agent is checked on every Apply, as before decision 12.
 func TestApplyEditElsewhereStillChecksAgent(t *testing.T) {
 	const target = `{

@@ -2080,7 +2080,7 @@ func noAccountRefusal(name string) *SettingsApplyResult {
 // go-llm's refusal stands for both. Since #459 a list also answers no for
 // every capability it leaves out, so it is cleared only when every
 // floor a survivor serves gets the same verdict from the evidence without it
-// (sameSurvivorVerdicts): a deliberate no is never traded for a catalog or
+// (survivorVerdicts): a deliberate no is never traded for a catalog or
 // checked yes on a route that needs it.
 func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *applyGates) *SettingsApplyResult {
 	cfg := doc.Config()
@@ -2113,40 +2113,26 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	if !survivors || !slotsKept {
 		return nil
 	}
-	// The facts for upstream's gate are what the selector will answer once
-	// the list is gone: go-llm's evidence without it (#459).
-	unlisted := withoutLists(cfg, selector)
-	keep, drifted := gates.keepListDecision(role, func() bool {
-		return !sameSurvivorVerdicts(cfg, unlisted, role, selector, gates)
-	})
-	if drifted {
+	// Use the very same unlisted answers to decide, to gate the rewrite
+	// upstream, and to check for drift in the finished document. A second
+	// read here could silently accept a refresh that changed the verdict.
+	with := gates.evidence(cfg)
+	without := gates.evidence(withoutLists(cfg, selector))
+	verdicts, same := survivorVerdicts(cfg, role, selector, with, without)
+	if gates.listDecisionDrift(role, !same) {
 		// The evidence changed under this Apply: the page reloads and asks again.
 		return conflictTarget(nil)
 	}
-	if keep {
+	if !same {
 		return nil // the list answers differently from the evidence: go-llm's refusal stands
 	}
-	// The survivors answer from the evidence alone once the list is gone: the
-	// finished document must give each floor they serve the verdict it has
-	// now, whatever the Apply's scope, so a store that turns unreadable (or an
-	// answer that changes) before that check refuses the Apply instead of
-	// leaving them unverified. Only this selector's verdict is held, never a
-	// shortfall elsewhere on their chains.
 	if !gates.isDry() {
-		ev := gates.evidence(unlisted)
-		routed, _ := roleUsage(cfg)
-		for other, sibling := range cfg.Models {
-			if other == role || (modelSelector{provider: sibling.Provider, model: sibling.Name}) != selector {
-				continue
-			}
-			for _, useCase := range routed[other] {
-				if floor, ok := firnUseCaseFloors[useCase]; ok {
-					gates.expectSurvivor(selector, useCase, ev.verdict(selector, floor))
-				}
-			}
+		if gates.survivors == nil {
+			gates.survivors = map[modelSelector]map[string]provider.CapVerdict{}
 		}
+		gates.survivors[selector] = verdicts
 	}
-	caps, known := gates.selectorMasks(unlisted, selector, m.Type, role)
+	caps, known := without.masks(selector)
 	if _, err := doc.SetRoleModel(role, config.ModelFacts{
 		Key:           provider.ModelKey{Provider: m.Provider, Model: m.Name},
 		Type:          m.Type,
@@ -2166,25 +2152,29 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	return nil
 }
 
-// sameSurvivorVerdicts reports whether every floored use case a role left on
-// selector serves gets the same verdict with role's list in withList as with
-// none in without (#459). It reads every floor, not only the Apply's scope,
-// so the dry run and the gated run decide the same mutation.
-func sameSurvivorVerdicts(withList, without *config.Config, role string, selector modelSelector, gates *applyGates) bool {
-	evWith, evWithout := gates.evidence(withList), gates.evidence(without)
-	routed, _ := roleUsage(withList)
-	for other, m := range withList.Models {
+// survivorVerdicts returns the verdicts that permit dropping role's list,
+// or false if any would change. Every surviving floor counts, irrespective
+// of the Apply's scope.
+func survivorVerdicts(cfg *config.Config, role string, selector modelSelector, with, without capabilityEvidence) (map[string]provider.CapVerdict, bool) {
+	verdicts := map[string]provider.CapVerdict{}
+	routed, _ := roleUsage(cfg)
+	for other, m := range cfg.Models {
 		if other == role || (modelSelector{provider: m.Provider, model: m.Name}) != selector {
 			continue
 		}
 		for _, useCase := range routed[other] {
 			floor, ok := firnUseCaseFloors[useCase]
-			if ok && evWith.verdict(selector, floor) != evWithout.verdict(selector, floor) {
-				return false
+			if !ok {
+				continue
 			}
+			verdict := without.verdict(selector, floor)
+			if with.verdict(selector, floor) != verdict {
+				return nil, false
+			}
+			verdicts[useCase] = verdict
 		}
 	}
-	return true
+	return verdicts, true
 }
 
 // applyRoutePlans runs the role-level mutations, binding each role it creates
@@ -2276,12 +2266,10 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 }
 
 // checkPreparedDocument is the last non-writing gate. NewDocument and
-// BindUseCase guarantee go-llm validity only, so the FINISHED document must
-// still resolve Firn's agent and satisfy the Firn floor of agent and of every
-// use case the Apply touches (decision 12; a route it leaves alone may already
-// fall short, and is not this edit's to refuse) — on its primary, and on every
-// role along its chain the Apply changed; and a result Firn could not project
-// is a result Firn must not write blind.
+// BindUseCase guarantee go-llm validity only. The finished document must also
+// resolve Firn's agent, satisfy the floors for agent and the touched routes,
+// and preserve the floors that a departed role's list verified for surviving
+// roles. The projection must fit before Firn can publish it.
 func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates *applyGates) *SettingsApplyResult {
 	cfg := doc.Config()
 	// One read of the capability evidence for the finished document judges
@@ -2326,11 +2314,13 @@ func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates
 	}
 	for _, useCase := range slices.Sorted(maps.Keys(cfg.Defaults)) {
 		floor, ok := firnUseCaseFloors[useCase]
-		if !ok || !gates.inScope(useCase) {
+		if !ok {
 			continue
 		}
-		verdict := worseVerdict(routeVerdict(cfg, useCase, floor, ev),
-			changedChainVerdict(cfg, useCase, floor, gates.changedSet(), ev))
+		verdict := gates.changedChainVerdict(cfg, useCase, floor, ev)
+		if gates.inScope(useCase) {
+			verdict = worseVerdict(routeVerdict(cfg, useCase, floor, ev), verdict)
+		}
 		if verdict != provider.CapEligible {
 			return refuse(verdict, useCase)
 		}

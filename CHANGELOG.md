@@ -63,11 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not verified" instead of lacking tool calls. Choosing a model in the picker no
   longer writes a `capabilities` list to `models.json`; only a list you set by
   hand in the exposure checklist does, or ticks beyond its type on a model you
-  declare by hand. Known limit: for an Ollama model with no `capabilities` list,
-  picked or declared by hand, chat and streaming read "not verified" until its models
-  are refreshed or it is checked, so Apply refuses a change that touches a chat,
-  analysis or planning route on it; Golem chat itself is unaffected, since it
-  already needs a list that includes tool calls. (#459)
+  declare by hand. Apply also protects existing routes that rely on a list
+  when you move the only role that supplied it. For native Ollama, Firn uses
+  the same anonymous connection for capability evidence and chat. Without a
+  list or saved evidence, chat and streaming can remain "not verified" until
+  the model is refreshed or checked. (#459)
 
 - Golem runs on go-llm v0.8.0. Chat now states its read-only limit to the
   runtime, which refuses any tool other than its four file reads. When a

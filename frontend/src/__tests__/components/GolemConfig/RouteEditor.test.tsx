@@ -1988,6 +1988,30 @@ describe('RouteEditor', () => {
     expect(onStage).toHaveBeenCalledTimes(1);
   });
 
+  it('[#459] lets an untouched pick join before the only list owner leaves', async () => {
+    // Agent joins before chat leaves. The checklist already shows what the
+    // model will expose without the list, but the join writes no competing list.
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'chat', role: 'chat-role' },
+      ],
+      models: [
+        model({ role: 'agent-role', routedUseCases: ['agent'] }),
+        gpt5Owner({ role: 'chat-role', routedUseCases: ['chat'] }),
+      ],
+      draft: draftWith(routedAway('chat')),
+    });
+    await openRoute('agent');
+    await pickModel('gpt-5');
+    expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(DERIVED);
+    expect(sent.assertCapabilities).toBeUndefined();
+  });
+
   it('names an owner by role when its route leaves only after this join', async () => {
     // Route plans run in stable-id order: `route:agent` joins gpt-5 before
     // `route:chat` moves chat-role off it, so the owner is still there — with
@@ -2155,6 +2179,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'moe' },
       capabilityFacts: { caps: [...OWNED, 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: [...OWNED, 'thinking'],
+      assertCapabilities: [...OWNED, 'thinking'],
       thinkMode: '',
       confirmUnknown: true,
     });
@@ -4964,6 +4989,33 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await stage();
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual(['chat', 'stream', 'tool_call']);
     expect(onStage.mock.calls[0][0][0].assertCapabilities).toBeUndefined();
+  });
+
+  it('[#459] lets the user withdraw a required tick already verified by the catalog', async () => {
+    const exposed: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const catalogued = model({
+      role: 'agent-role',
+      modelName: 'qwen3:8b',
+      routedUseCases: ['agent'],
+      effectiveCapabilities: exposed,
+      exposedCapabilities: exposed,
+      capabilityFacts: derivedFacts([...exposed, 'tool_call'], 'catalog'),
+    });
+    renderRouting({
+      routes: [{ useCase: 'agent', role: 'agent-role' }],
+      models: [catalogued],
+    });
+    await openRoute('agent');
+    const toolCall = screen.getByLabelText(/^tool_call/);
+    expect(toolCall).not.toBeChecked();
+    await userEvent.click(toolCall);
+    expect(toolCall).toBeChecked();
+    expect(toolCall).toBeEnabled();
+    expect(toolCall).not.toHaveAttribute('aria-describedby');
+    await userEvent.click(toolCall);
+    expect(toolCall).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
   });
 
   it('footnotes an exposure the card does not list and describes the chip with it', async () => {

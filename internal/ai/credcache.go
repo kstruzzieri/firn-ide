@@ -628,8 +628,8 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 }
 
 // foundRead is one key a store read or write produced, for one call's
-// projection (#459). read is the ticket of the read; 0 marks a key the call
-// itself wrote, which stands while the account's entry is found.
+// projection (#459). read is the nonzero ticket of that read or write.
+// The key remains usable only while stillFound recognizes that ticket.
 type foundRead struct {
 	key  string
 	read uint64

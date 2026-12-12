@@ -1092,6 +1092,127 @@ describe('a join that writes no capability list (#512)', () => {
     expect(within(row).getByText('Not verified')).toBeInTheDocument();
   });
 
+  it.each(['primary', 'fallback'])(
+    '[#459] marks a %s that loses verification even when the exposed ticks stay the same',
+    (position) => {
+      const shared: ModelProjection = {
+        ...model,
+        modelName: 'shared-model',
+        effectiveCapabilities: derivedDense,
+        exposedCapabilities: derivedDense,
+        capabilityFacts: listedFacts(derivedDense),
+        unlistedFacts: { caps: [], knownCaps: [] },
+      };
+      const owner = {
+        ...shared,
+        role: 'analysis-role',
+        capabilityOverride: derivedDense,
+        routedUseCases: ['analysis'],
+      };
+      const primary = { ...model, role: 'primary', fallbacks: [shared.role] };
+      renderProjected(
+        [
+          { useCase: 'analysis', role: owner.role },
+          { useCase: 'chat', role: position === 'primary' ? shared.role : primary.role },
+        ],
+        position === 'primary' ? [shared, owner] : [shared, owner, primary],
+        change({
+          useCase: 'analysis',
+          modelFacts: { provider: 'hosted', model: 'other-model', type: 'dense' },
+          capabilityFacts: { caps: derivedDense, knownCaps: derivedDense },
+          exposedCaps: derivedDense,
+          assertCapabilities: undefined,
+          thinkMode: '',
+        })
+      );
+      const row = screen.getByTestId('route-row-chat');
+      const status = within(row).getByText('Not verified');
+      expect(status).toHaveAttribute('data-tone', 'bad');
+      expect(status).toHaveTextContent(
+        position === 'primary' ? 'needs chat, stream' : 'fallback chat-role needs chat, stream'
+      );
+    }
+  );
+
+  it('[#459] keeps a definite agent failure visible when its fallback loses verification', () => {
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const fallback = {
+      ...model,
+      role: 'backup',
+      modelName: 'shared-model',
+      capabilityFacts: listedFacts(list),
+      exposedCapabilities: list,
+      unlistedFacts: { caps: [], knownCaps: [] },
+      routedUseCases: ['agent'],
+    };
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'primary' },
+        { useCase: 'analysis', role: 'owner' },
+      ],
+      [
+        { ...model, role: 'primary', routedUseCases: ['agent'], fallbacks: ['backup'] },
+        fallback,
+        { ...fallback, role: 'owner', capabilityOverride: list, routedUseCases: ['analysis'] },
+      ],
+      change({
+        useCase: 'analysis',
+        modelFacts: { provider: 'hosted', model: 'other-model', type: 'dense' },
+      })
+    );
+    const row = screen.getByTestId('route-row-agent');
+    expect(within(row).getByText('Incompatible')).toHaveTextContent('needs tool_call');
+  });
+
+  it('[#459] prioritizes a definite no over an earlier unverified fallback after list loss', () => {
+    const fallback = (role: string, knownCaps: CapabilityName[]): ModelProjection => ({
+      ...model,
+      role,
+      modelName: role,
+      effectiveCapabilities: derivedDense,
+      exposedCapabilities: derivedDense,
+      capabilityFacts: listedFacts(derivedDense),
+      unlistedFacts: { caps: [], knownCaps },
+    });
+    const first = fallback('unknown', []);
+    const second = fallback('refused', ['stream']);
+    const owner = (m: ModelProjection, useCase: string) => ({
+      ...m,
+      role: useCase,
+      capabilityOverride: derivedDense,
+      routedUseCases: [useCase],
+    });
+    const move = (useCase: string) =>
+      change({
+        useCase,
+        modelFacts: { provider: 'hosted', model: `new-${useCase}`, type: 'dense' },
+        capabilityFacts: { caps: derivedDense, knownCaps: derivedDense },
+        exposedCaps: derivedDense,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      });
+    renderProjected(
+      [
+        { useCase: 'chat', role: model.role },
+        { useCase: 'analysis', role: 'analysis' },
+        { useCase: 'summarize', role: 'summarize' },
+      ],
+      [
+        { ...model, fallbacks: [first.role, second.role] },
+        first,
+        second,
+        owner(first, 'analysis'),
+        owner(second, 'summarize'),
+      ],
+      move('analysis'),
+      move('summarize')
+    );
+    const row = screen.getByTestId('route-row-chat');
+    expect(within(row).getByText('Incompatible')).toHaveTextContent(
+      'fallback refused needs chat, stream'
+    );
+  });
+
   it('[#459] reads a route Not verified once the selector loses the only list it ran on', () => {
     // agent's role holds shared-model's only list; planning's role derives and
     // shows that list. agent moving to its own model takes the list along, so

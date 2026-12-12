@@ -35,9 +35,13 @@ import {
   answersOf,
   stagedAnswersOf,
   type CapabilityAnswers,
+  type FloorShortfall,
   floorShortfalls,
   governedUseCasesOf,
   leavingRoutes,
+  losesCapabilityList,
+  meetsUseCaseFloor,
+  USE_CASE_FLOORS,
   overridesSelector,
   draftProbe,
   sameModelFacts,
@@ -98,31 +102,50 @@ const REACH_DETAIL: Record<RouteReach, string> = {
   fallback: 'fallback changes',
 };
 
+interface LostListShortfall {
+  fallback?: string;
+  short: FloorShortfall[];
+}
+
+const hasDefiniteNo = (short: FloorShortfall[]) =>
+  short.some((shortfall) => shortfall.unverified !== true);
+
 function routeStatus(
   view: RouteView | null,
   useCase: string,
   markers: RowMarkers | undefined,
   reach: RouteReach | undefined,
-  sourceReplaced: boolean
+  sourceReplaced: boolean,
+  lostList?: LostListShortfall
 ): { label: string; tone: StatusTone; detail?: string } {
   // §3.3: No model and Incompatible take precedence over Modified.
   if (view === null) return { label: 'No model', tone: 'dim' };
-  const short = floorShortfalls(view.answers, [useCase]);
+  const primary = floorShortfalls(view.answers, [useCase]);
+  // Apply always checks the agent and checks primaries the draft changes.
+  // Their definite failure takes precedence over an unverified fallback.
+  const checkPrimary =
+    useCase === GOLEM_USE_CASE ||
+    sourceReplaced ||
+    markers?.modified === true ||
+    reach !== undefined;
+  const loss = checkPrimary && hasDefiniteNo(primary) ? undefined : lostList;
+  const short = loss?.short ?? primary;
   if (short.length > 0) {
     // #493: what is missing, as visible text. A row the draft changes is one
     // Apply refuses; one it leaves alone already falls short, and Apply no
     // longer refuses an unrelated edit for it, so it only warns. [#459] A
     // missing answer is not verified, never incompatible.
     const changes =
+      lostList !== undefined ||
       sourceReplaced ||
       markers?.modified === true ||
       markers?.affected === true ||
       reach !== undefined;
-    const definite = short.some((shortfall) => shortfall.unverified !== true);
+    const subject = loss?.fallback === undefined ? '' : `fallback ${loss.fallback} `;
     return {
-      label: definite ? 'Incompatible' : 'Not verified',
+      label: hasDefiniteNo(short) ? 'Incompatible' : 'Not verified',
       tone: changes ? 'bad' : 'warn',
-      detail: `needs ${short.map(({ cap }) => cap).join(', ')}`,
+      detail: `${subject}needs ${short.map(({ cap }) => cap).join(', ')}`,
     };
   }
   const detail = reach === undefined ? undefined : REACH_DETAIL[reach];
@@ -593,7 +616,6 @@ export function RoutingCard({
             };
     const markers = rows.get(useCase);
     const reach = routeReach.get(useCase);
-    const status = routeStatus(view, useCase, markers, reach?.reach, sourceReplaced);
     const expanded = open.has(useCase);
     const editorId = `golem-route-editor-${index}`;
     const notices = rowDiagnostics(useCase);
@@ -711,6 +733,28 @@ export function RoutingCard({
               ? { provider: staged.modelFacts.provider, model: staged.modelFacts.model }
               : undefined
           );
+    // A retarget can remove the evidence that verified a primary or fallback
+    // without changing any of its ticks. Apply refuses only new shortfalls.
+    const lostList = (): LostListShortfall | undefined => {
+      if (!view || !applied || stagedByUseCase.size === 0 || !USE_CASE_FLOORS.has(useCase)) return;
+      let unknown: LostListShortfall | undefined;
+      for (const name of [applied.role, ...(chain ?? [])]) {
+        const model = byRole.get(name);
+        const primary = name === applied.role;
+        if (!model || (primary && paintsAnotherModel)) continue;
+        if (!meetsUseCaseFloor(useCase, model.capabilityFacts.caps)) continue;
+        if (!losesCapabilityList(base, changes, model)) continue;
+        const answers = primary ? view.answers : answersAfter(base, changes, model);
+        const short = floorShortfalls(answers, [useCase]);
+        if (short.length === 0) continue;
+        const loss = { fallback: primary ? undefined : name, short };
+        // Match Apply's worst verdict over the whole chain.
+        if (hasDefiniteNo(short)) return loss;
+        unknown ??= loss;
+      }
+      return unknown;
+    };
+    const status = routeStatus(view, useCase, markers, reach?.reach, sourceReplaced, lostList());
     const row = (
       <div
         key={`row:${useCase}`}

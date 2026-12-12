@@ -944,9 +944,9 @@ func (s *Service) explainerWith(workingDirectory bool, keys transientKeys) evide
 	})
 }
 
-// profileExplainer reads the store for a credential-free profile: every
-// provider under keyNotHeld, so capabilities explain and no account's access
-// or listing is read.
+// profileExplainer reads capabilities for a credential-free profile. Native
+// Ollama can still use its anonymous digest. No account's access or listing
+// crosses into the preview.
 func (s *Service) profileExplainer() evidenceExplainer {
 	return s.explainerKeyed(func(*config.Config) func(string) string {
 		return func(string) string { return keyNotHeld }
@@ -976,15 +976,12 @@ func (s *Service) snapshotExplainer(sn *loadedSnapshot) evidenceExplainer {
 	return s.explainer(sn.loaded.Origin == originWorkingDirectory)
 }
 
-// evidenceKeyFor is the credential each provider of cfg is explained under,
-// the one a send would use (#459): the key as loaded (env or file); for a
-// keychain provider, the key bytes the cache holds (the agent's), else one
-// this call read or wrote while the cache still holds that answer (keys), no
-// key when the store holds none, or, with nothing read yet or a locked store,
-// no key for a local destination (a local send goes keyless then) and
-// keyNotHeld for a remote one; a provider with neither is keyless. A wrong
-// account would read another key's listing, access and Ollama digests, so an
-// uncertain remote key shows none of them.
+// evidenceKeyFor selects the account for each provider's access and listing
+// (#459). An env or file key takes precedence. A keychain key must be held
+// by the cache for the agent or by this call with a current ticket. Before
+// the first lookup or while the store is locked, a local send is keyless
+// and a remote account is unknown. explainEvidence separately uses the
+// native Ollama transport's anonymous identity for capability digests.
 func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool, keys transientKeys) func(string) string {
 	return func(name string) string {
 		pc := cfg.Providers[name]

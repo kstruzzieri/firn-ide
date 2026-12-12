@@ -554,7 +554,13 @@ export function RouteEditor({
   const [listProvider, setListProvider] = useState('');
   /** #490: Details, closed until the user opens it; open until the picker closes. */
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [defined, setDefined] = useState<ModelProjection | null>(seed.defined);
+  // A credential retry refreshes evidence without changing the document
+  // revision. Keep the selection by role so the open editor and its baseline
+  // both read the new answers without resetting any edits.
+  const [selectedRole, setSelectedRole] = useState(seed.defined?.role);
+  const liveModel = (role: string | undefined): ModelProjection | null =>
+    role === undefined ? null : (models.find((model) => model.role === role) ?? null);
+  const defined = liveModel(selectedRole);
   const [manual, setManual] = useState<ManualModel | null>(seed.manual);
   const completedManualName = useRef(seed.manual?.model ?? null);
   const [exposed, setExposed] = useState<CapabilityName[]>(seed.exposed);
@@ -687,7 +693,10 @@ export function RouteEditor({
   }
   // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
   // waiting for Done, never a committed state, so it must read as unstaged.
-  const [baseline, setBaseline] = useState(() => heldSeed(staged, current, models, base, others));
+  const [heldBaseline, setBaseline] = useState(() =>
+    heldSeed(staged, current, models, base, others)
+  );
+  const baseline = { ...heldBaseline, defined: liveModel(heldBaseline.defined?.role) };
   // [#459] An ordinary editor the user has not touched follows the draft as
   // well, the checklist, Think and what the row holds together: a later
   // staging elsewhere (an owner leaving with its list, a sibling's override)
@@ -1146,9 +1155,12 @@ export function RouteEditor({
         candidate.thinkMode !== '' &&
         sibling.thinkMode !== '' &&
         sibling.thinkMode !== candidate.thinkMode;
+      // A pick can show the exposure after an owner departs later in this
+      // draft. Only an explicit assertion can conflict with the owner's list.
       const capsDiffer =
+        candidate.assertCapabilities !== undefined &&
         sibling.capabilityOverride !== undefined &&
-        !sameCaps(sibling.capabilityOverride, candidate.exposedCaps);
+        !sameCaps(sibling.capabilityOverride, candidate.assertCapabilities);
       const windowDiffers =
         candidate.modelFacts.contextWindow !== undefined &&
         sibling.contextWindow !== undefined &&
@@ -1599,6 +1611,7 @@ export function RouteEditor({
                   ...(capabilityFacts?.caps ?? []),
                   ...(untouchedExposure ?? []),
                 ])}
+                held={untouchedExposure ?? undefined}
                 model={facts?.model ?? ''}
                 selected={exposed}
                 baseline={baseline.exposed}
@@ -1664,7 +1677,7 @@ export function RouteEditor({
             return;
           }
           setProvider(next);
-          setDefined(null);
+          setSelectedRole(undefined);
           setManual(null);
           completedManualName.current = null;
           clearRefusal();
@@ -1672,7 +1685,7 @@ export function RouteEditor({
         onSelect={(model) => {
           // The picker lists every provider, so a card brings its own.
           if (golem !== undefined) setProvider(model.provider);
-          setDefined(cardRole(model));
+          setSelectedRole(cardRole(model).role);
           setManual(null);
           completedManualName.current = null;
           clearRefusal();
@@ -1703,7 +1716,7 @@ export function RouteEditor({
           } else {
             setManual(next);
           }
-          if (next !== null) setDefined(null);
+          if (next !== null) setSelectedRole(undefined);
           clearRefusal();
         }}
       />

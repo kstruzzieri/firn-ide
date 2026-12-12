@@ -252,6 +252,59 @@ func TestEvidenceUnlistedReadHandlesAFailedOrCancelledStore(t *testing.T) {
 	}
 }
 
+func TestLimitedProjectionOnlyReadsAgentEvidence(t *testing.T) {
+	cfg := loadFixtureConfig(t, hostedDenseNoList)
+	store := openTestEvidenceStore(t, t.TempDir())
+	ep := evidenceEndpoint(t, cfg.Providers[hostedSel.provider].BaseURL, "openai-compat")
+	if err := store.Log().AppendEvidence(t.Context(),
+		probeRows(t, ep, fingerprint.AdapterOpenAICompat, hostedSel.model, fingerprint.CapProbeYes, time.Now().Add(-time.Hour))...); err != nil {
+		t.Fatal(err)
+	}
+	// The projection withholds all collections above the bound. Only the
+	// agent diagnostic needs a live answer, regardless of the number of roles.
+	for i := range maxProjectionEntries {
+		m := cfg.Models["agent-m"]
+		m.Name = fmt.Sprintf("other-%d", i)
+		cfg.Models[m.Name] = m
+	}
+	cfg.Providers["unused"] = cfg.Providers[hostedSel.provider]
+	keyFor := func(name string) string {
+		if name != hostedSel.provider {
+			t.Fatalf("looked up a credential for withheld provider %q", name)
+		}
+		return cfg.Providers[name].APIKey
+	}
+	for _, purpose := range []explainPurpose{forPage, forProfile} {
+		reader := &secondReadReader{EvidenceReader: store.Log(), onSecond: func(context.Context) error {
+			t.Fatal("read evidence for a withheld model or listing")
+			return nil
+		}}
+		ev, err := explainEvidence(t.Context(), cfg, keyFor, reader, capabilityStoreFile, purpose, nil)
+		if err != nil || reader.reads != 1 || len(ev.models) != 1 || ev.listings != nil {
+			t.Fatalf("purpose %d: reads=%d models=%d listings=%v err=%v", purpose, reader.reads, len(ev.models), ev.listings, err)
+		}
+		p := buildSettingsProjection(loadedAgentConfig{Config: cfg}, nil, ev)
+		if p.State != "limited" || p.CapabilityStore != capabilityStoreFile || len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != codeProjectionLimited {
+			t.Fatalf("limited projection lost the agent's saved yes or store status: %+v", p)
+		}
+	}
+	delete(cfg.Defaults, useCaseAgent)
+	ev, err := explainEvidence(t.Context(), cfg, keyAsLoaded(cfg), store.Log(), capabilityStoreFile, forPage, nil)
+	if err != nil || len(ev.models) != 0 || ev.listings != nil {
+		t.Fatalf("limited page with no agent read %d models, listings=%v, err=%v", len(ev.models), ev.listings, err)
+	}
+	// The limit applies to display only. Gates can still need every model.
+	ev, err = explainEvidence(t.Context(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, forGate, nil)
+	if err != nil || len(ev.models) != len(cfg.Models) {
+		t.Fatalf("gate covered %d of %d models, err=%v", len(ev.models), len(cfg.Models), err)
+	}
+	delete(cfg.Models, "other-0")
+	ev, err = explainEvidence(t.Context(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, forPage, nil)
+	if err != nil || len(ev.models) != maxProjectionEntries {
+		t.Fatalf("page at the limit covered %d models, err=%v", len(ev.models), err)
+	}
+}
+
 func TestEvidenceStaleNameOnlyYesStillCounts(t *testing.T) {
 	s := openTestEvidenceStore(t, t.TempDir())
 	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")

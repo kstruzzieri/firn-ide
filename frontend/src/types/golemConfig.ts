@@ -2059,6 +2059,25 @@ const providerMove = (
     : undefined;
 };
 
+/** A selector's last written list can leave with a retargeted role. */
+export function losesCapabilityList(
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  model: ModelProjection
+): boolean {
+  const selector = { provider: model.provider, model: model.modelName };
+  return (
+    base.models.some(
+      (other) =>
+        other.provider === selector.provider &&
+        other.modelName === selector.model &&
+        other.capabilityOverride !== undefined
+    ) &&
+    listHoldersAt(base, stagedRoutes(changes), selector, [], AFTER_EVERY_CHANGE).size === 0 &&
+    !writesSelectorCaps(base, changes, selector)
+  );
+}
+
 /**
  * [#459] What `model` answers once the draft is applied, absent a list a
  * staged assertion writes: its projected evidence, except
@@ -2081,19 +2100,8 @@ export const factsAfterDraft = (
   changes: readonly Change[],
   model: ModelProjection
 ): CapabilityAnswers => {
-  const selector = { provider: model.provider, model: model.modelName };
   const moved = providerMove(changes, model.provider);
-  const listed = base.models.some(
-    (other) =>
-      other.provider === selector.provider &&
-      other.modelName === selector.model &&
-      other.capabilityOverride !== undefined
-  );
-  const kept =
-    !listed ||
-    listHoldersAt(base, stagedRoutes(changes), selector, [], AFTER_EVERY_CHANGE).size > 0 ||
-    writesSelectorCaps(base, changes, selector);
-  if (!kept) {
+  if (losesCapabilityList(base, changes, model)) {
     // The backend projects unlistedFacts for every role on a listed selector;
     // a projection without it names no answer, so nothing is verified.
     return moved !== undefined
