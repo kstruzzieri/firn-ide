@@ -1372,8 +1372,10 @@ func TestGolemWriteBoundaryPerTypeAllowlists(t *testing.T) {
 
 	// RequestedTokens is a probe recipe's output limit. Pin both fields to
 	// integer counts before allowing their exact names below.
-	var _ int = ai.CapabilityEvidence{}.RequestedTokens
-	var _ int = ai.EvidenceAnswer{}.RequestedTokens
+	if reflect.TypeOf(ai.CapabilityEvidence{}.RequestedTokens).Kind() != reflect.Int ||
+		reflect.TypeOf(ai.EvidenceAnswer{}.RequestedTokens).Kind() != reflect.Int {
+		t.Fatal("only integer probe limits may cross as requestedTokens")
+	}
 
 	allowed := map[string]map[string]bool{
 		// No CONFIGURATION location crosses in either direction. The one
