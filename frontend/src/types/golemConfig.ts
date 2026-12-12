@@ -42,8 +42,10 @@ import {
   readSettingsDiagnostic,
   utf8Length,
   type APIFormat,
+  type CapabilityEvidence,
   type CapabilityFacts,
   type CapabilityName,
+  type ModelCapabilityFacts,
   type ModelType,
   type ProviderProjection,
   type RouteProjection,
@@ -1215,10 +1217,10 @@ export const USE_CASE_FLOORS: ReadonlyMap<string, readonly CapabilityName[]> = n
  * What a model type derives when no explicit capability list is authored —
  * go-llm's derivedCapabilitiesByType, mirrored from
  * `internal/ai/testdata/settings_type_capabilities.json` (the Go test pins
- * the fixture to go-llm). The backend asserts a capability override only when
- * the exposure differs from this set on a selector no role owns
- * (assertedCapabilities, #311); `selectorGroups` widens the governed set under
- * the same rule.
+ * the fixture to go-llm). Since #459 it seeds a listless model's checklist and
+ * the type floor an openai-compat provider answers (routeFactsOf); whether a
+ * list is written is the change's `assertCapabilities`, never a difference
+ * from this set.
  */
 export const TYPE_DERIVED_CAPABILITIES: Record<ModelType, readonly CapabilityName[]> = {
   dense: ['chat', 'generate', 'stream'],
@@ -2001,7 +2003,9 @@ const writesSelectorCaps = (
     changes
   );
   if (authority === undefined) return false;
-  if (overridesSelector(base, changes, selector)) return true;
+  // [#459] An override writes the list only when it asserts one; without, the
+  // backend keeps the selector's list as it is (an owner's, or none).
+  if (overridesSelector(base, changes, selector)) return authority.assertCapabilities !== undefined;
   // As `gates` is skipped: an empty exposure clears a join's list (hand-built changes only, [W5-1]).
   if (authority.exposedCaps.length === 0) return false;
   const staged = stagedRoutes(changes);
@@ -2018,21 +2022,78 @@ const writesSelectorCaps = (
   );
 };
 
+/** [#459] The draft with every assertion stripped: what an untouched route meets. */
+export const withoutAssertions = (changes: readonly Change[]): Change[] =>
+  changes.map((change) =>
+    change.kind === 'route' && change.assertCapabilities !== undefined
+      ? { ...change, assertCapabilities: undefined }
+      : change
+  );
+
+/**
+ * [#459] What `model` answers once the draft is applied, absent a list a
+ * staged assertion writes: its projected evidence, except that when the
+ * draft takes its selector's only explicit list away, what the list answered
+ * is open again: the check recorded beneath it, else the type floor an
+ * openai-compat provider adds (routeFactsOf), else not verified. A catalog
+ * answer beneath the list is not projected, so it reads not verified here
+ * while Apply, which explains the selector afresh, may count it.
+ */
+export const factsAfterDraft = (
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  model: ModelProjection,
+  apiFormat: string | undefined
+): CapabilityAnswers => {
+  const selector = { provider: model.provider, model: model.modelName };
+  const listed = base.models.some(
+    (other) =>
+      other.provider === selector.provider &&
+      other.modelName === selector.model &&
+      other.capabilityOverride !== undefined
+  );
+  if (
+    !listed ||
+    listHoldersAt(base, stagedRoutes(changes), selector, [], AFTER_EVERY_CHANGE).size > 0 ||
+    writesSelectorCaps(base, changes, selector)
+  ) {
+    return model.capabilityFacts;
+  }
+  const evidence = model.capabilityFacts.evidence.map((entry): CapabilityEvidence => {
+    if (entry.source !== 'explicit') return entry;
+    const check = entry.lastCheck;
+    return check !== undefined && check.unsaved !== true
+      ? { capability: entry.capability, state: check.state, source: 'probe' }
+      : { capability: entry.capability, state: 'unknown', source: 'none' };
+  });
+  const counted = (states: readonly string[]): CapabilityName[] =>
+    evidence
+      .filter((entry) => entry.unsaved !== true && states.includes(entry.state))
+      .map((entry) => entry.capability);
+  const opened: ModelCapabilityFacts = {
+    caps: counted(['yes']),
+    knownCaps: counted(['yes', 'no']),
+    evidence,
+  };
+  return routeFactsOf({ capabilityFacts: opened }, model.type, apiFormat);
+};
+
 /**
  * [#459] What `role`'s model answers after the draft: the list a staged
- * assertion writes on its selector (answering every capability), else the
- * model's projected evidence.
+ * assertion writes on its selector (answering every capability), else its
+ * evidence as the draft leaves it (factsAfterDraft).
  */
 export const answersAfter = (
   base: DraftBaseProjection,
   changes: readonly Change[],
-  role: ModelProjection
+  role: ModelProjection,
+  apiFormat: string | undefined
 ): CapabilityAnswers => {
   const authority = selectorAuthority(role, changes);
   return authority?.assertCapabilities !== undefined &&
     writesSelectorCaps(base, changes, { provider: role.provider, model: role.modelName })
     ? { caps: authority.assertCapabilities, knownCaps: CAPABILITY_NAMES }
-    : role.capabilityFacts;
+    : factsAfterDraft(base, changes, role, apiFormat);
 };
 
 /** What a role on a selector shows: its exposure and its Think mode. */
@@ -3079,11 +3140,13 @@ export function routeFactsOf(
 }
 
 /** [#459] A projected model's counted evidence as a request's two masks. */
-export const requestFactsOf = (
-  model: Pick<ModelProjection, 'capabilityFacts'>
-): CapabilityFacts => ({
-  caps: [...model.capabilityFacts.caps],
-  knownCaps: [...model.capabilityFacts.knownCaps],
+export const requestFactsOf = (model: Pick<ModelProjection, 'capabilityFacts'>): CapabilityFacts =>
+  requestFactsFrom(model.capabilityFacts);
+
+/** [#459] Answers as a request's two masks. */
+export const requestFactsFrom = (answers: CapabilityAnswers): CapabilityFacts => ({
+  caps: [...answers.caps],
+  knownCaps: [...answers.knownCaps],
 });
 
 /**

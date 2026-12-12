@@ -55,6 +55,7 @@ type evidenceStore struct {
 	root     string
 	store    *fingerprint.SharedStore
 	openedAt time.Time
+	warned   string // the last open warning logged, so a retry that falls back again stays quiet
 	closed   bool
 }
 
@@ -102,10 +103,11 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 			fn(nil, capabilityStoreDisabled)
 			return
 		}
-		if w := s.Warning(); w != "" {
+		if w := s.Warning(); w != "" && w != e.warned {
 			// Backend log only: the warning can name a path.
 			log.Printf("ai: capability store: %s", w)
 		}
+		e.warned = s.Warning()
 		e.store, e.openedAt = s, e.now()
 	}
 	status := string(e.store.Status())

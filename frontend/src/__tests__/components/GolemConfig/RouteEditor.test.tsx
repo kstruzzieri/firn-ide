@@ -1125,6 +1125,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
       capabilityFacts: agentModel.capabilityFacts,
       exposedCaps: ['chat', 'stream', 'tool_call', 'thinking'],
+      assertCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
       thinkMode: 'always',
       confirmUnknown: false,
     };
@@ -1487,6 +1488,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: current.capabilityFacts,
       exposedCaps: ['chat', 'stream', 'thinking'],
+      assertCapabilities: ['chat', 'stream', 'thinking'],
       thinkMode: 'toggle',
       confirmUnknown: false,
     };
@@ -1919,6 +1921,7 @@ describe('RouteEditor', () => {
         modelFacts: { provider: owner.provider, model: owner.modelName, type },
         capabilityFacts: { caps: [...OWNED, 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
         exposedCaps: [...OWNED, 'thinking'],
+        assertCapabilities: [...OWNED, 'thinking'],
         thinkMode: '',
         confirmUnknown: false,
       };
@@ -2210,6 +2213,7 @@ describe('RouteEditor', () => {
         modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
         capabilityFacts: { caps: set, knownCaps: [...CAPABILITY_NAMES] },
         exposedCaps: set,
+        assertCapabilities: set,
         thinkMode: think ? 'auto' : '',
         confirmUnknown: false,
       };
@@ -2264,7 +2268,10 @@ describe('RouteEditor', () => {
     });
     await openRoute('planning');
     await pickModel('gpt-5');
+    // [#459] chat-role's list leaves with it: the pick seeds what gpt-5
+    // derives, so planning's floor needs tool_call asserted too.
     await userEvent.click(screen.getByLabelText(/^thinking/));
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
     expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();
     await stage();
     expect(onStage).toHaveBeenCalledTimes(1);
@@ -2290,6 +2297,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: owner.provider, model: owner.modelName, type: 'moe' },
       capabilityFacts: { caps: [...OWNED, 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: [...OWNED, 'thinking'],
+      assertCapabilities: [...OWNED, 'thinking'],
       thinkMode: '',
       confirmUnknown: true,
     };
@@ -2396,10 +2404,11 @@ describe('RouteEditor', () => {
     expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();
     await stage();
     expect(onStage).toHaveBeenCalledTimes(1);
+    // [#459] The owner's list leaves with it: the pick seeds what gpt-5 derives.
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual([
       'chat',
+      'generate',
       'stream',
-      'tool_call',
       'thinking',
     ]);
   });
@@ -2538,6 +2547,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'shared', type: 'dense' },
       capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: true,
       confirmUnknownUseCases: ['summarize'],
@@ -3491,6 +3501,39 @@ describe('RouteEditor', () => {
     });
   });
 
+  it('[#459] withdraws a group assertion though another staged route on the model carries it', async () => {
+    // chat and summarize both moved onto gpt-5-mini asserting P. Reopening
+    // chat and unticking back to gpt-5-mini's own exposure sends no assertion.
+    const P: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const onto = (useCase: string): RouteChange => ({
+      kind: 'route',
+      useCase,
+      modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: P,
+      assertCapabilities: P,
+      thinkMode: '',
+      confirmUnknown: false,
+    });
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'sum-role' },
+      ],
+      models: [
+        { ...other, role: 'chat-role', routedUseCases: ['chat'] },
+        model({ role: 'sum-role', routedUseCases: ['summarize'] }),
+      ],
+      draft: draftWith(onto('chat'), onto('summarize')),
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('checkbox', { name: /^tool_call/ }));
+    await stage();
+    const sent = onStage.mock.calls.at(-1)?.[0]?.[0] as RouteChange | undefined;
+    expect(sent?.exposedCaps).toEqual(['chat', 'stream']);
+    expect(sent?.assertCapabilities).toBeUndefined();
+  });
+
   it("withdraws a staged assertion when the checklist returns to the model's own exposure", async () => {
     // [#459] Unticking back to what the card exposes asserts nothing, so Apply
     // writes no list and the model's evidence keeps deciding.
@@ -4271,6 +4314,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream', 'thinking'],
+      assertCapabilities: ['chat', 'stream', 'thinking'],
       thinkMode: 'auto',
       confirmUnknown: true,
     };

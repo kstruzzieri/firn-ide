@@ -61,7 +61,10 @@ import {
   changeStableID,
   exposureAfter,
   answersOf,
+  factsAfterDraft,
+  requestFactsFrom,
   type CapabilityAnswers,
+  withoutAssertions,
   floorShortfalls,
   routeFactsOf,
   governedUseCasesOf,
@@ -581,16 +584,28 @@ export function RouteEditor({
    * `knownCaps` the full vocabulary shown (§4.4). A defined model carries the
    * facts the projection already computed.
    */
+  const afterDraft =
+    defined === null || facts === null
+      ? null
+      : factsAfterDraft(
+          base,
+          others,
+          defined,
+          providers.find((row) => row.name === facts.provider)?.apiFormat
+        );
   const capabilityFacts: CapabilityFacts | null =
     manual !== null
       ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
       : defined === null || facts === null
         ? null
-        : routeFactsOf(
-            defined,
-            facts.type,
-            providers.find((row) => row.name === facts.provider)?.apiFormat
-          );
+        : afterDraft !== null && afterDraft !== defined.capabilityFacts
+          ? // The draft takes the model's list away: its answers are open again.
+            requestFactsFrom(afterDraft)
+          : routeFactsOf(
+              defined,
+              facts.type,
+              providers.find((row) => row.name === facts.provider)?.apiFormat
+            );
 
   /**
    * What arrives checked for a selection. §4.5's "declared caps arrive checked"
@@ -608,8 +623,10 @@ export function RouteEditor({
   const authority = selectorAuthority(defined, draft.changes);
   const offeredCaps =
     (defined === current ? ownHeld : undefined) ??
-    authority?.exposedCaps ??
-    defined?.exposedCapabilities ??
+    // [#459] What the model holds after the rest of the draft: a selector's
+    // staged assertion where Apply writes it, else its own exposure as the
+    // draft leaves it — the same draft the assertion rule below reads.
+    (defined === null ? undefined : exposureAfter(base, others, defined)) ??
     capabilityFacts?.caps ??
     [];
 
@@ -682,7 +699,9 @@ export function RouteEditor({
    * evidence keeps deciding, and unticking back withdraws an assertion.
    */
   const untouchedExposure =
-    defined === null ? null : canonicalCaps(exposureAfter(base, others, defined));
+    defined === null
+      ? null
+      : canonicalCaps(exposureAfter(base, withoutAssertions(others), defined));
   const assertion: CapabilityName[] | undefined =
     manual !== null
       ? exposed

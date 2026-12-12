@@ -120,7 +120,9 @@ func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc
 	if result != nil {
 		return nil, result
 	}
-	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}}
+	// The dry run reads the same evidence the gated run will: a decision a
+	// mutation takes from it (sameSurvivorVerdicts) is then the same in both.
+	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}, explain: explain}
 	if result := applyStagedChanges(scratch, req, consumed, dry, store, nil); result != nil {
 		return nil, result
 	}

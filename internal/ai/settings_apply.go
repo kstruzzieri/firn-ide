@@ -2078,7 +2078,7 @@ func noAccountRefusal(name string) *SettingsApplyResult {
 // left alone, and so is a role whose slots value no sibling holds (the rewrite
 // clears slots, and the removal guard would otherwise lose that one too):
 // go-llm's refusal stands for both. Since #459 a list also answers no for
-// every capability it leaves out, so it is cleared only when every in-scope
+// every capability it leaves out, so it is cleared only when every
 // floor a survivor serves gets the same verdict from the evidence without it
 // (sameSurvivorVerdicts): a deliberate no is never traded for a catalog or
 // checked yes on a route that needs it.
@@ -2139,9 +2139,10 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	return nil
 }
 
-// sameSurvivorVerdicts reports whether every in-scope floored use case a role
-// left on selector serves gets the same verdict with role's list in withList
-// as with none in without (#459).
+// sameSurvivorVerdicts reports whether every floored use case a role left on
+// selector serves gets the same verdict with role's list in withList as with
+// none in without (#459). It reads every floor, not only the Apply's scope,
+// so the dry run and the gated run decide the same mutation.
 func sameSurvivorVerdicts(withList, without *config.Config, role string, selector modelSelector, gates *applyGates) bool {
 	evWith, evWithout := gates.evidence(withList), gates.evidence(without)
 	routed, _ := roleUsage(withList)
@@ -2151,7 +2152,7 @@ func sameSurvivorVerdicts(withList, without *config.Config, role string, selecto
 		}
 		for _, useCase := range routed[other] {
 			floor, ok := firnUseCaseFloors[useCase]
-			if ok && gates.inScope(useCase) && evWith.verdict(selector, floor) != evWithout.verdict(selector, floor) {
+			if ok && evWith.verdict(selector, floor) != evWithout.verdict(selector, floor) {
 				return false
 			}
 		}

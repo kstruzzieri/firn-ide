@@ -588,7 +588,12 @@ export function RoutingCard({
               // role on its own set. Never empty: the editor and both
               // request parsers refuse an empty exposure [W5-1].
               caps: exposureAfter(base, changes, applied),
-              answers: answersAfter(base, changes, applied),
+              answers: answersAfter(
+                base,
+                changes,
+                applied,
+                providers.find((row) => row.name === applied.provider)?.apiFormat
+              ),
             };
     const markers = rows.get(useCase);
     const reach = routeReach.get(useCase);

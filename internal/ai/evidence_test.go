@@ -1,12 +1,15 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,5 +488,29 @@ func TestEvidenceStoreRetriesAFallbackStore(t *testing.T) {
 	now = now.Add(storeRetryInterval)
 	if got := status(); got != capabilityStoreFile {
 		t.Fatalf("status after the interval = %q, want file", got)
+	}
+}
+
+func TestEvidenceStoreLogsTheSameFallbackOnce(t *testing.T) {
+	// A store that falls back by design (blocked data path) is retried every
+	// interval; its unchanged warning is logged once, not on every retry.
+	data := t.TempDir()
+	if err := os.WriteFile(filepath.Join(data, "golem"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	now := time.Now()
+	es := newEvidenceStore(evidenceEnv(data))
+	es.now = func() time.Time { return now }
+	t.Cleanup(func() { _ = es.close() })
+	for range 3 {
+		es.read(context.Background(), func(fingerprint.EvidenceReader, string) {})
+		now = now.Add(storeRetryInterval)
+	}
+	if got := strings.Count(buf.String(), "ai: capability store:"); got != 1 {
+		t.Fatalf("warning logged %d times over three retries, want 1:\n%s", got, buf.String())
 	}
 }

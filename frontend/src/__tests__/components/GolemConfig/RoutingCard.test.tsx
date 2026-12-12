@@ -967,17 +967,17 @@ describe('a join that writes no capability list (#512)', () => {
     expect(row).toHaveTextContent('needs embed');
   });
 
-  it('reads a route Incompatible once the selector loses the only list it ran on', () => {
+  it('[#459] reads a route Not verified once the selector loses the only list it ran on', () => {
     // agent's role holds shared-model's only list; planning's role derives and
     // shows that list. agent moving to its own model takes the list along, so
-    // planning is left with what Dense derives: no tool_call.
+    // what the list answered is open again: tool_call has no other answer.
     const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
     const onShared = (role: string, useCase: string, list?: CapabilityName[]): ModelProjection => ({
       ...model,
       role,
       modelName: 'shared-model',
       effectiveCapabilities: list ?? derivedDense,
-      capabilityFacts: listedFacts(list ?? derivedDense),
+      capabilityFacts: listedFacts(agentList),
       exposedCapabilities: agentList,
       ...(list === undefined ? {} : { capabilityOverride: list }),
       routedUseCases: [useCase],
@@ -997,8 +997,9 @@ describe('a join that writes no capability list (#512)', () => {
       })
     );
     const row = screen.getByTestId('route-row-planning');
-    expect(within(row).getByText('Incompatible')).toBeInTheDocument();
-    expect(row).toHaveTextContent('needs tool_call');
+    expect(within(row).getByText('Not verified')).toBeInTheDocument();
+    expect(within(row).queryByText('Incompatible')).not.toBeInTheDocument();
+    expect(row).toHaveTextContent('tool_call');
   });
 });
 

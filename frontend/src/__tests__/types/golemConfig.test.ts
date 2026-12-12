@@ -17,6 +17,7 @@ import {
   cleanDraft,
   draftChangeCount,
   effectiveRoutes,
+  answersAfter,
   answersOf,
   floorShortfalls,
   governedUseCasesOf,
@@ -735,7 +736,11 @@ describe('projected draft normalization', () => {
     expect(same.selectorUseCases.get('chat')).toEqual(['chat', 'summarize']);
     // A real delta reaches the sibling, and it inherits the group's review state.
     const draft = stage([
-      routeChange({ useCase: 'chat', exposedCaps: ['chat', 'stream', 'generate'] }),
+      routeChange({
+        useCase: 'chat',
+        exposedCaps: ['chat', 'stream', 'generate'],
+        assertCapabilities: ['chat', 'stream', 'generate'],
+      }),
     ]);
     expect(projectDraft(base, draft).routeRows.get('summarize')?.needsReview).toBe(false);
     // …through the real settle path: a conflict result marks the group for review.
@@ -1083,9 +1088,8 @@ describe('type-derived capabilities', () => {
   ) as { type: ModelType; capabilities: CapabilityName[] }[];
 
   it('mirrors what go-llm derives for a model type with no explicit list', () => {
-    // #311: the backend asserts a capability override only when the exposure
-    // differs from this set (on a selector no role owns); the reducer must
-    // widen the governed set under the same rule.
+    // [#459] The type floor routeFactsOf adds for an openai-compat provider
+    // must be go-llm's, or the editor and Apply judge a floor differently.
     expect(Object.keys(TYPE_DERIVED_CAPABILITIES)).toHaveLength(rows.length);
     expect(new Set(rows.map((row) => row.type)).size).toBe(rows.length);
     for (const row of rows) {
@@ -1877,6 +1881,66 @@ describe('floors across a selector (wave 4c)', () => {
     expect(dropped.every((c) => c.assertCapabilities === undefined)).toBe(true);
   });
 
+  it('[#459] opens what a list answered once the draft takes the list away', () => {
+    // owner-role holds shared-model's only list, OWN (tool_call yes), and
+    // routes planning alone; side-role derives and routes chat. Moving
+    // planning away retargets owner-role and takes the list with it.
+    const OWN: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const ownerRow = modelRow({
+      role: 'owner-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: OWN,
+      capabilityFacts: listedFacts(OWN),
+      exposedCapabilities: OWN,
+      capabilityOverride: OWN,
+      routedUseCases: ['planning'],
+    });
+    const side = modelRow({
+      role: 'side-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: listedFacts(OWN),
+      exposedCapabilities: OWN,
+      routedUseCases: ['chat'],
+    });
+    const shared: DraftBaseProjection = {
+      routes: [
+        { useCase: 'planning', role: 'owner-role' },
+        { useCase: 'chat', role: 'side-role' },
+      ],
+      models: [ownerRow, side],
+    };
+    const away = routeChange({
+      useCase: 'planning',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      exposedCaps: ['chat', 'generate', 'stream'],
+    });
+    expect(answersAfter(shared, [], side, undefined).caps).toContain('tool_call');
+    const after = answersAfter(shared, [away], side, undefined);
+    expect(after.caps).not.toContain('tool_call');
+    expect(after.knownCaps).not.toContain('tool_call');
+    expect(after.knownCaps).not.toContain('chat');
+    // On openai-compat the type floor answers beneath the list as go-llm's does.
+    const typed = answersAfter(shared, [away], side, 'openai-compat');
+    expect(typed.caps).toEqual(['chat', 'generate', 'stream']);
+    expect(typed.knownCaps).not.toContain('tool_call');
+
+    // A check recorded beneath the list answers again once it is gone.
+    const checked = listedFacts(OWN);
+    checked.evidence[4] = {
+      ...checked.evidence[4],
+      lastCheck: { state: 'yes', method: 'chat-stream-tools', at: '2026-12-01T00:00:00Z' },
+    };
+    const sideChecked = { ...side, capabilityFacts: checked };
+    const withCheck = answersAfter(
+      { ...shared, models: [ownerRow, sideChecked] },
+      [away],
+      sideChecked,
+      undefined
+    );
+    expect(withCheck.caps).toContain('tool_call');
+  });
+
   it('[#459] reads an assertion as answering every capability, else the evidence', () => {
     const change = probeRouteChange('agent', byRole('agent-role'));
     expect(answersOf(change)).toBe(change.capabilityFacts);
@@ -2051,6 +2115,7 @@ describe('floors across a selector (wave 4c)', () => {
     const narrow: RouteChange = {
       ...probeRouteChange('chat', shared),
       exposedCaps: ['chat', 'stream'],
+      assertCapabilities: ['chat', 'stream'],
     };
     expect(retargetOf(sharedBase, stagedRoutes([agentAway]), shared)).toBeUndefined();
     // Without the fork, agent stays on gpt-5 and the override governs it.
@@ -2545,6 +2610,7 @@ describe('reach (wave 6): what a staged model change reaches, by projected confi
           modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
           capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
           exposedCaps: ['chat', 'stream', 'generate'],
+          assertCapabilities: ['chat', 'stream', 'generate'],
         }),
       ])
     );
