@@ -89,12 +89,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   working line's words and timer show that a run is live, and the cursor at
   the end of a reply still marks where new text is arriving. (#684)
 
+- The Linux download now supports Ubuntu 24.04, Debian 13 and Fedora 40, or
+  newer: glibc 2.39 or later, with WebKit2GTK 4.1. Ubuntu 22.04 and Debian 12
+  are no longer supported. Firn's builds moved off the Ubuntu 22.04 image
+  GitHub is retiring, and each Linux build now checks that it was built on
+  that glibc and that the binary needs no newer one. (#527)
+
+- Firn runs on Wails v3.1.0, a stable release of the desktop framework it is
+  built on, instead of the v3.0.0-beta.16 preview. Linux keeps GTK 3 and
+  WebKitGTK 4.1, so the same libraries run Firn as before. On Windows, the file
+  properties of `firn.exe` show its version and product details. (#526)
+
 ### Fixed
 
 - A provider whose `cache_affinity` names a mode that does not exist, or that
   is set on an Ollama provider, is now named when the configuration is
   rejected. Setting `"cache_affinity": "none"` on an opencode.ai provider now
   stops Golem chat from sending that provider a session key. (#480)
+
+- On macOS, the undocked Golem window keeps its saved size across restarts.
+  Before, it came back a point narrower and shorter every time Firn started.
+  (#526)
 
 - The bash shell integration keeps working when your own shell options are on.
   With `set -u`, `set -e` or `set -T` set in `~/.bashrc` or typed at the prompt,
@@ -214,6 +229,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
   Linux without a Secret Service, Settings warns that a key will be saved in
   `models.json` before it is. (#435)
+
+- The git commands Firn runs for you, such as the Source Control panel's
+  background status, no longer use a bare repository that git finds by
+  searching up from the folder. A command run in Golem's sandbox could leave
+  such a folder with settings that start a program, and Firn's git could have
+  started it on your machine. Opening a bare repository as a folder now shows
+  that Source Control does not use it, in place of advice to run
+  `git config core.bare false`; with git 2.44 or newer, a folder named `.git`
+  still gets that advice. Hooks that git runs for Firn, such as on commit or
+  push, get the same setting. Git older than 2.38 does not know the setting, so
+  with it Source Control turns off and names the version it found; installing
+  a newer git turns it back on without restarting Firn. (#605)
 
 ## [0.16.0] - 2026-12-07
 

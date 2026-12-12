@@ -73,7 +73,7 @@ Prefer to do it by hand? Download the latest build for your platform from the [R
    ./firn
    ```
 
-3. Requires WebKit2GTK 4.1 — e.g. on Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-0`.
+3. Supported on glibc 2.39 or later with WebKit2GTK 4.1: Ubuntu 24.04, Debian 13 or Fedora 40, or newer. Ubuntu 22.04 and Debian 12 are not supported. Install WebKit2GTK on Debian/Ubuntu with `sudo apt install libwebkit2gtk-4.1-0`, on Fedora with `sudo dnf install webkit2gtk4.1`.
 
 ### Windows 10/11 (x64)
 
@@ -301,7 +301,7 @@ If the Golem consent store becomes unavailable — a banner appears, and remote 
 - [ ] Git — richer branch/VCS menu (#166)
 - [ ] Context menus (#45) and breadcrumb navigation (#46)
 - [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, a chat list for each workspace (#684), chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
-- [ ] Linux — GTK4 and WebKitGTK 6.0 (#281), required before Wails v3.1, which drops the GTK3 path this release targets
+- [ ] Linux — GTK4 and WebKitGTK 6.0 (#281). Wails v3.1.0 still ships the GTK3 path this release targets, but upstream may remove it in a future release, so each Wails tag is checked for it before Firn adopts it
 
 ## Project Structure
 
@@ -356,7 +356,7 @@ firn-ide/
 
 - Go 1.27+
 - Node.js 18+
-- Wails CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.16` (on Linux, install `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` first, then add `-tags gtk3` to that install command, matching CI)
+- Wails CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0` (on Linux, install `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` first, then add `-tags gtk3` to that install command, matching CI)
 - Linux only: `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` (the Linux build compiles with the `gtk3` tag against WebKit2GTK 4.1)
 
 ### Commands
@@ -406,7 +406,7 @@ See the [Roadmap](docs/roadmap.md) for implementation progress and all tracked i
 Active tracks:
 
 1. **Golem:** v0.17.0 first makes Golem chat follow the open workspace, with a chat list for each workspace (#684), then moves Firn to go-llm v0.8.0 with runtime profiles (#480, #494), lists a provider's models for the current key (#495) and lets the picker and route editor offer and check every listed model (#496), says where each capability answer comes from (#459), and names the provider and its status when a provider refuses a run with a 4xx other than 401, 403 and 429 (#497). Provider API keys added in Golem settings already go to the system credential store on `develop` and ship in v0.17.0 (#435); on Linux without a Secret Service, Settings warns before saving one in `models.json`. The configuration UI epic (#263) stays open for the add-use-case control, the role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and the Slice D inventory-backed picker. After those come chats kept across a restart (#264), whose design comes first, and token/context usage (#265), which waits on `go-llm` emitting usage; guarded preview mode (#261) follows. Model card contrast (#293) rolls to v0.17.0's Stretch list, Golem chat readability (#291, #381) is on the v0.17.0 milestone, and the panel/undock follow-ups (#289) are queued behind the rest.
-2. **Platform:** Linux must move to GTK4 and WebKitGTK 6.0 (#281) before Wails v3.1 can be adopted, since v3.1 drops the GTK3 path this release still targets. Migration hygiene follow-ups are tracked in #282.
+2. **Platform:** v0.17.0 moves Firn off Wails v3.0.0-beta.16 to v3.1.0 (#526), whose tree still ships the GTK3 path Linux builds use. Upstream may remove GTK3 in a future release, so each Wails tag is checked for it before Firn adopts it; the move to GTK4 and WebKitGTK 6.0 is #281. Migration hygiene follow-ups are tracked in #282.
 3. **Git merge:** #164 is closed; the remaining backlog is auto-merged region hints (#220), key-hold preview (#219), the multi-file conflict rail (#221), bulk take-Current/Incoming (#223), and the phase 3 diagnostics follow-ups (#240, #241). Destructive VCS operations (#166) come after.
 4. **Command UX:** context menus (#45) and breadcrumbs (#46), both reusing the #44 command registry.
 

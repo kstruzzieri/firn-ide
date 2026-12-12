@@ -84,7 +84,7 @@ func (s *Service) run(ctx context.Context, dir string, args ...string) (string, 
 // ones, and returns stderr as well, which git uses for warnings even when the
 // command succeeds.
 func (s *Service) runEnv(ctx context.Context, dir string, env []string, args ...string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := hostGitCommand(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(ScrubGitEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"), env...)
 	var stdout, stderr bytes.Buffer
@@ -105,9 +105,27 @@ func (s *Service) runEnv(ctx context.Context, dir string, env []string, args ...
 
 // Status returns the repository snapshot for the repo containing dir.
 // A missing git binary or a dir outside any repo yields IsRepo=false, nil.
+// A git Firn will not run (older than 2.38, #605) yields IsRepo=false with the
+// reason in Detail.
 func (s *Service) Status(ctx context.Context, dir string) (RepoStatus, error) {
+	var unsupported unsupportedGitError
+	if errors.As(hostGitCommand(ctx).Err, &unsupported) {
+		return RepoStatus{Files: []FileChange{}, Detail: unsupported.Error()}, nil
+	}
 	root, err := s.TopLevel(ctx, dir)
 	if err != nil {
+		// hostGitCommand's safe.bareRepository=explicit made git refuse a bare
+		// repository it found here (#605). Say so rather than "not a repository".
+		// Matched at the start of a stderr line: git prints the path after
+		// this text, GIT_TRACE output can come before it, and a Go chdir error
+		// would start "git rev-parse: chdir".
+		stderr := "\n" + strings.TrimPrefix(err.Error(), "git rev-parse: ")
+		if strings.Contains(stderr, "\nfatal: cannot use bare repository '") {
+			return RepoStatus{
+				Files:  []FileChange{},
+				Detail: "This folder is in a bare git repository, which Source Control does not use.",
+			}, nil
+		}
 		// --show-toplevel needs a working tree. If the directory is still a
 		// git dir (e.g. a normal repo wrongly marked core.bare=true), say so
 		// with a fix rather than reporting "not a git repository".
@@ -586,7 +604,10 @@ func (s *Service) TrackedIgnored(ctx context.Context, dir string) ([]string, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := exec.LookPath("git"); errors.Is(err, exec.ErrNotFound) {
+	// Never started: building the command looks git up, and checks its
+	// version, as a launch would. Git too old to use counts as no git; Status
+	// tells the user why.
+	if err := hostGitCommand(ctx).Err; errors.Is(err, exec.ErrNotFound) || errors.As(err, new(unsupportedGitError)) {
 		return nil, nil // Git is optional; plain folder browsing/search still work.
 	}
 	out, stderr, err := s.runEnv(ctx, dir, nil, "ls-files", "-z", "--cached", "--ignored", "--exclude-per-directory=.gitignore")

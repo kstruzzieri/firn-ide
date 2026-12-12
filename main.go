@@ -127,6 +127,11 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		ShouldQuit: app.shouldQuit,
+		// Wails v3.1.0's own SIGINT/SIGTERM handler asks for one quit and then
+		// stops reading signals: once the user cancels that quit, every later
+		// signal is swallowed and only SIGKILL ends Firn. Off, a signal ends
+		// Firn at once, as it did on beta.16, whose handler never started.
+		DisableDefaultSignalHandler: true,
 	})
 	app.v3app = wapp
 
@@ -151,11 +156,12 @@ func main() {
 	preferDarkGTKTheme(wapp)
 
 	// Linux gets no application menu (#645). On GTK3 Wails draws it as a
-	// classic menu bar under the title bar and never wires its accelerators,
-	// so it offered only clicks: Go Back and Go Forward have Alt+Left and
-	// Alt+Right and the command palette, and Switch Workspace has the header
-	// selector and its own Ctrl+Shift+. listener. Setting no menu at all is
-	// the only way to get none: Wails swaps a nil menu for a default one.
+	// classic menu bar under the title bar; beta.16 also never wired its
+	// accelerators, and v3.1.0 does, but the bar stays off: Go Back and Go
+	// Forward have Alt+Left and Alt+Right and the command palette, and Switch
+	// Workspace has the header selector and its own Ctrl+Shift+. listener.
+	// Main sets no menu at all on Linux because Menu.Set(nil) swaps in a
+	// default one.
 	if goruntime.GOOS != "linux" {
 		wapp.Menu.Set(buildAppMenu(app, wapp))
 	}

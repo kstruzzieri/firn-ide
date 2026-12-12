@@ -33,9 +33,9 @@ jobs:
   # Windows is not scanned.
   govulncheck:
     name: govulncheck
-    # Pinned to 22.04: the image IS the WebKit2GTK 4.1 compatibility floor
-    # that the -tags gtk3 Linux build below targets.
-    runs-on: ubuntu-22.04
+    # Pinned to 24.04: the image IS the Linux floor (glibc 2.39, WebKit2GTK
+    # 4.1) that the -tags gtk3 Linux build below targets.
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4

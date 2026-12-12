@@ -12,6 +12,14 @@ import { parse } from 'yaml';
 const rootDir = resolve(__dirname, '../../..');
 const workflowsDir = resolve(rootDir, '.github/workflows');
 
+// #527: every Linux job runs on this image, and it is Firn's Linux floor: the
+// binary links the glibc and WebKit2GTK 4.1 of the userland it is built in.
+// Moving the image moves the floor, so the glibc below and the README move
+// with it.
+const LINUX_RUNNER = 'ubuntu-24.04';
+// Ubuntu 24.04's glibc.
+const LINUX_GLIBC_FLOOR = '2.39';
+
 function workflowSteps(content: string): string[][] {
   const lines = content.split(/\r?\n/);
   const steps: string[][] = [];
@@ -339,11 +347,12 @@ describe('CI Workflow', () => {
   // itself is also gtk3-gated on Linux (it links WebKit directly), so a
   // `go install ... cmd/wails3` step counts too.
   //
-  // The runner pin is the other half of the same contract: the ubuntu-22.04
-  // image IS the WebKit2GTK 4.1 compatibility floor those tags target, so no
-  // job anywhere may ride the moving `ubuntu-latest` label, and every job
-  // that installs the GTK dev packages or produces the Linux binary must name
-  // 22.04 explicitly.
+  // The runner pin is the other half of the same contract: the image IS the
+  // Linux floor those tags target (#527), so no job anywhere may ride the
+  // moving `ubuntu-latest` label, every Linux job names the floor's image and
+  // runs on it directly, not in a container, and each job that produces the
+  // Linux binary checks its GLIBC_ versions against the floor the README
+  // declares.
   it('should pin the Linux runners and pass the gtk3 build tag wherever a Linux job compiles Go', () => {
     const golangciConfig = readFileSync(resolve(rootDir, '.golangci.yml'), 'utf-8');
     const golangciBuildTags =
@@ -359,14 +368,24 @@ describe('CI Workflow', () => {
     ];
     const workflowFiles = readdirSync(workflowsDir).filter((file) => /\.ya?ml$/.test(file));
     let matchedSteps = 0;
-    let gtkFloorJobs = 0;
+    let linuxJobs = 0;
+    let linuxBinaryJobs = 0;
 
     for (const file of workflowFiles) {
       const content = readFileSync(resolve(workflowsDir, file), 'utf-8');
       const workflow = parse(content) as {
         jobs?: Record<
           string,
-          { 'runs-on'?: unknown; steps?: Array<{ run?: string; uses?: string }> }
+          {
+            'runs-on'?: unknown;
+            container?: unknown;
+            steps?: Array<{
+              run?: string;
+              uses?: string;
+              if?: unknown;
+              'continue-on-error'?: unknown;
+            }>;
+          }
         >;
       };
 
@@ -399,16 +418,38 @@ describe('CI Workflow', () => {
 
         if (typeof runsOn !== 'string' || !runsOn.startsWith('ubuntu')) continue;
 
-        const needsGtkFloor = stepTexts.some(
-          (text) =>
-            text.includes('libwebkit2gtk-4.1-dev') || text.includes('wails3 task linux:build')
-        );
-        if (needsGtkFloor) {
-          gtkFloorJobs += 1;
-          expect({ file, job: jobName, runsOn }).toEqual({
+        linuxJobs += 1;
+        expect({ file, job: jobName, runsOn, container: job.container }).toEqual({
+          file,
+          job: jobName,
+          runsOn: LINUX_RUNNER,
+          container: undefined,
+        });
+
+        const buildIndex = stepTexts.findIndex((text) => text.includes('wails3 task linux:build'));
+        if (buildIndex >= 0) {
+          linuxBinaryJobs += 1;
+          // The whole command, so a floor such as 2.390 cannot pass as a
+          // substring, on a step after the build that always runs and fails
+          // the job when it fails.
+          const floorCheck = steps
+            .slice(buildIndex + 1)
+            .find(
+              (step) =>
+                step.run?.trim() ===
+                `sh .github/scripts/check-glibc-floor.sh bin/firn ${LINUX_GLIBC_FLOOR}`
+            );
+          expect({
             file,
             job: jobName,
-            runsOn: 'ubuntu-22.04',
+            floorCheck: floorCheck && {
+              if: floorCheck.if,
+              continueOnError: floorCheck['continue-on-error'],
+            },
+          }).toEqual({
+            file,
+            job: jobName,
+            floorCheck: { if: undefined, continueOnError: undefined },
           });
         }
 
@@ -448,10 +489,20 @@ describe('CI Workflow', () => {
     // govulncheck.yml's `go build`. govulncheck.yml's `go install` of the
     // scanner compiles Go too, but no app code, so it needs no tag.
     expect(matchedSteps).toBe(8);
-    // Five jobs sit on the WebKit2GTK floor: build.yml build, test.yml
-    // backend-tests, lint.yml golangci-lint, release.yml build-linux,
-    // govulncheck.yml govulncheck.
-    expect(gtkFloorJobs).toBe(5);
+    // Nine Linux jobs: build.yml build, test.yml frontend-tests and
+    // backend-tests, lint.yml eslint and golangci-lint, govulncheck.yml
+    // govulncheck, and release.yml build-linux, verify and release.
+    expect(linuxJobs).toBe(9);
+    // Two produce the Linux binary: build.yml build and release.yml
+    // build-linux.
+    expect(linuxBinaryJobs).toBe(2);
+  });
+
+  it('should declare the Linux glibc floor in the README install section', () => {
+    const readme = readFileSync(resolve(rootDir, 'README.md'), 'utf-8');
+    const linuxSection = readme.match(/^### Linux \(x86_64\)$([\s\S]*?)^### /m)?.[1] ?? '';
+
+    expect(linuxSection).toContain(`glibc ${LINUX_GLIBC_FLOOR} or later`);
   });
 
   // generate:bindings runs with -clean=true, so a Go-facing API or exported
