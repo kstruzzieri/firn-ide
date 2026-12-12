@@ -26,7 +26,7 @@
  * requirements, so nothing below is authoritative.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   MODEL_TYPES,
   type CapabilityName,
@@ -35,7 +35,9 @@ import {
   type ProviderProjection,
   type RouteProjection,
 } from '../../types/golem';
-import { shortfallLine, type FloorShortfall } from '../../types/golemConfig';
+import { providerMove, shortfallLine, type FloorShortfall } from '../../types/golemConfig';
+import { CapabilityContext } from './capabilityContext';
+import { AccessLine, CapabilityDetails, FloorWarnings } from './CapabilityDetails';
 import { AbilityChips } from './AbilityChips';
 import { GOLEM_FLOOR, golemModelVerdict, type GolemModelVerdict } from './golemModel';
 import styles from './GolemConfig.module.css';
@@ -191,6 +193,31 @@ export interface GolemBand {
   onNotListed: (name: string) => void;
 }
 
+/** An unselectable model has no popup or preview. Give it a keyboard path
+ * to the same saved answers without adding controls inside the listbox. */
+function BlockedDetails({ model }: { model: ModelProjection }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className={`${styles.button} ${styles.small} ${styles.quiet}`}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        Details
+        <span className={styles.srOnly}>{` for ${model.modelName} via ${model.provider}`}</span>
+      </button>
+      {expanded && (
+        <div className={styles.blockedDetails}>
+          <AccessLine model={model} />
+          <CapabilityDetails evidence={model.capabilityFacts.evidence} />
+        </div>
+      )}
+    </>
+  );
+}
+
 export function ModelBand({
   id,
   useCase,
@@ -248,7 +275,16 @@ export function ModelBand({
     setActive(0);
     setPreviewing(false);
   }
+  const context = useContext(CapabilityContext);
+  const detailRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  // Keep a walked Golem card while its Details or Review access has focus.
+  // Otherwise a blur would retarget the button before its click runs.
+  const leavePreview = (event: React.FocusEvent) => {
+    const next = event.relatedTarget;
+    if (gridRef.current?.contains(next) || (golem && detailRef.current?.contains(next))) return;
+    setPreviewing(false);
+  };
   /** True only for the render that follows a keyboard move. */
   const navigatedRef = useRef(false);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -273,6 +309,7 @@ export function ModelBand({
     )
     .map((row) => {
       const short = shortfalls(row.model);
+      const moved = context !== null && !!providerMove(context.changes, row.model.provider);
       // [#490] The picker's groups are `golemModelVerdict`'s, the one function
       // #493 pins to Apply's gates; a route editor reads the shortfall.
       const verdict: GolemModelVerdict =
@@ -280,8 +317,8 @@ export function ModelBand({
           ? short.length === 0
             ? { eligible: true }
             : { eligible: false, reason: shortfallLine(short) }
-          : golemModelVerdict(row.model, short);
-      return { ...row, short, verdict };
+          : golemModelVerdict(row.model, short, moved);
+      return { ...row, short, verdict, moved };
     });
   const eligible = judged.filter((row) => row.verdict.eligible);
   const blocked = judged.filter((row) => !row.verdict.eligible);
@@ -291,6 +328,18 @@ export function ModelBand({
   const matches = eligible.filter(named);
   /** The picker filters its folded group too; a route editor lists its blocked cards whole. */
   const shownBlocked = golem === undefined ? blocked : blocked.filter(named);
+  // Do not turn missing evidence into a definite no. A single known no
+  // still rules a model out, even if other needed answers are unknown.
+  const unverified = shownBlocked.filter(
+    (row) => row.short.length > 0 && row.short.every((item) => item.unverified)
+  ).length;
+  const cannot = shownBlocked.length - unverified;
+  const groupLabel = [
+    unverified && `${unverified} not verified`,
+    cannot && `${cannot} can't run Golem`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const exact = (golem === undefined ? eligible : judged).some(
     (row) => row.model.modelName.toLowerCase() === needle
   );
@@ -338,6 +387,7 @@ export function ModelBand({
       .filter((part): part is string => part !== undefined)
       .join(' · '),
     abilities: abilitiesLine(row.model.capabilityFacts.caps),
+    evidence: row.model.capabilityFacts.evidence,
     notes: row.descriptions,
     usedBy: usedByOf(routes, row.roles),
     // #490: the picker names no role.
@@ -838,11 +888,7 @@ export function ModelBand({
           }
           closePopup();
         }}
-        onBlur={(event) => {
-          // Card-to-card moves stay inside the grid; only leaving it entirely
-          // ends the preview.
-          if (!event.currentTarget.contains(event.relatedTarget)) setPreviewing(false);
-        }}
+        onBlur={leavePreview}
       >
         {matches.map((row, index) => {
           const chosen = same(selected, row.model);
@@ -966,7 +1012,15 @@ export function ModelBand({
                   <span className={styles.modelCardFacts}>{facts}</span>
                 )}
               </span>
-              {note !== undefined ? (
+              {golem &&
+              !row.moved &&
+              row.model.capabilityFacts.evidence.some(
+                (e) => e.flag && GOLEM_FLOOR.includes(e.capability)
+              ) ? (
+                <span className={styles.modelCardNote}>
+                  <FloorWarnings compact model={row.model} />
+                </span>
+              ) : note !== undefined ? (
                 <span className={styles.modelCardNote}>{note}</span>
               ) : (
                 facts !== '' && <span className={styles.modelCardAbilities}>{abilities}</span>
@@ -1128,6 +1182,24 @@ export function ModelBand({
        */}
       <div
         className={`${styles.detail} ${detailState === 'empty' ? styles.detailEmpty : ''}`}
+        ref={detailRef}
+        onBlur={golem ? leavePreview : undefined}
+        onMouseDownCapture={(event) => {
+          // WebKit does not focus a clicked button by default, so blur can
+          // have a null relatedTarget even on a press inside the strip.
+          if (
+            !golem ||
+            !previewingOther ||
+            event.button !== 0 ||
+            !(event.target instanceof Element)
+          )
+            return;
+          const button = event.target.closest('button');
+          if (button) {
+            event.preventDefault();
+            button.focus();
+          }
+        }}
         data-testid="model-detail"
         data-state={detailState}
       >
@@ -1263,20 +1335,24 @@ export function ModelBand({
             aria-controls={`${id}-cannot`}
             onClick={() => setShowHidden((current) => !current)}
           >
-            {`${shownBlocked.length} can't run Golem`}
+            {groupLabel}
           </button>
           <ul id={`${id}-cannot`} className={styles.cannotList} hidden={!showHidden}>
             {shownBlocked.map((row) => {
               const verdict = row.verdict;
               return (
-                <li key={rowKey(row.model)} className={styles.cannotItem}>
-                  <span className={styles.modelName} data-model-name>
-                    {row.model.modelName}
-                  </span>
-                  <span className={styles.modelCardProvider}>{row.model.provider}</span>
-                  <span className={styles.cannotReason} data-reason>
-                    {verdict.eligible ? '' : verdict.reason}
-                  </span>
+                <li key={rowKey(row.model)}>
+                  <div className={styles.cannotItem}>
+                    <span className={styles.modelName} data-model-name>
+                      {row.model.modelName}
+                    </span>
+                    <span className={styles.modelCardProvider}>{row.model.provider}</span>
+                    <span className={styles.cannotReason} data-reason>
+                      <FloorWarnings model={row.model} />
+                      {verdict.eligible ? '' : verdict.reason}
+                    </span>
+                    {showHidden && <BlockedDetails model={row.model} />}
+                  </div>
                 </li>
               );
             })}

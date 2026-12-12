@@ -684,6 +684,27 @@ describe('parseSettingsProjection', () => {
     expect(() => parseSettingsProjection(value)).not.toThrow();
   });
 
+  it('accepts bounded requested token counts only on cut-off records', () => {
+    const value = validProjection();
+    const facts = (value.models as Record<string, unknown>[])[0].capabilityFacts as {
+      evidence: Record<string, unknown>[];
+    };
+    const attempt = {
+      state: 'inconclusive',
+      detail: 'cut_off',
+      method: 'chat-stream-tools',
+      requestedTokens: 2048,
+    };
+    facts.evidence[0].lastAttempt = attempt;
+    expect(
+      parseSettingsProjection(value).models[0].capabilityFacts.evidence[0].lastAttempt
+    ).toEqual(attempt);
+    attempt.requestedTokens = -1;
+    expect(() => parseSettingsProjection(value)).toThrow();
+    facts.evidence[0].lastAttempt = { ...attempt, requestedTokens: 20, detail: 'check_failed' };
+    expect(() => parseSettingsProjection(value)).toThrow();
+  });
+
   it('[#459] reads access, unlisted facts, listing and the store status back', () => {
     const value = validProjection();
     value.capabilityStore = 'memory-only';

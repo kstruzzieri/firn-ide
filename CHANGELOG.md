@@ -69,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list or saved evidence, chat and streaming can remain "not verified" until
   the model is refreshed or checked. (#459)
 
+- In Golem Configuration, the model row shows whether the model can run
+  Golem separately from the last success or refusal for the current key.
+  Review access opens that provider's key field. Details and card popups
+  show when each saved answer was recorded, which answers count only for
+  this session, and when Firn could not read its capability store. (#459)
+
 - Golem runs on go-llm v0.8.0. Chat now states its read-only limit to the
   runtime, which refuses any tool other than its four file reads. When a
   model's reply holds only its reasoning and no answer, Golem asks once more

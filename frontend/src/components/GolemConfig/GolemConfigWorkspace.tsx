@@ -118,6 +118,7 @@ import {
   SOURCE_LOADING_ID,
   SOURCE_PICKER_ID,
 } from './SourcePicker';
+import { CapabilityContext } from './capabilityContext';
 import { GOLEM_CHANGE_ID, GOLEM_ROW_KEY, GolemModelCard } from './GolemModelCard';
 import { GOLEM_USE_CASE } from './golemModel';
 import { endpointScope } from '../../utils/golemConsentScope';
@@ -334,7 +335,14 @@ type Phase =
  */
 type Body = Pick<
   SettingsProjection,
-  'state' | 'readOnly' | 'editable' | 'routes' | 'models' | 'providers' | 'diagnostics'
+  | 'state'
+  | 'readOnly'
+  | 'editable'
+  | 'capabilityStore'
+  | 'routes'
+  | 'models'
+  | 'providers'
+  | 'diagnostics'
 >;
 
 /** A blank source is frontend builder state: no document exists yet (§3.3). */
@@ -2622,7 +2630,15 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 ))}
               </section>
             ) : (
-              <>
+              <CapabilityContext.Provider
+                value={{
+                  store: body.capabilityStore,
+                  changes: draft.changes,
+                  reviewAccess: canEdit
+                    ? (provider) => requestEditor(`provider-key:${provider}`)
+                    : undefined,
+                }}
+              >
                 <GolemModelCard
                   // A document move re-derives the picker; a lock only hides
                   // it (it is unmounted while the surface is not editable).
@@ -2704,7 +2720,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                     unstagedEditors.has(GOLEM_ROW_KEY) ? SHARED_BLOCKED_BY_GOLEM : ''
                   }
                 />
-              </>
+              </CapabilityContext.Provider>
             )}
 
             {/*

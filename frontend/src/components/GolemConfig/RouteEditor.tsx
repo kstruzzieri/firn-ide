@@ -69,6 +69,7 @@ import {
   type CapabilityAnswers,
   withoutAssertions,
   floorShortfalls,
+  providerMove,
   routeFactsOf,
   governedUseCasesOf,
   isFallbackTarget,
@@ -99,7 +100,8 @@ import {
 import { listUseCases } from '../../utils/listUseCases';
 import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
 import { AbilityChips } from './AbilityChips';
-import { capabilityAnswers, golemSummary } from './golemModel';
+import { AccessLine, CapabilityDetails, FloorWarnings } from './CapabilityDetails';
+import { golemSummary } from './golemModel';
 import styles from './GolemConfig.module.css';
 import { ModelBand } from './ModelBand';
 import { canonicalCaps } from './modelRows';
@@ -1333,15 +1335,20 @@ export function RouteEditor({
   /**
    * #490: the picker's strip for whichever card it reads out — what that card
    * would expose against Golem's floor, then Details: every capability, its
-   * answer and source, each card's where this model's cards disagree.
+   * saved answer and source. The preview accounts for staged changes.
    */
   const golemStrip = (model: ModelProjection): ReactNode => {
     const card = cardRole(model);
     return (
       <>
         <p className={styles.detailCard} data-testid="golem-summary">
-          {golemSummary(previewFor(card).answers)}
+          <FloorWarnings model={card} />
+          {golemSummary(
+            previewFor(card).answers,
+            providerMove(draft.changes, card.provider) ? [] : card.capabilityFacts.evidence
+          )}
         </p>
+        <AccessLine model={card} />
         <button
           type="button"
           className={`${styles.button} ${styles.small} ${styles.quiet}`}
@@ -1354,14 +1361,7 @@ export function RouteEditor({
           <span className={styles.srOnly}>{` of ${model.modelName}`}</span>
         </button>
         <div id={`${id}-details`} hidden={!detailsOpen}>
-          <ul role="list" className={styles.answers}>
-            {capabilityAnswers(card).map(({ cap, answer, source }) => (
-              <li key={cap}>
-                <span className={styles.identifier}>{cap}</span>
-                {`: ${answer}, ${source}`}
-              </li>
-            ))}
-          </ul>
+          <CapabilityDetails evidence={card.capabilityFacts.evidence} />
           {/* [#506] Plain text, read with Details: what a missing window costs chat. */}
           {card.contextWindow === undefined && (
             <p className={styles.fieldHint}>{`${WINDOW_UNSET} ${WINDOW_IN_FILE}`}</p>

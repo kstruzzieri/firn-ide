@@ -179,6 +179,7 @@ export function ProvidersCard({
    */
   const [pendingFocus, setPendingFocus] = useState<{
     elementId: string;
+    reviewKey?: boolean;
     /**
      * A strip's identity: `elementId` is then a suffix of that strip's editor id
      * as the next render has it. Staged strips take positional ids, and Done can
@@ -251,6 +252,8 @@ export function ProvidersCard({
     // — the honest target — rather than on something that cannot take focus.
     const change = stagedFor(focusRequest.changeId);
     setPendingFocus({
+      // Review access targets the input. Apply chips still target the editor.
+      reviewKey: namespace === 'provider-key' && change === undefined,
       elementId:
         change?.kind === 'provider-update' && change.endpoint !== undefined
           ? `${editorId}-endpoint`
@@ -275,8 +278,17 @@ export function ProvidersCard({
       pendingFocus.strip === undefined
         ? ''
         : strips.find((entry) => entry.identity === pendingFocus.strip)?.editorId;
-    if (prefix !== undefined && (!pendingFocus.ifLost || document.activeElement === document.body))
-      document.getElementById(`${prefix}${pendingFocus.elementId}`)?.focus();
+    if (
+      prefix !== undefined &&
+      (!pendingFocus.ifLost || document.activeElement === document.body)
+    ) {
+      const target = document.getElementById(`${prefix}${pendingFocus.elementId}`);
+      const key = pendingFocus.reviewKey
+        ? document.getElementById(`${pendingFocus.elementId}-key`)
+        : null;
+      // An unfinished Clear key disables the input. Keep that edit intact.
+      (key instanceof HTMLInputElement && !key.disabled ? key : target)?.focus();
+    }
     setPendingFocus(null);
     // Runs once per request, reading `strips` from the render that request
     // committed with; a strips change alone must not move focus again.

@@ -32,7 +32,7 @@ export const GOLEM_FLOOR: readonly CapabilityName[] = USE_CASE_FLOORS.get(GOLEM_
 export type GolemModelVerdict = { eligible: true } | { eligible: false; reason: string };
 
 /** "Tool support not verified", "Streaming not verified": a missing answer, by capability. */
-const NOT_VERIFIED: Record<CapabilityName, string> = {
+export const NOT_VERIFIED: Record<CapabilityName, string> = {
   chat: 'Chat not verified',
   generate: 'Generation not verified',
   stream: 'Streaming not verified',
@@ -48,8 +48,10 @@ const NOT_VERIFIED: Record<CapabilityName, string> = {
  * definite no means ("Can't stream").
  */
 export function golemModelVerdict(
-  model: ModelProjection,
-  short: readonly FloorShortfall[]
+  model: Pick<ModelProjection, 'modelName' | 'type'> &
+    Partial<Pick<ModelProjection, 'capabilityFacts'>>,
+  short: readonly FloorShortfall[],
+  moved = false
 ): GolemModelVerdict {
   if (short.length === 0) return { eligible: true };
   // The card's own type says why chat is short, in the words its answer
@@ -57,7 +59,11 @@ export function golemModelVerdict(
   // answered (the type answers only what it can do). When chat is not short
   // (a dense role on the same model answers it), the reason is what is.
   const chat = short.find((shortfall) => shortfall.cap === 'chat');
-  if (model.type === 'embedding' && chat !== undefined)
+  if (
+    model.type === 'embedding' &&
+    chat !== undefined &&
+    (!chat.unverified || short.every((item) => item.unverified))
+  )
     return {
       eligible: false,
       reason:
@@ -69,7 +75,15 @@ export function golemModelVerdict(
   const reason = CAPABILITY_NAMES.flatMap((cap) => {
     const shortfall = byCap.get(cap);
     if (shortfall === undefined) return [];
-    if (shortfall.unverified === true) return [NOT_VERIFIED[cap]];
+    if (shortfall.unverified === true)
+      return [
+        unverified(
+          cap,
+          moved
+            ? undefined
+            : model.capabilityFacts?.evidence.find((entry) => entry.capability === cap)
+        ),
+      ];
     return [
       cap === 'tool_call'
         ? 'No tool support'
@@ -81,37 +95,78 @@ export function golemModelVerdict(
   return { eligible: false, reason };
 }
 
-/**
- * The detail strip's one-line summary over Golem's floor: a needed answer
- * that is not a plain yes leads, then the yeses grouped. It names no source.
- */
-export function golemSummary(answers: CapabilityAnswers): string {
+/** A check's bounded finding. A cut-off reports a finish reason, not a token count. */
+export function checkResult(
+  entry: Pick<CapabilityEvidence, 'detail' | 'method' | 'requestedTokens'>
+): string {
+  switch (entry.detail) {
+    case 'tool_ignored':
+    case 'tool_not_called':
+      return 'Test returned no tool call';
+    case 'cut_off':
+      return entry.requestedTokens === undefined
+        ? 'Test reply was cut off at the token limit'
+        : `Test reply was cut off (${entry.requestedTokens.toLocaleString('en-US')} tokens requested)`;
+    case 'request_rejected':
+      return 'Provider refused the test request';
+    case 'tool_call_invalid':
+      return 'Test returned an unusable tool call';
+    default:
+      return entry.method === 'ollama-show'
+        ? 'Ollama did not report this capability'
+        : 'Last check got no usable answer';
+  }
+}
+
+export const UNSAVED =
+  'Not saved, so Firn cannot use it yet. Check again when the store is available.';
+
+export function checkAction(entry: CapabilityEvidence): string {
+  switch (entry.detail) {
+    case 'tool_ignored':
+    case 'tool_not_called':
+      return 'Check again or choose another model';
+    case 'request_rejected':
+    case 'cut_off':
+    case 'tool_call_invalid':
+      return 'Choose another model';
+    default:
+      return 'Check again';
+  }
+}
+
+function unverified(cap: CapabilityName, entry?: CapabilityEvidence): string {
+  if (entry?.unsaved) return UNSAVED;
+  if (entry?.state === 'inconclusive') return `${checkResult(entry)} · ${checkAction(entry)}`;
+  return NOT_VERIFIED[cap];
+}
+
+/** The summary describes the prospective masks. Details always names the saved evidence. */
+export function golemSummary(
+  answers: CapabilityAnswers,
+  evidence: readonly CapabilityEvidence[] = []
+): string {
   const yes = GOLEM_FLOOR.filter((cap) => answers.caps.includes(cap));
   const parts = GOLEM_FLOOR.filter((cap) => !answers.caps.includes(cap)).map((cap) =>
-    answers.knownCaps.includes(cap) ? `${cap}: no` : `${cap}: not verified`
+    answers.knownCaps.includes(cap)
+      ? `${cap}: no`
+      : unverified(
+          cap,
+          evidence.find((entry) => entry.capability === cap)
+        )
   );
   if (yes.length > 0) parts.push(`${yes.join(', ')}: yes`);
   return parts.join(' · ');
 }
 
-/** One row of Details: a capability, its answer and where it came from. */
-export interface CapabilityAnswer {
-  cap: CapabilityName;
-  answer: string;
-  source: string;
-}
-
-/** Where an answer came from, in words. */
-function sourceWords(entry: CapabilityEvidence): string {
+export function sourceWords(entry: CapabilityEvidence): string {
   switch (entry.source) {
     case 'explicit':
       return entry.state === 'yes'
         ? 'listed in the configuration'
         : 'not listed in the configuration';
     case 'probe':
-      return entry.method === 'chat-stream-tools' || entry.method === 'chat-stream'
-        ? 'checked with a streamed test request'
-        : 'checked with a test request';
+      return 'checked';
     case 'observed':
       return 'seen in a run';
     case 'provider':
@@ -124,51 +179,23 @@ function sourceWords(entry: CapabilityEvidence): string {
         : '';
       return types === '' ? 'assumed from the model type' : `assumed from type ${types}`;
     }
-    case 'history':
-      return entry.history === undefined
-        ? 'not counted: an earlier check'
-        : `not counted: checked earlier under provider ${entry.history.provider}`;
     default:
       return 'no source has answered';
   }
 }
 
-/** What an inconclusive check found, by its bounded detail code. */
-const INCONCLUSIVE: Partial<Record<NonNullable<CapabilityEvidence['detail']>, string>> = {
-  tool_ignored: 'test returned no tool call',
-  tool_not_called: 'test returned no tool call',
-  cut_off: 'test reply was cut off',
-  request_rejected: 'provider refused the test request',
-  check_failed: 'last check got no usable answer',
-  tool_call_invalid: 'test returned an unusable tool call',
-};
-
-/** An answer as a word: yes, no, not verified, or what an inconclusive check found. */
-function answerWords(entry: CapabilityEvidence): string {
-  if (entry.unsaved === true) return 'not saved, so Firn cannot use it yet';
-  switch (entry.state) {
-    case 'yes':
-      return entry.stale === true ? 'yes, may have changed' : 'yes';
-    case 'no':
-      return 'no';
-    case 'inconclusive':
-      return (entry.detail && INCONCLUSIVE[entry.detail]) ?? 'last check settled nothing';
-    default:
-      return 'not verified';
-  }
-}
-
-/**
- * Details for a card: every capability, its answer, and where it came from,
- * from go-llm's evidence (#459). Every card naming the same model shares one
- * explanation, so there is nothing to reconcile across them.
- */
-export function capabilityAnswers(card: ModelProjection): CapabilityAnswer[] {
-  return card.capabilityFacts.evidence.map((entry) => ({
-    cap: entry.capability,
-    answer: answerWords(entry),
-    source: sourceWords(entry),
-  }));
+/** Local calendar days, even over a daylight-saving change. Never give clock skew a negative age. */
+export function evidenceDate(at: string, now: Date): { age: string; date: string } | null {
+  const then = new Date(at);
+  if (!Number.isFinite(then.getTime())) return null;
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = (day(now) - day(then)) / 86_400_000;
+  const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
+  const date = new Date(day(then)).toISOString().slice(0, 10);
+  if (minutes < 1) return { age: 'just now', date };
+  if (minutes < 60) return { age: `${minutes} minute${minutes === 1 ? '' : 's'} ago`, date };
+  if (days < 1) return { age: 'today', date };
+  return { age: days === 1 ? 'yesterday' : `${days} days ago`, date };
 }
 
 /** The chat panel's own badge words for where a model runs. */

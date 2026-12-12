@@ -256,6 +256,7 @@ export interface CancelSettingsApplyResult {
 
 /** A profile preview: the projection minus sourceOrigin and revision. */
 export interface ProfileDraftProjection {
+  capabilityStore?: SettingsProjection['capabilityStore'];
   state: Extract<SettingsState, 'ready' | 'limited'>;
   readOnly: boolean;
   editable: boolean;
@@ -929,6 +930,7 @@ export function parseProfileDraftProjection(value: unknown): ProfileDraftProject
       'state',
       'readOnly',
       'editable',
+      'capabilityStore',
       'routes',
       'models',
       'providers',
@@ -956,6 +958,9 @@ export function parseProfileDraftProjection(value: unknown): ProfileDraftProject
     return contractError();
   return {
     state,
+    ...(projection.capabilityStore !== undefined
+      ? { capabilityStore: projection.capabilityStore }
+      : {}),
     readOnly: projection.readOnly,
     editable: projection.editable,
     routes: projection.routes,
@@ -2044,7 +2049,7 @@ export const withoutAssertions = (changes: readonly Change[]): Change[] =>
  * format, and whether the format is among what moves. Saved answers belong to
  * the endpoint and format they were checked at, so none carries over.
  */
-const providerMove = (
+export const providerMove = (
   changes: readonly Change[],
   provider: string
 ): { format: boolean } | undefined => {

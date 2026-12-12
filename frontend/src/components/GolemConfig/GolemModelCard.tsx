@@ -14,9 +14,18 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ModelProjection, ProviderProjection, RouteProjection } from '../../types/golem';
-import { changeStableID, type Change, type Draft } from '../../types/golemConfig';
+import {
+  answersAfter,
+  floorShortfalls,
+  providerMove,
+  stagedAnswersOf,
+  changeStableID,
+  type Change,
+  type Draft,
+} from '../../types/golemConfig';
 import { Staged, Was } from './Cell';
-import { CLASSIFICATION_LABEL, GOLEM_USE_CASE } from './golemModel';
+import { AccessLine, FloorWarnings, CapabilityDetails } from './CapabilityDetails';
+import { CLASSIFICATION_LABEL, GOLEM_USE_CASE, golemModelVerdict } from './golemModel';
 import styles from './GolemConfig.module.css';
 import { RouteEditor } from './RouteEditor';
 
@@ -120,6 +129,26 @@ export function GolemModelCard({
   // its per-card verdicts on it.
   const base = useMemo(() => ({ routes: [...routes], models: [...models] }), [routes, models]);
 
+  // Re-read the exact selector even on a same-revision refresh. A new manual
+  // declaration has no access history in this projection.
+  const card =
+    stagedModel === null
+      ? applied
+      : models.find(
+          (model) =>
+            model.provider === stagedModel.provider && model.modelName === stagedModel.model
+        );
+  const answers =
+    staged?.kind === 'route'
+      ? stagedAnswersOf(base, changes, staged)
+      : applied && answersAfter(base, changes, applied);
+  const short = answers && floorShortfalls(answers, [GOLEM_USE_CASE]);
+  const target = card ?? (stagedModel && { modelName: stagedModel.model, type: stagedModel.type });
+  const verdict =
+    target &&
+    short &&
+    golemModelVerdict(target, short, card ? !!providerMove(changes, card.provider) : false);
+
   const unavailable = !editable && lockReason !== '';
 
   return (
@@ -165,6 +194,26 @@ export function GolemModelCard({
         </button>
       </div>
       <p className={styles.golemLine}>Runs Golem chat and commit messages.</p>
+      {verdict && (
+        <p className={styles.golemLine}>
+          {card && <FloorWarnings model={card} />}
+          {verdict.eligible ? (
+            'Can run Golem'
+          ) : (
+            <>
+              {short?.some((item) => !item.unverified) && "Can't run Golem · "}
+              {verdict.reason}
+            </>
+          )}
+        </p>
+      )}
+      {card && <AccessLine model={card} />}
+      {unavailable && card && (
+        <details className={styles.golemLine}>
+          <summary>Details of {card.modelName}</summary>
+          <CapabilityDetails evidence={card.capabilityFacts.evidence} />
+        </details>
+      )}
       {unavailable && (
         <p id={LOCK_ID} className={styles.fieldHint}>
           {lockReason}

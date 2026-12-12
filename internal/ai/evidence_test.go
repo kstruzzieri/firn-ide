@@ -305,6 +305,22 @@ func TestLimitedProjectionOnlyReadsAgentEvidence(t *testing.T) {
 	}
 }
 
+func TestEvidenceCutOffReportsRecipeLimit(t *testing.T) {
+	method := fingerprint.MethodChatStreamTools
+	recipe, ok := fingerprint.RecipeFor(method)
+	if !ok || recipe.MaxOutputTokensPerRequest == 0 {
+		t.Fatal("tool check has no output limit")
+	}
+	attempt := &provider.CheckedAnswer{State: "inconclusive", Method: method, Detail: fingerprint.DetailCutOff}
+	fact := projectFact(provider.CapabilityFact{Method: method, Detail: fingerprint.DetailCutOff, LastAttempt: attempt})
+	if fact.RequestedTokens != recipe.MaxOutputTokensPerRequest || fact.LastAttempt.RequestedTokens != fact.RequestedTokens {
+		t.Fatalf("lost recipe limit: %+v", fact)
+	}
+	if projectFact(provider.CapabilityFact{Method: method}).RequestedTokens != 0 {
+		t.Fatal("limit shown without a cut-off")
+	}
+}
+
 func TestEvidenceStaleNameOnlyYesStillCounts(t *testing.T) {
 	s := openTestEvidenceStore(t, t.TempDir())
 	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")

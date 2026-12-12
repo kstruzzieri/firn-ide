@@ -14,6 +14,8 @@
  */
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { CapabilityEvidence } from '../../types/golem';
+import { CapabilityDetails } from './CapabilityDetails';
 import styles from './GolemConfig.module.css';
 
 export interface CardInfo {
@@ -21,6 +23,7 @@ export interface CardInfo {
   type: string;
   facts: string;
   abilities: string;
+  evidence: readonly CapabilityEvidence[];
   notes: { role: string; description: string }[];
   /** False where roles are not shown (#490's picker): the notes read unlabelled. */
   showRoles?: boolean;
@@ -46,7 +49,10 @@ export function ModelCardPopup({
   onLeave: (event: React.MouseEvent) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState({ left: 16, top: 8 });
+  const [place, setPlace] = useState<{ left: number; top: number; maxHeight?: number }>({
+    left: 16,
+    top: 8,
+  });
   // The parent reads the card at render and hands a fresh `info` object each
   // time; placement depends on its CONTENT (a rewritten note re-measures), not
   // its identity, or every band render would re-register the listeners.
@@ -60,10 +66,22 @@ export function ModelCardPopup({
       if (node === null) return;
       const r = anchor.getBoundingClientRect();
       const w = node.offsetWidth;
-      const h = node.offsetHeight;
-      let top = r.bottom + 6;
-      if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
-      setPlace({ left: Math.max(16, Math.min(r.left, window.innerWidth - w - 16)), top });
+      // Seven answers may fit on neither side. Scroll the larger side
+      // rather than covering the card the user is about to click.
+      const h = Math.max(
+        node.offsetHeight,
+        node.scrollHeight + node.offsetHeight - node.clientHeight
+      );
+      const below = window.innerHeight - 8 - r.bottom - 6;
+      const above = r.top - 8 - 6;
+      const flip = h > below && above > below;
+      const maxHeight = Math.max(0, flip ? above : below);
+      const top = flip ? Math.max(8, r.top - Math.min(h, maxHeight) - 6) : r.bottom + 6;
+      setPlace({
+        left: Math.max(16, Math.min(r.left, window.innerWidth - w - 16)),
+        top,
+        maxHeight,
+      });
     };
     measure();
     window.addEventListener('scroll', measure, true);
@@ -94,7 +112,7 @@ export function ModelCardPopup({
       className={styles.cardPop}
       role="tooltip"
       id={id}
-      style={{ left: place.left, top: place.top }}
+      style={place}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
     >
@@ -114,6 +132,10 @@ export function ModelCardPopup({
       <div className={styles.cardPopRow}>
         <span className={styles.cardPopKey}>can do</span>
         <span className={styles.cardPopVal}>{info.abilities}</span>
+      </div>
+      <div className={styles.cardPopDetails}>
+        <span className={styles.cardPopKey}>Details</span>
+        <CapabilityDetails evidence={info.evidence} />
       </div>
       {info.notes.length > 0 && (
         <div className={styles.cardPopRow}>

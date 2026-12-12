@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  capabilityAnswers,
+  evidenceDate,
   golemModelVerdict,
   golemSummary,
   GOLEM_FLOOR,
@@ -84,6 +84,14 @@ describe('golemModelVerdict', () => {
     });
   });
 
+  it('keeps a definite no when an embedding model has no answer for chat', () => {
+    const verdict = golemModelVerdict(model({ type: 'embedding' }), [
+      { cap: 'chat', useCases: ['agent'], unverified: true },
+      { cap: 'tool_call', useCases: ['agent'] },
+    ]);
+    expect(verdict).toEqual({ eligible: false, reason: 'Chat not verified · No tool support' });
+  });
+
   it('names every other missing capability in canonical order', () => {
     expect(
       golemModelVerdict(model(), [
@@ -101,46 +109,31 @@ describe('golemModelVerdict', () => {
 describe('golemSummary', () => {
   it('[#459] leads with what is not a plain yes, and never calls a missing answer no', () => {
     const facts = derivedFacts(['chat', 'stream']);
-    expect(golemSummary(facts)).toBe('tool_call: not verified · chat, stream: yes');
+    expect(golemSummary(facts)).toBe('Tool support not verified · chat, stream: yes');
     expect(golemSummary(listedFacts(['chat', 'stream']))).toBe('tool_call: no · chat, stream: yes');
   });
 });
 
-describe('capabilityAnswers', () => {
-  it('[#459] says each answer and where it came from', () => {
-    const facts = derivedFacts(['chat', 'generate', 'stream']);
-    facts.evidence[0] = { capability: 'chat', state: 'yes', source: 'type', method: 'type:dense' };
-    facts.evidence[4] = {
-      capability: 'tool_call',
-      state: 'yes',
-      source: 'probe',
-      stale: true,
-      checkedAt: '2026-10-01T00:00:00Z',
-    };
-    const lines = capabilityAnswers(model({ capabilityFacts: facts }));
-    expect(lines.find(({ cap }) => cap === 'chat')).toEqual({
-      cap: 'chat',
-      answer: 'yes',
-      source: 'assumed from type dense',
-    });
-    expect(lines.find(({ cap }) => cap === 'tool_call')).toEqual({
-      cap: 'tool_call',
-      answer: 'yes, may have changed',
-      source: 'checked with a test request',
-    });
-    expect(lines.find(({ cap }) => cap === 'thinking')).toEqual({
-      cap: 'thinking',
-      answer: 'not verified',
-      source: 'no source has answered',
-    });
+describe('evidenceDate', () => {
+  const now = new Date(2026, 11, 12, 12);
+  it.each([
+    [1, 'just now'],
+    [0, 'just now'],
+    [-1, '1 minute ago'],
+    [-2, '2 minutes ago'],
+    [-60, 'today'],
+    [-1440, 'yesterday'],
+    [-41 * 1440, '41 days ago'],
+  ])('formats an offset of %i minutes', (offset, expected) => {
+    const at = new Date(now.getTime() + offset * 60_000);
+    expect(evidenceDate(at.toISOString(), now)?.age).toBe(expected);
   });
 
-  it('[#459] shows an answer whose save failed as not saved', () => {
-    const facts = derivedFacts(['chat']);
-    facts.evidence[4] = { capability: 'tool_call', state: 'yes', source: 'probe', unsaved: true };
-    expect(capabilityAnswers(model({ capabilityFacts: facts }))[4].answer).toBe(
-      'not saved, so Firn cannot use it yet'
-    );
+  it('uses the local calendar for the visible day and accessible date', () => {
+    expect(
+      evidenceDate(new Date(2026, 11, 11, 23, 45).toISOString(), new Date(2026, 11, 12, 1))
+    ).toEqual({ age: 'yesterday', date: '2026-12-11' });
+    expect(evidenceDate('invalid', now)).toBeNull();
   });
 });
 

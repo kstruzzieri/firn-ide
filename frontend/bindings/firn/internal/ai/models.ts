@@ -221,6 +221,7 @@ export class CapabilityEvidence {
     "flag"?: EvidenceFlag | null;
     "otherAdapter"?: EvidenceOtherAdapter | null;
     "history"?: EvidenceHistory | null;
+    "requestedTokens"?: number;
 
     /** Creates a new CapabilityEvidence instance. */
     constructor($$source: Partial<CapabilityEvidence> = {}) {
@@ -698,6 +699,7 @@ export class EvidenceAnswer {
     "detail"?: string;
     "at"?: string;
     "unsaved"?: boolean;
+    "requestedTokens"?: number;
 
     /** Creates a new EvidenceAnswer instance. */
     constructor($$source: Partial<EvidenceAnswer> = {}) {
@@ -1268,6 +1270,7 @@ export class ProfileDraftProjection {
     "models": ModelProjection[];
     "providers": ProviderProjection[];
     "diagnostics": Diagnostic[];
+    "capabilityStore"?: string;
 
     /** Creates a new ProfileDraftProjection instance. */
     constructor($$source: Partial<ProfileDraftProjection> = {}) {

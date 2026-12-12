@@ -653,13 +653,14 @@ type DestinationGrantsResult struct {
 // ProfileDraftProjection is a profile preview: the settings projection minus
 // sourceOrigin and revision, always credential-free.
 type ProfileDraftProjection struct {
-	State       string               `json:"state"`
-	ReadOnly    bool                 `json:"readOnly"`
-	Editable    bool                 `json:"editable"`
-	Routes      []RouteProjection    `json:"routes"`
-	Models      []ModelProjection    `json:"models"`
-	Providers   []ProviderProjection `json:"providers"`
-	Diagnostics []Diagnostic         `json:"diagnostics"`
+	State           string               `json:"state"`
+	ReadOnly        bool                 `json:"readOnly"`
+	Editable        bool                 `json:"editable"`
+	Routes          []RouteProjection    `json:"routes"`
+	Models          []ModelProjection    `json:"models"`
+	Providers       []ProviderProjection `json:"providers"`
+	Diagnostics     []Diagnostic         `json:"diagnostics"`
+	CapabilityStore string               `json:"capabilityStore,omitempty"`
 }
 
 // ProfileDiagnostic is the closed profile-store finding. Paths never cross.
@@ -796,7 +797,8 @@ func LoadGolemProfile(ctx context.Context, id string, explain evidenceExplainer)
 	return GolemProfileLoadResult{
 		Status: "loaded", ProfileID: id, SourceRevision: revision,
 		Projection: &ProfileDraftProjection{
-			State: p.State, ReadOnly: p.ReadOnly, Editable: p.Editable,
+			CapabilityStore: p.CapabilityStore,
+			State:           p.State, ReadOnly: p.ReadOnly, Editable: p.Editable,
 			Routes: p.Routes, Models: p.Models, Providers: p.Providers,
 			Diagnostics: p.Diagnostics,
 		},
