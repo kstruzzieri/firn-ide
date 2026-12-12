@@ -3421,6 +3421,57 @@ func TestApplySettingsRemovingTheLastRedundantOwnerDropsItsListFirst(t *testing.
 	}
 }
 
+func TestRemovalGuardGatedRunReusesTheDryRunsDecision(t *testing.T) {
+	// The dry and gated runs read the store separately. An answer golem saves
+	// in between must not make them decide old-m's redundant list
+	// differently (#459): the gated run reuses the dry run's decision.
+	parse := func() *config.Document {
+		t.Helper()
+		doc, err := config.ParseDocument([]byte(orphanedMaskJSON), config.Origin{Source: config.OriginProgrammatic}, config.DocumentOptions{})
+		if err != nil {
+			t.Fatalf("ParseDocument: %v", err)
+		}
+		return doc
+	}
+	sel := modelSelector{provider: "ollama", model: "chat-model"}
+	// Config-only: the openai-compat type floor answers chat and stream with
+	// or without the list, so chat-m's verdict holds and the list may go.
+	var drop evidenceExplainer
+	// Without the list nothing answers chat: chat-m's verdict would change.
+	keep := evidenceExplainer(func(cfg *config.Config, _ *modelSelector, _ bool) capabilityEvidence {
+		ev := configOnlyEvidence(cfg)
+		if !holdsList(cfg, sel) {
+			ev.models[sel] = modelEvidence{}
+		}
+		return ev
+	})
+	listOf := func(doc *config.Document) []string { return doc.Config().Models["old-m"].Capabilities }
+
+	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}, explain: drop, keepsList: map[string]bool{}}
+	if res := dropRedundantListBeforeRemoval(parse(), "old-m", dry); res != nil {
+		t.Fatalf("dry run: %+v", res)
+	}
+	if kept, decided := dry.keepsList["old-m"]; !decided || kept {
+		t.Fatalf("dry decision = %v (decided %v), want drop", kept, decided)
+	}
+	gated := &applyGates{explain: keep, keepsList: dry.keepsList, confirmed: map[string]bool{}}
+	doc := parse()
+	if res := dropRedundantListBeforeRemoval(doc, "old-m", gated); res != nil {
+		t.Fatalf("gated run: %+v", res)
+	}
+	if got := listOf(doc); len(got) != 0 {
+		t.Fatalf("gated run kept %v, which the dry run dropped", got)
+	}
+	// The control: read alone, the gated run's evidence keeps the list.
+	alone := parse()
+	if res := dropRedundantListBeforeRemoval(alone, "old-m", &applyGates{explain: keep, confirmed: map[string]bool{}}); res != nil {
+		t.Fatalf("control run: %+v", res)
+	}
+	if got := listOf(alone); len(got) == 0 {
+		t.Fatal("control: the gated reading alone dropped the list; the test proves nothing")
+	}
+}
+
 // mixedTypeMaskJSON: old-m, routed by nothing, holds the dense list on
 // chat-model beside a list-less dense sibling AND a list-less embedding
 // sibling. go-llm reads old-m's list as the selector-wide mask: the

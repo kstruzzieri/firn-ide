@@ -507,6 +507,34 @@ describe('parseSettingsProjection', () => {
       },
     ],
     [
+      'unlisted facts with a yes they do not count as answered',
+      (v: Record<string, unknown>) => {
+        (v.models as Record<string, unknown>[])[0].unlistedFacts = {
+          caps: ['chat', 'tool_call'],
+          knownCaps: ['chat'],
+        };
+      },
+    ],
+    [
+      'unlisted facts out of canonical order',
+      (v: Record<string, unknown>) => {
+        (v.models as Record<string, unknown>[])[0].unlistedFacts = {
+          caps: ['stream', 'chat'],
+          knownCaps: ['stream', 'chat'],
+        };
+      },
+    ],
+    [
+      'unlisted facts with a key the producer never sends',
+      (v: Record<string, unknown>) => {
+        (v.models as Record<string, unknown>[])[0].unlistedFacts = {
+          caps: [],
+          knownCaps: [],
+          evidence: [],
+        };
+      },
+    ],
+    [
       'a listing showing more models than it counts',
       (v: Record<string, unknown>) => {
         (v.providers as Record<string, unknown>[])[0].listing = { models: ['a', 'b'], total: 1 };
@@ -646,7 +674,7 @@ describe('parseSettingsProjection', () => {
     expect(p.models[0].exposedCapabilities).toContain('tool_call');
   });
 
-  it('[#459] reads access, listing and the store status back', () => {
+  it('[#459] reads access, unlisted facts, listing and the store status back', () => {
     const value = validProjection();
     value.capabilityStore = 'memory-only';
     (value.models as Record<string, unknown>[])[0].access = {
@@ -659,8 +687,16 @@ describe('parseSettingsProjection', () => {
       models: ['zai-org/GLM-5.2'],
       total: 812,
     };
+    (value.models as Record<string, unknown>[])[0].unlistedFacts = {
+      caps: ['chat', 'stream'],
+      knownCaps: ['chat', 'stream', 'tool_call'],
+    };
     const p = parseSettingsProjection(value);
     expect(p.capabilityStore).toBe('memory-only');
+    expect(p.models[0].unlistedFacts).toEqual({
+      caps: ['chat', 'stream'],
+      knownCaps: ['chat', 'stream', 'tool_call'],
+    });
     expect(p.models[0].access).toEqual({
       state: 'refused',
       at: '2026-10-29T12:00:00Z',

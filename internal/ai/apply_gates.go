@@ -50,6 +50,11 @@ type applyGates struct {
 	// explain reads the capability evidence every floor is judged by (#459);
 	// nil judges from the config, catalog and type alone.
 	explain evidenceExplainer
+	// keepsList is the dry run's decision, per removed role, whether its
+	// redundant list must stay (sameSurvivorVerdicts). The gated run reuses
+	// it, so an answer golem saves between the two store reads cannot make
+	// them shape the document differently.
+	keepsList map[string]bool
 }
 
 // evidence is the capability evidence for cfg, every model.
@@ -113,8 +118,9 @@ func (g *applyGates) floors() map[string]provider.Capability {
 
 // deriveApplyGates runs the staged changes ungated on a scratch copy of the
 // source document and compares every default before and after. Gates only
-// refuse, they never shape a mutation, so the gated run that follows writes
-// the same document the scratch one did, or refuses.
+// refuse, with one exception the dry run settles: whether a removed role's
+// redundant list stays (keepsList), which the gated run reuses. So the gated
+// run that follows writes the same document the scratch one did, or refuses.
 func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision, explain evidenceExplainer) (*applyGates, *SettingsApplyResult) {
 	scratch, result := scratchSourceDocument(ctx, req, active)
 	if result != nil {
@@ -122,7 +128,7 @@ func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc
 	}
 	// The dry run reads the same evidence the gated run will: a decision a
 	// mutation takes from it (sameSurvivorVerdicts) is then the same in both.
-	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}, explain: explain}
+	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}, explain: explain, keepsList: map[string]bool{}}
 	if result := applyStagedChanges(scratch, req, consumed, dry, store, nil); result != nil {
 		return nil, result
 	}
@@ -140,6 +146,7 @@ func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc
 		narrowed:  narrowed,
 		changed:   changedRoles(before, after),
 		explain:   explain,
+		keepsList: dry.keepsList,
 	}
 	for _, useCases := range gates.confirm {
 		for _, useCase := range useCases {

@@ -2116,7 +2116,14 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	// The facts for upstream's gate are what the selector will answer once
 	// the list is gone: go-llm's evidence without it (#459).
 	unlisted := withoutLists(cfg, selector)
-	if !sameSurvivorVerdicts(cfg, unlisted, role, selector, gates) {
+	keep, decided := gates.keepsList[role]
+	if !decided || gates.dry {
+		keep = !sameSurvivorVerdicts(cfg, unlisted, role, selector, gates)
+		if gates.keepsList != nil {
+			gates.keepsList[role] = keep
+		}
+	}
+	if keep {
 		return nil // the list answers differently from the evidence: go-llm's refusal stands
 	}
 	caps, known := gates.selectorMasks(unlisted, selector, m.Type, role)

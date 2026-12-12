@@ -33,6 +33,7 @@ import {
   exposureAfter,
   answersAfter,
   answersOf,
+  factsAfterDraft,
   type CapabilityAnswers,
   floorShortfalls,
   governedUseCasesOf,
@@ -562,6 +563,22 @@ export function RoutingCard({
     return clauses.length === 0 ? text : `${text} ${clauses.join('; ')}.`;
   };
 
+  /**
+   * [#459] What a staged route's model answers: its group's assertion, else
+   * the facts it was staged with, unless the draft has since taken the
+   * destination's list away (`factsAfterDraft`), which a staging made before
+   * that departure cannot know.
+   */
+  const stagedAnswers = (change: RouteChange): CapabilityAnswers => {
+    if (change.assertCapabilities !== undefined) return answersOf(change);
+    const onto = base.models.find(
+      (model) =>
+        model.provider === change.modelFacts.provider && model.modelName === change.modelFacts.model
+    );
+    const after = onto === undefined ? undefined : factsAfterDraft(base, changes, onto);
+    return after === undefined || after === onto?.capabilityFacts ? answersOf(change) : after;
+  };
+
   /** One route row and its detail rows, as one table renders it. */
   const renderRoute = (useCase: string, index: number) => {
     const role = byUseCase.get(useCase) ?? null;
@@ -575,7 +592,7 @@ export function RoutingCard({
             model: staged.modelFacts.model,
             think: staged.thinkMode,
             caps: staged.exposedCaps,
-            answers: answersOf(staged),
+            answers: stagedAnswers(staged),
           }
         : staged?.kind === 'route-unassign' || applied === null
           ? null
@@ -588,12 +605,7 @@ export function RoutingCard({
               // role on its own set. Never empty: the editor and both
               // request parsers refuse an empty exposure [W5-1].
               caps: exposureAfter(base, changes, applied),
-              answers: answersAfter(
-                base,
-                changes,
-                applied,
-                providers.find((row) => row.name === applied.provider)?.apiFormat
-              ),
+              answers: answersAfter(base, changes, applied),
             };
     const markers = rows.get(useCase);
     const reach = routeReach.get(useCase);

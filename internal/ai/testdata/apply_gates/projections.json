@@ -89,7 +89,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -356,7 +368,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -542,7 +566,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -620,7 +656,19 @@
           "planning"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -698,7 +746,19 @@
           "vision"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       }
     ],
     "providers": [
@@ -821,7 +881,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -899,7 +971,19 @@
           "planning"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -985,7 +1069,19 @@
           "planning"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       }
     ],
     "providers": [
@@ -1104,7 +1200,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1186,7 +1294,19 @@
           "chat"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1270,7 +1390,19 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       }
     ],
     "providers": [
@@ -1393,7 +1525,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1598,7 +1742,21 @@
         "role": "agent",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1684,7 +1842,19 @@
         "role": "cc-agent",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1773,7 +1943,19 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -2509,7 +2691,21 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -2593,7 +2789,21 @@
           "chat"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -2674,7 +2884,21 @@
         "role": "judge",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -2905,7 +3129,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -2983,7 +3219,19 @@
           "embedding"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       }
     ],
     "providers": [
@@ -3102,7 +3350,19 @@
           "agent"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {

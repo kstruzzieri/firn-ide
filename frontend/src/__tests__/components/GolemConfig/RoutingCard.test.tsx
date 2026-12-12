@@ -967,6 +967,55 @@ describe('a join that writes no capability list (#512)', () => {
     expect(row).toHaveTextContent('needs embed');
   });
 
+  it('[#459] reads a staged route Not verified once a later departure takes its list away', () => {
+    // planning was staged onto shared-model while agent-role's list (tool_call
+    // yes) was there; agent is staged away after. The staged row reads what
+    // the model answers without the list, not the facts it was staged with.
+    const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const open = { caps: derivedDense, knownCaps: derivedDense };
+    const owner: ModelProjection = {
+      ...model,
+      role: 'agent-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: agentList,
+      capabilityFacts: listedFacts(agentList),
+      unlistedFacts: open,
+      exposedCapabilities: agentList,
+      capabilityOverride: agentList,
+      routedUseCases: ['agent'],
+    };
+    const planner: ModelProjection = {
+      ...model,
+      role: 'plan-role',
+      modelName: 'plan-model',
+      routedUseCases: ['planning'],
+    };
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'planning', role: 'plan-role' },
+      ],
+      [owner, planner],
+      change({
+        useCase: 'planning',
+        modelFacts: { provider: 'hosted', model: 'shared-model', type: 'dense' },
+        capabilityFacts: { caps: agentList, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: agentList,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      }),
+      change({
+        useCase: 'agent',
+        modelFacts: { provider: 'hosted', model: 'agent-model', type: 'dense' },
+        capabilityFacts: { caps: agentList, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: agentList,
+        thinkMode: '',
+      })
+    );
+    const row = screen.getByTestId('route-row-planning');
+    expect(within(row).getByText('Not verified')).toBeInTheDocument();
+  });
+
   it('[#459] reads a route Not verified once the selector loses the only list it ran on', () => {
     // agent's role holds shared-model's only list; planning's role derives and
     // shows that list. agent moving to its own model takes the list along, so

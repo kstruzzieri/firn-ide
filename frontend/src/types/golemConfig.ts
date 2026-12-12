@@ -42,10 +42,8 @@ import {
   readSettingsDiagnostic,
   utf8Length,
   type APIFormat,
-  type CapabilityEvidence,
   type CapabilityFacts,
   type CapabilityName,
-  type ModelCapabilityFacts,
   type ModelType,
   type ProviderProjection,
   type RouteProjection,
@@ -1893,10 +1891,10 @@ function selectorGroups(
  * earlier and touches the selector, in stable-id order. A holder whose only
  * route leaves for another selector is gone (a shared or fallback-referenced
  * one is forked and stays); a holder retyped in place keeps a list only when
- * the backend re-sends one (`assertedCapabilities`: a non-derived exposure, an
- * owner with another list, or being the sole holder), else its list goes;
- * a join or fork that asserts adds a holder. `exposure` is the group's
- * coalesced exposure, which every change onto the selector is sent with.
+ * the backend re-sends one (`assertedCapabilities`: the group asserts, or it
+ * is the sole holder), else its list goes; a join or fork onto a group that
+ * asserts adds a holder. `exposure` is the group's coalesced exposure, which
+ * every change onto the selector is sent with, its assertion too.
  * Overrides run in a later phase and change nothing here.
  */
 const listHoldersAt = (
@@ -1915,6 +1913,17 @@ const listHoldersAt = (
   }
   const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
   const modelOf = new Map(base.models.map((model) => [model.role, model]));
+  // [#459] Apply sends the group as coalesced: every change onto the selector
+  // carries its authority's assertion (selectorAuthority: the latest staged),
+  // never the one a sibling was staged with before it was withdrawn.
+  const groupAsserts =
+    [...staged.values()]
+      .filter(
+        (change) =>
+          change.modelFacts.provider === selector.provider &&
+          change.modelFacts.model === selector.model
+      )
+      .at(-1)?.assertCapabilities !== undefined;
   const earlier = [...staged.values()]
     .filter((change) => compareString(changeStableID(change), before) < 0)
     .sort((a, b) => compareString(changeStableID(a), changeStableID(b)));
@@ -1935,12 +1944,10 @@ const listHoldersAt = (
     }
     if (fromSelector && current !== undefined && sameModelFacts(current, change.modelFacts))
       continue;
-    // [#459] As the backend writes them: a list only for the change's own
+    // [#459] As the backend writes them: a list only for the group's
     // assertion, or when a retarget in place re-sends the selector's only one.
     const inPlace = fromSelector && !forked && role !== undefined;
-    const asserts =
-      change.assertCapabilities !== undefined ||
-      (inPlace && holders.size === 1 && holders.has(role));
+    const asserts = groupAsserts || (inPlace && holders.size === 1 && holders.has(role));
     if (inPlace) {
       if (asserts) holders.set(role, exposure);
       else holders.delete(role);
@@ -1985,13 +1992,14 @@ const assertsOverride = (
 };
 
 /**
- * [#307] Whether the staged route changes onto `selector` write an explicit
- * capability list there: an override (SetRoleOverrides is selector-wide), or
- * a join that asserts one at its place in stable-id order (`assertsOverride`),
- * judged on the group's coalesced exposure. The same rule as `selectorGroups`'
- * `gates` (keep the two in step). Only then do the roles already on the
- * selector take the group's exposure: a join the backend sends without a list
- * leaves them deriving their own.
+ * [#307][#459] Whether the staged route changes onto `selector` write an
+ * explicit capability list there, as the backend writes one: an override or a
+ * join only when the group's authority asserts (`assertCapabilities`), or a
+ * retarget in place of the selector's only holder re-sending its list
+ * (`assertsOverride`), judged on the group's coalesced exposure. Upstream's
+ * gate (`selectorGroups`' `gates`) is wider: every override gates every role
+ * on the selector, whether or not it writes a list. Only a written list gives
+ * the roles already on the selector the group's exposure.
  */
 const writesSelectorCaps = (
   base: DraftBaseProjection,
@@ -2033,17 +2041,16 @@ export const withoutAssertions = (changes: readonly Change[]): Change[] =>
 /**
  * [#459] What `model` answers once the draft is applied, absent a list a
  * staged assertion writes: its projected evidence, except that when the
- * draft takes its selector's only explicit list away, what the list answered
- * is open again: the check recorded beneath it, else the type floor an
- * openai-compat provider adds (routeFactsOf), else not verified. A catalog
- * answer beneath the list is not projected, so it reads not verified here
- * while Apply, which explains the selector afresh, may count it.
+ * draft takes its selector's only explicit list away, what go-llm answers
+ * without the list (`unlistedFacts`, which the backend explains with every
+ * list on the selector removed). The type tier there is the union over the
+ * roles on the selector now, so a draft that also moves a role of another
+ * type off it can differ from Apply's reading.
  */
 export const factsAfterDraft = (
   base: DraftBaseProjection,
   changes: readonly Change[],
-  model: ModelProjection,
-  apiFormat: string | undefined
+  model: ModelProjection
 ): CapabilityAnswers => {
   const selector = { provider: model.provider, model: model.modelName };
   const listed = base.models.some(
@@ -2059,23 +2066,9 @@ export const factsAfterDraft = (
   ) {
     return model.capabilityFacts;
   }
-  const evidence = model.capabilityFacts.evidence.map((entry): CapabilityEvidence => {
-    if (entry.source !== 'explicit') return entry;
-    const check = entry.lastCheck;
-    return check !== undefined && check.unsaved !== true
-      ? { capability: entry.capability, state: check.state, source: 'probe' }
-      : { capability: entry.capability, state: 'unknown', source: 'none' };
-  });
-  const counted = (states: readonly string[]): CapabilityName[] =>
-    evidence
-      .filter((entry) => entry.unsaved !== true && states.includes(entry.state))
-      .map((entry) => entry.capability);
-  const opened: ModelCapabilityFacts = {
-    caps: counted(['yes']),
-    knownCaps: counted(['yes', 'no']),
-    evidence,
-  };
-  return routeFactsOf({ capabilityFacts: opened }, model.type, apiFormat);
+  // The backend projects unlistedFacts for every role on a listed selector;
+  // a projection without it names no answer, so nothing is verified.
+  return model.unlistedFacts ?? { caps: [], knownCaps: [] };
 };
 
 /**
@@ -2086,14 +2079,13 @@ export const factsAfterDraft = (
 export const answersAfter = (
   base: DraftBaseProjection,
   changes: readonly Change[],
-  role: ModelProjection,
-  apiFormat: string | undefined
+  role: ModelProjection
 ): CapabilityAnswers => {
   const authority = selectorAuthority(role, changes);
   return authority?.assertCapabilities !== undefined &&
     writesSelectorCaps(base, changes, { provider: role.provider, model: role.modelName })
     ? { caps: authority.assertCapabilities, knownCaps: CAPABILITY_NAMES }
-    : factsAfterDraft(base, changes, role, apiFormat);
+    : factsAfterDraft(base, changes, role);
 };
 
 /** What a role on a selector shows: its exposure and its Think mode. */
@@ -2166,10 +2158,10 @@ const selectorValuesOf = (
 /**
  * [#512] What `role` exposes once `changes` are applied — what its routing row
  * shows and its route editor opens on: the selector group's exposure only
- * where the group writes a list onto the selector (an override, or a join the
- * backend's `assertedCapabilities` sends one for), else the role's own
- * (`selectorValuesOf`). A join that writes no list leaves the selector's other
- * roles on the set they derive.
+ * where the group writes a list onto the selector (`writesSelectorCaps`: an
+ * asserted override or join, or a retarget in place re-sending the only
+ * list), else the role's own (`selectorValuesOf`). A change that writes no
+ * list leaves the selector's roles on what they hold or derive.
  */
 export const exposureAfter = (
   base: DraftBaseProjection,
@@ -2212,8 +2204,8 @@ const stagedSelectors = (
 
 /**
  * [#493] The applied roles whose exposure or Think the draft changes while
- * they stay where they are: on a selector a group writes (an override, an
- * asserted list) or one a retarget leaves without its only list
+ * they stay where they are: on a selector a group writes (an asserted list,
+ * or an override's Think) or one a retarget leaves without its only list
  * (`selectorValuesOf`, the same values the reach groups paint).
  */
 const changedRoles = (
@@ -2338,9 +2330,9 @@ export function narrowingOf(
  * change is the one that asks. A use case its own staged route moves belongs
  * to its own group; any other keeps its chain and is narrowed by a role on it
  * that loses a capability or its Think (`changedRoles`): that role's selector
- * group when it WRITES the selector (`writesSelectorCaps`: an override or an
- * asserted list), else every retarget that left the selector taking its only
- * list, else the selector's group. A group that changes nothing on a selector
+ * group when it WRITES the selector (the backend's `wrote`: any override, or
+ * an asserted list), else every retarget that left the selector taking its
+ * only list, else the selector's group. A group that changes nothing on a selector
  * never attracts a narrowing a later group causes there.
  */
 function confirmationSetsOf(
@@ -2391,9 +2383,12 @@ function confirmationSetsOf(
       const key = selectorKey(model.provider, model.modelName);
       const group = sets.get(key);
       const leftBy = sources.get(key) ?? [];
+      const selector = { provider: model.provider, model: model.modelName };
+      // The backend's `wrote`: every override records its write (Think
+      // included), and so does an asserted list.
       if (
         group !== undefined &&
-        writesSelectorCaps(base, changes, { provider: model.provider, model: model.modelName })
+        (overridesSelector(base, changes, selector) || writesSelectorCaps(base, changes, selector))
       )
         group.add(useCase);
       else if (leftBy.length > 0) for (const source of leftBy) sets.get(source)?.add(useCase);

@@ -75,6 +75,7 @@ func (e *evidenceStore) rebind(root string) {
 		return
 	}
 	e.root = root
+	e.warned = "" // a new root's fallback is news even when worded the same
 	if err := e.closeLocked(); err != nil {
 		log.Printf("ai: capability store close on rebind: %v", err)
 	}
@@ -146,6 +147,11 @@ type modelEvidence struct {
 	// has no evidence binding, for example an endpoint it cannot
 	// canonicalize). Every capability is unknown.
 	unavailable bool
+	// unlisted: when the selector holds an explicit list, the counted answers
+	// go-llm gives once no role on it holds one (withoutLists): what a draft
+	// that takes the list away leaves the model answering.
+	unlisted                bool
+	unlistedYes, unlistedNo provider.Capability
 }
 
 // capabilityEvidence is one read of the capability store over one config.
@@ -246,7 +252,18 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 			continue
 		}
 		yes, no := countedMasks(exp.Capabilities)
-		ev.models[sel] = modelEvidence{facts: exp.Capabilities, access: exp.Access, yes: yes, no: no}
+		me := modelEvidence{facts: exp.Capabilities, access: exp.Access, yes: yes, no: no}
+		if holdsList(cfg, sel) {
+			open, oerr := configview.ExplainCapabilities(ctx, *withoutLists(&private, sel), reader, catalog, key)
+			if errors.Is(oerr, provider.ErrEvidenceUnreadable) {
+				open, oerr = configview.ExplainCapabilities(ctx, *withoutLists(&private, sel), nil, catalog, key)
+			}
+			if oerr == nil {
+				me.unlisted = true
+				me.unlistedYes, me.unlistedNo = countedMasks(open.Capabilities)
+			}
+		}
+		ev.models[sel] = me
 	}
 	if !listings {
 		return ev, nil
@@ -336,6 +353,16 @@ func keyAsLoaded(cfg *config.Config) func(string) string {
 
 // withoutLists returns a shallow copy of cfg in which no role on sel holds an
 // explicit list: what go-llm will answer for sel once its list is removed.
+// holdsList reports whether any role on sel authors an explicit list.
+func holdsList(cfg *config.Config, sel modelSelector) bool {
+	for _, m := range cfg.Models {
+		if m.Provider == sel.provider && m.Name == sel.model && len(m.Capabilities) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func withoutLists(cfg *config.Config, sel modelSelector) *config.Config {
 	out := *cfg
 	out.Models = maps.Clone(cfg.Models)

@@ -812,6 +812,12 @@ export interface ModelProjection {
   dimensions?: number;
   effectiveCapabilities: CapabilityName[];
   capabilityFacts: ModelCapabilityFacts;
+  /**
+   * [#459] Present when the selector holds an explicit list: the saved yes
+   * and yes-or-no answers go-llm gives once no role on it holds one, so a
+   * draft that takes the list away is judged as Apply will judge it.
+   */
+  unlistedFacts?: CapabilityFacts;
   /** [#459] Access for the provider's current key; absent when none or not held. */
   access?: ModelAccess;
   exposedCapabilities: CapabilityName[];
@@ -1301,6 +1307,26 @@ function readCapabilityFacts(value: unknown): ModelCapabilityFacts | null {
   return { caps, knownCaps, evidence };
 }
 
+/** [#459] Two canonical masks, every yes also answered. */
+function readUnlistedFacts(value: unknown): CapabilityFacts | null {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['caps', 'knownCaps'])) return null;
+  const read = (list: unknown): CapabilityName[] | null =>
+    readCappedArray(list, CAPABILITY_NAMES.length, (cap) =>
+      isOneOf(cap, CAPABILITY_NAMES) ? cap : null
+    );
+  const caps = read(value.caps);
+  const knownCaps = read(value.knownCaps);
+  if (
+    caps === null ||
+    knownCaps === null ||
+    !isCanonicalCapabilities(caps) ||
+    !isCanonicalCapabilities(knownCaps) ||
+    !caps.every((cap) => knownCaps.includes(cap))
+  )
+    return null;
+  return { caps, knownCaps };
+}
+
 function readAccess(value: unknown): ModelAccess | null {
   const keys = ['state', 'at', 'status'] as const;
   if (!isRecord(value) || !hasOnlyKeys(value, keys)) return null;
@@ -1353,6 +1379,7 @@ function readModel(value: unknown): ModelProjection | null {
       'dimensions',
       'effectiveCapabilities',
       'capabilityFacts',
+      'unlistedFacts',
       'access',
       'exposedCapabilities',
       'capabilityOverride',
@@ -1432,6 +1459,13 @@ function readModel(value: unknown): ModelProjection | null {
   )
     return null;
 
+  let unlistedFacts: CapabilityFacts | undefined;
+  if (hasPresentKey(value, 'unlistedFacts')) {
+    const read = readUnlistedFacts(value.unlistedFacts);
+    if (read === null) return null;
+    unlistedFacts = read;
+  }
+
   let access: ModelAccess | undefined;
   if (hasPresentKey(value, 'access')) {
     const read = readAccess(value.access);
@@ -1484,6 +1518,7 @@ function readModel(value: unknown): ModelProjection | null {
     ...(hasDimensions ? { dimensions: value.dimensions as number } : {}),
     effectiveCapabilities,
     capabilityFacts,
+    ...(unlistedFacts === undefined ? {} : { unlistedFacts }),
     ...(access === undefined ? {} : { access }),
     exposedCapabilities,
     ...(capabilityOverride === undefined ? {} : { capabilityOverride }),

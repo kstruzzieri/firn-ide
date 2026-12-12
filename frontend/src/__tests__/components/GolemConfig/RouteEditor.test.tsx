@@ -15,6 +15,7 @@ import {
 } from '../../../types/golemConfig';
 import {
   CAPABILITY_NAMES,
+  type CapabilityFacts,
   type CapabilityName,
   type ModelProjection,
   type ProviderProjection,
@@ -1705,11 +1706,19 @@ describe('RouteEditor', () => {
    */
   const OWNED: CapabilityName[] = ['chat', 'stream', 'tool_call'];
   const DERIVED: CapabilityName[] = ['chat', 'generate', 'stream'];
+  // [#459] What gpt-5 answers once no role on it holds a list, as the backend
+  // projects it for a listed selector: the type floor, and tool_call from
+  // go-llm's catalog.
+  const GPT5_UNLISTED: CapabilityFacts = {
+    caps: ['chat', 'generate', 'stream', 'tool_call'],
+    knownCaps: ['chat', 'generate', 'stream', 'tool_call'],
+  };
   const gpt5Owner = (over: Partial<ModelProjection>): ModelProjection =>
     model({
       modelName: 'gpt-5',
       effectiveCapabilities: OWNED,
       capabilityFacts: listedFacts(OWNED),
+      unlistedFacts: GPT5_UNLISTED,
       exposedCapabilities: OWNED,
       capabilityOverride: OWNED,
       ...over,
@@ -1722,9 +1731,76 @@ describe('RouteEditor', () => {
       modelName: 'gpt-5',
       effectiveCapabilities: DERIVED,
       capabilityFacts: listedFacts(DERIVED),
+      unlistedFacts: GPT5_UNLISTED,
       exposedCapabilities: exposed,
       ...over,
     });
+
+  it('[#459] judges a card on what its model answers once the draft takes its list away', async () => {
+    // chat-role holds gpt-5's only list (tool_call yes) and routes chat;
+    // chat is staged away, so gpt-5 answers what it says without a list,
+    // with no tool_call answer. planning needs tool_call: the gpt-5 card no
+    // longer fits, though its applied list says yes.
+    const open: CapabilityFacts = {
+      caps: ['chat', 'generate', 'stream'],
+      knownCaps: ['chat', 'generate', 'stream'],
+    };
+    const routes = [
+      { useCase: 'chat', role: 'chat-role' },
+      { useCase: 'planning', role: 'plan-role' },
+    ];
+    const models = [
+      gpt5Owner({ role: 'chat-role', routedUseCases: ['chat'], unlistedFacts: open }),
+      model({ role: 'plan-role', modelName: 'gpt-5-plan', routedUseCases: ['planning'] }),
+    ];
+    const offersGpt5 = () =>
+      within(screen.getByRole('listbox', { name: /Models/ }))
+        .queryAllByRole('option')
+        .some((option) => within(option).queryByText('gpt-5') !== null);
+
+    const kept = renderRouting({ routes, models });
+    await openRoute('planning');
+    expect(offersGpt5()).toBe(true);
+    kept.unmount();
+
+    renderRouting({ routes, models, draft: draftWith(routedAway('chat')) });
+    await openRoute('planning');
+    expect(offersGpt5()).toBe(false);
+  });
+
+  it("[#459] restores the route's own staged list when a pick returns to its staged model", async () => {
+    // chat is staged onto gpt-5 asserting P (with thinking). Reopened, the
+    // user picks gpt-5-mini, then gpt-5 again: the checklist comes back on P,
+    // as Think comes back from the same staging, not on gpt-5's own set.
+    const P: CapabilityName[] = [...OWNED, 'thinking'];
+    const onGpt5: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: P,
+      assertCapabilities: P,
+      thinkMode: 'auto',
+      confirmUnknown: false,
+    };
+    renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'agent', role: 'agent-role' },
+      ],
+      models: [
+        model({ routedUseCases: ['chat'] }),
+        gpt5Deriving(OWNED, { role: 'agent-role', routedUseCases: ['agent'] }),
+      ],
+      draft: draftWith(onGpt5),
+    });
+    await openRoute('chat');
+    expect(screen.getByLabelText(/^thinking/)).toBeChecked();
+    await pickModel('gpt-5-mini');
+    await pickModel('gpt-5');
+    expect(screen.getByLabelText('Think mode')).toHaveValue('auto');
+    expect(screen.getByLabelText(/^thinking/)).toBeChecked();
+  });
 
   it('refuses a join whose exposure differs from the override a sibling owns on the model', async () => {
     // #335: agent-role sets gpt-5's capabilities explicitly. A role joining the
@@ -2269,7 +2345,8 @@ describe('RouteEditor', () => {
     await openRoute('planning');
     await pickModel('gpt-5');
     // [#459] chat-role's list leaves with it: the pick seeds what gpt-5
-    // derives, so planning's floor needs tool_call asserted too.
+    // derives. Ticking thinking asserts a list, which answers no for all it
+    // leaves out, so it must name tool_call for planning's floor.
     await userEvent.click(screen.getByLabelText(/^thinking/));
     await userEvent.click(screen.getByLabelText(/^tool_call/));
     expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();

@@ -94,7 +94,21 @@
         "role": "agent",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -180,7 +194,19 @@
         "role": "cc-agent",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -269,7 +295,19 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1005,7 +1043,21 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1089,7 +1141,21 @@
           "chat"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -1170,7 +1236,21 @@
         "role": "judge",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {

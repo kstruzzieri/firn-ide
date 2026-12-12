@@ -7,6 +7,7 @@ import {
   type CapabilityName,
   type ModelProjection,
   type ModelType,
+  type ThinkMode,
 } from '../../types/golem';
 import {
   ACTIVE_PROFILE_KEY,
@@ -17,6 +18,7 @@ import {
   cleanDraft,
   draftChangeCount,
   effectiveRoutes,
+  exposureAfter,
   answersAfter,
   answersOf,
   floorShortfalls,
@@ -1881,16 +1883,116 @@ describe('floors across a selector (wave 4c)', () => {
     expect(dropped.every((c) => c.assertCapabilities === undefined)).toBe(true);
   });
 
-  it('[#459] opens what a list answered once the draft takes the list away', () => {
+  it("[#459] files a Think-only override's narrowing under its own model though a retarget also leaves it", () => {
+    // model-x: r1 routes chat alone; r2 routes summarize and commit with
+    // Think auto. chat retargets to model-y; an override on summarize clears
+    // Think, narrowing summarize and commit. Every override records a write
+    // on its model (the backend's `wrote`), so model-x's group asks, never
+    // model-y's: a mismatch refuses Apply with nothing the page can fix.
+    const onX = (role: string, routedUseCases: string[], thinkMode: ThinkMode) =>
+      modelRow({ role, modelName: 'model-x', routedUseCases, thinkMode });
+    const xBase: DraftBaseProjection = {
+      routes: [
+        { useCase: 'chat', role: 'r1' },
+        { useCase: 'summarize', role: 'r2' },
+        { useCase: 'commit', role: 'r2' },
+      ],
+      models: [onX('r1', ['chat'], ''), onX('r2', ['commit', 'summarize'], 'auto')],
+    };
+    const chatAway = routeChange({
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'model-y', type: 'dense' },
+      assertCapabilities: undefined,
+    });
+    const thinkOff = routeChange({
+      useCase: 'summarize',
+      modelFacts: { provider: 'hosted', model: 'model-x', type: 'dense' },
+      thinkMode: '',
+      assertCapabilities: undefined,
+    });
+    const projected = projectDraft(xBase, stage([chatAway, thinkOff]));
+    expect(projected.confirmUseCases.get('summarize')).toEqual(['commit', 'summarize']);
+    expect(projected.confirmUseCases.get('chat')).toEqual([]);
+  });
+
+  it("[#459] counts no list holder for a sibling's withdrawn assertion", () => {
+    // owner (gpt-5's only list, routes agent) leaves; analysis and planning
+    // joined asserting P, then analysis was re-staged withdrawing it and is
+    // the group's authority. Apply sends planning without a list too, so
+    // gpt-5 holds none: a deriving role there reads its derived set.
+    const P: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const L: CapabilityName[] = ['chat', 'generate', 'stream', 'tool_call'];
+    const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const gpt5 = { provider: 'hosted', model: 'gpt-5', type: 'dense' as const };
+    const owner = modelRow({
+      role: 'owner',
+      modelName: 'gpt-5',
+      effectiveCapabilities: L,
+      capabilityFacts: listedFacts(L),
+      exposedCapabilities: L,
+      capabilityOverride: L,
+      routedUseCases: ['agent'],
+    });
+    const spare = modelRow({
+      role: 'spare',
+      modelName: 'gpt-5',
+      effectiveCapabilities: derived,
+      capabilityFacts: listedFacts(L),
+      exposedCapabilities: L,
+      routedUseCases: ['commit'],
+    });
+    const joinBase: DraftBaseProjection = {
+      routes: [
+        { useCase: 'agent', role: 'owner' },
+        { useCase: 'commit', role: 'spare' },
+        { useCase: 'analysis', role: 'a-role' },
+        { useCase: 'planning', role: 'p-role' },
+      ],
+      models: [
+        owner,
+        spare,
+        modelRow({ role: 'a-role', modelName: 'other-a', routedUseCases: ['analysis'] }),
+        modelRow({ role: 'p-role', modelName: 'other-p', routedUseCases: ['planning'] }),
+      ],
+    };
+    const ownerAway = routeChange({
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'claude', type: 'dense' },
+      exposedCaps: L,
+      assertCapabilities: undefined,
+    });
+    const join = (useCase: string, assert: boolean) =>
+      routeChange({
+        useCase,
+        modelFacts: gpt5,
+        exposedCaps: assert ? P : derived,
+        assertCapabilities: assert ? P : undefined,
+      });
+    const draft = stage([
+      ownerAway,
+      join('analysis', true),
+      join('planning', true),
+      join('analysis', false),
+    ]);
+    expect(exposureAfter(joinBase, draft.changes, spare)).toEqual(derived);
+  });
+
+  it('[#459] reads what the model answers without its list once the draft takes the list away', () => {
     // owner-role holds shared-model's only list, OWN (tool_call yes), and
     // routes planning alone; side-role derives and routes chat. Moving
-    // planning away retargets owner-role and takes the list with it.
+    // planning away retargets owner-role and takes the list with it: the
+    // selector then answers what go-llm says without a list (unlistedFacts).
     const OWN: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const unlisted = {
+      caps: ['chat', 'generate', 'stream'] as CapabilityName[],
+      knownCaps: ['chat', 'generate', 'stream'] as CapabilityName[],
+    };
     const ownerRow = modelRow({
       role: 'owner-role',
       modelName: 'shared-model',
       effectiveCapabilities: OWN,
       capabilityFacts: listedFacts(OWN),
+      unlistedFacts: unlisted,
       exposedCapabilities: OWN,
       capabilityOverride: OWN,
       routedUseCases: ['planning'],
@@ -1900,6 +2002,7 @@ describe('floors across a selector (wave 4c)', () => {
       modelName: 'shared-model',
       effectiveCapabilities: ['chat', 'generate', 'stream'],
       capabilityFacts: listedFacts(OWN),
+      unlistedFacts: unlisted,
       exposedCapabilities: OWN,
       routedUseCases: ['chat'],
     });
@@ -1915,30 +2018,16 @@ describe('floors across a selector (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
       exposedCaps: ['chat', 'generate', 'stream'],
     });
-    expect(answersAfter(shared, [], side, undefined).caps).toContain('tool_call');
-    const after = answersAfter(shared, [away], side, undefined);
-    expect(after.caps).not.toContain('tool_call');
-    expect(after.knownCaps).not.toContain('tool_call');
-    expect(after.knownCaps).not.toContain('chat');
-    // On openai-compat the type floor answers beneath the list as go-llm's does.
-    const typed = answersAfter(shared, [away], side, 'openai-compat');
-    expect(typed.caps).toEqual(['chat', 'generate', 'stream']);
-    expect(typed.knownCaps).not.toContain('tool_call');
-
-    // A check recorded beneath the list answers again once it is gone.
-    const checked = listedFacts(OWN);
-    checked.evidence[4] = {
-      ...checked.evidence[4],
-      lastCheck: { state: 'yes', method: 'chat-stream-tools', at: '2026-12-01T00:00:00Z' },
-    };
-    const sideChecked = { ...side, capabilityFacts: checked };
-    const withCheck = answersAfter(
-      { ...shared, models: [ownerRow, sideChecked] },
-      [away],
-      sideChecked,
-      undefined
-    );
-    expect(withCheck.caps).toContain('tool_call');
+    // The list stays while its holder does.
+    expect(answersAfter(shared, [], side)).toBe(side.capabilityFacts);
+    // Taken away: go-llm's answers without it, tool_call open again.
+    expect(answersAfter(shared, [away], side)).toEqual(unlisted);
+    // A projection naming no unlisted answers verifies nothing.
+    const bare = { ...side, unlistedFacts: undefined };
+    expect(answersAfter({ ...shared, models: [ownerRow, bare] }, [away], bare)).toEqual({
+      caps: [],
+      knownCaps: [],
+    });
   });
 
   it('[#459] reads an assertion as answering every capability, else the evidence', () => {

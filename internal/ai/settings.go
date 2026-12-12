@@ -280,6 +280,11 @@ type ModelProjection struct {
 	Dimensions            int                  `json:"dimensions,omitempty"`
 	EffectiveCapabilities []string             `json:"effectiveCapabilities"`
 	CapabilityFacts       ModelCapabilityFacts `json:"capabilityFacts"`
+	// UnlistedFacts is present when the selector holds an explicit list: the
+	// saved yes and yes-or-no answers go-llm gives once no role on it holds
+	// one, so the page can judge a draft that takes the list away the way
+	// Apply will (#459).
+	UnlistedFacts *CapabilityFacts `json:"unlistedFacts,omitempty"`
 	// Access is the newest access answer for this model under the provider's
 	// current key (#459); absent when there is none or Firn does not hold
 	// the key.
@@ -327,6 +332,10 @@ func (p SettingsProjection) clone() SettingsProjection {
 		if m.Access != nil {
 			a := *m.Access
 			m.Access = &a
+		}
+		if m.UnlistedFacts != nil {
+			u := CapabilityFacts{Caps: slices.Clone(m.UnlistedFacts.Caps), KnownCaps: slices.Clone(m.UnlistedFacts.KnownCaps)}
+			m.UnlistedFacts = &u
 		}
 	}
 	for i := range out.Providers {
@@ -689,13 +698,22 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capa
 		if len(m.Fallbacks) > 0 {
 			fallbacks = slices.Clone(m.Fallbacks)
 		}
-		facts, access := projectEvidence(ev.models[modelSelector{provider: m.Provider, model: m.Name}])
+		me := ev.models[modelSelector{provider: m.Provider, model: m.Name}]
+		facts, access := projectEvidence(me)
+		var unlisted *CapabilityFacts
+		if me.unlisted && !me.unavailable {
+			unlisted = &CapabilityFacts{
+				Caps:      capabilityList(me.unlistedYes),
+				KnownCaps: capabilityList(me.unlistedYes | me.unlistedNo),
+			}
+		}
 		p.Models = append(p.Models, ModelProjection{
 			Role: role, ModelName: m.Name, Provider: m.Provider, Type: m.Type,
 			Description: m.Description,
 			Parameters:  m.Parameters, ContextWindow: m.ContextWindow, Dimensions: m.Dimensions,
 			EffectiveCapabilities: append([]string{}, effective...),
 			CapabilityFacts:       facts,
+			UnlistedFacts:         unlisted,
 			Access:                access,
 			ExposedCapabilities:   exposed, CapabilityOverride: owned,
 			ThinkMode:            m.ThinkMode,

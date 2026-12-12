@@ -151,6 +151,47 @@ func TestEvidenceSavedCheckYesCountsWithoutAList(t *testing.T) {
 	}
 }
 
+func TestEvidenceUnlistedAnswersAreWhatTheModelSaysWithoutItsList(t *testing.T) {
+	// A list of chat and stream answers tool_call no. Beneath it golem saved
+	// a tool_call yes: once a draft takes the list away, that yes and the
+	// openai-compat type floor answer. Without a list nothing is projected.
+	s := openTestEvidenceStore(t, t.TempDir())
+	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")
+	if err := s.Log().AppendEvidence(context.Background(),
+		probeRows(t, ep, fingerprint.AdapterOpenAICompat, hostedSel.model, fingerprint.CapProbeYes, time.Now().Add(-time.Hour))...); err != nil {
+		t.Fatalf("AppendEvidence: %v", err)
+	}
+	listed := strings.Replace(hostedDenseNoList, `"type": "dense"}`, `"type": "dense", "capabilities": ["chat", "stream"]}`, 1)
+	ev := explainWith(t, listed, s)
+	m := ev.models[hostedSel]
+	if m.yes.Has(provider.CapToolCall) || !m.no.Has(provider.CapToolCall) {
+		t.Fatalf("listed tool_call: yes=%v no=%v, want the list's no", m.yes, m.no)
+	}
+	if !m.unlisted {
+		t.Fatal("no unlisted answers for a selector holding a list")
+	}
+	if got := capabilityList(m.unlistedYes); !slices.Equal(got, []string{"chat", "generate", "stream", "tool_call"}) {
+		t.Fatalf("unlisted yes = %v, want the type floor and the saved tool_call yes", got)
+	}
+	if m.unlistedNo != 0 {
+		t.Fatalf("unlisted no = %v, want none", capabilityList(m.unlistedNo))
+	}
+	cfg := loadFixtureConfig(t, listed)
+	p := buildSettingsProjection(loadedAgentConfig{Config: cfg}, nil, ev)
+	var row *ModelProjection
+	for i := range p.Models {
+		if p.Models[i].Role == "agent-m" {
+			row = &p.Models[i]
+		}
+	}
+	if row == nil || row.UnlistedFacts == nil || !slices.Contains(row.UnlistedFacts.Caps, "tool_call") {
+		t.Fatalf("projection unlistedFacts = %+v, want tool_call yes", row)
+	}
+	if unlisted := explainWith(t, hostedDenseNoList, s).models[hostedSel]; unlisted.unlisted {
+		t.Fatal("unlisted answers projected for a selector holding no list")
+	}
+}
+
 func TestEvidenceStaleNameOnlyYesStillCounts(t *testing.T) {
 	s := openTestEvidenceStore(t, t.TempDir())
 	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")

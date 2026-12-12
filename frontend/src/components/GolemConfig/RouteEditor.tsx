@@ -498,19 +498,24 @@ export function RouteEditor({
    * The route's own staging counts while it stays on this model (a re-pick
    * restores it), never once it moves elsewhere (a re-pick returns).
    */
-  const ownHeld = useMemo(() => {
-    if (current === null) return undefined;
-    const kept = draft.changes.filter(
-      (change) =>
-        !(
-          change.kind === 'route' &&
-          change.useCase === useCase &&
-          (change.modelFacts.provider !== current.provider ||
-            change.modelFacts.model !== current.modelName)
-        )
-    );
-    return canonicalCaps(exposureAfter(base, kept, current));
-  }, [current, base, draft, useCase]);
+  const keptFor = useCallback(
+    (target: ModelProjection): Change[] =>
+      draft.changes.filter(
+        (change) =>
+          !(
+            change.kind === 'route' &&
+            change.useCase === useCase &&
+            (change.modelFacts.provider !== target.provider ||
+              change.modelFacts.model !== target.modelName)
+          )
+      ),
+    [draft, useCase]
+  );
+  const ownHeld = useMemo(
+    () =>
+      current === null ? undefined : canonicalCaps(exposureAfter(base, keptFor(current), current)),
+    [current, base, keptFor]
+  );
   const seed = useMemo(
     () =>
       seedFrom(
@@ -584,15 +589,7 @@ export function RouteEditor({
    * `knownCaps` the full vocabulary shown (§4.4). A defined model carries the
    * facts the projection already computed.
    */
-  const afterDraft =
-    defined === null || facts === null
-      ? null
-      : factsAfterDraft(
-          base,
-          others,
-          defined,
-          providers.find((row) => row.name === facts.provider)?.apiFormat
-        );
+  const afterDraft = defined === null ? null : factsAfterDraft(base, others, defined);
   const capabilityFacts: CapabilityFacts | null =
     manual !== null
       ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
@@ -622,11 +619,14 @@ export function RouteEditor({
    */
   const authority = selectorAuthority(defined, draft.changes);
   const offeredCaps =
-    (defined === current ? ownHeld : undefined) ??
-    // [#459] What the model holds after the rest of the draft: a selector's
-    // staged assertion where Apply writes it, else its own exposure as the
-    // draft leaves it — the same draft the assertion rule below reads.
-    (defined === null ? undefined : exposureAfter(base, others, defined)) ??
+    // [#459] What the model holds after the draft (`keptFor`: this route's
+    // own staging counts while it targets the model, so a re-pick restores
+    // it, as Think is restored from `authority`): a selector's staged
+    // assertion where Apply writes it, else its own exposure as the draft
+    // leaves it.
+    (defined === null
+      ? undefined
+      : canonicalCaps(exposureAfter(base, keptFor(defined), defined))) ??
     capabilityFacts?.caps ??
     [];
 
@@ -1153,14 +1153,23 @@ export function RouteEditor({
     [current]
   );
 
-  /** [#512] A card's probe; the route's own model arrives with `ownHeld`, as a re-pick seeds it. */
+  /**
+   * [#512][#459] A card's probe, judged on the draft as a pick would seed it:
+   * what the model holds after the draft (`keptFor`, as `offeredCaps`), and
+   * what it answers then (`factsAfterDraft`: a list the draft takes away is
+   * no longer counted).
+   */
   const cardProbe = useCallback(
     (model: ModelProjection): RouteChange => {
       const role = cardRole(model);
-      const probe = probeRouteChange(useCase, role, draft.changes);
-      return role === current && ownHeld !== undefined ? { ...probe, exposedCaps: ownHeld } : probe;
+      const kept = keptFor(role);
+      return {
+        ...probeRouteChange(useCase, role, draft.changes),
+        exposedCaps: canonicalCaps(exposureAfter(base, kept, role)),
+        capabilityFacts: requestFactsFrom(factsAfterDraft(base, kept, role)),
+      };
     },
-    [cardRole, useCase, draft, current, ownHeld]
+    [cardRole, keptFor, useCase, draft, base]
   );
 
   /**

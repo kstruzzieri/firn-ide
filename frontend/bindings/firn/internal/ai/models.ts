@@ -1114,6 +1114,14 @@ export class ModelProjection {
     "capabilityFacts": ModelCapabilityFacts;
 
     /**
+     * UnlistedFacts is present when the selector holds an explicit list: the
+     * saved yes and yes-or-no answers go-llm gives once no role on it holds
+     * one, so the page can judge a draft that takes the list away the way
+     * Apply will (#459).
+     */
+    "unlistedFacts"?: CapabilityFacts | null;
+
+    /**
      * Access is the newest access answer for this model under the provider's
      * current key (#459); absent when there is none or Firn does not hold
      * the key.
@@ -1188,11 +1196,12 @@ export class ModelProjection {
     static createFrom($$source: any = {}): ModelProjection {
         const $$createField8_0 = $$createType3;
         const $$createField9_0 = $$createType30;
-        const $$createField10_0 = $$createType32;
-        const $$createField11_0 = $$createType3;
+        const $$createField10_0 = $$createType15;
+        const $$createField11_0 = $$createType32;
         const $$createField12_0 = $$createType3;
-        const $$createField14_0 = $$createType3;
+        const $$createField13_0 = $$createType3;
         const $$createField15_0 = $$createType3;
+        const $$createField16_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("effectiveCapabilities" in $$parsedSource) {
             $$parsedSource["effectiveCapabilities"] = $$createField8_0($$parsedSource["effectiveCapabilities"]);
@@ -1200,20 +1209,23 @@ export class ModelProjection {
         if ("capabilityFacts" in $$parsedSource) {
             $$parsedSource["capabilityFacts"] = $$createField9_0($$parsedSource["capabilityFacts"]);
         }
+        if ("unlistedFacts" in $$parsedSource) {
+            $$parsedSource["unlistedFacts"] = $$createField10_0($$parsedSource["unlistedFacts"]);
+        }
         if ("access" in $$parsedSource) {
-            $$parsedSource["access"] = $$createField10_0($$parsedSource["access"]);
+            $$parsedSource["access"] = $$createField11_0($$parsedSource["access"]);
         }
         if ("exposedCapabilities" in $$parsedSource) {
-            $$parsedSource["exposedCapabilities"] = $$createField11_0($$parsedSource["exposedCapabilities"]);
+            $$parsedSource["exposedCapabilities"] = $$createField12_0($$parsedSource["exposedCapabilities"]);
         }
         if ("capabilityOverride" in $$parsedSource) {
-            $$parsedSource["capabilityOverride"] = $$createField12_0($$parsedSource["capabilityOverride"]);
+            $$parsedSource["capabilityOverride"] = $$createField13_0($$parsedSource["capabilityOverride"]);
         }
         if ("routedUseCases" in $$parsedSource) {
-            $$parsedSource["routedUseCases"] = $$createField14_0($$parsedSource["routedUseCases"]);
+            $$parsedSource["routedUseCases"] = $$createField15_0($$parsedSource["routedUseCases"]);
         }
         if ("fallbacks" in $$parsedSource) {
-            $$parsedSource["fallbacks"] = $$createField15_0($$parsedSource["fallbacks"]);
+            $$parsedSource["fallbacks"] = $$createField16_0($$parsedSource["fallbacks"]);
         }
         return new ModelProjection($$parsedSource as Partial<ModelProjection>);
     }
