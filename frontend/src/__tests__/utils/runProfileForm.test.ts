@@ -149,6 +149,27 @@ describe('buildProfileFromForm', () => {
     expect(pipeline.command).toBeUndefined();
   });
 
+  it('preserves hidden settings on same-type pipeline edits', () => {
+    const profile: RunProfile = {
+      id: 'ci',
+      type: 'compound',
+      source: 'user',
+      name: 'CI',
+      steps: [detected.id],
+      workingDir: 'packages/web',
+      env: { CI: '1' },
+      envFile: '.env.ci',
+      envVariants: [{ name: 'build', envFile: '.env.build' }],
+      activeVariant: 'build',
+    };
+    const saved = buildProfileFromForm(
+      { ...values, type: 'compound', steps: ['lint', detected.id] },
+      { mode: 'edit', profile }
+    );
+    expect(saved).toMatchObject({ ...profile, name: 'Dev', steps: ['lint', detected.id] });
+    expect(saved.command).toBeUndefined();
+  });
+
   it('omits empty optional fields', () => {
     const p = buildProfileFromForm(
       { ...values, workingDir: '   ', envRows: [], envFile: '', tags: [] },

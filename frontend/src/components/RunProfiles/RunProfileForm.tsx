@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SaveRunProfile, DeleteRunProfile, OpenFolderDialog } from '../../wails/bindings';
 import type { runprofile } from '../../wails/bindings';
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, PlusIcon, XIcon } from '../icons';
@@ -30,10 +30,13 @@ interface RunProfileFormProps {
   state: { mode: 'create'; workspaceId?: string } | { mode: 'edit'; profile: RunProfile };
 }
 
-function initialValues(
-  state: RunProfileFormProps['state'],
-  activeWorkspaceId: string
-): RunProfileFormValues {
+// Two adjacent steps can reference the same profile. Move a stable key with
+// each occurrence while editing, and save only the ordered profile IDs.
+type FormValues = Omit<RunProfileFormValues, 'steps'> & {
+  steps: { id: string; key: number }[];
+};
+
+function initialValues(state: RunProfileFormProps['state'], activeWorkspaceId: string): FormValues {
   if (state.mode === 'edit') {
     const p = state.profile;
     return {
@@ -45,7 +48,7 @@ function initialValues(
       envFile: p.envFile ?? '',
       tags: p.tags ? [...p.tags] : [],
       workspaceId: p.workspaceId ?? activeWorkspaceId,
-      steps: p.steps ? [...p.steps] : [],
+      steps: p.steps?.map((id, key) => ({ id, key })) ?? [],
     };
   }
   return {
@@ -70,9 +73,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const activeWorkspaceId = useActiveWorkspaceId();
   const allProfiles = useRunProfiles();
 
-  const [values, setValues] = useState<RunProfileFormValues>(() =>
-    initialValues(state, activeWorkspaceId)
-  );
+  const [values, setValues] = useState<FormValues>(() => initialValues(state, activeWorkspaceId));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [dirError, setDirError] = useState<string | null>(null);
@@ -127,24 +128,36 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   }, [allProfiles, workspaces, values.workspaceId]);
 
   const editingId = isEdit && !saveAsNew ? state.profile.id : undefined;
-  const stepIds = useMemo(() => values.steps ?? [], [values.steps]);
-  const availableSteps = useMemo(
+  const singleProfiles = useMemo(
     () =>
-      allProfiles.filter(
-        (p) => p.type === 'single' && p.id !== editingId && !stepIds.includes(p.id)
+      new Map(
+        allProfiles.filter((p) => p.type === 'single' && p.id !== editingId).map((p) => [p.id, p])
       ),
-    [allProfiles, editingId, stepIds]
+    [allProfiles, editingId]
   );
-  const selfReference = editingId !== undefined && stepIds.includes(editingId);
-  const stepsError = selfReference ? 'Remove this pipeline from its own steps.' : fieldErrors.steps;
+
+  const stepIds = useMemo(() => values.steps.map((step) => step.id), [values.steps]);
+  const availableSteps = useMemo(
+    () => [...singleProfiles.values()].filter((p) => !stepIds.includes(p.id)),
+    [singleProfiles, stepIds]
+  );
+
+  // A detector refresh can remove a command while the form is open.
+  const invalidStep = isPipeline ? stepIds.findIndex((id) => !singleProfiles.has(id)) : -1;
+  const stepWarning =
+    invalidStep === -1
+      ? null
+      : stepIds[invalidStep] === editingId
+        ? 'Remove this pipeline from its own steps.'
+        : `Step ${invalidStep + 1} is unavailable. Remove it or replace it with a single profile.`;
 
   const dupKeys = duplicateEnvKeys(values.envRows);
   const formComplete = isPipeline
-    ? values.name.trim() !== '' && stepIds.length > 0 && !selfReference
+    ? values.name.trim() !== '' && stepIds.length > 0 && invalidStep === -1
     : values.name.trim() !== '' && values.command.trim() !== '' && dupKeys.length === 0;
   const canSave = formComplete && !saving;
 
-  const patch = (p: Partial<RunProfileFormValues>) => setValues((v) => ({ ...v, ...p }));
+  const patch = (p: Partial<FormValues>) => setValues((v) => ({ ...v, ...p }));
 
   const onPickStartFrom = (id: string) => {
     if (id === OTHER || id === '') {
@@ -210,21 +223,37 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const removeEnvRow = (i: number) =>
     patch({ envRows: values.envRows.filter((_, idx) => idx !== i) });
 
+  const nextStepKey = useRef(values.steps.length);
   const addStep = (stepId: string) => {
-    if (!stepId || stepIds.includes(stepId)) return;
-    patch({ steps: [...stepIds, stepId] });
+    if (!singleProfiles.has(stepId) || stepIds.includes(stepId)) return;
+    patch({ steps: [...values.steps, { id: stepId, key: nextStepKey.current++ }] });
   };
 
-  const moveStep = (index: number, delta: -1 | 1) => {
+  // Moving a DOM node can lose keyboard focus. At either end the pressed
+  // arrow also becomes disabled, so switch to the other arrow on that step.
+  const pendingMove = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const button = pendingMove.current;
+    pendingMove.current = null;
+    if (!button || (document.activeElement !== button && document.activeElement !== document.body))
+      return;
+    const target = button.disabled
+      ? button.parentElement?.querySelector<HTMLButtonElement>('[data-move-step]:enabled')
+      : button;
+    target?.focus();
+  }, [values.steps]);
+
+  const moveStep = (index: number, delta: -1 | 1, button: HTMLButtonElement) => {
     const next = index + delta;
     if (next < 0 || next >= stepIds.length) return;
-    const copy = [...stepIds];
+    pendingMove.current = document.activeElement === button ? button : null;
+    const copy = [...values.steps];
     [copy[index], copy[next]] = [copy[next], copy[index]];
     patch({ steps: copy });
   };
 
   const removeStep = (index: number) => {
-    patch({ steps: stepIds.filter((_, idx) => idx !== index) });
+    patch({ steps: values.steps.filter((_, idx) => idx !== index) });
   };
 
   const toBinding = (p: RunProfile) => p as unknown as runprofile.RunProfile;
@@ -254,7 +283,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     setFieldErrors({});
 
     try {
-      const profile = buildProfileFromForm(values, state);
+      const profile = buildProfileFromForm({ ...values, steps: stepIds }, state);
 
       if (
         isUserProfile &&
@@ -415,6 +444,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
             </div>
           )}
           {mismatchWarning && <div className={styles.warning}>{mismatchWarning}</div>}
+          {stepWarning && <div className={styles.warning}>{stepWarning}</div>}
         </div>
 
         <label className={styles.group}>
@@ -436,17 +466,18 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
               {stepIds.length === 0 ? (
                 <div className={styles.pipeEmpty}>Add steps below to run in sequence.</div>
               ) : (
-                stepIds.map((sid, idx) => {
-                  const sp = allProfiles.find((x) => x.id === sid);
+                values.steps.map(({ id: sid, key }, idx) => {
+                  const sp = singleProfiles.get(sid);
                   return (
-                    <div key={sid} className={styles.pipeStepItem}>
+                    <div key={key} className={styles.pipeStepItem}>
                       <span className={styles.pipeIdx}>{idx + 1}.</span>
                       <span className={styles.pipeStepName}>{sp ? sp.name : sid}</span>
                       <span className={styles.pipeStepCtrls}>
                         <button
                           type="button"
                           className={styles.stepCtrlBtn}
-                          onClick={() => moveStep(idx, -1)}
+                          data-move-step
+                          onClick={(e) => moveStep(idx, -1, e.currentTarget)}
                           disabled={idx === 0}
                           aria-label={`Move step ${idx + 1} up`}
                         >
@@ -455,7 +486,8 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
                         <button
                           type="button"
                           className={styles.stepCtrlBtn}
-                          onClick={() => moveStep(idx, 1)}
+                          data-move-step
+                          onClick={(e) => moveStep(idx, 1, e.currentTarget)}
                           disabled={idx === stepIds.length - 1}
                           aria-label={`Move step ${idx + 1} down`}
                         >
@@ -491,7 +523,9 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
                 ))}
               </select>
             )}
-            {stepsError && <span className={styles.fieldError}>{stepsError}</span>}
+            {!stepWarning && fieldErrors.steps && (
+              <span className={styles.fieldError}>{fieldErrors.steps}</span>
+            )}
           </div>
         ) : (
           <>

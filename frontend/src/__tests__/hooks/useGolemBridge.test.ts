@@ -16,6 +16,8 @@ import { EventsOn } from '../../wails/runtime';
 import { useGolemBridge } from '../../hooks/useGolemBridge';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
+import { useDraftStore } from '../../golem/draftStore';
+import { askGolemAboutFailure } from '../../utils/askGolemFailure';
 
 const mockGetWorkspaceInfo = jest.fn();
 const mockGetGolemStatus = jest.fn();
@@ -165,6 +167,7 @@ beforeEach(() => {
   frameQueue = [];
   installEventsOn();
   __resetGolemStore();
+  useDraftStore.getState().installAll({});
   useIDEStore.setState(useIDEStore.getInitialState());
   mockGetWorkspaceInfo.mockImplementation((path: string) =>
     Promise.resolve({ name: 'alpha', path, repoKey: 'key', repoEpoch: path === '' ? 0 : 4 })
@@ -299,6 +302,41 @@ describe('repository binding', () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
     expect(store().bridgePhase).toBe('ready');
+  });
+
+  it('keeps failure context out of the previous draft until the new workspace is ready', async () => {
+    renderHook(() => useGolemBridge());
+    openRepository();
+    await settle();
+    useDraftStore.getState().setDraft(CONV, 'Frontend draft');
+
+    const status = deferred<Record<string, unknown>>();
+    mockGetGolemStatus.mockReturnValueOnce(status.promise);
+    act(() => {
+      useIDEStore.setState({ activeWorkspaceId: 'backend' });
+    });
+    expect(store()).toMatchObject({
+      bridgePhase: 'binding',
+      hydratedIdentity: identity,
+      selectedConversationId: CONV,
+    });
+    const profile = { name: 'Backend tests', command: 'go test ./...' };
+    expect(await askGolemAboutFailure(profile, undefined)).toEqual({ status: 'unavailable' });
+    expect(useDraftStore.getState().drafts).toEqual({ [CONV]: 'Frontend draft' });
+    expect(useIDEStore.getState().toast).toMatchObject({ type: 'info' });
+
+    const backend = { ...identity, workspaceId: 'backend', conversationId: 'conv-backend' };
+    await act(async () => {
+      status.resolve(statusPayload({ identity: backend, workspaceLabel: 'Backend' }));
+    });
+    expect(await askGolemAboutFailure(profile, undefined)).toEqual({
+      status: 'seeded',
+      conversationId: backend.conversationId,
+    });
+    expect(useDraftStore.getState().drafts).toEqual({
+      [CONV]: 'Frontend draft',
+      [backend.conversationId]: expect.stringContaining('Backend tests'),
+    });
   });
 
   it('reports binding then error when the workspace call is rejected', async () => {

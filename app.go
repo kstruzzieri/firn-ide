@@ -1237,7 +1237,8 @@ func (a *App) runProfilesSnapshot(manager *runprofile.ProjectRunProfileManager) 
 	return snap
 }
 
-// mutateAndEmitProfiles runs a manager mutation under the app read lock, then emits the full snapshot on success. Centralizes the lock/emit dance shared by pin/unpin/variant/adopt/unadopt.
+// mutateAndEmitProfiles runs a mutation under the app read lock, then emits
+// the full snapshot if the mutation changed what the frontend should show.
 func (a *App) mutateAndEmitProfiles(fn func(*runprofile.ProjectRunProfileManager) error) error {
 	a.profileMu.RLock()
 	if a.profileManager == nil {
@@ -1255,13 +1256,13 @@ func (a *App) mutateAndEmitProfiles(fn func(*runprofile.ProjectRunProfileManager
 	return err
 }
 
-// profileWriteChangedSnapshot reports whether a profile write left a snapshot
-// the frontend has not seen: it succeeded, or it was refused because
-// run-profiles.json changed on disk (#397). That refusal latches a notice into
-// the snapshot, and the panel offers Reload, the remedy the refusal names, only
-// once it has that notice.
+// A refused write can also change the snapshot. A profiles file change
+// latches a Reload notice (#397), and Unpin rechecks detection on disk,
+// which can withdraw the menu action before the watcher catches up.
 func profileWriteChangedSnapshot(err error) bool {
-	return err == nil || errors.Is(err, runprofile.ErrProfilesFileChanged)
+	return err == nil ||
+		errors.Is(err, runprofile.ErrProfilesFileChanged) ||
+		errors.Is(err, runprofile.ErrUnpinUnavailable)
 }
 
 // SaveRunProfile validates and saves a run profile, emitting runprofiles:changed

@@ -106,6 +106,43 @@ export class ProfileUIState {
 }
 
 /**
+ * RunOwner keeps a run addressable by workspace if its profile is edited or
+ * removed during execution. Only identity and display fields cross the bridge.
+ */
+export class RunOwner {
+    "workspaceId": string;
+    "workspaceName": string;
+    "name": string;
+    "type": ProfileType;
+
+    /** Creates a new RunOwner instance. */
+    constructor($$source: Partial<RunOwner> = {}) {
+        if (!("workspaceId" in $$source)) {
+            this["workspaceId"] = "";
+        }
+        if (!("workspaceName" in $$source)) {
+            this["workspaceName"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("type" in $$source)) {
+            this["type"] = ProfileType.$zero;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunOwner instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunOwner {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RunOwner($$parsedSource as Partial<RunOwner>);
+    }
+}
+
+/**
  * RunProfile represents a single run configuration.
  */
 export class RunProfile {
@@ -189,6 +226,10 @@ export class RunProfile {
  * runprofiles:changed event.
  */
 export class RunProfilesSnapshot {
+    /**
+     * PinnedProfileIDs is derived from detection and never persisted.
+     */
+    "pinnedProfileIds"?: string[];
     "profiles": RunProfile[];
     "profileState": { [_ in string]?: ProfileUIState };
     "workspaceEpoch": number;
@@ -224,18 +265,22 @@ export class RunProfilesSnapshot {
      * Creates a new RunProfilesSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): RunProfilesSnapshot {
-        const $$createField0_0 = $$createType7;
-        const $$createField1_0 = $$createType9;
-        const $$createField3_0 = $$createType5;
+        const $$createField0_0 = $$createType5;
+        const $$createField1_0 = $$createType7;
+        const $$createField2_0 = $$createType9;
+        const $$createField4_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("pinnedProfileIds" in $$parsedSource) {
+            $$parsedSource["pinnedProfileIds"] = $$createField0_0($$parsedSource["pinnedProfileIds"]);
+        }
         if ("profiles" in $$parsedSource) {
-            $$parsedSource["profiles"] = $$createField0_0($$parsedSource["profiles"]);
+            $$parsedSource["profiles"] = $$createField1_0($$parsedSource["profiles"]);
         }
         if ("profileState" in $$parsedSource) {
-            $$parsedSource["profileState"] = $$createField1_0($$parsedSource["profileState"]);
+            $$parsedSource["profileState"] = $$createField2_0($$parsedSource["profileState"]);
         }
         if ("loadWarnings" in $$parsedSource) {
-            $$parsedSource["loadWarnings"] = $$createField3_0($$parsedSource["loadWarnings"]);
+            $$parsedSource["loadWarnings"] = $$createField4_0($$parsedSource["loadWarnings"]);
         }
         return new RunProfilesSnapshot($$parsedSource as Partial<RunProfilesSnapshot>);
     }
@@ -279,6 +324,7 @@ export class RunStatus {
     "stepIdx": number;
     "workspaceEpoch": number;
     "launchSeq": number;
+    "owner"?: RunOwner;
     "state": RunState;
     "exitCode": number;
     "pid"?: number;
@@ -319,7 +365,11 @@ export class RunStatus {
      * Creates a new RunStatus instance from a string or object.
      */
     static createFrom($$source: any = {}): RunStatus {
+        const $$createField6_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("owner" in $$parsedSource) {
+            $$parsedSource["owner"] = $$createField6_0($$parsedSource["owner"]);
+        }
         return new RunStatus($$parsedSource as Partial<RunStatus>);
     }
 }
@@ -375,7 +425,7 @@ export class ValidationResult {
      * Creates a new ValidationResult instance from a string or object.
      */
     static createFrom($$source: any = {}): ValidationResult {
-        const $$createField1_0 = $$createType11;
+        const $$createField1_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("errors" in $$parsedSource) {
             $$parsedSource["errors"] = $$createField1_0($$parsedSource["errors"]);
@@ -400,5 +450,6 @@ const $$createType6 = RunProfile.createFrom;
 const $$createType7 = $Create.Array($$createType6);
 const $$createType8 = ProfileUIState.createFrom;
 const $$createType9 = $Create.Map($Create.Any, $$createType8);
-const $$createType10 = ValidationError.createFrom;
-const $$createType11 = $Create.Array($$createType10);
+const $$createType10 = RunOwner.createFrom;
+const $$createType11 = ValidationError.createFrom;
+const $$createType12 = $Create.Array($$createType11);

@@ -7,6 +7,7 @@ export {
     ProfileTag,
     ProfileType,
     ProfileUIState,
+    RunOwner,
     RunProfile,
     RunProfilesSnapshot,
     RunState,

@@ -21,6 +21,8 @@ export interface RunProfile {
   tags?: ProfileTag[];
   steps?: string[];
   detectedFrom?: string;
+  /** A same-type detected profile would reappear on unpin. */
+  canUnpin?: boolean;
   order?: number;
   workspaceId?: string;
   workspaceName?: string;

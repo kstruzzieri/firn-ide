@@ -36,12 +36,13 @@ function asTags(value: unknown): ProfileTag[] | undefined {
   return tags.length > 0 ? tags : undefined;
 }
 
-function normalizeRunProfiles(rawProfiles: unknown): RunProfile[] {
+function normalizeRunProfiles(rawProfiles: unknown, pinnedProfileIds: unknown): RunProfile[] {
   if (!Array.isArray(rawProfiles)) {
     return [];
   }
 
   const normalized: RunProfile[] = [];
+  const pinned = new Set(Array.isArray(pinnedProfileIds) ? pinnedProfileIds : []);
 
   for (const rawProfile of rawProfiles) {
     if (!rawProfile || typeof rawProfile !== 'object') {
@@ -74,6 +75,7 @@ function normalizeRunProfiles(rawProfiles: unknown): RunProfile[] {
       tags: asTags(profile.tags),
       steps: profile.steps,
       detectedFrom: profile.detectedFrom,
+      ...(pinned.has(profile.id) && { canUnpin: true }),
       order: profile.order,
       workspaceId: profile.workspaceId,
       workspaceName: profile.workspaceName,
@@ -101,7 +103,7 @@ export function normalizeProfileState(raw: unknown): Record<string, RunProfileUI
 export function normalizeSnapshot(raw: unknown): RunProfilesSnapshot {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
-    profiles: normalizeRunProfiles(obj.profiles),
+    profiles: normalizeRunProfiles(obj.profiles, obj.pinnedProfileIds),
     profileState: normalizeProfileState(obj.profileState),
     workspaceEpoch:
       typeof obj.workspaceEpoch === 'number' && obj.workspaceEpoch > 0

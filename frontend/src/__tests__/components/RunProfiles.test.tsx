@@ -1036,6 +1036,38 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     expect(useIDEStore.getState().runProfileForm).toEqual({ mode: 'create', workspaceId: 'go' });
   });
 
+  it('keeps Stop all reachable when no row matches and the last profile disappears', async () => {
+    useIDEStore.setState({
+      ...useIDEStore.getInitialState(),
+      activeWorkspaceId: 'project',
+      runProfiles: [detectedProfile],
+    });
+    const store = useIDEStore.getState();
+    store.handleRunStatus({
+      profileId: detectedProfile.id,
+      runInstanceId: 'gone',
+      launchSeq: 1,
+      state: 'running',
+      exitCode: 0,
+      stepIdx: 0,
+      owner: {
+        workspaceId: WS,
+        workspaceName: 'Frontend',
+        name: detectedProfile.name,
+        type: 'single',
+      },
+    });
+    render(<RunProfiles />);
+    fireEvent.change(screen.getByLabelText('Filter run profiles'), {
+      target: { value: 'no-match' },
+    });
+    expect(screen.getByRole('button', { name: 'Stop all in Frontend' })).toBeEnabled();
+    act(() => store.setRunProfilesSnapshot([], {}, undefined, undefined, []));
+    await userEvent.click(screen.getByRole('button', { name: 'Stop all in Frontend' }));
+    expect(mockStopRunInstance.mock.calls).toEqual([['gone']]);
+    expect(mockStopProfile).not.toHaveBeenCalled();
+  });
+
   it('stops all live instances in the workspace, including filtered profiles and pipelines', async () => {
     const dev = pinnedProfile.id;
     const lint = detectedProfile.id;
@@ -1124,6 +1156,23 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     expect(navigateToEditorLocation).toHaveBeenLastCalledWith('/repo/frontend/src/file.ts', 15, 2);
   });
 
+  it('resolves links from a repository-root launch even after the profile moves to a subfolder', () => {
+    useIDEStore.setState({
+      workspace: { name: 'repo', path: '/repo' },
+      runProfiles: [{ ...pinnedProfile, workingDir: 'frontend' }],
+      runOutputs: {
+        r1: {
+          ...makeRunOutput(pinnedProfile.id, 'failed', 'r1', 1, 'src/file.ts:15:2'),
+          workingDir: undefined,
+        },
+      },
+      runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+    });
+    render(<RunProfiles />);
+    fireEvent.click(screen.getByText('src/file.ts:15'));
+    expect(navigateToEditorLocation).toHaveBeenCalledWith('/repo/src/file.ts', 15, 2);
+  });
+
   it('keeps the run target while inspecting and browsing until explicitly changed', () => {
     render(<RunProfiles />);
     fireEvent.click(screen.getByRole('button', { name: 'Inspect Go Test' }));
@@ -1178,6 +1227,25 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     }
   );
 
+  it.each(['project', WS])(
+    'restores row focus after activating the nested Run button in %s view',
+    async (activeWorkspaceId) => {
+      useIDEStore.setState({ activeWorkspaceId });
+      const user = userEvent.setup();
+      render(<RunProfiles />);
+      if (activeWorkspaceId === 'project') await user.click(screen.getByText('Detected'));
+      screen.getByRole('button', { name: 'Run Lint' }).focus();
+      await user.keyboard('{Enter}');
+      expect(mockStartProfile).toHaveBeenCalledWith(detectedProfile.id);
+      act(() =>
+        useIDEStore.setState({
+          runProfileState: { [detectedProfile.id]: { lastRunAt: Date.now() } },
+        })
+      );
+      expect(screen.getByRole('option', { name: 'Lint' })).toHaveFocus();
+    }
+  );
+
   it('leaves focus in the filter if the launched row moves after focus has left', () => {
     useIDEStore.setState({ activeWorkspaceId: WS });
     render(<RunProfiles />);
@@ -1190,6 +1258,51 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
       useIDEStore.setState({ runProfileState: { [detectedProfile.id]: { lastRunAt: Date.now() } } })
     );
     expect(filter).toHaveFocus();
+  });
+
+  it('can still run and return to a profile moved from Working Set to Detected during inspection', async () => {
+    useIDEStore.setState({ runProfileState: { [detectedProfile.id]: { adopted: true } } });
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    await user.click(screen.getByRole('button', { name: 'Inspect Lint' }));
+    act(() => useIDEStore.setState({ runProfileState: {} }));
+    await user.keyboard('{Enter}');
+    expect(mockStartProfile).toHaveBeenCalledWith(detectedProfile.id);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('option', { name: 'Lint' })).toHaveFocus();
+  });
+
+  it('runs the inspected profile after a rename stops matching the filter', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({ runProfiles: [{ ...pinnedProfile, name: 'Alias' }] });
+    render(<RunProfiles />);
+    await user.type(screen.getByLabelText('Filter run profiles'), 'Alias');
+    await user.click(screen.getByRole('button', { name: 'Inspect Alias' }));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    await user.clear(name);
+    await user.type(name, 'Deploy');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const saved = mockSaveProfile.mock.calls[0][0] as RunProfile;
+    act(() => useIDEStore.setState({ runProfiles: [saved] }));
+    expect(screen.getByLabelText('More options for Deploy')).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(mockStartProfile).toHaveBeenCalledWith(pinnedProfile.id);
+    await user.keyboard('{Escape}');
+    expect(screen.getByLabelText('Filter run profiles')).toHaveFocus();
+    expect(screen.queryByRole('option', { name: 'Deploy' })).not.toBeInTheDocument();
+  });
+
+  it('leaves warning scroll keys and Enter alone when profiles are present', () => {
+    useIDEStore.setState({ profilesLoadWarnings: ['bad file'] });
+    render(<RunProfiles />);
+    const messages = screen.getByRole('group', { name: 'Run profile load problems' });
+    messages.focus();
+    expect(fireEvent.keyDown(messages, { key: 'ArrowDown' })).toBe(true);
+    fireEvent.keyDown(messages, { key: 'Enter' });
+    expect(mockStartProfile).not.toHaveBeenCalled();
+    expect(messages).toHaveFocus();
+    expect(useIDEStore.getState().selectedProfileId).toBe(pinnedProfile.id);
   });
 
   it('filters profiles live and supports ArrowDown, ArrowRight, ArrowLeft, and Enter', () => {
@@ -1350,6 +1463,26 @@ describe('RunProfiles panel — focus after the profile form closes', () => {
 
     await waitFor(() => expect(useIDEStore.getState().runProfileForm).toBeNull());
     expect(newProfile()).toHaveFocus();
+  });
+
+  it('keeps focus outside Profile Detail when an edit finishes after the user moves on', async () => {
+    const user = userEvent.setup();
+    const save = deferred<unknown>();
+    mockSaveProfile.mockReturnValueOnce(save.promise);
+    render(
+      <>
+        <button type="button">Outside</button>
+        <RunProfiles />
+      </>
+    );
+    await user.click(screen.getByRole('button', { name: 'Inspect Dev' }));
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const outside = screen.getByRole('button', { name: 'Outside' });
+    await user.click(outside);
+    await act(async () => save.resolve({ valid: true, errors: [] }));
+    expect(screen.getByLabelText('More options for Dev')).toBeInTheDocument();
+    expect(outside).toHaveFocus();
   });
 
   it('leaves focus alone when the form closes while focus is elsewhere', async () => {

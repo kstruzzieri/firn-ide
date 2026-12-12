@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { RunProfileForm } from '../../../components/RunProfiles/RunProfileForm';
@@ -553,17 +554,95 @@ describe('Pipeline builder mode', () => {
     );
   });
 
-  it('blocks saving a self-referencing pipeline until the invalid step is removed', () => {
-    const profile = { ...pipeline, steps: [detected.id, pipeline.id] };
-    useIDEStore.setState({ runProfiles: [profile, detected, rootDetected] });
+  it('keeps the moved step focused when a saved pipeline repeats a command', () => {
+    const profile = { ...pipeline, steps: [detected.id, detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const move = screen.getByRole('button', { name: 'Move step 3 up' });
+    move.focus();
+    fireEvent.click(move);
+    expect(screen.getByRole('button', { name: 'Move step 2 up' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('follows the moved command at both ends of a two-step pipeline', async () => {
+    const user = userEvent.setup();
+    const profile = { ...pipeline, steps: [detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const down = screen.getByRole('button', { name: 'Move step 1 down' });
+    const up = screen.getByRole('button', { name: 'Move step 1 up' });
+    down.focus();
+
+    await user.keyboard('{Enter}');
+    expect(up).toHaveAccessibleName('Move step 2 up');
+    expect(up).toHaveFocus();
+    expect(down).toBeDisabled();
+
+    await user.keyboard(' ');
+    expect(down).toHaveAccessibleName('Move step 1 down');
+    expect(down).toHaveFocus();
+    expect(up).toBeDisabled();
+  });
+
+  it('moves the same occurrence past an identical neighbor and on to the next command', async () => {
+    const user = userEvent.setup();
+    (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    const profile = { ...pipeline, steps: [detected.id, detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const down = screen.getByRole('button', { name: 'Move step 1 down' });
+    down.focus();
+
+    await user.keyboard('{Enter}');
+    expect(down).toHaveAccessibleName('Move step 2 down');
+    expect(down).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('button', { name: 'Move step 3 up' })).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(SaveRunProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ steps: [detected.id, rootDetected.id, detected.id] })
+    );
+  });
+
+  it('leaves focus outside the step controls after an unfocused move click', () => {
+    const profile = { ...pipeline, steps: [detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const name = screen.getByLabelText('Name');
+    name.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Move step 1 down' }));
+    expect(name).toHaveFocus();
+  });
+
+  it.each([
+    [pipeline.id, /its own steps/],
+    ['nested', /step 2 is unavailable/i],
+    ['missing', /step 2 is unavailable/i],
+  ] as const)('blocks an invalid pipeline step (%s) until removed', (id, message) => {
+    const profile = { ...pipeline, steps: [detected.id, id] };
+    useIDEStore.setState({ runProfiles: [profile, detected, { ...pipeline, id: 'nested' }] });
     render(<RunProfileForm state={{ mode: 'edit', profile }} />);
     const save = screen.getByRole('button', { name: 'Save' });
 
     expect(save).toBeDisabled();
-    expect(screen.getByText(/its own steps/)).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove step 2' }));
     expect(save).toBeEnabled();
-    expect(screen.queryByText(/its own steps/)).not.toBeInTheDocument();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it('rechecks selected steps when a detected command vanishes with the form open', () => {
+    render(<RunProfileForm state={{ mode: 'create', workspaceId: 'frontend' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Pipeline' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'CI' } });
+    fireEvent.change(screen.getByLabelText('Add pipeline step'), {
+      target: { value: detected.id },
+    });
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toBeEnabled();
+    act(() => {
+      useIDEStore.setState({ runProfiles: [rootDetected] });
+    });
+    expect(save).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent(/step 1 is unavailable/i);
   });
 
   it('switches to Pipeline mode, adds/reorders steps, and saves a compound profile', async () => {

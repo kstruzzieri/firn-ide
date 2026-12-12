@@ -4,6 +4,7 @@ import { useGolemStore } from '../../stores/golemStore';
 import { useDraftStore } from '../../golem/draftStore';
 
 const profile = { name: 'go test', command: 'go test ./...' };
+const identity = { repoEpoch: 1, workspaceId: 'ws', conversationId: 'ws' };
 const mockFocusGolemWindow = jest.fn(() => Promise.resolve());
 
 jest.mock('../../wails/bindings', () => ({
@@ -14,7 +15,7 @@ describe('askGolemFailure', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     useDraftStore.getState().installAll({});
-    useIDEStore.setState({ toast: null });
+    useIDEStore.setState({ activeWorkspaceId: identity.workspaceId, toast: null });
     useGolemStore.setState({
       windowState: {
         mode: 'docked',
@@ -24,8 +25,13 @@ describe('askGolemFailure', () => {
         stateRevision: 1,
         handoff: 0,
       },
+      hostFrozen: false,
+      bridgePhase: 'ready',
+      hydratedIdentity: identity,
       selectedConversationId: 'ws.conv-1',
-      conversations: { 'ws.conv-1': {} as never },
+      conversations: {
+        'ws.conv-1': { identity: { ...identity, conversationId: 'ws.conv-1' } } as never,
+      },
       composerFocusRevision: 0,
     });
   });
@@ -65,13 +71,37 @@ describe('askGolemFailure', () => {
     const unsent = 'First question\n  still editing  ';
     useDraftStore.getState().installAll({ 'ws.conv-1': unsent, 'ws.conv-2': 'Other chat' });
 
+    const send = jest.spyOn(useGolemStore.getState(), 'submitTurn');
     await askGolemAboutFailure(profile, undefined);
-
+    await askGolemAboutFailure(profile, undefined);
+    expect(send).not.toHaveBeenCalled();
+    send.mockRestore();
     expect(useDraftStore.getState().drafts).toEqual({
       'ws.conv-1': unsent + '\n\n' + buildFailurePrompt(profile, undefined),
       'ws.conv-2': 'Other chat',
     });
-    expect(useGolemStore.getState().composerFocusRevision).toBe(1);
+    expect(useGolemStore.getState().composerFocusRevision).toBe(2);
+  });
+
+  it.each([
+    { selectedConversationId: null },
+    { selectedConversationId: 'missing' },
+    { hydratedIdentity: { ...identity, repoEpoch: 2 } },
+    { bridgePhase: 'binding' as const },
+    { hostFrozen: true },
+  ])('leaves drafts alone without a writable selected chat (%p)', async (state) => {
+    useGolemStore.setState(state);
+    useDraftStore.getState().setDraft('ws.conv-1', 'Keep this');
+    expect(await askGolemAboutFailure(profile, undefined)).toEqual({ status: 'unavailable' });
+    expect(useDraftStore.getState().drafts).toEqual({ 'ws.conv-1': 'Keep this' });
+    expect(useGolemStore.getState().composerFocusRevision).toBe(0);
+  });
+
+  it('rejects the previous chat before the bridge observes a workspace change', async () => {
+    useIDEStore.setState({ activeWorkspaceId: 'other' });
+    expect(await askGolemAboutFailure(profile, undefined)).toEqual({ status: 'unavailable' });
+    expect(useDraftStore.getState().drafts).toEqual({});
+    expect(useIDEStore.getState().toast).toMatchObject({ type: 'info' });
   });
 
   describe('undocked Golem', () => {
@@ -120,11 +150,18 @@ describe('askGolemFailure', () => {
       expect(useDraftStore.getState().drafts).toEqual({});
     });
 
-    it.each(['missing', 'denied'])(
+    it.each(['missing', 'throws', 'denied'])(
       'reports a %s clipboard without asking the user to paste',
       async (failure) => {
-        if (failure === 'missing') Reflect.deleteProperty(navigator, 'clipboard');
-        else writeText.mockRejectedValueOnce(new Error('Permission denied'));
+        if (failure === 'missing') {
+          Reflect.deleteProperty(navigator, 'clipboard');
+        } else if (failure === 'throws') {
+          writeText.mockImplementationOnce(() => {
+            throw new Error('Clipboard unavailable');
+          });
+        } else {
+          writeText.mockRejectedValueOnce(new Error('Permission denied'));
+        }
 
         const result = await askGolemAboutFailure(profile, undefined);
 

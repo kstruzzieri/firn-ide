@@ -156,6 +156,69 @@ func TestExecutor_StartSuccess(t *testing.T) {
 	}
 }
 
+func TestExecutor_StatusCapturesOwnerOnStartAndRestart(t *testing.T) {
+	spy := &emitSpy{}
+	executor := NewExecutor(spy.emit, nil)
+	root := t.TempDir()
+	t.Cleanup(func() { executor.StopAll(5 * time.Second) })
+
+	if _, ok := decodeJSONPayload(t, executor.GetStatus("dev"))["owner"]; ok {
+		t.Fatal("idle status unexpectedly includes a launch owner")
+	}
+
+	profile := newTestProfile("dev", "sleep 30")
+	profile.Name = "Dev server"
+	profile.WorkspaceID, profile.WorkspaceName = "web", "Frontend"
+	profile.Env = map[string]string{"FIRN_TEST_OWNER": "private"}
+	if err := executor.Start(root, profile); err != nil {
+		t.Fatal(err)
+	}
+	first := runningIDs(t, spy, profile.ID, 1)[0]
+	running := statusFor(t, spy, first, RunStateRunning)
+	owner, ok := decodeJSONPayload(t, running)["owner"].(map[string]any)
+	if !ok || len(owner) != 4 || owner["workspaceId"] != "web" || owner["workspaceName"] != "Frontend" ||
+		owner["name"] != "Dev server" || owner["type"] != "single" {
+		t.Fatalf("expected only launch identity and display fields, got %v", owner)
+	}
+
+	profile.Name, profile.Command = "Build", "true"
+	profile.WorkspaceID, profile.WorkspaceName = "api", "Backend"
+	if err := executor.RestartAtEpoch(executor.CurrentEpoch(), root, profile, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusFor(t, spy, first, RunStateStopped).Owner; got != running.Owner {
+		t.Errorf("original launch owner changed on restart: %+v", got)
+	}
+	replacement := runningIDs(t, spy, profile.ID, 2)[1]
+	want := RunOwner{WorkspaceID: "api", WorkspaceName: "Backend", Name: "Build", Type: ProfileTypeSingle}
+	for _, state := range []RunState{RunStateRunning, RunStateSuccess} {
+		if got := statusFor(t, spy, replacement, state).Owner; got != want {
+			t.Errorf("replacement %s owner = %+v, want %+v", state, got, want)
+		}
+	}
+}
+
+func TestExecutor_CompoundStatusKeepsAggregateOwner(t *testing.T) {
+	spy := &emitSpy{}
+	executor := NewExecutor(spy.emit, nil)
+	step := newTestProfile("build", "true")
+	step.WorkspaceID, step.WorkspaceName = "web", "Frontend"
+	pipeline := compoundProfile("ci", step.ID)
+	pipeline.Name = "All checks"
+	pipeline.WorkspaceID, pipeline.WorkspaceName = "project", "Project"
+	if err := executor.StartCompound(t.TempDir(), pipeline, []RunProfile{step}); err != nil {
+		t.Fatal(err)
+	}
+
+	id := runningIDs(t, spy, pipeline.ID, 1)[0]
+	want := RunOwner{WorkspaceID: "project", WorkspaceName: "Project", Name: "All checks", Type: ProfileTypeCompound}
+	for _, state := range []RunState{RunStateRunning, RunStateSuccess} {
+		if got := statusFor(t, spy, id, state).Owner; got != want {
+			t.Errorf("aggregate %s owner = %+v, want %+v", state, got, want)
+		}
+	}
+}
+
 func TestExecutor_StartFailure(t *testing.T) {
 	spy := &emitSpy{}
 	exec := NewExecutor(spy.emit, nil)
