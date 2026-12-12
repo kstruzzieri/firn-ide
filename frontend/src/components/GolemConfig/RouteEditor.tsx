@@ -655,9 +655,9 @@ export function RouteEditor({
     canonicalCaps(seed.exposed)
   );
   /**
-   * [#459] Whether the checklist holds the user's own choice: ticked since it
-   * was last seeded, or reopened on this route's staged change, which is an
-   * earlier choice kept as staged.
+   * [#459] Whether the checklist and Think hold the user's own choice: edited
+   * since they were last seeded, or reopened on this route's staged change,
+   * which is an earlier choice kept as staged.
    */
   const [checklistEdited, setChecklistEdited] = useState(
     () => preselect === undefined && staged?.kind === 'route'
@@ -685,21 +685,26 @@ export function RouteEditor({
     }
     if (liveThink !== think) setThink(liveThink);
   }
-  // [#459] An ordinary editor whose checklist the user has not touched follows
-  // the draft as well: a later staging elsewhere (an owner leaving with its
-  // list) changes what the model holds, and an untouched Done must never
-  // assert the set it held when the editor opened.
+  // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
+  // waiting for Done, never a committed state, so it must read as unstaged.
+  const [baseline, setBaseline] = useState(() => heldSeed(staged, current, models, base, others));
+  // [#459] An ordinary editor the user has not touched follows the draft as
+  // well, the checklist, Think and what the row holds together: a later
+  // staging elsewhere (an owner leaving with its list, a sibling's override)
+  // changes what the model holds, and an untouched Done must neither assert
+  // the set it held when the editor opened nor undo the sibling's Think.
   if (golem === undefined && manual === null && factsKey === seenKey && !checklistEdited) {
     const liveExposed = canonicalCaps(offeredCaps);
     if (liveExposed.join(',') !== exposed.join(',')) {
       setExposed(liveExposed);
       setArrivalExposed(liveExposed);
     }
+    const liveThink = authority?.thinkMode ?? defined?.thinkMode ?? '';
+    if (liveThink !== think) setThink(liveThink);
+    const held = heldSeed(staged, current, models, base, others);
+    if (held.exposed.join(',') !== baseline.exposed.join(',') || held.think !== baseline.think)
+      setBaseline(held);
   }
-
-  // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
-  // waiting for Done, never a committed state, so it must read as unstaged.
-  const [baseline] = useState(() => heldSeed(staged, current, models, base, others));
   const arrival: Seed = {
     provider,
     defined,
@@ -1636,6 +1641,7 @@ export function RouteEditor({
                     id={`${id}-think`}
                     value={think}
                     onChange={(event) => {
+                      setChecklistEdited(true);
                       setThink(event.target.value as ThinkMode);
                       clearRefusal();
                     }}

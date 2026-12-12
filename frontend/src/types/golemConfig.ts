@@ -2137,12 +2137,25 @@ export const stagedAnswersOf = (
   );
   if (onto === undefined) return answersOf(change);
   const after = factsAfterDraft(base, changes, onto);
-  // The change's own type joins the model's roles, and go-llm's type answers
-  // are the union over them: what that type derives, as the change was staged
-  // with it, answers wherever the model's evidence has not.
-  const joined = TYPE_DERIVED_CAPABILITIES[change.modelFacts.type].filter(
-    (cap) => change.capabilityFacts.caps.includes(cap) && !after.knownCaps.includes(cap)
-  );
+  // A type no role on the model has yet joins it with the change, and
+  // go-llm's type answers are the union over the roles: what that type
+  // derives, as the change was staged with it, answers wherever the model's
+  // evidence has not. Only then: a type already there is in the evidence, and
+  // where the draft moved the provider or took a list away, the staged facts
+  // carry answers that no longer hold.
+  const incoming =
+    after === onto.capabilityFacts &&
+    !base.models.some(
+      (model) =>
+        model.provider === onto.provider &&
+        model.modelName === onto.modelName &&
+        model.type === change.modelFacts.type
+    );
+  const joined = incoming
+    ? TYPE_DERIVED_CAPABILITIES[change.modelFacts.type].filter(
+        (cap) => change.capabilityFacts.caps.includes(cap) && !after.knownCaps.includes(cap)
+      )
+    : [];
   if (joined.length === 0) return after;
   return {
     caps: CAPABILITY_NAMES.filter((cap) => after.caps.includes(cap) || joined.includes(cap)),

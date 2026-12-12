@@ -19,6 +19,7 @@ import {
   draftChangeCount,
   effectiveRoutes,
   exposureAfter,
+  stagedAnswersOf,
   answersAfter,
   answersOf,
   floorShortfalls,
@@ -2019,6 +2020,44 @@ describe('floors across a selector (wave 4c)', () => {
         row
       )
     ).toBe(row.capabilityFacts);
+  });
+
+  it("[#459] adds a staged change's type only when it is new to the model", () => {
+    // hosted-model (dense, no list) answered chat and stream from saved
+    // checks; a dense route is staged onto it, then its provider moves. The
+    // staged facts still say chat and stream, but dense is no newcomer and the
+    // saved answers belong to the old endpoint: nothing restores them.
+    const facts = derivedFacts([]);
+    facts.evidence[0] = { capability: 'chat', state: 'yes', source: 'probe' };
+    facts.evidence[2] = { capability: 'stream', state: 'yes', source: 'probe' };
+    facts.caps = ['chat', 'stream'];
+    facts.knownCaps = ['chat', 'stream'];
+    const row = modelRow({
+      role: 'hosted-role',
+      modelName: 'hosted-model',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: facts,
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: [],
+    });
+    const joinBase: DraftBaseProjection = {
+      routes: [{ useCase: 'analysis', role: 'a-role' }],
+      models: [row],
+    };
+    const join = routeChange({
+      useCase: 'analysis',
+      modelFacts: { provider: 'hosted', model: 'hosted-model', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: ['chat', 'stream'] },
+      exposedCaps: ['chat', 'generate', 'stream'],
+      assertCapabilities: undefined,
+    });
+    const moved: Change = {
+      kind: 'provider-update',
+      name: 'hosted',
+      endpoint: 'https://other.example.com/v1',
+    };
+    expect(stagedAnswersOf(joinBase, [join], join).caps).toEqual(['chat', 'stream']);
+    expect(stagedAnswersOf(joinBase, [join, moved], join)).toEqual({ caps: [], knownCaps: [] });
   });
 
   it('[#459] reads what the model answers without its list once the draft takes the list away', () => {

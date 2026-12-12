@@ -56,6 +56,9 @@ type applyGates struct {
 	// golem saves between the two store reads never shapes a document the
 	// gates did not derive.
 	keepsList map[string]bool
+	// survivors is the verdict each floor a survivor serves had, on the
+	// selector whose redundant list the gated run dropped (expectSurvivor).
+	survivors map[modelSelector]map[string]provider.CapVerdict
 }
 
 // keepListDecision says whether removed role's redundant list stays, as
@@ -77,16 +80,37 @@ func (g *applyGates) keepListDecision(role string, decide func() bool) (keep, dr
 	return keep, false
 }
 
-// widenScope adds useCases to the floors the finished document is checked
-// for. A nil scope (a whole-document source) already checks every default; the
-// dry run has none to widen.
-func (g *applyGates) widenScope(useCases []string) {
-	if g == nil || g.dry || g.scope == nil {
+// expectSurvivor records, for the gated run, the verdict the survivor
+// selector gives useCase's floor when a redundant list is dropped from it:
+// the finished document must give the same (survivorDrift), whatever the
+// Apply's scope. The dry run has nothing to record.
+func (g *applyGates) expectSurvivor(sel modelSelector, useCase string, verdict provider.CapVerdict) {
+	if g == nil || g.dry {
 		return
 	}
-	for _, useCase := range useCases {
-		g.scope[useCase] = true
+	if g.survivors == nil {
+		g.survivors = map[modelSelector]map[string]provider.CapVerdict{}
 	}
+	if g.survivors[sel] == nil {
+		g.survivors[sel] = map[string]provider.CapVerdict{}
+	}
+	g.survivors[sel][useCase] = verdict
+}
+
+// survivorDrift reports whether ev gives any recorded survivor floor another
+// verdict than the one recorded when its list was dropped.
+func (g *applyGates) survivorDrift(ev capabilityEvidence) bool {
+	if g == nil {
+		return false
+	}
+	for sel, floors := range g.survivors {
+		for useCase, want := range floors {
+			if ev.verdict(sel, firnUseCaseFloors[useCase]) != want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // evidence is the capability evidence for cfg, every model.

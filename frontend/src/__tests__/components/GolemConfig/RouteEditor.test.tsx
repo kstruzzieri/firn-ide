@@ -3197,6 +3197,62 @@ describe('RouteEditor', () => {
     expect(sent.capabilityFacts).toEqual({ caps: ['embed'], knownCaps: ['embed'] });
   });
 
+  it('[#459] keeps an untouched editor on a sibling override staged while it is open', async () => {
+    // chat and analysis share chat-role. analysis's editor is open and
+    // untouched when chat stages an override adding thinking with Think
+    // Always: analysis follows it, checklist and Think, and reads as no
+    // change of its own, so its Done neither blocks nor undoes chat's Think.
+    const routes = [
+      { useCase: 'chat', role: 'chat-role' },
+      { useCase: 'analysis', role: 'chat-role' },
+    ];
+    const models = [model({ routedUseCases: ['analysis', 'chat'] })];
+    const onStage = jest.fn();
+    const onUnstagedChange = jest.fn();
+    const card = (draft: ReturnType<typeof cleanDraft>) => {
+      const projection = projectDraft({ routes, models }, draft);
+      return (
+        <RoutingCard
+          routes={routes}
+          models={models}
+          providers={[providerRow()]}
+          draft={draft}
+          changes={projection.changes}
+          rows={new Map()}
+          roleRows={new Map()}
+          selectorUseCases={projection.selectorUseCases}
+          routeReach={projection.routeReach}
+          reachGroups={projection.reachGroups}
+          diagnostics={[]}
+          editable
+          onStage={onStage}
+          onUnstagedChange={onUnstagedChange}
+        />
+      );
+    };
+    const { rerender } = render(card(cleanDraft(testRevision)));
+    await openRoute('analysis');
+    const widened: CapabilityName[] = ['chat', 'stream', 'thinking'];
+    rerender(
+      card(
+        draftWith({
+          kind: 'route',
+          useCase: 'chat',
+          modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+          capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+          exposedCaps: widened,
+          assertCapabilities: widened,
+          thinkMode: 'always',
+          confirmUnknown: false,
+        })
+      )
+    );
+    expect(screen.getByLabelText(/^thinking/)).toBeChecked();
+    expect(screen.getByLabelText('Think mode')).toHaveValue('always');
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+  });
+
   it('[#459] asserts a hand declaration only for ticks beyond its declared type', async () => {
     const { onStage } = renderRouting({ providers: [providerRow()] });
     await openRoute('embedding', 'Assign');

@@ -2126,14 +2126,24 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	if keep {
 		return nil // the list answers differently from the evidence: go-llm's refusal stands
 	}
-	// The survivors' routes answer from the evidence alone once the list is
-	// gone: they join the finished-document check, so a store that turns
-	// unreadable (or an answer that changes) before it refuses the Apply
-	// instead of leaving them unverified outside its scope.
-	routed, _ := roleUsage(cfg)
-	for other, sibling := range cfg.Models {
-		if other != role && (modelSelector{provider: sibling.Provider, model: sibling.Name}) == selector {
-			gates.widenScope(routed[other])
+	// The survivors answer from the evidence alone once the list is gone: the
+	// finished document must give each floor they serve the verdict it has
+	// now, whatever the Apply's scope, so a store that turns unreadable (or an
+	// answer that changes) before that check refuses the Apply instead of
+	// leaving them unverified. Only this selector's verdict is held, never a
+	// shortfall elsewhere on their chains.
+	if !gates.isDry() {
+		ev := gates.evidence(unlisted)
+		routed, _ := roleUsage(cfg)
+		for other, sibling := range cfg.Models {
+			if other == role || (modelSelector{provider: sibling.Provider, model: sibling.Name}) != selector {
+				continue
+			}
+			for _, useCase := range routed[other] {
+				if floor, ok := firnUseCaseFloors[useCase]; ok {
+					gates.expectSurvivor(selector, useCase, ev.verdict(selector, floor))
+				}
+			}
 		}
 	}
 	caps, known := gates.selectorMasks(unlisted, selector, m.Type, role)
@@ -2279,6 +2289,11 @@ func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates
 	// model, and a model without one answers from what go-llm has saved, the
 	// catalog and its type. A missing answer refuses as unknown, never as no.
 	ev := gates.evidence(cfg)
+	if gates.survivorDrift(ev) {
+		// The evidence changed under a dropped list's survivors: the page
+		// reloads and asks again.
+		return conflictTarget(nil)
+	}
 	refuse := func(verdict provider.CapVerdict, useCase string) *SettingsApplyResult {
 		code := codeEligibilityIneligible
 		if verdict != provider.CapIneligible {

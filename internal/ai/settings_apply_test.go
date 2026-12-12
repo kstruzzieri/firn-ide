@@ -3473,14 +3473,19 @@ func TestRemovalGuardRefusesWhenTheEvidenceDriftsBetweenRuns(t *testing.T) {
 	if got := listOf(same); len(got) != 0 {
 		t.Fatalf("gated run without drift kept %v", got)
 	}
-	// Dropping the list puts the survivor's route in the finished-document
-	// check, so a later evidence change there refuses instead of slipping by.
-	scoped := &applyGates{explain: drop, keepsList: dry.keepsList, confirmed: map[string]bool{}, scope: map[string]bool{useCaseAgent: true}}
-	if res := dropRedundantListBeforeRemoval(parse(), "old-m", scoped); res != nil {
-		t.Fatalf("scoped gated run: %+v", res)
+	// Dropping the list holds the survivor's verdict for the finished
+	// document: the same evidence there passes, a later change conflicts,
+	// whatever the Apply's scope.
+	held := &applyGates{explain: drop, keepsList: dry.keepsList, confirmed: map[string]bool{}, scope: map[string]bool{useCaseAgent: true}}
+	heldDoc := parse()
+	if res := dropRedundantListBeforeRemoval(heldDoc, "old-m", held); res != nil {
+		t.Fatalf("held gated run: %+v", res)
 	}
-	if !scoped.inScope("chat") {
-		t.Fatal("the survivor's chat route is outside the finished-document check after its list was dropped")
+	if held.survivorDrift(held.evidence(heldDoc.Config())) {
+		t.Fatal("the unchanged evidence reads as drift")
+	}
+	if !held.survivorDrift(keep(heldDoc.Config(), nil, forGate)) {
+		t.Fatal("evidence that no longer answers the survivor's chat floor does not read as drift")
 	}
 }
 
