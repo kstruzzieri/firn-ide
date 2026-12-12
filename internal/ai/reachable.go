@@ -39,11 +39,14 @@ func renderHop(h ReachableHop) string {
 // setting, an unknown role, a model that misses agent's floor, an endpoint
 // that cannot be canonicalized) reaches nothing; ResolveAgentTarget logs an
 // unusable endpoint without the endpoint itself.
-func reachableDestinations(cfg *config.Config) []ReachableDestination {
+//
+// ev is the capability evidence for cfg (#459), as ResolveAgentTarget reads
+// it.
+func reachableDestinations(cfg *config.Config, ev capabilityEvidence) []ReachableDestination {
 	if cfg == nil {
 		return nil
 	}
-	target, err := ResolveAgentTarget(cfg)
+	target, err := ResolveAgentTarget(cfg, ev)
 	if err != nil {
 		return nil
 	}

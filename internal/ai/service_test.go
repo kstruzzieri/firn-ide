@@ -1734,7 +1734,7 @@ func TestServiceConsentRaces(t *testing.T) {
 // (agentConfigWithUngrantedRemoteFallbackJSON) gives agent-m a REAL
 // "fallbacks" entry to fallback-m, which lives on a second provider (spare)
 // with a remote (non-loopback) base_url and is never granted — so
-// reachableDestinations(cfg) resolves two distinct remote destinations here,
+// reachableDestinations(cfg, configOnlyEvidence(cfg)) resolves two distinct remote destinations here,
 // and a run gate that (wrongly) required every one of them to be granted
 // would trip. PASS today means the design is correct: the primary IS the
 // consumer's complete reachable set for consent purposes (no fallback

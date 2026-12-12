@@ -20,6 +20,7 @@ import (
 	"firn/internal/filesystem"
 	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
 	"github.com/kstruzzieri/go-llm/config"
+	"github.com/kstruzzieri/go-llm/fingerprint"
 	"github.com/kstruzzieri/go-llm/golem"
 
 	"github.com/google/uuid"
@@ -131,9 +132,16 @@ type serviceBinding struct {
 // outcome shared by settings, Status, and StartTurn. Backend-only, never
 // serialized. Pointer and configEpoch are guarded by Service.snapshotMu.
 type loadedSnapshot struct {
+	// loaded is the load outcome itself, kept so capability evidence is
+	// explained on every read without reloading the file (#459, decision
+	// Q6). Its config holds only env and file keys (a keychain key is never
+	// in it); it never leaves the backend.
+	loaded loadedAgentConfig
+	// projection is the config-only projection: its origin and provider
+	// names. What Settings returns is liveProjection, with evidence.
 	projection    SettingsProjection
-	target        *providerTarget // selected agent target; nil when unresolvable
-	targetErr     error           // config loaded but agent target unresolvable
+	target        *providerTarget // selected agent destination; nil when unresolvable. The capability floor is checked per send (resolveTargetLocked)
+	targetErr     error           // config loaded but agent destination unresolvable
 	loadErr       error           // discovery/load failed (sentinel-wrapped)
 	lexicalPath   string          // backend-only; Phase 3 apply verification
 	canonicalPath string          // backend-only; per-binding protection input
@@ -163,6 +171,8 @@ type Service struct {
 	storeCancel context.CancelFunc
 	credStore   CredentialStore
 	creds       *credentialCache
+	// evidence is go-llm's shared capability store, read-only (#459).
+	evidence *evidenceStore
 
 	lifecycleMu   sync.Mutex
 	closing       bool
@@ -255,6 +265,7 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		storeCancel:    storeCancel,
 		credStore:      newPlatformCredentialStore(),
 		creds:          newCredentialCache(),
+		evidence:       newEvidenceStore(os.Getenv),
 		active:         make(map[string]*activeRun),
 		conversations:  make(map[string]*conversationRecord),
 		closeDone:      make(chan struct{}),
@@ -334,7 +345,8 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 	loaded, err := s.loadConfig()
 	s.configEpoch++
 	sn := &loadedSnapshot{
-		projection:    buildSettingsProjection(loaded, err),
+		loaded:        loaded,
+		projection:    buildSettingsProjection(loaded, err, capabilityEvidence{}),
 		loadErr:       err,
 		lexicalPath:   loaded.LexicalPath,
 		canonicalPath: loaded.SourcePath,
@@ -342,7 +354,7 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 	}
 	if err == nil {
 		sn.credRows = buildCredentialRows(loaded)
-		target, terr := ResolveAgentTarget(loaded.Config)
+		target, terr := resolveAgentDestination(loaded.Config)
 		if terr != nil {
 			sn.targetErr = terr
 		} else {
@@ -802,6 +814,9 @@ func (s *Service) BindRepository(repoPath string) (RepositoryIdentity, string, e
 	next := &serviceBinding{identity: identity, repoRoot: root, policy: LoadScopePolicy(s.fs, root)}
 	next.policy.Attach() // bounded manifest reload before exposure
 	s.setBinding(next)
+	// A capability store under the new root is refused to memory, as Golem
+	// refuses it, so Golem chat's file tools never reach it (#459).
+	s.evidence.rebind(root)
 	for _, rec := range idle {
 		// Retirement closes idle runners immediately. A runtime that fails to
 		// quiesce on a repository switch is host-visible only here.
@@ -903,7 +918,95 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 	if sn.targetErr != nil {
 		return nil, 0, sn.targetErr
 	}
+	// The floor reads the store now, not when the snapshot was built: an
+	// answer golem saved, or one that expired, counts from this send (#459).
+	sel := modelSelector{provider: sn.target.destination.Provider, model: sn.target.destination.Model}
+	if err := agentFloorError(s.snapshotExplainer(sn).explain(sn.loaded.Config, &sel, false), *sn.target); err != nil {
+		return nil, 0, err
+	}
 	return sn.target, sn.epoch, nil
+}
+
+// explainer reads the capability store for a config whose source origin is
+// workingDirectory or not (a working-directory config never reads the
+// keychain, so its keyless providers are keyless). It only reads: nothing is
+// listed or probed (#459).
+func (s *Service) explainer(workingDirectory bool) evidenceExplainer {
+	return s.explainerKeyed(func(cfg *config.Config) func(string) string {
+		return s.evidenceKeyFor(cfg, workingDirectory)
+	})
+}
+
+// profileExplainer reads the store for a credential-free profile: every
+// provider under keyNotHeld, so capabilities explain and no account's access
+// or listing is read.
+func (s *Service) profileExplainer() evidenceExplainer {
+	return s.explainerKeyed(func(*config.Config) func(string) string {
+		return func(string) string { return keyNotHeld }
+	})
+}
+
+func (s *Service) explainerKeyed(keys func(*config.Config) func(string) string) evidenceExplainer {
+	return func(cfg *config.Config, only *modelSelector, listings bool) capabilityEvidence {
+		var ev capabilityEvidence
+		s.evidence.read(s.baseCtx, func(r fingerprint.EvidenceReader, status string) {
+			var err error
+			if ev, err = explainEvidence(s.baseCtx, cfg, keys(cfg), r, status, listings, only); err != nil {
+				ev = capabilityEvidence{} // the Service is closing
+			}
+		})
+		return ev
+	}
+}
+
+// LoadGolemProfile is the package LoadGolemProfile with the store's evidence
+// for the profile's models (#459).
+func (s *Service) LoadGolemProfile(ctx context.Context, id string) GolemProfileLoadResult {
+	return LoadGolemProfile(ctx, id, s.profileExplainer())
+}
+
+func (s *Service) snapshotExplainer(sn *loadedSnapshot) evidenceExplainer {
+	return s.explainer(sn.loaded.Origin == originWorkingDirectory)
+}
+
+// evidenceKeyFor is the credential each provider of cfg is explained under:
+// the key as loaded (env or file); for a keychain provider, the agent key the
+// cache holds, no key when the store holds none (what a send would use), or
+// keyNotHeld when Firn holds no key bytes for it; a provider with neither is
+// keyless. Access rows and listings are therefore the current key's only.
+func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool) func(string) string {
+	return func(name string) string {
+		pc := cfg.Providers[name]
+		if pc.APIKey != "" {
+			if strings.Contains(pc.APIKey, "${") {
+				return keyNotHeld
+			}
+			return pc.APIKey
+		}
+		account, ok := credentialAccountForURL(name, pc.BaseURL)
+		if workingDirectory || !ok {
+			return ""
+		}
+		if e, found := s.creds.get(account); found {
+			switch {
+			case e.State == credFound && e.Key != "":
+				return e.Key
+			case e.State == credNotFound || e.State == credUnavailable:
+				return ""
+			}
+		}
+		return keyNotHeld
+	}
+}
+
+// liveProjection is the snapshot's projection with the capability evidence
+// read now (#459).
+func (s *Service) liveProjection(sn *loadedSnapshot) SettingsProjection {
+	if sn.loadErr != nil || sn.loaded.Config == nil {
+		return sn.projection.clone()
+	}
+	ev := s.snapshotExplainer(sn).explain(sn.loaded.Config, nil, true)
+	return buildSettingsProjection(sn.loaded, nil, ev)
 }
 
 // ensureAgentCredential looks up the active openai-compat agent's stored key
@@ -1807,7 +1910,7 @@ func (s *Service) Settings() (SettingsProjection, error) {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
+	return mergeCredentialProjection(s.liveProjection(sn), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // RetryCredentials prompts the OS credential store for any store-eligible
@@ -1859,7 +1962,7 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
+	return mergeCredentialProjection(s.liveProjection(sn), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
@@ -1896,7 +1999,7 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		if !skipStore {
 			s.refreshCredentials(s.storeCtx, rows, false, ticket)
 		}
-		cur := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
+		cur := mergeCredentialProjection(s.liveProjection(sn), rows, s.creds, s.credStore.Backend())
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
 	}
 
@@ -1917,7 +2020,7 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	}
 
 	s.emit(EventGolemStatusChanged, nil)
-	proj := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
+	proj := mergeCredentialProjection(s.liveProjection(sn), rows, s.creds, s.credStore.Backend())
 	return SettingsReloadResult{Busy: false, Projection: proj}, nil
 }
 
@@ -2339,7 +2442,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result, conflictRows := prepareSettingsApplyFor(s.baseCtx, req, mode, storeState, probeOrigin)
+	prepared, result, conflictRows := prepareSettingsApplyFor(s.baseCtx, req, mode, storeState, probeOrigin, s.explainer)
 	if result != nil {
 		if result.Projection != nil {
 			// The conflict projection reads the cache for the target it reloaded
@@ -2351,7 +2454,9 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	}
 	// Both destination sets come from the freshly prepared documents, never
 	// from a draft or a cached snapshot.
-	preSet, postSet := reachableDestinations(prepared.prior), reachableDestinations(prepared.doc.Config())
+	explain := s.explainer(prepared.target.origin == originWorkingDirectory)
+	preSet := reachableDestinations(prepared.prior, explain.explain(prepared.prior, nil, false))
+	postSet := reachableDestinations(prepared.doc.Config(), explain.explain(prepared.doc.Config(), nil, false))
 	targetDigest := prepared.target.identityDigest()
 	requestDigest := canonicalApplyDigest(req, mode, targetDigest, destinationsOf(preSet), destinationsOf(postSet))
 
@@ -2406,7 +2511,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			s.bindingGate.RLock()
 			if !s.isClosing() {
 				sn2 := s.snapshotOrBuild()
-				merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+				merged := mergeCredentialProjection(s.liveProjection(sn2), sn2.credRows, s.creds, s.credStore.Backend())
 				res.Projection = &merged
 			}
 			s.bindingGate.RUnlock()
@@ -2508,7 +2613,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		s.bindingGate.RLock()
 		if !s.isClosing() {
 			sn2 := s.snapshotOrBuild()
-			merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+			merged := mergeCredentialProjection(s.liveProjection(sn2), sn2.credRows, s.creds, s.credStore.Backend())
 			res.Projection = &merged
 		}
 		s.bindingGate.RUnlock()
@@ -2570,7 +2675,7 @@ func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode app
 	s.snapshotMu.Unlock()
 	s.retireCachedRunners("settings-write")
 	*after = append(*after, EventGolemStatusChanged)
-	projection := sn.projection.clone()
+	projection := s.liveProjection(sn)
 	return SettingsApplyResult{Status: "applied", Projection: &projection, Warning: warning}
 }
 
@@ -2666,7 +2771,8 @@ func (s *Service) PrepareDestinationGrants() (DestinationGrantsResult, error) {
 		// what is wrong with the configuration (§5.4).
 		return DestinationGrantsResult{Status: "config_invalid"}, nil
 	}
-	grants := newRemoteDestinations(nil, reachableDestinations(loaded.Config), s.consent)
+	explain := s.explainer(loaded.Origin == originWorkingDirectory)
+	grants := newRemoteDestinations(nil, reachableDestinations(loaded.Config, explain.explain(loaded.Config, nil, false)), s.consent)
 	if len(grants) == 0 {
 		return DestinationGrantsResult{Status: "none"}, nil
 	}
@@ -2811,6 +2917,9 @@ func (s *Service) shutdown(cancels []context.CancelFunc) {
 		}
 	}
 	s.baseCancel()
+	if err := s.evidence.close(); err != nil {
+		log.Printf("ai: capability store close: %v", err)
+	}
 	// Runner close errors carry runtime/transport text that can embed paths;
 	// host-log the raw joined cause and publish only its fixed projection.
 	if raw := errors.Join(errs...); raw != nil {

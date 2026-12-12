@@ -47,6 +47,30 @@ type applyGates struct {
 	// changed holds the roles whose state the Apply changes (or creates): on
 	// a touched use case's chain, each is a new answer to its floor.
 	changed map[string]bool
+	// explain reads the capability evidence every floor is judged by (#459);
+	// nil judges from the config, catalog and type alone.
+	explain evidenceExplainer
+}
+
+// evidence is the capability evidence for cfg, every model.
+func (g *applyGates) evidence(cfg *config.Config) capabilityEvidence {
+	var e evidenceExplainer
+	if g != nil {
+		e = g.explain
+	}
+	return e.explain(cfg, nil, false)
+}
+
+// selectorMasks is the counted evidence for sel as it will stand once routed
+// in cfg: a model no role holds yet is explained as a role of modelType
+// holding no list (withSelector). Upstream's eligibility gate and Firn's own
+// read these, never the request's capability facts (#459).
+func (g *applyGates) selectorMasks(cfg *config.Config, sel modelSelector, modelType string) (yes, known provider.Capability) {
+	var e evidenceExplainer
+	if g != nil {
+		e = g.explain
+	}
+	return e.explain(withSelector(cfg, sel, modelType), &sel, false).masks(sel)
 }
 
 func (g *applyGates) changedSet() map[string]bool {
@@ -91,7 +115,7 @@ func (g *applyGates) floors() map[string]provider.Capability {
 // source document and compares every default before and after. Gates only
 // refuse, they never shape a mutation, so the gated run that follows writes
 // the same document the scratch one did, or refuses.
-func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision) (*applyGates, *SettingsApplyResult) {
+func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision, explain evidenceExplainer) (*applyGates, *SettingsApplyResult) {
 	scratch, result := scratchSourceDocument(ctx, req, active)
 	if result != nil {
 		return nil, result
@@ -113,6 +137,7 @@ func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc
 		touched:   touched,
 		narrowed:  narrowed,
 		changed:   changedRoles(before, after),
+		explain:   explain,
 	}
 	for _, useCases := range gates.confirm {
 		for _, useCase := range useCases {
@@ -205,41 +230,51 @@ func changedRoles(before, after *config.Config) map[string]bool {
 	return changed
 }
 
-// changedChainMeetsFloor reports whether every role on useCase's chain that
-// the Apply changed exposes floor — the shortfall a change can write into a
-// chain it does not route through its primary (a role left behind when the
-// selector's only list moves away, say). Roles it did not change are not this
-// Apply's to judge.
-func changedChainMeetsFloor(cfg *config.Config, useCase string, floor provider.Capability, changed map[string]bool) bool {
-	overrides := selectorCapabilityOverrides(cfg)
+// changedChainVerdict is floor's verdict over every role on useCase's chain
+// that the Apply changed, by the evidence ev for cfg (#459): ineligible when
+// any is a counted no, unknown when any answer is missing — the shortfall a
+// change can write into a chain it does not route through its primary (a role
+// left behind when the selector's only list moves away, say). Roles it did not
+// change are not this Apply's to judge.
+func changedChainVerdict(cfg *config.Config, useCase string, floor provider.Capability, changed map[string]bool, ev capabilityEvidence) provider.CapVerdict {
+	verdict := provider.CapEligible
 	seen := map[string]bool{}
-	var walk func(string) bool
-	walk = func(role string) bool {
+	var walk func(string)
+	walk = func(role string) {
 		if seen[role] {
-			return true
+			return
 		}
 		seen[role] = true
 		m, ok := cfg.Models[role]
 		if !ok {
-			return true
+			return
 		}
 		if changed[role] {
-			exposed, owned := overrides[modelSelector{provider: m.Provider, model: m.Name}]
-			if !owned {
-				exposed = m.ResolvedCapabilities()
-			}
-			if caps, err := provider.ParseCapsStrict(exposed); err != nil || !caps.Has(floor) {
-				return false
-			}
+			verdict = worseVerdict(verdict, ev.verdict(modelSelector{provider: m.Provider, model: m.Name}, floor))
 		}
 		for _, fallback := range m.Fallbacks {
-			if !walk(fallback) {
-				return false
-			}
+			walk(fallback)
 		}
-		return true
 	}
-	return walk(cfg.Defaults[useCase])
+	walk(cfg.Defaults[useCase])
+	return verdict
+}
+
+// worseVerdict orders ineligible over unknown over eligible.
+func worseVerdict(a, b provider.CapVerdict) provider.CapVerdict {
+	rank := func(v provider.CapVerdict) int {
+		switch v {
+		case provider.CapIneligible:
+			return 2
+		case provider.CapEligible:
+			return 0
+		}
+		return 1
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
 }
 
 // touchedUseCases is the touched set: every use case bound after the Apply

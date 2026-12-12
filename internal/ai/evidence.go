@@ -1,0 +1,323 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"log"
+	"maps"
+	"strings"
+	"sync"
+
+	"github.com/kstruzzieri/go-llm/config"
+	"github.com/kstruzzieri/go-llm/configview"
+	"github.com/kstruzzieri/go-llm/fingerprint"
+	"github.com/kstruzzieri/go-llm/provider"
+)
+
+// Capability store statuses (#459). The first three are go-llm's
+// fingerprint.StoreStatus values; unreadable is Firn's: the store opened but a
+// read failed, so the explanation fell back to the configuration, the catalog
+// and the model type.
+const (
+	capabilityStoreFile       = string(fingerprint.StoreFile)
+	capabilityStoreMemoryOnly = string(fingerprint.StoreMemoryOnly)
+	capabilityStoreDisabled   = string(fingerprint.StoreDisabled)
+	capabilityStoreUnreadable = "unreadable"
+)
+
+// keyNotHeld is the credential Firn explains under for a provider whose key it
+// does not hold (a keychain key that is not the agent's). go-llm reads a key
+// holding "${" as unresolved: capability rows still explain, and no listing,
+// no access row and no listing-derived digest are read for it. It lives only in
+// the private copy explainEvidence builds, never in a config the runtime sends
+// with.
+const keyNotHeld = "${FIRN_KEY_NOT_HELD}"
+
+// evidenceStore is the Service's handle on go-llm's shared capability store
+// (fingerprint.OpenSharedStore, go-llm#734). Firn only reads it. The store is
+// opened on the first read, with the bound repository root so a data
+// directory inside the repository degrades to memory-only exactly as Golem
+// treats it, and reopened on the next read after the root changes.
+//
+// ponytail: a root change reopens the store, which drops a memory-only store's
+// answers. Firn writes none in #459; #496 (checks) revisits this if it keeps
+// session answers there.
+type evidenceStore struct {
+	mu     sync.Mutex
+	getenv func(string) string
+	root   string
+	store  *fingerprint.SharedStore
+	closed bool
+}
+
+func newEvidenceStore(getenv func(string) string) *evidenceStore {
+	return &evidenceStore{getenv: getenv}
+}
+
+// rebind records the repository root the next open validates against.
+func (e *evidenceStore) rebind(root string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if root == e.root {
+		return
+	}
+	e.root = root
+	if err := e.closeLocked(); err != nil {
+		log.Printf("ai: capability store close on rebind: %v", err)
+	}
+}
+
+// read runs fn with the store's reader and status, holding the handle for
+// fn's duration so Close never closes it under a reader. A nil reader means
+// the store is disabled or closed.
+func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceReader, string)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		fn(nil, capabilityStoreDisabled)
+		return
+	}
+	if e.store == nil {
+		s, err := fingerprint.OpenSharedStore(ctx, e.getenv, e.root)
+		if err != nil {
+			// Misuse only (a nil ctx or getenv); never the normal fallback.
+			log.Printf("ai: capability store not opened: %v", err)
+			fn(nil, capabilityStoreDisabled)
+			return
+		}
+		if w := s.Warning(); w != "" {
+			// Backend log only: the warning can name a path.
+			log.Printf("ai: capability store: %s", w)
+		}
+		e.store = s
+	}
+	status := string(e.store.Status())
+	if r := e.store.Log(); r != nil {
+		fn(r, status)
+		return
+	}
+	fn(nil, status)
+}
+
+func (e *evidenceStore) close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.closed = true
+	return e.closeLocked()
+}
+
+func (e *evidenceStore) closeLocked() error {
+	if e.store == nil {
+		return nil
+	}
+	err := e.store.Close()
+	e.store = nil
+	return err
+}
+
+// modelEvidence is go-llm's explanation of one (provider, model), and the
+// masks Firn's gates read from it.
+type modelEvidence struct {
+	facts  []provider.CapabilityFact
+	access *configview.AccessFact
+	// yes and no are the counted answers (countedMasks). Every other
+	// capability is unknown.
+	yes, no provider.Capability
+	// unavailable: go-llm could not explain this model at all (its provider
+	// has no evidence binding, for example an endpoint it cannot
+	// canonicalize). Every capability is unknown.
+	unavailable bool
+}
+
+// capabilityEvidence is one read of the capability store over one config.
+// The zero value has read nothing: every capability of every model is
+// unknown.
+type capabilityEvidence struct {
+	status string
+	models map[modelSelector]modelEvidence
+	// listings holds each provider's current-key listing, already filtered
+	// for the boundary (projectListing); nil for a provider with none.
+	listings map[string]*ProviderListing
+}
+
+// masks returns the counted yes mask and the known (yes or no) mask for a
+// selector. A selector the read did not cover is wholly unknown.
+func (ev capabilityEvidence) masks(sel modelSelector) (yes, known provider.Capability) {
+	m := ev.models[sel]
+	return m.yes, m.yes | m.no
+}
+
+// verdict evaluates floor against the selector's counted evidence: eligible
+// only when every required capability is a counted yes, ineligible when any is
+// a counted no, unknown otherwise.
+func (ev capabilityEvidence) verdict(sel modelSelector, floor provider.Capability) provider.CapVerdict {
+	yes, known := ev.masks(sel)
+	verdict, _ := provider.EvaluateCaps(floor, yes, known)
+	return verdict
+}
+
+// countedMasks is Firn's one counting rule over go-llm's facts: a capability
+// counts as yes or no only when the fact says yes or no and its winning answer
+// was saved. go-llm's CapabilityMasks does not drop an Unsaved fact, and an
+// answer whose save failed must not open a gate (#459, design 3.6).
+func countedMasks(facts []provider.CapabilityFact) (yes, no provider.Capability) {
+	kept := make([]provider.CapabilityFact, 0, len(facts))
+	for _, f := range facts {
+		if !f.Unsaved {
+			kept = append(kept, f)
+		}
+	}
+	yes, no, _ = provider.CapabilityMasks(kept)
+	return yes, no
+}
+
+// loadCatalog parses go-llm's embedded catalog once. It does no I/O, and a
+// nil catalog (a parse failure) only removes the catalog tier.
+var loadCatalog = sync.OnceValue(func() *provider.Catalog {
+	c, err := provider.LoadCatalog()
+	if err != nil {
+		log.Printf("ai: model catalog unavailable: %v", err)
+		return nil
+	}
+	return c
+})
+
+// explainEvidence explains every model in cfg, and with listings every
+// provider's listing, through go-llm's offline readers (go-llm#736). It sends
+// nothing: each reader makes one store read and no other I/O.
+//
+// keyFor returns the credential to explain a provider under (evidenceKeyFor);
+// it is applied to a private copy of cfg, so a keyNotHeld marker never reaches
+// a config anything sends with. A failed read re-explains with no store (the
+// explicit list, the catalog, the type) and reports the store unreadable. A
+// done ctx is the only error.
+//
+// only, when non-nil, limits the read to that one selector (a gate that needs
+// one model's answer reads one model).
+func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name string) string,
+	reader fingerprint.EvidenceReader, status string, listings bool, only *modelSelector,
+) (capabilityEvidence, error) {
+	ev := capabilityEvidence{status: status, models: map[modelSelector]modelEvidence{}}
+	if cfg == nil {
+		return ev, ctx.Err()
+	}
+	private := *cfg
+	private.Providers = maps.Clone(cfg.Providers)
+	for name, pc := range private.Providers {
+		pc.APIKey = keyFor(name)
+		private.Providers[name] = pc
+	}
+	catalog := loadCatalog()
+	for _, m := range cfg.Models {
+		sel := modelSelector{provider: m.Provider, model: m.Name}
+		if _, done := ev.models[sel]; done || m.Provider == "" || m.Name == "" || (only != nil && sel != *only) {
+			continue
+		}
+		key := provider.ModelKey{Provider: m.Provider, Model: m.Name}
+		exp, err := configview.ExplainCapabilities(ctx, private, reader, catalog, key)
+		if errors.Is(err, provider.ErrEvidenceUnreadable) {
+			ev.status = capabilityStoreUnreadable
+			exp, err = configview.ExplainCapabilities(ctx, private, nil, catalog, key)
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return capabilityEvidence{}, cerr
+		}
+		if err != nil {
+			ev.models[sel] = modelEvidence{unavailable: true}
+			continue
+		}
+		yes, no := countedMasks(exp.Capabilities)
+		ev.models[sel] = modelEvidence{facts: exp.Capabilities, access: exp.Access, yes: yes, no: no}
+	}
+	if !listings {
+		return ev, nil
+	}
+	ev.listings = map[string]*ProviderListing{}
+	for name := range private.Providers {
+		exp, err := configview.ExplainListing(ctx, private, reader, name)
+		if errors.Is(err, provider.ErrEvidenceUnreadable) {
+			ev.status = capabilityStoreUnreadable
+			continue
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return capabilityEvidence{}, cerr
+		}
+		if err == nil {
+			ev.listings[name] = projectListing(exp, private.Providers[name].APIKey)
+		}
+	}
+	return ev, nil
+}
+
+// configOnlyEvidence explains cfg with no store: the explicit list, the
+// catalog and the type. It is what Firn's gates read where no store is in
+// reach (a package-level caller with no Service, a test).
+func configOnlyEvidence(cfg *config.Config) capabilityEvidence {
+	ev, _ := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, false, nil)
+	return ev
+}
+
+// evidenceExplainer reads the capability evidence for a config: the
+// Service's store read (Service.explainer), or nil for configOnlyEvidence.
+// only limits the read to one selector; listings adds each provider's
+// current-key listing.
+type evidenceExplainer func(cfg *config.Config, only *modelSelector, listings bool) capabilityEvidence
+
+func (e evidenceExplainer) explain(cfg *config.Config, only *modelSelector, listings bool) capabilityEvidence {
+	if e == nil {
+		ev, _ := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, false, only)
+		return ev
+	}
+	return e(cfg, only, listings)
+}
+
+// prospectiveRole names the stand-in role withSelector adds. It is not a
+// valid go-llm role name, so it can never collide with an authored one.
+const prospectiveRole = "\x00firn-prospective"
+
+// withSelector returns a shallow copy of cfg with a stand-in role on sel of
+// modelType, holding no list: what go-llm will explain for sel once the role
+// an Apply routes there has joined it. The stand-in's type joins the
+// selector's type union exactly as the routed role's will (a dense role
+// joining an embedding model's selector adds chat, generate and stream), and
+// an explicit list on the selector still answers for every capability. The
+// copy is only ever explained, never saved or sent with.
+func withSelector(cfg *config.Config, sel modelSelector, modelType string) *config.Config {
+	out := *cfg
+	out.Models = maps.Clone(cfg.Models)
+	if out.Models == nil {
+		out.Models = map[string]config.ModelConfig{}
+	}
+	out.Models[prospectiveRole] = config.ModelConfig{Name: sel.model, Provider: sel.provider, Type: modelType}
+	return &out
+}
+
+// keyAsLoaded explains each provider under the key its config holds, or the
+// keyNotHeld marker for an unexpanded reference (go-llm treats both "${"
+// spellings the same).
+func keyAsLoaded(cfg *config.Config) func(string) string {
+	return func(name string) string {
+		if cfg == nil {
+			return ""
+		}
+		key := cfg.Providers[name].APIKey
+		if strings.Contains(key, "${") {
+			return keyNotHeld
+		}
+		return key
+	}
+}
+
+// withoutLists returns a shallow copy of cfg in which no role on sel holds an
+// explicit list: what go-llm will answer for sel once its list is removed.
+func withoutLists(cfg *config.Config, sel modelSelector) *config.Config {
+	out := *cfg
+	out.Models = maps.Clone(cfg.Models)
+	for role, m := range out.Models {
+		if m.Provider == sel.provider && m.Name == sel.model && len(m.Capabilities) > 0 {
+			m.Capabilities = nil
+			out.Models[role] = m
+		}
+	}
+	return &out
+}

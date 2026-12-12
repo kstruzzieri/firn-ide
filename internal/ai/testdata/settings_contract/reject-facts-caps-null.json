@@ -28,7 +28,16 @@
         "effectiveCapabilities": ["chat", "stream", "tool_call"],
         "capabilityFacts": {
           "caps": null,
-          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"]
+          "knownCaps": ["chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"],
+          "evidence": [
+            { "capability": "chat", "state": "no", "source": "explicit" },
+            { "capability": "generate", "state": "no", "source": "explicit" },
+            { "capability": "stream", "state": "no", "source": "explicit" },
+            { "capability": "embed", "state": "no", "source": "explicit" },
+            { "capability": "tool_call", "state": "no", "source": "explicit" },
+            { "capability": "thinking", "state": "no", "source": "explicit" },
+            { "capability": "insert", "state": "no", "source": "explicit" }
+          ]
         },
         "exposedCapabilities": ["chat", "stream", "tool_call"],
         "thinkMode": "",

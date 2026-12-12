@@ -844,7 +844,7 @@ func (a *App) LoadGolemProfile(profileID string) (ai.GolemProfileLoadResult, err
 	if a.aiService == nil {
 		return ai.GolemProfileLoadResult{}, a.golemError(errGolemUnavailable)
 	}
-	return ai.LoadGolemProfile(a.ctx, profileID), nil
+	return a.aiService.LoadGolemProfile(a.ctx, profileID), nil
 }
 
 // ListGolemProfiles returns the closed §5.6 profile list projection: the

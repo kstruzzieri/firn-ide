@@ -1,0 +1,320 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/kstruzzieri/go-llm/fingerprint"
+	"github.com/kstruzzieri/go-llm/provider"
+)
+
+// evidenceEnv points go-llm's shared store at a temp data directory.
+func evidenceEnv(dataHome string) func(string) string {
+	return func(name string) string {
+		if name == "XDG_DATA_HOME" {
+			return dataHome
+		}
+		return ""
+	}
+}
+
+// openTestEvidenceStore opens the shared store under a fresh data directory,
+// standing in for golem (or a later Firn check) writing answers.
+func openTestEvidenceStore(t *testing.T, dataHome string) *fingerprint.SharedStore {
+	t.Helper()
+	s, err := fingerprint.OpenSharedStore(context.Background(), evidenceEnv(dataHome), "")
+	if err != nil {
+		t.Fatalf("OpenSharedStore: %v", err)
+	}
+	if s.Status() != fingerprint.StoreFile {
+		t.Fatalf("store status = %q, want file", s.Status())
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func evidenceEndpoint(t *testing.T, baseURL, format string) string {
+	t.Helper()
+	b, err := provider.EvidenceBindingFor(baseURL, format)
+	if err != nil {
+		t.Fatalf("EvidenceBindingFor: %v", err)
+	}
+	return b.Endpoint
+}
+
+// probeYes is a saved tool_call yes from a streamed check, as RunCheck writes.
+func probeRows(t *testing.T, endpoint, adapter, model string, state fingerprint.CapProbeState, at time.Time) []fingerprint.EvidenceRow {
+	t.Helper()
+	recipe, ok := fingerprint.RecipeFor(fingerprint.MethodChatStreamTools)
+	if !ok {
+		t.Fatal("no chat-stream-tools recipe")
+	}
+	return fingerprint.AnswerRows(endpoint, adapter, model, "", recipe, []fingerprint.ProbeAnswer{{
+		Capability: "tool_call", Source: fingerprint.EvidenceSourceProbe,
+		Kind: fingerprint.EvidenceKindAnswer, State: state,
+	}}, at)
+}
+
+func explainWith(t *testing.T, cfgJSON string, s *fingerprint.SharedStore) capabilityEvidence {
+	t.Helper()
+	cfg := loadFixtureConfig(t, cfgJSON)
+	var reader fingerprint.EvidenceReader
+	status := capabilityStoreDisabled
+	if s != nil {
+		reader, status = s.Log(), string(s.Status())
+	}
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), reader, status, true, nil)
+	if err != nil {
+		t.Fatalf("explainEvidence: %v", err)
+	}
+	return ev
+}
+
+const hostedDenseNoList = `{
+  "providers": {"hosted": {"base_url": "https://api.example.test/v1", "api_format": "openai-compat", "api_key": "sk-test-key-a"}},
+  "models": {"agent-m": {"name": "acme/uncatalogued-7b", "provider": "hosted", "type": "dense"}},
+  "defaults": {"agent": "agent-m"}
+}`
+
+var hostedSel = modelSelector{provider: "hosted", model: "acme/uncatalogued-7b"}
+
+func factFor(t *testing.T, ev capabilityEvidence, sel modelSelector, cap string) provider.CapabilityFact {
+	t.Helper()
+	for _, f := range ev.models[sel].facts {
+		if f.Capability == cap {
+			return f
+		}
+	}
+	t.Fatalf("no %s fact for %v in %+v", cap, sel, ev.models[sel])
+	return provider.CapabilityFact{}
+}
+
+func TestEvidenceHostedDenseWithoutListLeavesToolCallUnknown(t *testing.T) {
+	ev := explainWith(t, hostedDenseNoList, nil)
+	if got := len(ev.models[hostedSel].facts); got != len(provider.CanonicalCapabilityNames) {
+		t.Fatalf("facts = %d, want one per canonical capability", got)
+	}
+	if v := ev.verdict(hostedSel, requiredAgentCaps); v != provider.CapUnknown {
+		t.Fatalf("agent verdict = %v, want unknown: a missing list is not a no", v)
+	}
+	yes, known := ev.masks(hostedSel)
+	wantYes := provider.CapChat | provider.CapGenerate | provider.CapStream
+	if yes != wantYes || known != wantYes {
+		t.Fatalf("masks yes=%v known=%v, want the openai-compat type floor only", yes, known)
+	}
+	if f := factFor(t, ev, hostedSel, "tool_call"); f.State != "unknown" || f.Source != "none" {
+		t.Fatalf("tool_call = %+v, want unknown from no source", f)
+	}
+}
+
+func TestEvidenceOllamaWithoutListHasNoOfflineTypeFloor(t *testing.T) {
+	ev := explainWith(t, `{
+  "providers": {"local": {"base_url": "http://127.0.0.1:11434"}},
+  "models": {"m": {"name": "acme-local:8b", "provider": "local", "type": "dense"}, "agent-m": {"name": "big", "provider": "local", "type": "dense", "capabilities": ["chat","stream","tool_call"]}},
+  "defaults": {"agent": "agent-m", "chat": "m"}
+}`, nil)
+	if yes, known := ev.masks(modelSelector{provider: "local", model: "acme-local:8b"}); yes != 0 || known != 0 {
+		t.Fatalf("ollama card without a list: yes=%v known=%v, want all unknown offline (go-llm types only openai-compat)", yes, known)
+	}
+	if v := ev.verdict(modelSelector{provider: "local", model: "big"}, requiredAgentCaps); v != provider.CapEligible {
+		t.Fatalf("explicit list verdict = %v, want eligible", v)
+	}
+}
+
+func TestEvidenceSavedCheckYesCountsWithoutAList(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestEvidenceStore(t, dir)
+	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")
+	if err := s.Log().AppendEvidence(context.Background(),
+		probeRows(t, ep, fingerprint.AdapterOpenAICompat, hostedSel.model, fingerprint.CapProbeYes, time.Now().Add(-time.Hour))...); err != nil {
+		t.Fatalf("AppendEvidence: %v", err)
+	}
+	ev := explainWith(t, hostedDenseNoList, s)
+	if ev.status != capabilityStoreFile {
+		t.Fatalf("status = %q, want file", ev.status)
+	}
+	if v := ev.verdict(hostedSel, requiredAgentCaps); v != provider.CapEligible {
+		t.Fatalf("agent verdict = %v, want eligible from the saved check", v)
+	}
+	if f := factFor(t, ev, hostedSel, "tool_call"); f.Source != "probe" || f.Identity != "name-only" || f.Stale {
+		t.Fatalf("tool_call = %+v, want a fresh name-only probe yes", f)
+	}
+}
+
+func TestEvidenceStaleNameOnlyYesStillCounts(t *testing.T) {
+	s := openTestEvidenceStore(t, t.TempDir())
+	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")
+	if err := s.Log().AppendEvidence(context.Background(),
+		probeRows(t, ep, fingerprint.AdapterOpenAICompat, hostedSel.model, fingerprint.CapProbeYes, time.Now().Add(-41*24*time.Hour))...); err != nil {
+		t.Fatalf("AppendEvidence: %v", err)
+	}
+	ev := explainWith(t, hostedDenseNoList, s)
+	f := factFor(t, ev, hostedSel, "tool_call")
+	if !f.Stale || f.CheckedAt.IsZero() || f.State != "yes" {
+		t.Fatalf("tool_call = %+v, want a stale yes with its date", f)
+	}
+	if v := ev.verdict(hostedSel, requiredAgentCaps); v != provider.CapEligible {
+		t.Fatalf("verdict = %v, want eligible: a stale yes still counts", v)
+	}
+}
+
+func TestEvidenceLegacyRowIsHistoryAndDoesNotCount(t *testing.T) {
+	s := openTestEvidenceStore(t, t.TempDir())
+	if err := s.Probes().SaveCapProbe(context.Background(), fingerprint.CapProbe{
+		BackendID: "hosted", ModelName: hostedSel.model, Capability: "tool_call",
+		State: fingerprint.CapProbeYes, ModelDigest: hostedSel.model, ProbeVersion: 1,
+		TestedAt: time.Now().Add(-48 * time.Hour),
+	}); err != nil {
+		t.Fatalf("SaveCapProbe: %v", err)
+	}
+	ev := explainWith(t, hostedDenseNoList, s)
+	f := factFor(t, ev, hostedSel, "tool_call")
+	if f.Source != "history" || f.History == nil || f.History.Provider != "hosted" {
+		t.Fatalf("tool_call = %+v, want legacy history shown", f)
+	}
+	if v := ev.verdict(hostedSel, requiredAgentCaps); v != provider.CapUnknown {
+		t.Fatalf("verdict = %v, want unknown: history never counts", v)
+	}
+}
+
+func TestEvidenceOtherAdapterAnswerDoesNotCount(t *testing.T) {
+	s := openTestEvidenceStore(t, t.TempDir())
+	// Ollama's own /api/show said yes at the route's base URL; the route speaks
+	// the OpenAI-compatible API there.
+	ep := evidenceEndpoint(t, "http://127.0.0.1:11434/v1", "openai-compat")
+	if err := s.Log().AppendEvidence(context.Background(), fingerprint.EvidenceRow{
+		KeyVersion: fingerprint.EvidenceKeyVersion, Endpoint: ep, Adapter: fingerprint.AdapterOllama,
+		Model: "acme-local:8b", Capability: "tool_call", Source: fingerprint.EvidenceSourceProvider,
+		Kind: fingerprint.EvidenceKindAnswer, State: fingerprint.CapProbeYes,
+		Method: fingerprint.MethodOllamaShow, MethodVersion: 1, ObservedAt: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatalf("AppendEvidence: %v", err)
+	}
+	ev := explainWith(t, `{
+  "providers": {"compat": {"base_url": "http://127.0.0.1:11434/v1", "api_format": "openai-compat"}},
+  "models": {"agent-m": {"name": "acme-local:8b", "provider": "compat", "type": "dense"}},
+  "defaults": {"agent": "agent-m"}
+}`, s)
+	sel := modelSelector{provider: "compat", model: "acme-local:8b"}
+	f := factFor(t, ev, sel, "tool_call")
+	if f.OtherAdapter == nil || f.OtherAdapter.Adapter != fingerprint.AdapterOllama || f.State == "yes" {
+		t.Fatalf("tool_call = %+v, want the ollama answer beside it, not counted", f)
+	}
+	if v := ev.verdict(sel, requiredAgentCaps); v != provider.CapUnknown {
+		t.Fatalf("verdict = %v, want unknown", v)
+	}
+}
+
+func TestCountedMasksDropUnsavedAndInconclusive(t *testing.T) {
+	facts := []provider.CapabilityFact{
+		{Capability: "chat", State: "yes"},
+		{Capability: "stream", State: "no"},
+		{Capability: "tool_call", State: "yes", Unsaved: true},
+		{Capability: "thinking", State: "inconclusive"},
+	}
+	yes, no := countedMasks(facts)
+	if yes != provider.CapChat || no != provider.CapStream {
+		t.Fatalf("counted yes=%v no=%v, want chat yes and stream no only", yes, no)
+	}
+}
+
+// failingReader is a store that opened and then cannot be read.
+type failingReader struct{ fingerprint.EvidenceReader }
+
+func (failingReader) ReadSnapshot(context.Context, string, string, *string, string, []string, time.Time) (fingerprint.EvidenceSnapshot, error) {
+	return fingerprint.EvidenceSnapshot{}, errors.New("database is locked")
+}
+
+func TestEvidenceUnreadableStoreFallsBackToConfigCatalogAndType(t *testing.T) {
+	cfg := loadFixtureConfig(t, hostedDenseNoList)
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), failingReader{}, capabilityStoreFile, true, nil)
+	if err != nil {
+		t.Fatalf("explainEvidence: %v", err)
+	}
+	if ev.status != capabilityStoreUnreadable {
+		t.Fatalf("status = %q, want unreadable", ev.status)
+	}
+	if yes, _ := ev.masks(hostedSel); !yes.Has(provider.CapChat | provider.CapStream) {
+		t.Fatalf("yes = %v, want the type floor kept through an unreadable store", yes)
+	}
+}
+
+func TestEvidenceBadBindingIsPerModel(t *testing.T) {
+	cfg := loadFixtureConfig(t, `{
+  "providers": {"good": {"base_url": "https://api.example.test/v1", "api_format": "openai-compat"},
+                "bad": {"base_url": "https://api.example.test/v1", "api_format": "openai-compat"}},
+  "models": {"a": {"name": "m1", "provider": "good", "type": "dense"}, "b": {"name": "m2", "provider": "bad", "type": "dense"}},
+  "defaults": {"agent": "a"}
+}`)
+	pc := cfg.Providers["bad"]
+	pc.BaseURL = "ftp://nowhere"
+	cfg.Providers["bad"] = pc
+	ev, err := explainEvidence(context.Background(), cfg, keyAsLoaded(cfg), nil, capabilityStoreDisabled, false, nil)
+	if err != nil {
+		t.Fatalf("explainEvidence: %v", err)
+	}
+	if !ev.models[modelSelector{provider: "bad", model: "m2"}].unavailable {
+		t.Fatal("bad binding: want the model marked unavailable")
+	}
+	if yes, _ := ev.masks(modelSelector{provider: "good", model: "m1"}); !yes.Has(provider.CapChat) {
+		t.Fatal("a bad provider must not stop another model's explanation")
+	}
+}
+
+func TestEvidenceAccessIsTheCurrentKeysOnly(t *testing.T) {
+	s := openTestEvidenceStore(t, t.TempDir())
+	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")
+	at := time.Now().Add(-2 * time.Hour)
+	if err := s.Log().RecordModelAccess(context.Background(), ep, "sk-test-key-a", hostedSel.model, fingerprint.AccessRefused, 403, at); err != nil {
+		t.Fatalf("RecordModelAccess: %v", err)
+	}
+	cfg := loadFixtureConfig(t, hostedDenseNoList)
+	read := func(key string) capabilityEvidence {
+		ev, err := explainEvidence(context.Background(), cfg, func(string) string { return key }, s.Log(), string(s.Status()), false, nil)
+		if err != nil {
+			t.Fatalf("explainEvidence: %v", err)
+		}
+		return ev
+	}
+	if a := read("sk-test-key-a").models[hostedSel].access; a == nil || a.State != "refused" || a.Status != 403 {
+		t.Fatalf("key A access = %+v, want refused 403", a)
+	}
+	if a := read("sk-test-key-b").models[hostedSel].access; a != nil {
+		t.Fatalf("key B access = %+v, want none: another key's row never shows", a)
+	}
+	if a := read(keyNotHeld).models[hostedSel].access; a != nil {
+		t.Fatalf("key not held: access = %+v, want none", a)
+	}
+}
+
+func TestEvidenceStoreInsideWorkspaceIsMemoryOnly(t *testing.T) {
+	root := canonicalTempDir(t)
+	es := newEvidenceStore(evidenceEnv(filepath.Join(root, "data")))
+	es.rebind(root)
+	t.Cleanup(func() { _ = es.close() })
+	var got string
+	es.read(context.Background(), func(r fingerprint.EvidenceReader, status string) {
+		if r == nil {
+			t.Fatal("memory-only store: want a reader")
+		}
+		got = status
+	})
+	if got != capabilityStoreMemoryOnly {
+		t.Fatalf("status = %q, want memory-only for a data dir inside the repository", got)
+	}
+}
+
+func TestEvidenceStoreClosedReadsAsDisabled(t *testing.T) {
+	es := newEvidenceStore(evidenceEnv(t.TempDir()))
+	if err := es.close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	es.read(context.Background(), func(r fingerprint.EvidenceReader, status string) {
+		if r != nil || status != capabilityStoreDisabled {
+			t.Fatalf("closed store: reader=%v status=%q, want nil and disabled", r, status)
+		}
+	})
+}

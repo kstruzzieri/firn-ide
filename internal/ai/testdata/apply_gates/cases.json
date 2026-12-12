@@ -3,7 +3,7 @@
   "bases": {
     "hybrid-cc": "golem_model_row/hybrid-cc.models.json",
     "chat-short": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "agent-model",
@@ -16,7 +16,7 @@
       "defaults": { "agent": "agent-m", "chat": "chat-m" }
     },
     "analysis": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "agent-model",
@@ -30,7 +30,7 @@
       "defaults": { "agent": "agent-m", "analysis": "ana-m", "embedding": "emb-m" }
     },
     "fork-short": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "agent-model",
@@ -43,7 +43,7 @@
       "defaults": { "agent": "agent-m", "chat": "shared-m", "embedding": "shared-m" }
     },
     "reassert": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "shared-model",
@@ -56,7 +56,7 @@
       "defaults": { "agent": "agent-m", "embedding": "embed-m" }
     },
     "fallback": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "agent-model",
@@ -81,7 +81,7 @@
       "defaults": { "agent": "agent-m", "chat": "chat-m", "completion": "fast-m" }
     },
     "departure-fallback": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "shared-model",
@@ -101,7 +101,7 @@
       "defaults": { "agent": "agent-m", "planning": "plan-m" }
     },
     "departure": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "shared-model",
@@ -115,7 +115,7 @@
       "defaults": { "agent": "agent-m", "planning": "plan-m", "vision": "vision-m" }
     },
     "shared-join": {
-      "providers": { "ollama": { "base_url": "http://localhost:11434" } },
+      "providers": { "ollama": { "base_url": "http://localhost:11434", "api_format": "openai-compat" } },
       "models": {
         "agent-m": {
           "name": "agent-model",

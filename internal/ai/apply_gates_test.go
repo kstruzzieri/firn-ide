@@ -60,9 +60,10 @@ func TestFirnFloorsMatchGolemExceptCompletion(t *testing.T) {
 	}
 }
 
-// applyOutcome runs Call 1 and reports the use cases a blocking ineligible
-// diagnostic names, or none when the request was accepted (applied or asking
-// for destination approval: either way past every gate).
+// applyOutcome runs Call 1 and reports the use cases a blocking eligibility
+// diagnostic names — ineligible or unknown, both refusals (#459) — or none
+// when the request was accepted (applied or asking for destination approval:
+// either way past every gate).
 func applyOutcome(t *testing.T, h *applyHarness, changes ...Change) (accepted bool, refused []string, res SettingsApplyResult) {
 	t.Helper()
 	res, err := h.svc.ApplySettings(h.request(t, changes...))
@@ -74,7 +75,7 @@ func applyOutcome(t *testing.T, h *applyHarness, changes ...Change) (accepted bo
 		return true, nil, res
 	}
 	for _, d := range res.Diagnostics {
-		if d.Code == codeEligibilityIneligible && d.SubjectKind == "use_case" {
+		if (d.Code == codeEligibilityIneligible || d.Code == codeEligibilityUnknown) && d.SubjectKind == "use_case" {
 			refused = append(refused, d.SubjectName)
 		}
 	}
@@ -124,7 +125,7 @@ func TestApplyRetargetOfAnalysisOntoAnEmbeddingModelIsRefusedByUseCase(t *testin
 // the role chat forks away from, and the fork still applies.
 func TestApplyForkDoesNotCheckTheSourceRolesOtherUseCases(t *testing.T) {
 	const target = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -192,7 +193,7 @@ func TestApplyOverrideOnAFallbackRoleIsRefusedByTheUseCaseReachingIt(t *testing.
 // shared-model; planning's role sits beside it and derives, so it lacks
 // tool_call on its own. While agent stays, the planning route is untouched.
 const departureTargetJSON = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "shared-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -416,6 +417,7 @@ func (c applyGatesCase) change() Change {
 		},
 		ExposedCaps: exposed,
 	}
+	change = assertIfEdited(change)
 	if len(c.Asks) > 0 {
 		change = confirmUnknown(change, c.Asks...)
 	}
@@ -469,7 +471,7 @@ func TestApplyGatesFixture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gates, result := deriveApplyGates(context.Background(), request, doc, doc, nil, storeDecision{State: storeUnavailable})
+			gates, result := deriveApplyGates(context.Background(), request, doc, doc, nil, storeDecision{State: storeUnavailable}, nil)
 			if result != nil {
 				t.Fatalf("deriveApplyGates = %+v", result)
 			}
@@ -522,7 +524,7 @@ func checkExposedAfter(t *testing.T, request SettingsApplyRequest, doc *config.D
 // a new shortfall Apply refuses, naming planning.
 func TestApplyRetargetTakingTheOnlyListAwayChecksATouchedFallback(t *testing.T) {
 	const target = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "shared-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},

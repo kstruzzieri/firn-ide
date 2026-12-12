@@ -1169,14 +1169,31 @@ func canonicalCaps(names ...string) []string { return canonicalizeCapabilities(n
 
 // routeChange builds a valid route change with the model facts of a dense
 // model and matching capability facts; rows override what they exercise.
+//
+// An exposure other than the dense type's own set is staged as the user's
+// assertion (#459): the checklist was edited, so the route writes it as a
+// list. One equal to the type's set is the editor's untouched seed.
 func routeChange(useCase, providerName, modelName string, caps ...string) Change {
 	ordered := canonicalCaps(caps...)
-	return Change{
+	change := Change{
 		Kind: changeKindRoute, UseCase: useCase,
 		ModelFacts:      &ModelFacts{Provider: providerName, Model: modelName, Type: "dense"},
 		CapabilityFacts: &CapabilityFacts{Caps: ordered, KnownCaps: append([]string{}, provider.CanonicalCapabilityNames...)},
 		ExposedCaps:     ordered,
 	}
+	return assertIfEdited(change)
+}
+
+// assertIfEdited stages a change's exposure as an assertion when it differs
+// from what its model type derives.
+func assertIfEdited(change Change) Change {
+	derived := canonicalizeCapabilities(config.ModelConfig{Type: change.ModelFacts.Type}.ResolvedCapabilities())
+	if !slices.Equal(change.ExposedCaps, derived) {
+		change.AssertCapabilities = slices.Clone(change.ExposedCaps)
+	} else {
+		change.AssertCapabilities = nil
+	}
+	return change
 }
 
 // confirmUnknown marks a route change as acknowledging the use cases Firn has
@@ -2270,7 +2287,7 @@ func TestPrepareProfileSourceStoreUnsafe(t *testing.T) {
 // independent path.
 func TestLoadGolemProfileCurated(t *testing.T) {
 	sandboxAgentConfigEnv(t)
-	result := LoadGolemProfile(context.Background(), "curated/local")
+	result := LoadGolemProfile(context.Background(), "curated/local", nil)
 	if err := validateGolemProfileLoadResult(result); err != nil {
 		t.Fatalf("result is not contract-valid: %v (%+v)", err, result)
 	}
@@ -2318,7 +2335,7 @@ func TestLoadGolemProfileScrubsEveryCredentialForm(t *testing.T) {
 		t.Fatal("an ambient parse of an unset reference must fail")
 	}
 
-	result := LoadGolemProfile(context.Background(), "user/keyed")
+	result := LoadGolemProfile(context.Background(), "user/keyed", nil)
 	if err := validateGolemProfileLoadResult(result); err != nil {
 		t.Fatalf("result is not contract-valid: %v (%+v)", err, result)
 	}
@@ -2341,7 +2358,7 @@ func TestLoadGolemProfileLimitedDraft(t *testing.T) {
 	sandboxAgentConfigEnv(t)
 	stageUserProfile(t, "unwritable", unwritableProfileJSON)
 
-	result := LoadGolemProfile(context.Background(), "user/unwritable")
+	result := LoadGolemProfile(context.Background(), "user/unwritable", nil)
 	if err := validateGolemProfileLoadResult(result); err != nil {
 		t.Fatalf("result is not contract-valid: %v (%+v)", err, result)
 	}
@@ -2414,7 +2431,7 @@ func TestLoadGolemProfileDiagnostics(t *testing.T) {
 			if tc.stage != nil {
 				tc.stage(t)
 			}
-			result := LoadGolemProfile(context.Background(), tc.id)
+			result := LoadGolemProfile(context.Background(), tc.id, nil)
 			if err := validateGolemProfileLoadResult(result); err != nil {
 				t.Fatalf("result is not contract-valid: %v (%+v)", err, result)
 			}
@@ -2953,7 +2970,7 @@ func TestApplySettingsRejectsSelectorOverrideThatBreaksAnotherFirnUseCase(t *tes
 // `chat-m` serves chat alone and nothing references it, so moving chat is a
 // plain retarget.
 const chainTargetJSON = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"], "fallbacks": ["coder-m"]},
@@ -3045,7 +3062,7 @@ func TestApplySettingsForkOntoARedundantlyOwnedSelectorSendsNoOverride(t *testin
 }
 
 const narrowerOwnerJSON = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -3056,29 +3073,46 @@ const narrowerOwnerJSON = `{
   "defaults": {"agent": "agent-m", "analysis": "own-m", "chat": "chat-m"}
 }`
 
-// TestApplySettingsJoinWithDerivedExposureOntoANarrowerOwnerIsRefused: the
-// owner rule has teeth where the owner's list says something. own-m holds
-// chat, stream on shared-model; a join exposing the derived set is an
-// explicit list upstream compares with the owner's (selectorPairConflict)
-// and refuses. Were the derived exposure sent as nil here, the join would
-// land resolving chat, generate, stream beside an owner that holds less.
-func TestApplySettingsJoinWithDerivedExposureOntoANarrowerOwnerIsRefused(t *testing.T) {
-	h := newApplyHarness(t, narrowerOwnerJSON)
-	join := routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream")
-	res, err := h.svc.ApplySettings(h.request(t, join))
-	if err != nil {
-		t.Fatalf("ApplySettings(join): %v", err)
-	}
-	if res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeSelectorConflict {
-		t.Fatalf("ApplySettings(join) = %+v, want one %s diagnostic", res, codeSelectorConflict)
-	}
-	if _, explicit := writtenModels(t, h)["chat-m"]["capabilities"]; explicit {
-		t.Fatal("refused join still wrote chat-m")
-	}
+// TestApplySettingsJoinOntoANarrowerOwner pins the owner rule under #459's
+// assertion intent. own-m holds chat, stream on shared-model. A join the
+// editor staged untouched asserts nothing: it writes no list and the chat
+// route answers from the owner's list, which meets chat's floor. A join whose
+// exposure the user edited asserts its list, which upstream compares with the
+// owner's (selectorPairConflict) and refuses.
+func TestApplySettingsJoinOntoANarrowerOwner(t *testing.T) {
+	t.Run("untouched join inherits the owner's list", func(t *testing.T) {
+		h := newApplyHarness(t, narrowerOwnerJSON)
+		join := routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream")
+		res, err := h.svc.ApplySettings(h.request(t, join))
+		if err != nil {
+			t.Fatalf("ApplySettings(join): %v", err)
+		}
+		if res.Status != "applied" {
+			t.Fatalf("ApplySettings(join) = %+v, want applied", res)
+		}
+		if caps, explicit := writtenCapabilities(t, writtenModels(t, h)["chat-m"]); explicit {
+			t.Fatalf("an untouched join wrote a list: %v", caps)
+		}
+	})
+	t.Run("asserted join that disagrees is refused", func(t *testing.T) {
+		h := newApplyHarness(t, narrowerOwnerJSON)
+		join := routeChange("chat", "ollama", "shared-model", "chat", "generate", "stream")
+		join.AssertCapabilities = slices.Clone(join.ExposedCaps)
+		res, err := h.svc.ApplySettings(h.request(t, join))
+		if err != nil {
+			t.Fatalf("ApplySettings(join): %v", err)
+		}
+		if res.Status != "diagnostics" || len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != codeSelectorConflict {
+			t.Fatalf("ApplySettings(join) = %+v, want one %s diagnostic", res, codeSelectorConflict)
+		}
+		if _, explicit := writtenModels(t, h)["chat-m"]["capabilities"]; explicit {
+			t.Fatal("refused join still wrote chat-m")
+		}
+	})
 }
 
 const ownerMovesAwayJSON = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -3266,7 +3300,7 @@ func TestApplySettingsOverrideAfterAForkAwayStillGatesTheUseCasesThatStay(t *tes
 }
 
 const ownFloorRetargetJSON = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -3278,7 +3312,8 @@ const ownFloorRetargetJSON = `{
 // TestApplySettingsRetargetWhoseOwnFloorFailsIsRefusedByUseCase (#338): a
 // retarget gates its own role even when it asserts nothing. embed-m serves
 // embedding alone; moving it onto a dense model with the derived exposure
-// loses embed, and the refusal names the use case, not the role.
+// leaves embed answered by no source (a type only ever says yes, #459), so
+// the refusal is unknown, never a no, and names the use case, not the role.
 func TestApplySettingsRetargetWhoseOwnFloorFailsIsRefusedByUseCase(t *testing.T) {
 	h := newApplyHarness(t, ownFloorRetargetJSON)
 	res, err := h.svc.ApplySettings(h.request(t,
@@ -3287,9 +3322,9 @@ func TestApplySettingsRetargetWhoseOwnFloorFailsIsRefusedByUseCase(t *testing.T)
 		t.Fatalf("ApplySettings(retarget): %v", err)
 	}
 	if res.Status != "diagnostics" || len(res.Diagnostics) != 1 ||
-		res.Diagnostics[0].Code != codeEligibilityIneligible ||
+		res.Diagnostics[0].Code != codeEligibilityUnknown ||
 		res.Diagnostics[0].SubjectKind != "use_case" || res.Diagnostics[0].SubjectName != "embedding" {
-		t.Fatalf("ApplySettings(retarget) = %+v, want eligibility_ineligible on use_case embedding", res)
+		t.Fatalf("ApplySettings(retarget) = %+v, want eligibility_unknown on use_case embedding", res)
 	}
 }
 
@@ -3452,8 +3487,8 @@ func TestApplySettingsRemovingTheLastOwnerWithSlotsIsStillRefused(t *testing.T) 
 
 func TestApplySettingsRemovingRedundantOwnerPreservesSelectorSlots(t *testing.T) {
 	fixture := strings.Replace(orphanedMaskJSON,
-		`"base_url": "http://localhost:11434"`,
-		`"base_url": "http://localhost:11434", "api_format": "openai-compat", "slot_discovery": true`, 1)
+		`"api_format": "openai-compat"`,
+		`"api_format": "openai-compat", "slot_discovery": true`, 1)
 	fixture = strings.Replace(fixture,
 		`"old-m": {"name": "chat-model",`, `"old-m": {"slots": 2, "name": "chat-model",`, 1)
 	t.Run("sole slots owner is retained", func(t *testing.T) {
@@ -4921,7 +4956,7 @@ func TestDryAndRealRunsProduceSameOps(t *testing.T) {
 		Keys:           map[string]string{"b": "sk-new"},
 		KeyDestination: keyDestinationStore,
 	}
-	_, active, loaded, res := loadApplyTarget(applyModeExisting, req.TargetRevision)
+	_, active, loaded, res := loadApplyTarget(applyModeExisting, req.TargetRevision, func(sourceOrigin) evidenceExplainer { return nil })
 	if res != nil {
 		t.Fatalf("loadApplyTarget: %+v", res)
 	}

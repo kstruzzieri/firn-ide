@@ -348,9 +348,10 @@ type providerTarget struct {
 }
 
 // requiredAgentCaps is the capability set the agent role's primary model must
-// declare, expressed via upstream's shared call-shape calculation so a go-llm
+// have, expressed via upstream's shared call-shape calculation so a go-llm
 // change propagates here instead of stranding a stale copy. tool_call is
-// never type-derived, so configs must state it.
+// never type-derived: an explicit list or a saved answer (a check, or a run
+// golem observed) has to say yes (#459).
 var requiredAgentCaps = agent.ModelCallCapabilities(true)
 
 // ResolveAgentTarget resolves the single agent destination from cfg: the
@@ -360,12 +361,44 @@ var requiredAgentCaps = agent.ModelCallCapabilities(true)
 // reachable set (#491): reachableDestinations, the Apply challenge and the
 // grant-only approval all name it alone. Fallback chains and recommendation
 // routing are the golem CLI's. No network or DNS call is made.
-func ResolveAgentTarget(cfg *config.Config) (providerTarget, error) {
+//
+// The agent model must have chat, stream and tool_call by ev, the capability
+// evidence for cfg (#459): a counted yes from go-llm's explanation, never the
+// config alone, and an answer that is unknown fails as surely as a no.
+func ResolveAgentTarget(cfg *config.Config, ev capabilityEvidence) (providerTarget, error) {
+	target, err := resolveAgentDestination(cfg)
+	if err != nil {
+		return providerTarget{}, err
+	}
+	if err := agentFloorError(ev, target); err != nil {
+		return providerTarget{}, err
+	}
+	return target, nil
+}
+
+// resolveAgentDestination is ResolveAgentTarget without the capability floor:
+// everything about the agent's destination that the config alone decides.
+// The Service resolves it once per snapshot and checks the floor against the
+// evidence each time it sends, so an answer golem saves, or one that expires,
+// counts from the next send without a reload.
+func resolveAgentDestination(cfg *config.Config) (providerTarget, error) {
 	role, ok := cfg.RoleForUseCase(useCaseAgent)
 	if !ok {
 		return providerTarget{}, fmt.Errorf("%w: no agent use-case configured", ErrAgentConfigInvalid)
 	}
 	return resolveModelTarget(cfg, cfg.RoleConfig(role))
+}
+
+// errAgentCapsInsufficient is the agent floor's refusal.
+var errAgentCapsInsufficient = fmt.Errorf("%w: agent model must support chat, stream, and tool_call", ErrAgentConfigInvalid)
+
+// agentFloorError checks the agent floor against ev for target's model.
+func agentFloorError(ev capabilityEvidence, target providerTarget) error {
+	sel := modelSelector{provider: target.destination.Provider, model: target.destination.Model}
+	if ev.verdict(sel, requiredAgentCaps) != provider.CapEligible {
+		return errAgentCapsInsufficient
+	}
+	return nil
 }
 
 // resolveModelTarget validates and resolves all metadata for one fixed model.
@@ -380,13 +413,9 @@ func resolveModelTarget(cfg *config.Config, model *config.ModelConfig) (provider
 	if prov == nil {
 		return providerTarget{}, fmt.Errorf("%w: agent model's provider is not configured", ErrAgentConfigInvalid)
 	}
-	caps, err := provider.ParseCapsStrict(model.ResolvedCapabilities())
-	if err != nil {
+	if _, err := provider.ParseCapsStrict(model.ResolvedCapabilities()); err != nil {
 		log.Printf("ai: agent model capabilities rejected: %v", err)
 		return providerTarget{}, fmt.Errorf("%w: agent model capabilities are not canonical", ErrAgentConfigInvalid)
-	}
-	if !caps.Has(requiredAgentCaps) {
-		return providerTarget{}, fmt.Errorf("%w: agent model must support chat, stream, and tool_call", ErrAgentConfigInvalid)
 	}
 	endpoint, local, err := NormalizeEndpoint(prov.BaseURL)
 	if err != nil {

@@ -18,16 +18,24 @@
         },
         "capabilityFacts": {
           "caps": [
-            "chat"
+            "chat",
+            "generate",
+            "stream"
           ],
           "knownCaps": [
             "chat",
+            "generate",
             "stream"
           ]
         },
         "exposedCaps": [
           "chat",
-          "embed"
+          "stream",
+          "tool_call"
+        ],
+        "assertCapabilities": [
+          "tool_call",
+          "chat"
         ],
         "thinkMode": "",
         "confirmUnknown": false

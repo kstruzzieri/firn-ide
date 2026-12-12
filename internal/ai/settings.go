@@ -51,11 +51,14 @@ const (
 // Slice A diagnostic-code allowlist. The frontend validator mirrors this list
 // byte-for-byte; grow both sides in the same change.
 const (
-	codeConfigMissing               = "config_missing"
-	codeJSONInvalid                 = "json_invalid"
-	codeConfigInvalid               = "config_invalid"
-	codeAgentRoleMissing            = "agent_role_missing"
-	codeAgentCapsInsufficient       = "agent_capabilities_insufficient"
+	codeConfigMissing         = "config_missing"
+	codeJSONInvalid           = "json_invalid"
+	codeConfigInvalid         = "config_invalid"
+	codeAgentRoleMissing      = "agent_role_missing"
+	codeAgentCapsInsufficient = "agent_capabilities_insufficient"
+	// codeAgentCapsUnverified: the agent model's chat, stream or tool_call
+	// has no answer yet (#459). Never "insufficient": unknown is not a no.
+	codeAgentCapsUnverified         = "agent_capabilities_unverified"
 	codeProviderEndpointUnsupported = "provider_endpoint_unsupported"
 	codeProjectionLimited           = "projection_limited"
 	codeDuplicateKeys               = "duplicate_keys"
@@ -108,6 +111,7 @@ var settingsDiagnosticCodes = []string{
 	codeConfigInvalid,
 	codeAgentRoleMissing,
 	codeAgentCapsInsufficient,
+	codeAgentCapsUnverified,
 	codeProviderEndpointUnsupported,
 	codeProjectionLimited,
 	codeDuplicateKeys,
@@ -186,18 +190,34 @@ type SettingsProjection struct {
 	ReadOnly        bool                       `json:"readOnly"`
 	Editable        bool                       `json:"editable"`
 	CredentialStore *CredentialStoreProjection `json:"credentialStore,omitempty"`
-	Routes          []RouteProjection          `json:"routes"`
-	Models          []ModelProjection          `json:"models"`
-	Providers       []ProviderProjection       `json:"providers"`
-	Diagnostics     []Diagnostic               `json:"diagnostics"`
+	// CapabilityStore is what backs go-llm's shared capability store (#459):
+	// file | memory-only | disabled | unreadable. Empty when no store was
+	// read for this projection (a load that failed, a profile preview).
+	CapabilityStore string               `json:"capabilityStore,omitempty"`
+	Routes          []RouteProjection    `json:"routes"`
+	Models          []ModelProjection    `json:"models"`
+	Providers       []ProviderProjection `json:"providers"`
+	Diagnostics     []Diagnostic         `json:"diagnostics"`
 }
 
-// CapabilityFacts pairs a model's resolved capabilities with the full
-// canonical vocabulary, so the frontend can render both "has" and "could
-// have" without hard-coding the capability list.
+// CapabilityFacts is an Apply request's capability facts for a route's model:
+// the capabilities it has and those whose answer is known. The projection
+// carries ModelCapabilityFacts instead; the server never trusts these for a
+// gate (#459).
 type CapabilityFacts struct {
 	Caps      []string `json:"caps"`
 	KnownCaps []string `json:"knownCaps"`
+}
+
+// ModelCapabilityFacts is what go-llm's evidence says about a model (#459):
+// Caps the capabilities a source answered yes to, KnownCaps those answered
+// yes or no (an answer whose save failed counts as neither), and Evidence
+// one entry per canonical capability, in canonical order, saying where each
+// answer came from.
+type ModelCapabilityFacts struct {
+	Caps      []string             `json:"caps"`
+	KnownCaps []string             `json:"knownCaps"`
+	Evidence  []CapabilityEvidence `json:"evidence"`
 }
 
 // SettingsReloadResult is the Wails-facing reload outcome. Busy means the
@@ -249,17 +269,21 @@ type RouteProjection struct {
 // the result is trimmed to maxModelDescriptionLen bytes without splitting a
 // rune, and a note that is blank after that is absent.
 type ModelProjection struct {
-	Role                  string          `json:"role"`
-	ModelName             string          `json:"modelName"`
-	Provider              string          `json:"provider"`
-	Type                  string          `json:"type"`
-	Description           string          `json:"description,omitempty"`
-	Parameters            string          `json:"parameters,omitempty"`
-	ContextWindow         int             `json:"contextWindow,omitempty"`
-	Dimensions            int             `json:"dimensions,omitempty"`
-	EffectiveCapabilities []string        `json:"effectiveCapabilities"`
-	CapabilityFacts       CapabilityFacts `json:"capabilityFacts"`
-	ExposedCapabilities   []string        `json:"exposedCapabilities"`
+	Role                  string               `json:"role"`
+	ModelName             string               `json:"modelName"`
+	Provider              string               `json:"provider"`
+	Type                  string               `json:"type"`
+	Description           string               `json:"description,omitempty"`
+	Parameters            string               `json:"parameters,omitempty"`
+	ContextWindow         int                  `json:"contextWindow,omitempty"`
+	Dimensions            int                  `json:"dimensions,omitempty"`
+	EffectiveCapabilities []string             `json:"effectiveCapabilities"`
+	CapabilityFacts       ModelCapabilityFacts `json:"capabilityFacts"`
+	// Access is the newest access answer for this model under the provider's
+	// current key (#459); absent when there is none or Firn does not hold
+	// the key.
+	Access              *ModelAccess `json:"access,omitempty"`
+	ExposedCapabilities []string     `json:"exposedCapabilities"`
 	// Omitted, never empty: the frontend reads absence as "none".
 	CapabilityOverride   []string `json:"capabilityOverride,omitempty"`
 	ThinkMode            string   `json:"thinkMode"`
@@ -295,6 +319,21 @@ func (p SettingsProjection) clone() SettingsProjection {
 		m.Fallbacks = slices.Clone(m.Fallbacks)
 		m.CapabilityFacts.Caps = slices.Clone(m.CapabilityFacts.Caps)
 		m.CapabilityFacts.KnownCaps = slices.Clone(m.CapabilityFacts.KnownCaps)
+		m.CapabilityFacts.Evidence = slices.Clone(m.CapabilityFacts.Evidence)
+		for j := range m.CapabilityFacts.Evidence {
+			m.CapabilityFacts.Evidence[j] = m.CapabilityFacts.Evidence[j].clone()
+		}
+		if m.Access != nil {
+			a := *m.Access
+			m.Access = &a
+		}
+	}
+	for i := range out.Providers {
+		if l := out.Providers[i].Listing; l != nil {
+			c := *l
+			c.Models = slices.Clone(l.Models)
+			out.Providers[i].Listing = &c
+		}
 	}
 	return out
 }
@@ -312,6 +351,9 @@ type ProviderProjection struct {
 	CredentialState  string `json:"credentialState"`  // none | available | reference_unavailable | store_unavailable | store_locked | store_skipped | store_unchecked
 	CredentialSource string `json:"credentialSource"` // none | store | file | env
 	KeyMigratable    bool   `json:"keyMigratable"`
+	// Listing is the provider's model listing for its current key (#459);
+	// absent when there is none, or Firn does not hold the key.
+	Listing *ProviderListing `json:"listing,omitempty"`
 }
 
 // Diagnostic is one allowlisted configuration finding. SubjectName is a
@@ -520,13 +562,18 @@ func emptyProjection(state string, origin sourceOrigin) SettingsProjection {
 // Pure: no I/O, no service state. loadErr non-nil means loaded.Config is nil.
 // Every path funnels through sanitizeProjectionIdentifiers so no identifier
 // can carry a control or bidi-format rune across the boundary.
-func buildSettingsProjection(loaded loadedAgentConfig, loadErr error) SettingsProjection {
-	return finalizeSettingsProjection(assembleSettingsProjection(loaded, loadErr))
+//
+// ev is the capability evidence for loaded.Config (#459): the counted caps,
+// the known caps, each capability's explanation, access and listings all
+// come from it, never from the config alone. Callers that only read State
+// may pass the zero value.
+func buildSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capabilityEvidence) SettingsProjection {
+	return finalizeSettingsProjection(assembleSettingsProjection(loaded, loadErr, ev))
 }
 
 // assembleSettingsProjection builds the projection from raw config values;
 // buildSettingsProjection sanitizes what it returns.
-func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) SettingsProjection {
+func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capabilityEvidence) SettingsProjection {
 	if loadErr != nil {
 		// The origin is the discovery branch that SELECTED a source, not a
 		// claim that the source loaded: a target named by $GO_LLM_CONFIG that
@@ -576,6 +623,7 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 	}
 	p := emptyProjection("ready", loaded.Origin)
 	p.Revision, p.ReadOnly = loaded.Revision, loaded.ReadOnly
+	p.CapabilityStore = ev.status
 	editable, withhold, offenseKind, offenseSubject := projectionIdentityStatus(cfg)
 	p.Editable = editable
 
@@ -584,7 +632,7 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 			p.Diagnostics = append(p.Diagnostics, boundSubject(d))
 		}
 	}
-	agentDiagnostics := agentRouteDiagnostics(cfg)
+	agentDiagnostics := agentRouteDiagnostics(cfg, ev)
 	for _, d := range agentDiagnostics {
 		appendDiagnostic(d)
 	}
@@ -640,16 +688,15 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 		if len(m.Fallbacks) > 0 {
 			fallbacks = slices.Clone(m.Fallbacks)
 		}
+		facts, access := projectEvidence(ev.models[modelSelector{provider: m.Provider, model: m.Name}])
 		p.Models = append(p.Models, ModelProjection{
 			Role: role, ModelName: m.Name, Provider: m.Provider, Type: m.Type,
 			Description: m.Description,
 			Parameters:  m.Parameters, ContextWindow: m.ContextWindow, Dimensions: m.Dimensions,
 			EffectiveCapabilities: append([]string{}, effective...),
-			CapabilityFacts: CapabilityFacts{
-				Caps:      append([]string{}, effective...),
-				KnownCaps: append([]string{}, provider.CanonicalCapabilityNames...),
-			},
-			ExposedCapabilities: exposed, CapabilityOverride: owned,
+			CapabilityFacts:       facts,
+			Access:                access,
+			ExposedCapabilities:   exposed, CapabilityOverride: owned,
 			ThinkMode:            m.ThinkMode,
 			RoutedUseCases:       append([]string{}, routed[role]...),
 			Fallbacks:            fallbacks,
@@ -699,6 +746,11 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 			row.Endpoint, row.Classification = endpoint, "local"
 		default:
 			row.Endpoint, row.Classification = endpoint, "remote"
+		}
+		if l := ev.listings[name]; l != nil {
+			c := *l
+			c.Models = slices.Clone(l.Models)
+			row.Listing = &c
 		}
 		if !golemAddressable(name) {
 			// No store account: its key can never be stored or read there.
@@ -1023,7 +1075,10 @@ func boundSubject(d Diagnostic) Diagnostic {
 
 // agentRouteDiagnostics re-states ResolveAgentTarget's role/capability checks
 // as diagnostics. Endpoint problems are reported per provider by the caller.
-func agentRouteDiagnostics(cfg *config.Config) []Diagnostic {
+//
+// The capability check reads ev (#459): a counted no is insufficient, an
+// answer that is missing is unverified.
+func agentRouteDiagnostics(cfg *config.Config, ev capabilityEvidence) []Diagnostic {
 	role, ok := cfg.RoleForUseCase(useCaseAgent)
 	if !ok {
 		return []Diagnostic{{Code: codeAgentRoleMissing, Blocking: true}}
@@ -1032,16 +1087,25 @@ func agentRouteDiagnostics(cfg *config.Config) []Diagnostic {
 	if m == nil || m.Provider == "" || cfg.Provider(m.Provider) == nil {
 		return []Diagnostic{{Code: codeAgentRoleMissing, SubjectKind: "role", SubjectName: role, Blocking: true}}
 	}
-	caps, err := provider.ParseCapsStrict(m.ResolvedCapabilities())
-	if err != nil {
+	if _, err := provider.ParseCapsStrict(m.ResolvedCapabilities()); err != nil {
 		// Unreachable post-Load (validate rejects unknown capabilities); the
 		// coarse load-failure path owns that case. Guard anyway.
 		return []Diagnostic{{Code: codeAgentCapsInsufficient, SubjectKind: "model", SubjectName: role, Blocking: true}}
 	}
-	if !caps.Has(requiredAgentCaps) {
-		return []Diagnostic{{Code: codeAgentCapsInsufficient, SubjectKind: "model", SubjectName: role, Blocking: true}}
+	sel := modelSelector{provider: m.Provider, model: m.Name}
+	if ev.models[sel].unavailable {
+		// go-llm could not bind the provider's endpoint, so nothing about the
+		// model could be read: the endpoint diagnostic names the cause.
+		return nil
 	}
-	return nil
+	switch ev.verdict(sel, requiredAgentCaps) {
+	case provider.CapEligible:
+		return nil
+	case provider.CapIneligible:
+		return []Diagnostic{{Code: codeAgentCapsInsufficient, SubjectKind: "model", SubjectName: role, Blocking: true}}
+	default:
+		return []Diagnostic{{Code: codeAgentCapsUnverified, SubjectKind: "model", SubjectName: role, Blocking: true}}
+	}
 }
 
 // canonicalizeCapabilities lowercases, deduplicates, and orders tokens by the

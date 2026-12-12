@@ -47,6 +47,15 @@
             "tool_call",
             "thinking",
             "insert"
+          ],
+          "evidence": [
+            { "capability": "chat", "state": "yes", "source": "explicit" },
+            { "capability": "generate", "state": "yes", "source": "explicit" },
+            { "capability": "stream", "state": "yes", "source": "explicit" },
+            { "capability": "embed", "state": "yes", "source": "explicit" },
+            { "capability": "tool_call", "state": "yes", "source": "explicit" },
+            { "capability": "thinking", "state": "yes", "source": "explicit" },
+            { "capability": "insert", "state": "yes", "source": "explicit" }
           ]
         },
         "exposedCapabilities": [
