@@ -414,6 +414,16 @@ describe('lifecycleStore - run output working directory snapshots', () => {
     expect(output.entries[0].text).toBe('src/App.tsx:7:11');
   });
 
+  it('keeps a root launch rooted when the profile changes before failure', () => {
+    const store = useIDEStore.getState();
+    const run = { runInstanceId: 'root-run', profileId: 'profile-1', stepIdx: 0 };
+    useIDEStore.setState({ runProfiles: [{ ...makeProfile(''), workingDir: undefined }] });
+    store.handleRunStatus({ ...run, state: 'running', exitCode: 0, timestamp: 1000 });
+    useIDEStore.setState({ runProfiles: [makeProfile('frontend')] });
+    store.handleRunStatus({ ...run, state: 'failed', exitCode: 1, timestamp: 2000 });
+    expect(useIDEStore.getState().runOutputs['root-run'].workingDir).toBeUndefined();
+  });
+
   it('preserves previous run working directory separately when a profile is rerun', () => {
     const store = useIDEStore.getState();
 

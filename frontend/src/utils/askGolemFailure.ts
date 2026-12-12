@@ -3,6 +3,7 @@ import type { RunOutput } from '../types/runOutput';
 import { useIDEStore } from '../stores/ideStore';
 import { useGolemStore } from '../stores/golemStore';
 import { useDraftStore } from '../golem/draftStore';
+import { isBoundTo } from '../golem/projection';
 import { FocusGolemWindow } from '../wails/bindings';
 
 const MAX_TAIL_LINES = 25;
@@ -51,7 +52,7 @@ export async function askGolemAboutFailure(
   const golem = useGolemStore.getState();
   const ide = useIDEStore.getState();
 
-  if (golem.windowState.mode !== 'docked') {
+  if (golem.windowState.phase === 'ready') {
     // Keep the IDE focused until the write completes. A WebView may lack
     // clipboard access altogether or reject the write after a permission check.
     try {
@@ -76,17 +77,25 @@ export async function askGolemAboutFailure(
     return { status: 'undocked' };
   }
 
+  if (golem.hostFrozen || golem.windowState.phase !== 'closed') {
+    ide.showToast('Golem is moving between windows. Try again in a moment.', 'info');
+    return { status: 'unavailable' };
+  }
+
   ide.revealCenterPanel('golem');
 
-  const convId = golem.selectedConversationId ?? Object.keys(golem.conversations)[0] ?? null;
-  if (!convId) {
-    ide.showToast('Golem is not connected to this workspace yet.', 'info');
+  const convId = golem.selectedConversationId;
+  const conversation = convId && golem.conversations[convId];
+  if (!conversation || !isBoundTo(golem.hydratedIdentity, conversation.identity)) {
+    ide.showToast('Select a Golem chat in the current workspace and try again.', 'info');
     return { status: 'unavailable' };
   }
 
   const { drafts, setDraft } = useDraftStore.getState();
-  const draft = drafts[convId];
-  setDraft(convId, draft ? draft + '\n\n' + prompt : prompt);
+  const draft = drafts[convId] ?? '';
+  if (!draft.includes(prompt)) {
+    setDraft(convId, draft ? `${draft}\n\n${prompt}` : prompt);
+  }
   golem.requestComposerFocus();
   return { status: 'seeded', conversationId: convId };
 }

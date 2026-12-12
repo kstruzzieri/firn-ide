@@ -1846,10 +1846,9 @@ export const useIDEStore = create<IDEStore>()(
                     )),
                   state: newState,
                   exitCode,
+                  // An omitted launch directory is a snapshot of the repository root.
                   workingDir:
-                    newState === 'running'
-                      ? runWorkingDir
-                      : (existing?.workingDir ?? runWorkingDir),
+                    newState === 'running' || !existing ? runWorkingDir : existing.workingDir,
                   ...cappedRunEntries(existing?.entries ?? [], flushedEntries, existing?.truncated),
                 };
 

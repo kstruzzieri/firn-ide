@@ -5,7 +5,7 @@ import {
   StopRunInstance as stopRunInstanceBinding,
   RestartRunInstance as restartRunInstanceBinding,
 } from '../wails/bindings';
-import { representativeRunInstanceId, useIDEStore } from '../stores/ideStore';
+import { isLiveRunState, representativeRunInstanceId, useIDEStore } from '../stores/ideStore';
 
 const msg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -75,6 +75,42 @@ export function stopRunInstance(runInstanceId: string, profileName: string): voi
       useIDEStore.getState().clearRunStopping(runInstanceId);
       useIDEStore.getState().showToast(`Failed to stop "${profileName}": ${msg(err)}`, 'error');
     });
+}
+
+type RunStopState = Pick<
+  ReturnType<typeof useIDEStore.getState>,
+  | 'runCompounds'
+  | 'stoppingProfileIds'
+  | 'runInstanceIdsByProfile'
+  | 'runOutputs'
+  | 'stoppingRunInstanceIds'
+>;
+
+// Keep the workspace stop button available while any sibling can still be stopped.
+export function stoppableRuns(state: RunStopState, profileId: string) {
+  return {
+    compound:
+      state.runCompounds[profileId]?.state === 'running' &&
+      !state.stoppingProfileIds.includes(profileId),
+    instances: (state.runInstanceIdsByProfile[profileId] ?? []).filter(
+      (id) =>
+        isLiveRunState(state.runOutputs[id]?.state) && !state.stoppingRunInstanceIds.includes(id)
+    ),
+  };
+}
+
+// Snapshot the whole workspace, independent of the panel's filter and hidden rows.
+// Only a pipeline needs profile-level cancellation. For ordinary profiles that
+// operation would stop just the newest instance and leave its siblings running.
+export function stopWorkspaceProfiles(workspaceId: string): void {
+  if (!runControlsEnabled()) return;
+  const state = useIDEStore.getState();
+  for (const { id, name, workspaceId: owner } of state.runProfiles) {
+    if ((owner ?? '') !== workspaceId) continue;
+    const { compound, instances } = stoppableRuns(state, id);
+    if (compound) stopProfile(id, name);
+    for (const runId of instances) stopRunInstance(runId, name);
+  }
 }
 
 export function restartRunInstance(runInstanceId: string, profileName: string): void {

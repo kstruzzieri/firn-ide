@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type MouseEvent, type Ref } from 'react';
 import { RunStateGlyph } from '../RunOutput/RunStateGlyph';
 import {
   ChevronDownIcon,
@@ -22,6 +22,7 @@ import { getStopProgressPercent, STOP_GRACE_PERIOD_MS, useElapsedTimer } from '.
 import styles from './RunProfileRow.module.css';
 
 export interface RunProfileRowProps {
+  ref?: Ref<HTMLDivElement>;
   profile: RunProfile;
   visualState: VisualState;
   runOutput: RunOutput | undefined;
@@ -72,6 +73,7 @@ function compoundSummaryText(profile: RunProfile, compoundRun: CompoundRun | und
 }
 
 export function RunProfileRow({
+  ref,
   profile,
   visualState,
   runOutput,
@@ -170,11 +172,11 @@ export function RunProfileRow({
   const handleJumpToFailure = (e: MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!failRef) return;
-    const resolved = resolveFileReferencePath(
-      failRef.path,
-      runOutput?.workingDir ?? profile.workingDir,
-      workspacePath
-    );
+    // The profile may have been edited since launch. An explicit undefined
+    // working directory on the run means the repository root.
+    const workingDir =
+      runOutput && 'workingDir' in runOutput ? runOutput.workingDir : profile.workingDir;
+    const resolved = resolveFileReferencePath(failRef.path, workingDir, workspacePath);
     navigateToEditorLocation(resolved, failRef.line, failRef.column).catch(() => {});
   };
 
@@ -256,6 +258,7 @@ export function RunProfileRow({
 
   return (
     <div
+      ref={ref}
       className={rowClasses}
       data-profile-row={profile.id}
       data-selected-target={isSelectedTarget ? 'true' : undefined}
@@ -264,6 +267,7 @@ export function RunProfileRow({
       aria-selected={isSelectedTarget}
       aria-label={profile.name}
       onClick={(e) => {
+        e.currentTarget.focus({ preventScroll: true });
         // A double-click delivers two clicks before the inspect gesture.
         // Keep single-click selection immediate, then undo it on the second.
         if (e.detail === 2) {
@@ -359,7 +363,7 @@ export function RunProfileRow({
               .filter(Boolean)
               .join(' ');
             return (
-              <div key={step.profileId} className={stepCls}>
+              <div key={`${step.idx}:${step.profileId}`} className={stepCls}>
                 <RunStateGlyph state={step.state} tone="quiet" />
                 <span className={styles.compoundStepName}>{step.name}</span>
                 <span>{step.durationMs ? formatDuration(step.durationMs) : step.state}</span>
