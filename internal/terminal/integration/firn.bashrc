@@ -77,8 +77,12 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     # before ; keeps the first name whole when the value is split into words,
     # so an unquoted run ($saved), which is not supported, still marks the
     # prompt instead of failing on a "__firn_precmd;" command.
-    __firn_handoff='__firn_return_status && __firn_return_status'
-    __firn_head="__firn_precmd ; $__firn_handoff"
+    # Every step of Firn's, the DEBUG trap included, takes "$_" as its last
+    # argument: bash sets $_ to the last argument of each command it runs, so
+    # the step hands the user's $_ back unchanged. __firn_preexec skips the
+    # steps by this exact text.
+    __firn_handoff='__firn_return_status "$_" && __firn_return_status "$_"'
+    __firn_head="__firn_precmd \"\$_\" ; $__firn_handoff"
     __firn_preexec_done=1
     __firn_preexec() {
       # With functrace (set -T) the DEBUG trap is inherited by subshells, so a
@@ -86,13 +90,13 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       (( BASH_SUBSHELL )) && return
       [[ -n "${COMP_LINE-}" ]] && return
       # Firn's own steps in PROMPT_COMMAND are not commands to mark. Compare
-      # by removing the name as a prefix: unlike ==, that ignores nocasematch,
-      # which would also skip a user's command whose name differs only in
-      # case. And [[ is a keyword: a function or enable -n from ~/.bashrc can
+      # by removing the step's text as a prefix: unlike ==, that ignores
+      # nocasematch, which would also skip a user's command whose name differs
+      # only in case. And [[ is a keyword: a function or enable -n from ~/.bashrc can
       # replace test but not it (an alias for [[ would break this whole file).
-      [[ -z ${BASH_COMMAND#__firn_precmd} ]] && return
-      [[ -z ${BASH_COMMAND#__firn_return_status} ]] && return
-      [[ -z ${BASH_COMMAND#__firn_prompt_end} ]] && return
+      [[ -z ${BASH_COMMAND#'__firn_precmd "$_"'} ]] && return
+      [[ -z ${BASH_COMMAND#'__firn_return_status "$_"'} ]] && return
+      [[ -z ${BASH_COMMAND#'__firn_prompt_end "$_"'} ]] && return
       # With functrace the DEBUG trap also runs inside every function, our own
       # included; ignore the hits that come from inside __firn_*.
       [[ "${FUNCNAME[1]-}" == __firn_* ]] && return
@@ -142,11 +146,11 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       __firn_pending_status=$__firn_s
       return 0
     }
-    # PROMPT_COMMAND calls this as "__firn_return_status && __firn_return_status",
-    # right after __firn_precmd, so that the user's prompt commands see the
-    # status of the command that finished: a failure before the last && trips
-    # neither errexit nor the ERR trap, and on success the second call returns
-    # 0 again. A ":" there would instead be a command the DEBUG trap marks as
+    # PROMPT_COMMAND calls this twice, joined by &&, right after
+    # __firn_precmd, so that the user's prompt commands see the status of the
+    # command that finished: a failure before the last && trips neither
+    # errexit nor the ERR trap, and on success the second call returns 0
+    # again. A ":" there would instead be a command the DEBUG trap marks as
     # started. Only a __firn_precmd that just ran leaves a status to hand on;
     # when it did not run, because the user put a condition before it or took
     # it out, the status passes through.
@@ -175,7 +179,7 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
       # sees a command line that starts with a ( ... ) subshell; PS0 does.
       printf -v __firn_ps0_mark '\033]133;%s\007' C
     else
-      trap '__firn_preexec' DEBUG
+      trap '__firn_preexec "$_"' DEBUG
     fi
     # Put Firn's steps first, at the start of the string or of an array's
     # first element, so that __firn_precmd stays the first word: an assignment
@@ -198,9 +202,9 @@ if [[ -z "${FIRN_SHELL_INTEGRATION-}" ]]; then
     if [[ $__firn_use_ps0 -eq 0 ]]; then
       if [[ ${__firn_prompt_decl#declare -a} != "$__firn_prompt_decl" ]] &&
         (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
-        PROMPT_COMMAND+=('__firn_prompt_end && __firn_prompt_end')
+        PROMPT_COMMAND+=('__firn_prompt_end "$_" && __firn_prompt_end "$_"')
       else
-        PROMPT_COMMAND+=$'\n__firn_prompt_end && __firn_prompt_end'
+        PROMPT_COMMAND+=$'\n__firn_prompt_end "$_" && __firn_prompt_end "$_"'
       fi
     fi
   else
