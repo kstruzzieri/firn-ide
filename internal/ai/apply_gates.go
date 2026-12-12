@@ -13,10 +13,10 @@ import (
 // Design decision 12 (#493): Firn consumes only `agent`, so Apply's gates read
 // agent plus the use cases the Apply TOUCHES — a bound use case whose resolved
 // model, chain or exposure differs between the document before the staged
-// changes and after them. A route the change leaves alone is never checked
-// and never asked about, so an edit is never refused for a shortfall it did
-// not cause; a touched route that misses its floor is refused, so Firn never
-// writes a new one. frontend/src/types/golemConfig.ts predicts the same set
+// changes and after them. A role that loses a selector's last explicit list
+// must also keep meeting the floors that list satisfied, even if its displayed
+// exposure stays the same. A pre-existing shortfall elsewhere on an untouched
+// route never blocks an edit. frontend/src/types/golemConfig.ts predicts the same set
 // from the projection (`touchedUseCasesOf`), and the shared fixture under
 // testdata/apply_gates pins the two to each other.
 
@@ -47,13 +47,75 @@ type applyGates struct {
 	// changed holds the roles whose state the Apply changes (or creates): on
 	// a touched use case's chain, each is a new answer to its floor.
 	changed map[string]bool
+	// lostLists holds the selectors that lost their last explicit list.
+	// Their remaining roles may lose verification even when the displayed
+	// exposure is unchanged. Only floors the list satisfied need this check.
+	lostLists map[modelSelector][]string
+	// explain reads the capability evidence every floor is judged by (#459);
+	// nil judges from the config, catalog and type alone.
+	explain evidenceExplainer
+	// keepsList is the dry run's decision, per removed role, whether its
+	// redundant list must stay (survivorVerdicts). The gated run decides
+	// again and refuses with a conflict when the two differ, so an answer
+	// golem saves between the two store reads never shapes a document the
+	// gates did not derive.
+	keepsList map[string]bool
+	// survivors is the verdict each floor a survivor serves had, on the
+	// selector whose redundant list the gated run dropped (survivorVerdicts).
+	survivors map[modelSelector]map[string]provider.CapVerdict
 }
 
-func (g *applyGates) changedSet() map[string]bool {
+// listDecisionDrift records whether a removed role's list must stay in the
+// dry run, then compares the gated run's decision with it. A change means
+// the gated run's scope came from a different document.
+func (g *applyGates) listDecisionDrift(role string, keep bool) bool {
 	if g == nil {
-		return nil
+		return false
 	}
-	return g.changed
+	if dryKeep, decided := g.keepsList[role]; decided && !g.dry {
+		return dryKeep != keep
+	}
+	if g.keepsList != nil {
+		g.keepsList[role] = keep
+	}
+	return false
+}
+
+// survivorDrift reports whether ev gives any recorded survivor floor another
+// verdict than the one recorded when its list was dropped.
+func (g *applyGates) survivorDrift(ev capabilityEvidence) bool {
+	if g == nil {
+		return false
+	}
+	for sel, floors := range g.survivors {
+		for useCase, want := range floors {
+			if ev.verdict(sel, firnUseCaseFloors[useCase]) != want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// evidence is the capability evidence for cfg, every model.
+func (g *applyGates) evidence(cfg *config.Config) capabilityEvidence {
+	var e evidenceExplainer
+	if g != nil {
+		e = g.explain
+	}
+	return e.explain(cfg, nil, forGate)
+}
+
+// selectorMasks is the counted evidence for sel as it will stand once a role
+// of modelType holding no list is routed there in cfg (withSelector; role is
+// the role a retarget moves, else ""). Upstream's eligibility gate and Firn's
+// own read these, never the request's capability facts (#459).
+func (g *applyGates) selectorMasks(cfg *config.Config, sel modelSelector, modelType, role string) (yes, known provider.Capability) {
+	var e evidenceExplainer
+	if g != nil {
+		e = g.explain
+	}
+	return e.explain(withSelector(cfg, sel, modelType, role), &sel, forGate).masks(sel)
 }
 
 // isDry reports whether gates belong to the deriving run, which checks nothing.
@@ -89,14 +151,18 @@ func (g *applyGates) floors() map[string]provider.Capability {
 
 // deriveApplyGates runs the staged changes ungated on a scratch copy of the
 // source document and compares every default before and after. Gates only
-// refuse, they never shape a mutation, so the gated run that follows writes
-// the same document the scratch one did, or refuses.
-func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision) (*applyGates, *SettingsApplyResult) {
+// refuse, with one exception both runs decide from the evidence: whether a
+// removed role's redundant list stays (keepsList), where the gated run
+// refuses if its decision differs. So the gated run that follows writes the
+// same document the scratch one did, or refuses.
+func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision, explain evidenceExplainer) (*applyGates, *SettingsApplyResult) {
 	scratch, result := scratchSourceDocument(ctx, req, active)
 	if result != nil {
 		return nil, result
 	}
-	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}}
+	// The dry run reads the same evidence the gated run will: a decision a
+	// mutation takes from it (survivorVerdicts) must be the same in both.
+	dry := &applyGates{dry: true, wrote: map[modelSelector]bool{}, explain: explain, keepsList: map[string]bool{}}
 	if result := applyStagedChanges(scratch, req, consumed, dry, store, nil); result != nil {
 		return nil, result
 	}
@@ -112,8 +178,10 @@ func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc
 		confirmed: map[string]bool{},
 		touched:   touched,
 		narrowed:  narrowed,
-		changed:   changedRoles(before, after),
+		explain:   explain,
+		keepsList: dry.keepsList,
 	}
+	gates.recordRoleChanges(before, after)
 	for _, useCases := range gates.confirm {
 		for _, useCase := range useCases {
 			gates.confirmed[useCase] = true
@@ -191,55 +259,73 @@ func chainStates(cfg *config.Config, overrides map[modelSelector][]string, useCa
 	return out
 }
 
-// changedRoles is every role after the Apply whose state differs from
-// before it, a role the Apply creates included.
-func changedRoles(before, after *config.Config) map[string]bool {
+// recordRoleChanges records new and changed roles and any selector whose
+// last list disappears. A retarget can take the only list away even when
+// the remaining roles derive exactly the same exposure from their types.
+func (g *applyGates) recordRoleChanges(before, after *config.Config) {
 	beforeOverrides, afterOverrides := selectorCapabilityOverrides(before), selectorCapabilityOverrides(after)
-	changed := map[string]bool{}
+	g.changed = map[string]bool{}
 	for role, m := range after.Models {
 		was, ok := before.Models[role]
 		if !ok || roleStateOf(was, beforeOverrides) != roleStateOf(m, afterOverrides) {
-			changed[role] = true
+			g.changed[role] = true
 		}
 	}
-	return changed
+	for sel := range afterOverrides {
+		delete(beforeOverrides, sel)
+	}
+	g.lostLists = beforeOverrides
 }
 
-// changedChainMeetsFloor reports whether every role on useCase's chain that
-// the Apply changed exposes floor — the shortfall a change can write into a
-// chain it does not route through its primary (a role left behind when the
-// selector's only list moves away, say). Roles it did not change are not this
-// Apply's to judge.
-func changedChainMeetsFloor(cfg *config.Config, useCase string, floor provider.Capability, changed map[string]bool) bool {
-	overrides := selectorCapabilityOverrides(cfg)
+// changedChainVerdict checks changed roles on an in-scope chain. Even outside
+// that scope, a role that lost its selector's list must still meet any floor
+// that list satisfied. Checking just that role avoids refusing an unrelated
+// shortfall elsewhere on the chain (#493).
+func (g *applyGates) changedChainVerdict(cfg *config.Config, useCase string, floor provider.Capability, ev capabilityEvidence) provider.CapVerdict {
+	if g == nil {
+		return provider.CapEligible
+	}
+	inScope := g.inScope(useCase)
+	verdict := provider.CapEligible
 	seen := map[string]bool{}
-	var walk func(string) bool
-	walk = func(role string) bool {
+	var walk func(string)
+	walk = func(role string) {
 		if seen[role] {
-			return true
+			return
 		}
 		seen[role] = true
 		m, ok := cfg.Models[role]
 		if !ok {
-			return true
+			return
 		}
-		if changed[role] {
-			exposed, owned := overrides[modelSelector{provider: m.Provider, model: m.Name}]
-			if !owned {
-				exposed = m.ResolvedCapabilities()
-			}
-			if caps, err := provider.ParseCapsStrict(exposed); err != nil || !caps.Has(floor) {
-				return false
-			}
+		sel := modelSelector{provider: m.Provider, model: m.Name}
+		list, lost := g.lostLists[sel]
+		if (inScope && g.changed[role]) || (lost && capabilitySubset(floor.Names(), list)) {
+			verdict = worseVerdict(verdict, ev.verdict(sel, floor))
 		}
 		for _, fallback := range m.Fallbacks {
-			if !walk(fallback) {
-				return false
-			}
+			walk(fallback)
 		}
-		return true
 	}
-	return walk(cfg.Defaults[useCase])
+	walk(cfg.Defaults[useCase])
+	return verdict
+}
+
+// worseVerdict orders ineligible over unknown over eligible.
+func worseVerdict(a, b provider.CapVerdict) provider.CapVerdict {
+	rank := func(v provider.CapVerdict) int {
+		switch v {
+		case provider.CapIneligible:
+			return 2
+		case provider.CapEligible:
+			return 0
+		}
+		return 1
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
 }
 
 // touchedUseCases is the touched set: every use case bound after the Apply

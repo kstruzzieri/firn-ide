@@ -7,6 +7,7 @@ import {
   type CapabilityName,
   type ModelProjection,
   type ModelType,
+  type ThinkMode,
 } from '../../types/golem';
 import {
   ACTIVE_PROFILE_KEY,
@@ -17,6 +18,10 @@ import {
   cleanDraft,
   draftChangeCount,
   effectiveRoutes,
+  exposureAfter,
+  stagedAnswersOf,
+  answersAfter,
+  answersOf,
   floorShortfalls,
   governedUseCasesOf,
   TYPE_DERIVED_CAPABILITIES,
@@ -64,6 +69,7 @@ import {
   narrowingOf,
   touchedUseCasesOf,
 } from '../../types/golemConfig';
+import { listedFacts, assertIfEdited, derivedFacts } from '../helpers/capabilityFacts';
 
 const corpusDir = path.resolve(
   __dirname,
@@ -492,16 +498,20 @@ const resultEvent = (file: string): DraftEvent => ({
 const vaultOf = (entries: readonly (readonly [string, string])[] = []): KeyVault =>
   new KeyVault(new Map(entries));
 
-const routeChange = (over: Partial<RouteChange> = {}): RouteChange => ({
-  kind: 'route',
-  useCase: 'chat',
-  modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
-  exposedCaps: ['chat', 'stream'],
-  thinkMode: '',
-  confirmUnknown: false,
-  ...over,
-});
+const routeChange = (over: Partial<RouteChange> = {}): RouteChange =>
+  assertIfEdited(
+    {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+      ...over,
+    },
+    over
+  );
 
 const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   role: 'chat-role',
@@ -509,7 +519,7 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -729,7 +739,11 @@ describe('projected draft normalization', () => {
     expect(same.selectorUseCases.get('chat')).toEqual(['chat', 'summarize']);
     // A real delta reaches the sibling, and it inherits the group's review state.
     const draft = stage([
-      routeChange({ useCase: 'chat', exposedCaps: ['chat', 'stream', 'generate'] }),
+      routeChange({
+        useCase: 'chat',
+        exposedCaps: ['chat', 'stream', 'generate'],
+        assertCapabilities: ['chat', 'stream', 'generate'],
+      }),
     ]);
     expect(projectDraft(base, draft).routeRows.get('summarize')?.needsReview).toBe(false);
     // …through the real settle path: a conflict result marks the group for review.
@@ -1077,9 +1091,8 @@ describe('type-derived capabilities', () => {
   ) as { type: ModelType; capabilities: CapabilityName[] }[];
 
   it('mirrors what go-llm derives for a model type with no explicit list', () => {
-    // #311: the backend asserts a capability override only when the exposure
-    // differs from this set (on a selector no role owns); the reducer must
-    // widen the governed set under the same rule.
+    // [#459] The type floor routeFactsOf adds for an openai-compat provider
+    // must be go-llm's, or the editor and Apply judge a floor differently.
     expect(Object.keys(TYPE_DERIVED_CAPABILITIES)).toHaveLength(rows.length);
     expect(new Set(rows.map((row) => row.type)).size).toBe(rows.length);
     for (const row of rows) {
@@ -1098,7 +1111,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     role: 'agent-role',
     modelName: 'agent-model',
     effectiveCapabilities: OWNED,
-    capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(OWNED),
     exposedCapabilities: OWNED,
     capabilityOverride: OWNED,
     routedUseCases: ['agent'],
@@ -1108,7 +1121,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     role: 'pro-role',
     modelName: 'deepseek',
     effectiveCapabilities: DERIVED,
-    capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(DERIVED),
     exposedCapabilities: DERIVED,
     routedUseCases: ['agent', 'analysis'],
     fallbacks: ['mimo-role'],
@@ -1118,7 +1131,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     modelName: 'mimo',
     type: 'moe',
     effectiveCapabilities: DERIVED,
-    capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(DERIVED),
     exposedCapabilities: DERIVED,
     routedUseCases: ['agent'],
   });
@@ -1141,29 +1154,34 @@ describe('governed set under the asserted-override rule (#311)', () => {
     expect(affectedUseCases(base, draft, probe)).toEqual([]);
   });
 
-  it('widens to the selector once a join exposes something other than the derived set', () => {
+  it('widens to the selector once a join asserts a list', () => {
+    // [#459] An edited checklist is the user's assertion: Apply writes it as
+    // a selector-wide list, and upstream gates every role on the selector.
     const probe = {
       ...probeRouteChange('analysis', mimo),
       exposedCaps: ['chat', 'stream'] as CapabilityName[],
+      assertCapabilities: ['chat', 'stream'] as CapabilityName[],
     };
     expect(governedUseCasesOf(base, draft, probe)).toEqual(['analysis', 'agent']);
   });
 
-  it('widens to an owned selector even when the exposure equals the owner set', () => {
-    // The owner's set is not the derived one, so a join exposing it carries
-    // the explicit list (the backend sends nil only beside a role holding the
-    // derived list, or none), and upstream gates every role on the selector.
+  it('[#459] governs itself alone joining an owned selector without asserting', () => {
+    // The join sends no list: the owner's list answers for the new role as
+    // it does for every role on the selector, and upstream gates the new
+    // role alone. Asserting the same list writes it, and gates them all.
     const probe = probeRouteChange('analysis', owner);
     expect(probe.exposedCaps).toEqual(OWNED);
-    expect(governedUseCasesOf(base, draft, probe)).toEqual(['analysis', 'agent']);
+    expect(governedUseCasesOf(base, draft, probe)).toEqual(['analysis']);
+    expect(governedUseCasesOf(base, draft, { ...probe, assertCapabilities: [...OWNED] })).toEqual([
+      'analysis',
+      'agent',
+    ]);
   });
 
-  it('does not count a role holding the list the join type derives, the one every earlier Firn wrote', () => {
-    // Firn before #311 wrote the exposed set as an explicit list on every
-    // move, so a selector it ever moved onto reads as owned by the derived
-    // set. The backend sends nil beside such a list (the role resolves the
-    // same set either way), so the join governs itself alone. A role holding
-    // any other list, or an exposure other than the derived one, still widens.
+  it('[#459] governs alone unasserted and widens asserted, whatever lists the selector holds', () => {
+    // A selector an older Firn moved onto reads as owned by the derived set;
+    // another holds a narrower list. Neither decides any more: only the
+    // join's own assertion writes a list and gates the selector.
     const written = modelRow({ ...mimo, capabilityOverride: DERIVED });
     const writtenBase: DraftBaseProjection = { ...base, models: [owner, pro, written] };
     const probe = probeRouteChange('analysis', written);
@@ -1175,19 +1193,21 @@ describe('governed set under the asserted-override rule (#311)', () => {
     const narrower = modelRow({
       ...mimo,
       effectiveCapabilities: NARROW,
-      capabilityFacts: { caps: NARROW, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(NARROW),
       exposedCapabilities: NARROW,
       capabilityOverride: NARROW,
     });
     const narrowerBase: DraftBaseProjection = { ...base, models: [owner, pro, narrower] };
     expect(governedUseCasesOf(narrowerBase, draft, { ...probe, exposedCaps: DERIVED })).toEqual([
       'analysis',
-      'agent',
     ]);
-    expect(governedUseCasesOf(writtenBase, draft, { ...probe, exposedCaps: NARROW })).toEqual([
-      'analysis',
-      'agent',
-    ]);
+    expect(
+      governedUseCasesOf(writtenBase, draft, {
+        ...probe,
+        exposedCaps: NARROW,
+        assertCapabilities: NARROW,
+      })
+    ).toEqual(['analysis', 'agent']);
   });
 
   it('counts the edited route own role when a retarget in place would take the selector only list with it', () => {
@@ -1201,7 +1221,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'own-role',
       modelName: 'shared-model',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       capabilityOverride: DERIVED,
       routedUseCases: ['chat'],
@@ -1210,7 +1230,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'side-role',
       modelName: 'shared-model',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       routedUseCases: ['agent'],
     });
@@ -1246,7 +1266,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
         role,
         modelName: 'shared-model',
         effectiveCapabilities: DERIVED,
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         exposedCapabilities: DERIVED,
         capabilityOverride: DERIVED,
         routedUseCases: [useCase],
@@ -1260,7 +1280,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'spare-role',
       modelName: 'shared-model',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       routedUseCases: ['agent'],
     });
@@ -1335,7 +1355,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
         role: 'own-role',
         modelName: 'shared-model',
         effectiveCapabilities: DERIVED,
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         exposedCapabilities: DERIVED,
         capabilityOverride: DERIVED,
         routedUseCases: ['chat'],
@@ -1384,7 +1404,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
     expect(governedUseCasesOf(base, draft, narrowed)).toEqual(['analysis', 'agent']);
   });
 
-  it('counts an owner only while it is still on the selector when the join runs', () => {
+  it('counts an owner only while it is still on the selector when an asserting join runs', () => {
     // Ownership is judged at the join's place in stable-id order, as the
     // backend sees the document then: an owner whose only route a staged
     // retarget moves away BEFORE the join is gone (the selector is unowned,
@@ -1396,7 +1416,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
         role,
         modelName: 'shared',
         effectiveCapabilities: OWNED,
-        capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(OWNED),
         exposedCapabilities: OWNED,
         capabilityOverride: OWNED,
         routedUseCases: [useCase],
@@ -1406,7 +1426,7 @@ describe('governed set under the asserted-override rule (#311)', () => {
       role: 'spare-role',
       modelName: 'shared',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: OWNED,
       routedUseCases: ['agent'],
     });
@@ -1441,11 +1461,15 @@ describe('governed set under the asserted-override rule (#311)', () => {
       ],
       models: [agentRole, sharedOwner('plan-role', 'planning'), spare, modelRow()],
     };
-    expect(governedUseCasesOf(later, stage([away('planning')]), joinChat)).toEqual([
-      'chat',
-      'agent',
-      'planning',
-    ]);
+    // [#459] An unasserted join writes no list either way; one that asserts
+    // meets the owner still serving planning and gates it with the rest.
+    expect(governedUseCasesOf(later, stage([away('planning')]), joinChat)).toEqual(['chat']);
+    expect(
+      governedUseCasesOf(later, stage([away('planning')]), {
+        ...joinChat,
+        assertCapabilities: DERIVED,
+      })
+    ).toEqual(['chat', 'agent', 'planning']);
   });
 });
 
@@ -1456,7 +1480,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
   const deriving = (over: Partial<ModelProjection>): ModelProjection =>
     modelRow({
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       ...over,
     });
@@ -1484,7 +1508,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
           role: 'agent-role',
           modelName: 'agent-model',
           effectiveCapabilities: OWNED,
-          capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(OWNED),
           exposedCapabilities: OWNED,
           capabilityOverride: OWNED,
           routedUseCases: ['agent'],
@@ -1526,7 +1550,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
           role: 'agent-role',
           modelName: 'agent-model',
           effectiveCapabilities: OWNED,
-          capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(OWNED),
           exposedCapabilities: OWNED,
           capabilityOverride: OWNED,
           routedUseCases: ['agent'],
@@ -1536,7 +1560,7 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
           role: 'analysis-role',
           modelName: 'shared',
           effectiveCapabilities: OWNED,
-          capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(OWNED),
           exposedCapabilities: OWNED,
           capabilityOverride: OWNED,
           routedUseCases: ['analysis'],
@@ -1566,7 +1590,11 @@ describe('governed set across a coalesced selector group (#311, round 2)', () =>
     // route:analysis sorts before route:chat: analysis has left analysis-role
     // by the time the join is gated, which still meets agent through
     // spare-role.
-    expect(governedUseCasesOf(base, stage([away]), joinChat)).toEqual(['chat', 'agent']);
+    // [#459] Only an asserting join writes a list and gates the selector.
+    expect(governedUseCasesOf(base, stage([away]), joinChat)).toEqual(['chat']);
+    expect(
+      governedUseCasesOf(base, stage([away]), { ...joinChat, assertCapabilities: DERIVED })
+    ).toEqual(['chat', 'agent']);
     expect(retargetOf(base, stagedRoutes([away]), base.models[1])).toBeUndefined();
   });
 });
@@ -1702,10 +1730,7 @@ describe('floors across a selector (wave 4c)', () => {
         role: 'agent-role',
         modelName: 'gpt-5',
         effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-        capabilityFacts: {
-          caps: ['chat', 'stream', 'tool_call'],
-          knownCaps: [...CAPABILITY_NAMES],
-        },
+        capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
         exposedCapabilities: ['chat', 'stream', 'tool_call'],
         routedUseCases: ['agent'],
       }),
@@ -1730,11 +1755,17 @@ describe('floors across a selector (wave 4c)', () => {
    * reads only what the draft touches, and these rows pin which of the
    * selector's routes a join still meets.
    */
-  const widen = (change: RouteChange): RouteChange => ({
-    ...change,
-    exposedCaps: CAPABILITY_NAMES.filter(
+  const widen = (change: RouteChange): RouteChange => {
+    // [#459] A widened checklist is the user's edit: an assertion.
+    const exposedCaps = CAPABILITY_NAMES.filter(
       (cap) => cap === 'generate' || change.exposedCaps.includes(cap)
-    ),
+    );
+    return { ...change, exposedCaps, assertCapabilities: exposedCaps };
+  };
+  /** [#459] The change as asserted: only an assertion writes a list and gates the selector. */
+  const asserted = (change: RouteChange): RouteChange => ({
+    ...change,
+    assertCapabilities: [...change.exposedCaps],
   });
 
   it('unions the floors of the use cases named, in canonical order', () => {
@@ -1769,14 +1800,23 @@ describe('floors across a selector (wave 4c)', () => {
   });
 
   it('lists what a candidate governs: the changed use case, then the target selector routes', () => {
-    // agent-role is on gpt-5's selector, so a fork of reasoning onto it governs agent…
+    // agent-role is on gpt-5's selector, so a fork of reasoning onto it that
+    // asserts a list governs agent… [#459] while one that asserts nothing
+    // writes no list there and governs reasoning alone.
+    expect(
+      governedUseCasesOf(
+        base,
+        cleanDraft(REVISION_A),
+        asserted(probeRouteChange('reasoning', byRole('agent-role')))
+      )
+    ).toEqual(['reasoning', 'agent']);
     expect(
       governedUseCasesOf(
         base,
         cleanDraft(REVISION_A),
         probeRouteChange('reasoning', byRole('agent-role'))
       )
-    ).toEqual(['reasoning', 'agent']);
+    ).toEqual(['reasoning']);
     // …while on chat-role's selector neither agent — reached only through
     // reasoning's CURRENT role, which the fork leaves as it is — nor chat,
     // whose exposure the join's list does not change (#493), is this
@@ -1800,15 +1840,284 @@ describe('floors across a selector (wave 4c)', () => {
   });
 
   it('names each missing capability with the use cases that need it', () => {
-    expect(floorShortfalls(['chat', 'stream'], ['reasoning', 'agent', 'chat'])).toEqual([
+    const listed = (caps: CapabilityName[]) => ({ caps, knownCaps: CAPABILITY_NAMES });
+    expect(floorShortfalls(listed(['chat', 'stream']), ['reasoning', 'agent', 'chat'])).toEqual([
       { cap: 'tool_call', useCases: ['agent'] },
     ]);
-    expect(floorShortfalls(['embed'], ['chat', 'agent'])).toEqual([
+    expect(floorShortfalls(listed(['embed']), ['chat', 'agent'])).toEqual([
       { cap: 'chat', useCases: ['chat', 'agent'] },
       { cap: 'stream', useCases: ['chat', 'agent'] },
       { cap: 'tool_call', useCases: ['agent'] },
     ]);
-    expect(floorShortfalls(['chat', 'stream', 'tool_call'], ['reasoning', 'agent'])).toEqual([]);
+    expect(
+      floorShortfalls(listed(['chat', 'stream', 'tool_call']), ['reasoning', 'agent'])
+    ).toEqual([]);
+  });
+
+  it('[#459] marks a capability no source answered as not verified, never a no', () => {
+    const derived = {
+      caps: ['chat', 'stream'] as CapabilityName[],
+      knownCaps: ['chat', 'stream'] as CapabilityName[],
+    };
+    expect(floorShortfalls(derived, ['agent'])).toEqual([
+      { cap: 'tool_call', useCases: ['agent'], unverified: true },
+    ]);
+  });
+
+  it("[#459] coalesces a selector group onto its authority's assertion, and drops it when the authority has none", () => {
+    const first = routeChange({
+      useCase: 'chat',
+      exposedCaps: ['chat', 'stream', 'tool_call'],
+      assertCapabilities: ['chat', 'stream', 'tool_call'],
+    });
+    const later = routeChange({
+      useCase: 'summarize',
+      exposedCaps: ['chat', 'stream', 'tool_call'],
+    });
+    const both = projectDraft(
+      base,
+      stage([first, { ...later, assertCapabilities: ['chat', 'stream', 'tool_call'] }])
+    ).changes as RouteChange[];
+    expect(both.every((c) => c.assertCapabilities?.join() === 'chat,stream,tool_call')).toBe(true);
+    const dropped = projectDraft(base, stage([first, { ...later, assertCapabilities: undefined }]))
+      .changes as RouteChange[];
+    expect(dropped.every((c) => c.assertCapabilities === undefined)).toBe(true);
+  });
+
+  it("[#459] files a Think-only override's narrowing under its own model though a retarget also leaves it", () => {
+    // model-x: r1 routes chat alone; r2 routes summarize and commit with
+    // Think auto. chat retargets to model-y; an override on summarize clears
+    // Think, narrowing summarize and commit. Every override records a write
+    // on its model (the backend's `wrote`), so model-x's group asks, never
+    // model-y's: a mismatch refuses Apply with nothing the page can fix.
+    const onX = (role: string, routedUseCases: string[], thinkMode: ThinkMode) =>
+      modelRow({ role, modelName: 'model-x', routedUseCases, thinkMode });
+    const xBase: DraftBaseProjection = {
+      routes: [
+        { useCase: 'chat', role: 'r1' },
+        { useCase: 'summarize', role: 'r2' },
+        { useCase: 'commit', role: 'r2' },
+      ],
+      models: [onX('r1', ['chat'], ''), onX('r2', ['commit', 'summarize'], 'auto')],
+    };
+    const chatAway = routeChange({
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'model-y', type: 'dense' },
+      assertCapabilities: undefined,
+    });
+    const thinkOff = routeChange({
+      useCase: 'summarize',
+      modelFacts: { provider: 'hosted', model: 'model-x', type: 'dense' },
+      thinkMode: '',
+      assertCapabilities: undefined,
+    });
+    const projected = projectDraft(xBase, stage([chatAway, thinkOff]));
+    expect(projected.confirmUseCases.get('summarize')).toEqual(['commit', 'summarize']);
+    expect(projected.confirmUseCases.get('chat')).toEqual([]);
+  });
+
+  it("[#459] counts no list holder for a sibling's withdrawn assertion", () => {
+    // owner (gpt-5's only list, routes agent) leaves; analysis and planning
+    // joined asserting P, then analysis was re-staged withdrawing it and is
+    // the group's authority. Apply sends planning without a list too, so
+    // gpt-5 holds none: a deriving role there reads its derived set.
+    const P: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const L: CapabilityName[] = ['chat', 'generate', 'stream', 'tool_call'];
+    const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const gpt5 = { provider: 'hosted', model: 'gpt-5', type: 'dense' as const };
+    const owner = modelRow({
+      role: 'owner',
+      modelName: 'gpt-5',
+      effectiveCapabilities: L,
+      capabilityFacts: listedFacts(L),
+      exposedCapabilities: L,
+      capabilityOverride: L,
+      routedUseCases: ['agent'],
+    });
+    const spare = modelRow({
+      role: 'spare',
+      modelName: 'gpt-5',
+      effectiveCapabilities: derived,
+      capabilityFacts: listedFacts(L),
+      exposedCapabilities: L,
+      routedUseCases: ['commit'],
+    });
+    const joinBase: DraftBaseProjection = {
+      routes: [
+        { useCase: 'agent', role: 'owner' },
+        { useCase: 'commit', role: 'spare' },
+        { useCase: 'analysis', role: 'a-role' },
+        { useCase: 'planning', role: 'p-role' },
+      ],
+      models: [
+        owner,
+        spare,
+        modelRow({ role: 'a-role', modelName: 'other-a', routedUseCases: ['analysis'] }),
+        modelRow({ role: 'p-role', modelName: 'other-p', routedUseCases: ['planning'] }),
+      ],
+    };
+    const ownerAway = routeChange({
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'claude', type: 'dense' },
+      exposedCaps: L,
+      assertCapabilities: undefined,
+    });
+    const join = (useCase: string, assert: boolean) =>
+      routeChange({
+        useCase,
+        modelFacts: gpt5,
+        exposedCaps: assert ? P : derived,
+        assertCapabilities: assert ? P : undefined,
+      });
+    const draft = stage([
+      ownerAway,
+      join('analysis', true),
+      join('planning', true),
+      join('analysis', false),
+    ]);
+    expect(exposureAfter(joinBase, draft.changes, spare)).toEqual(derived);
+  });
+
+  it("[#459] counts no saved answer once the draft moves the model's provider elsewhere", () => {
+    // hosted-model has no list: chat and stream come from its type, tool_call
+    // from a check golem saved at the current endpoint. A staged endpoint
+    // change keeps the type's answers; a staged format change keeps none.
+    const facts = derivedFacts(['chat', 'generate', 'stream']);
+    facts.evidence[4] = { capability: 'tool_call', state: 'yes', source: 'probe' };
+    facts.caps = ['chat', 'generate', 'stream', 'tool_call'];
+    facts.knownCaps = ['chat', 'generate', 'stream', 'tool_call'];
+    const row = modelRow({
+      role: 'agent-role',
+      modelName: 'hosted-model',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: facts,
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: ['agent'],
+    });
+    const moveBase: DraftBaseProjection = {
+      routes: [{ useCase: 'agent', role: 'agent-role' }],
+      models: [row],
+    };
+    expect(answersAfter(moveBase, [], row).caps).toContain('tool_call');
+    const elsewhere = answersAfter(
+      moveBase,
+      [{ kind: 'provider-update', name: 'hosted', endpoint: 'https://other.example.com/v1' }],
+      row
+    );
+    expect(elsewhere.caps).toEqual(['chat', 'generate', 'stream']);
+    expect(elsewhere.knownCaps).not.toContain('tool_call');
+    const reformatted = answersAfter(
+      moveBase,
+      [{ kind: 'provider-update', name: 'hosted', apiFormat: 'ollama' }],
+      row
+    );
+    expect(reformatted).toEqual({ caps: [], knownCaps: [] });
+    // Another provider's move changes nothing here.
+    expect(
+      answersAfter(
+        moveBase,
+        [{ kind: 'provider-update', name: 'local', endpoint: 'http://x:1' }],
+        row
+      )
+    ).toBe(row.capabilityFacts);
+  });
+
+  it("[#459] adds a staged change's type only when it is new to the model", () => {
+    // hosted-model (dense, no list) answered chat and stream from saved
+    // checks; a dense route is staged onto it, then its provider moves. The
+    // staged facts still say chat and stream, but dense is no newcomer and the
+    // saved answers belong to the old endpoint: nothing restores them.
+    const facts = derivedFacts([]);
+    facts.evidence[0] = { capability: 'chat', state: 'yes', source: 'probe' };
+    facts.evidence[2] = { capability: 'stream', state: 'yes', source: 'probe' };
+    facts.caps = ['chat', 'stream'];
+    facts.knownCaps = ['chat', 'stream'];
+    const row = modelRow({
+      role: 'hosted-role',
+      modelName: 'hosted-model',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: facts,
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: [],
+    });
+    const joinBase: DraftBaseProjection = {
+      routes: [{ useCase: 'analysis', role: 'a-role' }],
+      models: [row],
+    };
+    const join = routeChange({
+      useCase: 'analysis',
+      modelFacts: { provider: 'hosted', model: 'hosted-model', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: ['chat', 'stream'] },
+      exposedCaps: ['chat', 'generate', 'stream'],
+      assertCapabilities: undefined,
+    });
+    const moved: Change = {
+      kind: 'provider-update',
+      name: 'hosted',
+      endpoint: 'https://other.example.com/v1',
+    };
+    expect(stagedAnswersOf(joinBase, [join], join).caps).toEqual(['chat', 'stream']);
+    expect(stagedAnswersOf(joinBase, [join, moved], join)).toEqual({ caps: [], knownCaps: [] });
+  });
+
+  it('[#459] reads what the model answers without its list once the draft takes the list away', () => {
+    // owner-role holds shared-model's only list, OWN (tool_call yes), and
+    // routes planning alone; side-role derives and routes chat. Moving
+    // planning away retargets owner-role and takes the list with it: the
+    // selector then answers what go-llm says without a list (unlistedFacts).
+    const OWN: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const unlisted = {
+      caps: ['chat', 'generate', 'stream'] as CapabilityName[],
+      knownCaps: ['chat', 'generate', 'stream'] as CapabilityName[],
+    };
+    const ownerRow = modelRow({
+      role: 'owner-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: OWN,
+      capabilityFacts: listedFacts(OWN),
+      unlistedFacts: unlisted,
+      exposedCapabilities: OWN,
+      capabilityOverride: OWN,
+      routedUseCases: ['planning'],
+    });
+    const side = modelRow({
+      role: 'side-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: listedFacts(OWN),
+      unlistedFacts: unlisted,
+      exposedCapabilities: OWN,
+      routedUseCases: ['chat'],
+    });
+    const shared: DraftBaseProjection = {
+      routes: [
+        { useCase: 'planning', role: 'owner-role' },
+        { useCase: 'chat', role: 'side-role' },
+      ],
+      models: [ownerRow, side],
+    };
+    const away = routeChange({
+      useCase: 'planning',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      exposedCaps: ['chat', 'generate', 'stream'],
+    });
+    // The list stays while its holder does.
+    expect(answersAfter(shared, [], side)).toBe(side.capabilityFacts);
+    // Taken away: go-llm's answers without it, tool_call open again.
+    expect(answersAfter(shared, [away], side)).toEqual(unlisted);
+    // A projection naming no unlisted answers verifies nothing.
+    const bare = { ...side, unlistedFacts: undefined };
+    expect(answersAfter({ ...shared, models: [ownerRow, bare] }, [away], bare)).toEqual({
+      caps: [],
+      knownCaps: [],
+    });
+  });
+
+  it('[#459] reads an assertion as answering every capability, else the evidence', () => {
+    const change = probeRouteChange('agent', byRole('agent-role'));
+    expect(answersOf(change)).toBe(change.capabilityFacts);
+    const asserted = { ...change, assertCapabilities: ['chat', 'stream'] as CapabilityName[] };
+    expect(answersOf(asserted)).toEqual({ caps: ['chat', 'stream'], knownCaps: CAPABILITY_NAMES });
   });
 
   it("carries every optional fact and the model's own exposure into the probe", () => {
@@ -1944,7 +2253,11 @@ describe('floors across a selector (wave 4c)', () => {
     });
     expect(retargetOf(retargeted, stagedRoutes([planningAway]), planRole)).toBe(planningAway);
     expect(
-      governedUseCasesOf(retargeted, stage([planningAway]), probeRouteChange('chat', planRole))
+      governedUseCasesOf(
+        retargeted,
+        stage([planningAway]),
+        asserted(probeRouteChange('chat', planRole))
+      )
     ).toEqual(['chat', 'planning']);
   });
 
@@ -1974,6 +2287,7 @@ describe('floors across a selector (wave 4c)', () => {
     const narrow: RouteChange = {
       ...probeRouteChange('chat', shared),
       exposedCaps: ['chat', 'stream'],
+      assertCapabilities: ['chat', 'stream'],
     };
     expect(retargetOf(sharedBase, stagedRoutes([agentAway]), shared)).toBeUndefined();
     // Without the fork, agent stays on gpt-5 and the override governs it.
@@ -2015,7 +2329,7 @@ describe('floors across a selector (wave 4c)', () => {
       exposedCaps: ['chat', 'stream', 'tool_call'],
     });
     expect(
-      governedUseCasesOf(viaFallback, stage([agentAway]), probeRouteChange('chat', judge))
+      governedUseCasesOf(viaFallback, stage([agentAway]), asserted(probeRouteChange('chat', judge)))
     ).toEqual(['chat', 'agent']);
   });
 });
@@ -2064,7 +2378,7 @@ describe('retargetOf', () => {
 describe('reach (wave 6): what a staged model change reaches, by projected configuration', () => {
   const caps = (list: CapabilityName[]) => ({
     effectiveCapabilities: list,
-    capabilityFacts: { caps: list, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(list),
     exposedCapabilities: list,
   });
   const GPT5: CapabilityName[] = ['chat', 'stream', 'tool_call', 'thinking'];
@@ -2468,6 +2782,7 @@ describe('reach (wave 6): what a staged model change reaches, by projected confi
           modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
           capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
           exposedCaps: ['chat', 'stream', 'generate'],
+          assertCapabilities: ['chat', 'stream', 'generate'],
         }),
       ])
     );
@@ -2668,7 +2983,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
       provider: 'opencode',
       type: 'moe',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
       exposedCapabilities: DERIVED,
       routedUseCases: REACHED,
       ...over,
@@ -2690,7 +3005,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
       chainRow('embed-role', 'embed-model', {
         type: 'embedding',
         effectiveCapabilities: ['embed'],
-        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['embed']),
         exposedCapabilities: ['embed'],
         routedUseCases: ['embedding'],
       }),
@@ -2713,9 +3028,11 @@ describe('reach of a route edit, not its gate (#307)', () => {
   });
 
   it('marks the routes that fall back to the model affected, never modified, once the join changes it', () => {
+    const widened = [...DERIVED, 'tool_call'] as CapabilityName[];
     const join = {
       ...probeRouteChange('analysis', mimo),
-      exposedCaps: [...DERIVED, 'tool_call'] as CapabilityName[],
+      exposedCaps: widened,
+      assertCapabilities: widened, // [#459] the user's edit
     };
     const projected = projectDraft(base, stage([join]));
     expect(marked(projected)).toEqual([
@@ -2734,7 +3051,8 @@ describe('reach of a route edit, not its gate (#307)', () => {
     expect(reach?.group).toMatchObject({ model: 'mimo-v2.5', sameModel: [], fallback: [] });
     expect(reach?.group.affectedRoles).toEqual([]);
 
-    const widened = { ...noOp, exposedCaps: [...DERIVED, 'tool_call'] as CapabilityName[] };
+    const wide = [...DERIVED, 'tool_call'] as CapabilityName[];
+    const widened = { ...noOp, exposedCaps: wide, assertCapabilities: wide };
     expect(editReachFor(base, draft, widened)?.group.fallback).toEqual([
       'agent',
       'chat',
@@ -2742,9 +3060,9 @@ describe('reach of a route edit, not its gate (#307)', () => {
       'reasoning',
     ]);
 
-    // An owner's set is not the derived one, so a join exposing exactly it
-    // sends the list, which changes none of the selector's routes: [#493] the
-    // gate reads none of them but agent, checked on every Apply.
+    // [#459] A join exposing exactly an owner's set asserts nothing and sends
+    // no list, which changes none of the selector's routes: [#493] the gate
+    // reads none of them; agent is checked on every Apply regardless.
     const OWNED: CapabilityName[] = ['chat', 'stream', 'tool_call'];
     const owned = chainRow('cloud-mimo', 'mimo-v2.5', {
       effectiveCapabilities: OWNED,
@@ -2753,7 +3071,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
     });
     const ownedBase: DraftBaseProjection = { ...base, models: [pro, flash, owned] };
     const join = probeRouteChange('analysis', owned);
-    expect(governedUseCasesOf(ownedBase, draft, join)).toEqual(['analysis', 'agent']);
+    expect(governedUseCasesOf(ownedBase, draft, join)).toEqual(['analysis']);
     expect(editReachFor(ownedBase, draft, join)?.group).toMatchObject({
       sameModel: [],
       fallback: [],
@@ -2771,7 +3089,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
         modelName: 'mixed-model',
         type: 'embedding',
         effectiveCapabilities: ['embed'],
-        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['embed']),
         exposedCapabilities: ['embed'],
         routedUseCases,
       });
@@ -2800,7 +3118,11 @@ describe('reach of a route edit, not its gate (#307)', () => {
     expect(marked(empty)).toEqual([['chat', 'modified']]);
     expect(empty.roleRows.size).toBe(0);
     // A list it does write reaches both.
-    const asserted = { ...join, exposedCaps: ['chat', 'stream'] as CapabilityName[] };
+    const asserted = {
+      ...join,
+      exposedCaps: ['chat', 'stream'] as CapabilityName[],
+      assertCapabilities: ['chat', 'stream'] as CapabilityName[],
+    };
     expect(projectDraft(mixed, stage([asserted])).reachGroups[0]).toMatchObject({
       sameModel: ['embedding'],
       affectedRoles: ['unused-embed'],
@@ -2817,7 +3139,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
     const onGpt5 = (over: Partial<ModelProjection>) =>
       modelRow({
         modelName: 'gpt-5',
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         effectiveCapabilities: DERIVED,
         exposedCapabilities: OWN,
         ...over,
@@ -2875,7 +3197,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
         modelName: 'shared-model',
         type,
         effectiveCapabilities: EMBED,
-        capabilityFacts: { caps: EMBED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(EMBED),
         exposedCapabilities: EMBED,
         capabilityOverride: EMBED,
         routedUseCases: [useCase],
@@ -2918,7 +3240,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
           role: 'analysis-role',
           modelName: 'solo-model',
           effectiveCapabilities: DERIVED,
-          capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(DERIVED),
           exposedCapabilities: DERIVED,
           routedUseCases: ['analysis'],
         }),
@@ -2957,7 +3279,7 @@ describe('reach of a route edit, not its gate (#307)', () => {
           role: 'planning-role',
           modelName: 'gpt-5',
           effectiveCapabilities: DERIVED,
-          capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(DERIVED),
           exposedCapabilities: DERIVED,
           routedUseCases: ['planning'],
         }),
@@ -2993,7 +3315,7 @@ describe('narrowing (#350)', () => {
     role: 'fast-role',
     modelName: 'fast',
     effectiveCapabilities: ALL,
-    capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(ALL),
     exposedCapabilities: ALL,
     capabilityOverride: ALL,
     thinkMode: 'toggle',
@@ -3059,7 +3381,7 @@ describe('the group that narrows asks (#350, Codex round 1)', () => {
   const listed = (over: Partial<ModelProjection>): ModelProjection =>
     modelRow({
       effectiveCapabilities: ALL,
-      capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(ALL),
       exposedCapabilities: ALL,
       capabilityOverride: ALL,
       ...over,
@@ -3120,7 +3442,7 @@ describe('a departure asks in the retarget, and a grown set needs a new acknowle
         role: 'chat-role',
         modelName: 'mixed',
         effectiveCapabilities: DERIVED,
-        capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(DERIVED),
         exposedCapabilities: DERIVED,
         capabilityOverride: DERIVED,
         routedUseCases: ['chat'],
@@ -3130,7 +3452,7 @@ describe('a departure asks in the retarget, and a grown set needs a new acknowle
         modelName: 'mixed',
         type: 'embedding',
         effectiveCapabilities: ['embed'],
-        capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['embed']),
         exposedCapabilities: DERIVED,
         routedUseCases: ['completion'],
       }),

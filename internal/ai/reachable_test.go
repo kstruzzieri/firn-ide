@@ -29,7 +29,7 @@ func reachableFixtureConfig() *config.Config {
 // #491: Golem chat and commit messages send to the agent's primary model
 // alone, so its destination is the whole set; a fallback is never reached.
 func TestReachableDestinationsAreTheGolemModel(t *testing.T) {
-	got := reachableDestinations(reachableFixtureConfig())
+	got := reachableDestinations(reachableFixtureConfig(), configOnlyEvidence(reachableFixtureConfig()))
 
 	want := []ReachableDestination{{
 		Destination: ProviderDestination{
@@ -61,15 +61,15 @@ func TestReachableDestinationsEmptyWhenChatCannotRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := reachableFixtureConfig()
 			edit(cfg)
-			if _, err := ResolveAgentTarget(cfg); err == nil {
+			if _, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg)); err == nil {
 				t.Fatal("fixture: chat would run this configuration")
 			}
-			if got := reachableDestinations(cfg); len(got) != 0 {
+			if got := reachableDestinations(cfg, configOnlyEvidence(cfg)); len(got) != 0 {
 				t.Fatalf("reachable = %+v, want none", got)
 			}
 		})
 	}
-	if got := reachableDestinations(nil); len(got) != 0 {
+	if got := reachableDestinations(nil, configOnlyEvidence(nil)); len(got) != 0 {
 		t.Fatalf("nil config: %+v", got)
 	}
 }
@@ -89,7 +89,7 @@ func TestReachableUnusableEndpointIsLogged(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previousLog) })
 
-	if got := reachableDestinations(cfg); len(got) != 0 {
+	if got := reachableDestinations(cfg, configOnlyEvidence(cfg)); len(got) != 0 {
 		t.Fatalf("reachable = %+v, want none", got)
 	}
 	out := logs.String()

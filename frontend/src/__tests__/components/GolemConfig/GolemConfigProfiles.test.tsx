@@ -67,6 +67,15 @@ const model = (over: Record<string, unknown> = {}) => ({
   capabilityFacts: {
     caps: ['chat', 'stream', 'tool_call'],
     knownCaps: ['chat', 'generate', 'stream', 'embed', 'tool_call', 'thinking', 'insert'],
+    evidence: [
+      { capability: 'chat', state: 'yes', source: 'explicit' },
+      { capability: 'generate', state: 'no', source: 'explicit' },
+      { capability: 'stream', state: 'yes', source: 'explicit' },
+      { capability: 'embed', state: 'no', source: 'explicit' },
+      { capability: 'tool_call', state: 'yes', source: 'explicit' },
+      { capability: 'thinking', state: 'no', source: 'explicit' },
+      { capability: 'insert', state: 'no', source: 'explicit' },
+    ],
   },
   exposedCapabilities: ['chat', 'stream', 'tool_call'],
   thinkMode: 'auto',

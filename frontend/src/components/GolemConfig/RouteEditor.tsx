@@ -60,7 +60,16 @@ import {
   narrowingFor,
   changeStableID,
   exposureAfter,
+  answersOf,
+  TYPE_DERIVED_CAPABILITIES,
+  draftProbe,
+  factsAfterDraft,
+  keptForPick,
+  requestFactsFrom,
+  type CapabilityAnswers,
+  withoutAssertions,
   floorShortfalls,
+  routeFactsOf,
   governedUseCasesOf,
   isFallbackTarget,
   routedOnto,
@@ -115,6 +124,7 @@ const copy = (code: Parameters<typeof formatSettingsDiagnostic>[0]): string =>
 
 const MODEL_INVALID = copy('model_invalid');
 const INELIGIBLE = copy('eligibility_ineligible');
+const UNVERIFIED = copy('eligibility_unknown');
 /** [#506] The Context window field holds text that is no window. */
 const WINDOW_INVALID =
   'Enter the context window as a whole number of tokens, from 1 to 2,147,483,647, or leave it blank.';
@@ -332,10 +342,30 @@ const declarationKey = (caps: readonly CapabilityName[]): string => `manual\u000
 /**
  * Reopening shows what is waiting for Apply, not the applied document
  * underneath it. A staged change whose facts match a defined model reads back
- * as that model, carrying the declared capabilities as staged; anything else
- * was declared by hand and reads back as a manual declaration, because there
- * is no other lossless way to restore it.
+ * as that model, its exposure as staged (an assertion rides on the change,
+ * #459); anything else was declared by hand and reads back as a manual
+ * declaration, because there is no other lossless way to restore it.
  */
+/**
+ * [#459] What a hand-declared model answers in the request. Asserted, the
+ * checked set is the user's statement over the full vocabulary (§4.4).
+ * Unasserted (the ticks equal what its type derives), it writes no list: the
+ * ticks stand as yes with nothing else known, so the page judges the
+ * declaration as declared, while Apply, which reads go-llm's evidence for the
+ * model (its catalog, a saved check, the type), decides; the page cannot see
+ * the catalog, and judging by the type alone would block a model it knows.
+ * Reopened, the ticks come back from these facts.
+ */
+function manualFacts(
+  manual: ManualModel,
+  assertion: readonly CapabilityName[] | undefined
+): CapabilityFacts {
+  const ticks = canonicalCaps(manual.caps);
+  return assertion !== undefined
+    ? { caps: ticks, knownCaps: [...CAPABILITY_NAMES] }
+    : { caps: ticks, knownCaps: [...ticks] };
+}
+
 function seedFrom(
   staged: Change | undefined,
   current: ModelProjection | null,
@@ -349,21 +379,11 @@ function seedFrom(
   if (staged?.kind === 'route') {
     const facts = staged.modelFacts;
     const listed = models.find((model) => sameModelFacts(model, facts)) ?? null;
-    // The declared capabilities on a staged route are the SELECTOR's: coalescing
-    // writes the group's authority onto every change in it. Read them from the
-    // record, never from the card, so a reopen re-stages exactly what is staged
-    // (a declaration widened by hand, or a sibling's) and keeps the card's own
-    // facts — context window, parameters, dimensions — which a declaration
-    // rebuilt from the record alone would lose.
-    const defined =
-      listed === null || sameCaps(listed.capabilityFacts.caps, staged.capabilityFacts.caps)
-        ? listed
-        : {
-            ...listed,
-            capabilityFacts: staged.capabilityFacts,
-            // The projection's invariant, kept: effective equals declared.
-            effectiveCapabilities: staged.capabilityFacts.caps,
-          };
+    // [#459] The card is the projection's own: its evidence is live and its
+    // facts (context window, parameters, dimensions) are kept. What the user
+    // stated by hand rides on the change as its assertion, and the exposure
+    // reopens as staged.
+    const defined = listed;
     return {
       provider: facts.provider,
       defined,
@@ -501,19 +521,15 @@ export function RouteEditor({
    * The route's own staging counts while it stays on this model (a re-pick
    * restores it), never once it moves elsewhere (a re-pick returns).
    */
-  const ownHeld = useMemo(() => {
-    if (current === null) return undefined;
-    const kept = draft.changes.filter(
-      (change) =>
-        !(
-          change.kind === 'route' &&
-          change.useCase === useCase &&
-          (change.modelFacts.provider !== current.provider ||
-            change.modelFacts.model !== current.modelName)
-        )
-    );
-    return canonicalCaps(exposureAfter(base, kept, current));
-  }, [current, base, draft, useCase]);
+  const keptFor = useCallback(
+    (target: ModelProjection): Change[] => keptForPick(draft.changes, useCase, target),
+    [draft, useCase]
+  );
+  const ownHeld = useMemo(
+    () =>
+      current === null ? undefined : canonicalCaps(exposureAfter(base, keptFor(current), current)),
+    [current, base, keptFor]
+  );
   const seed = useMemo(
     () =>
       seedFrom(
@@ -521,8 +537,12 @@ export function RouteEditor({
         preselect ?? current,
         models,
         selectorAuthority(preselect ?? current, draft.changes),
-        // A preselected model is one the route would join: the group's exposure.
-        preselect === undefined ? ownHeld : undefined
+        // [#459] What the model holds on the draft the pick joins, as a pick in
+        // the picker seeds it: a preselected model (Assign) included, so a
+        // departed owner's list is never asserted by an untouched Done.
+        preselect === undefined
+          ? ownHeld
+          : canonicalCaps(exposureAfter(base, keptFor(preselect), preselect))
       ),
     // Derived once, at mount: the row remounts when the document moves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -534,7 +554,13 @@ export function RouteEditor({
   const [listProvider, setListProvider] = useState('');
   /** #490: Details, closed until the user opens it; open until the picker closes. */
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [defined, setDefined] = useState<ModelProjection | null>(seed.defined);
+  // A credential retry refreshes evidence without changing the document
+  // revision. Keep the selection by role so the open editor and its baseline
+  // both read the new answers without resetting any edits.
+  const [selectedRole, setSelectedRole] = useState(seed.defined?.role);
+  const liveModel = (role: string | undefined): ModelProjection | null =>
+    role === undefined ? null : (models.find((model) => model.role === role) ?? null);
+  const defined = liveModel(selectedRole);
   const [manual, setManual] = useState<ManualModel | null>(seed.manual);
   const completedManualName = useRef(seed.manual?.model ?? null);
   const [exposed, setExposed] = useState<CapabilityName[]>(seed.exposed);
@@ -583,16 +609,6 @@ export function RouteEditor({
           : modelFactsOf(defined);
 
   /**
-   * A manual declaration is authoritative: `caps` is the checked set and
-   * `knownCaps` the full vocabulary shown (§4.4). A defined model carries the
-   * facts the projection already computed.
-   */
-  const capabilityFacts: CapabilityFacts | null =
-    manual !== null
-      ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
-      : (defined?.capabilityFacts ?? null);
-
-  /**
    * What arrives checked for a selection. §4.5's "declared caps arrive checked"
    * governs a selector Firn has never persisted an exposure for — a manual
    * declaration. A DEFINED model's `exposedCapabilities` already IS that
@@ -607,10 +623,15 @@ export function RouteEditor({
    */
   const authority = selectorAuthority(defined, draft.changes);
   const offeredCaps =
-    (defined === current ? ownHeld : undefined) ??
-    authority?.exposedCaps ??
-    defined?.exposedCapabilities ??
-    capabilityFacts?.caps ??
+    // [#459] What the model holds after the draft (`keptFor`: this route's
+    // own staging counts while it targets the model, so a re-pick restores
+    // it, as Think is restored from `authority`): a selector's staged
+    // assertion where Apply writes it, else its own exposure as the draft
+    // leaves it.
+    (defined === null
+      ? undefined
+      : canonicalCaps(exposureAfter(base, keptFor(defined), defined))) ??
+    (manual === null ? undefined : canonicalCaps(manual.caps)) ??
     [];
 
   // Choosing a different model re-seeds the checklist from ITS exposure. Manual
@@ -620,7 +641,9 @@ export function RouteEditor({
   const factsKey =
     manual !== null
       ? declarationKey(manual.caps)
-      : `defined\u0000${provider}\u0000${defined?.modelName ?? ''}`;
+      : // [#459] The card's type too: two cards of one model differ by type,
+        // and each seeds what its own role holds.
+        `defined\u0000${provider}\u0000${defined?.modelName ?? ''}\u0000${defined?.type ?? ''}`;
   const [seenKey, setSeenKey] = useState(factsKey);
   /**
    * [#311] What the selected model ARRIVED with — the exposure the checklist
@@ -637,10 +660,19 @@ export function RouteEditor({
   const [arrivalExposed, setArrivalExposed] = useState<CapabilityName[]>(() =>
     canonicalCaps(seed.exposed)
   );
+  /**
+   * [#459] Whether the checklist and Think hold the user's own choice: edited
+   * since they were last seeded, or reopened on this route's staged change,
+   * which is an earlier choice kept as staged.
+   */
+  const [checklistEdited, setChecklistEdited] = useState(
+    () => preselect === undefined && staged?.kind === 'route'
+  );
   if (factsKey !== seenKey) {
     setSeenKey(factsKey);
     setExposed(canonicalCaps(offeredCaps));
     setArrivalExposed(canonicalCaps(offeredCaps));
+    setChecklistEdited(false);
     // A manual join adopts staged values in onManual; ordinary declaration
     // edits still seed from their own capabilities.
     setThink(manual === null ? (authority?.thinkMode ?? defined?.thinkMode ?? '') : '');
@@ -659,10 +691,29 @@ export function RouteEditor({
     }
     if (liveThink !== think) setThink(liveThink);
   }
-
   // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
   // waiting for Done, never a committed state, so it must read as unstaged.
-  const [baseline] = useState(() => heldSeed(staged, current, models, base, others));
+  const [heldBaseline, setBaseline] = useState(() =>
+    heldSeed(staged, current, models, base, others)
+  );
+  const baseline = { ...heldBaseline, defined: liveModel(heldBaseline.defined?.role) };
+  // [#459] An ordinary editor the user has not touched follows the draft as
+  // well, the checklist, Think and what the row holds together: a later
+  // staging elsewhere (an owner leaving with its list, a sibling's override)
+  // changes what the model holds, and an untouched Done must neither assert
+  // the set it held when the editor opened nor undo the sibling's Think.
+  if (golem === undefined && manual === null && factsKey === seenKey && !checklistEdited) {
+    const liveExposed = canonicalCaps(offeredCaps);
+    if (liveExposed.join(',') !== exposed.join(',')) {
+      setExposed(liveExposed);
+      setArrivalExposed(liveExposed);
+    }
+    const liveThink = authority?.thinkMode ?? defined?.thinkMode ?? '';
+    if (liveThink !== think) setThink(liveThink);
+    const held = heldSeed(staged, current, models, base, others);
+    if (held.exposed.join(',') !== baseline.exposed.join(',') || held.think !== baseline.think)
+      setBaseline(held);
+  }
   const arrival: Seed = {
     provider,
     defined,
@@ -672,6 +723,70 @@ export function RouteEditor({
     ackUnknown,
     ackDrops,
   };
+
+  /**
+   * [#459] What the route asserts, the only thing that writes a list: a hand
+   * declaration's set when it states more or less than its declared type
+   * derives (ticks that equal the type add nothing a list would, and a list
+   * there would override every role on the model, #512); else the selector
+   * authority's own assertion, left as it was (coalescing makes this change
+   * the group's, so it carries it); else the checklist when the user moved it
+   * away from what the model holds after the rest of the draft. Left at that,
+   * it asserts nothing, so the model's evidence keeps deciding, and unticking
+   * back withdraws an assertion.
+   */
+  const untouchedExposure =
+    defined === null
+      ? null
+      : canonicalCaps(exposureAfter(base, withoutAssertions(others), defined));
+  const assertion: CapabilityName[] | undefined =
+    manual !== null
+      ? manual.type !== '' && sameCaps(exposed, TYPE_DERIVED_CAPABILITIES[manual.type])
+        ? undefined
+        : exposed
+      : authority?.assertCapabilities !== undefined &&
+          sameCaps(exposed, authority.assertCapabilities)
+        ? [...authority.assertCapabilities]
+        : untouchedExposure !== null && !sameCaps(exposed, untouchedExposure)
+          ? exposed
+          : undefined;
+
+  /**
+   * A manual declaration is authoritative: `caps` is the checked set and
+   * `knownCaps` the full vocabulary shown (§4.4). A defined model carries what
+   * it answers on the draft with this pick staged as Apply will see it: the
+   * pick joins its model's group as the authority, so whether it asserts
+   * decides whether a list the rest of the draft takes away is gone.
+   */
+  const afterDraft =
+    defined === null || facts === null
+      ? null
+      : factsAfterDraft(
+          base,
+          [
+            ...others,
+            {
+              ...probeRouteChange(useCase, defined, others),
+              modelFacts: facts,
+              exposedCaps: exposed,
+              assertCapabilities: assertion,
+            },
+          ],
+          defined
+        );
+  const capabilityFacts: CapabilityFacts | null =
+    manual !== null
+      ? manualFacts(manual, assertion)
+      : defined === null || facts === null
+        ? null
+        : afterDraft !== null && afterDraft !== defined.capabilityFacts
+          ? // The draft takes the model's list away: its answers are open again.
+            requestFactsFrom(afterDraft)
+          : routeFactsOf(
+              defined,
+              facts.type,
+              providers.find((row) => row.name === facts.provider)?.apiFormat
+            );
 
   const candidate: RouteChange | null =
     facts === null || capabilityFacts === null
@@ -683,6 +798,7 @@ export function RouteEditor({
           capabilityFacts,
           // The checked set, nothing added: what the checklist shows is what is sent.
           exposedCaps: exposed,
+          ...(assertion === undefined ? {} : { assertCapabilities: assertion }),
           // The select's value while `thinking` is exposed; cleared once a
           // `thinking` the selected model arrived with is unticked; kept as
           // held behind a `thinking` nothing removed ([#311], the same rule
@@ -750,7 +866,7 @@ export function RouteEditor({
   const short =
     candidate === null
       ? []
-      : withReach(floorShortfalls(exposed, governed), base, candidate.modelFacts, [
+      : withReach(floorShortfalls(answersOf(candidate), governed), base, candidate.modelFacts, [
           useCase,
           ...routedOnto(draft.changes, candidate.modelFacts),
         ]);
@@ -761,8 +877,10 @@ export function RouteEditor({
    * arrival, not the row role's own resolved set: a deriving role on an owned
    * selector arrives with the owner's folded set.
    */
-  const removed = short.filter(({ cap }) => arrivalExposed.includes(cap));
-  const undeclared = short.filter(({ cap }) => !arrivalExposed.includes(cap));
+  const removed = short.filter(({ cap }) => arrivalExposed.includes(cap) && !exposed.includes(cap));
+  /** [#459] What is short but was not unticked here: a definite no, or not verified. */
+  const lacking = short.filter((s) => !removed.includes(s) && s.unverified !== true);
+  const unverified = short.filter((s) => !removed.includes(s) && s.unverified === true);
   /**
    * [#307][#349] Who else this edit CHANGES on the chosen model, measured from
    * the rest of the draft (`editReachFor`): the reach the row markers and the
@@ -1037,9 +1155,12 @@ export function RouteEditor({
         candidate.thinkMode !== '' &&
         sibling.thinkMode !== '' &&
         sibling.thinkMode !== candidate.thinkMode;
+      // A pick can show the exposure after an owner departs later in this
+      // draft. Only an explicit assertion can conflict with the owner's list.
       const capsDiffer =
+        candidate.assertCapabilities !== undefined &&
         sibling.capabilityOverride !== undefined &&
-        !sameCaps(sibling.capabilityOverride, candidate.exposedCaps);
+        !sameCaps(sibling.capabilityOverride, candidate.assertCapabilities);
       const windowDiffers =
         candidate.modelFacts.contextWindow !== undefined &&
         sibling.contextWindow !== undefined &&
@@ -1111,14 +1232,48 @@ export function RouteEditor({
     [current]
   );
 
-  /** [#512] A card's probe; the route's own model arrives with `ownHeld`, as a re-pick seeds it. */
+  /**
+   * [#459] The shortfall capabilities the user can still tick here: the
+   * checklist is shown (never in the Golem picker) and the capability is not
+   * already ticked. A ticked one cannot be asserted by ticking it, so the
+   * refusal never asks for that.
+   */
+  const markable = (caps: readonly FloorShortfall[]): CapabilityName[] =>
+    golem !== undefined ? [] : caps.map(({ cap }) => cap).filter((cap) => !exposed.includes(cap));
+  const markSuffix = (
+    shortfall: readonly FloorShortfall[],
+    verb: 'declare' | 'state'
+  ): ReactNode => {
+    const caps = markable(shortfall);
+    if (caps.length === 0) return null;
+    // Every one named can be ticked: "it"/"them"; only some: name those.
+    const which =
+      caps.length === shortfall.length ? (
+        caps.length === 1 ? (
+          'it'
+        ) : (
+          'them'
+        )
+      ) : (
+        <strong>{caps.join(', ')}</strong>
+      );
+    return (
+      <>
+        , or mark {which} here to {verb} that it can
+      </>
+    );
+  };
+
+  /**
+   * [#512][#459] A card's probe, judged on the draft as a pick would seed it:
+   * what the model holds after the draft (`keptFor`, as `offeredCaps`), and
+   * what it answers then (`factsAfterDraft`: a list the draft takes away is
+   * no longer counted).
+   */
   const cardProbe = useCallback(
-    (model: ModelProjection): RouteChange => {
-      const role = cardRole(model);
-      const probe = probeRouteChange(useCase, role, draft.changes);
-      return role === current && ownHeld !== undefined ? { ...probe, exposedCaps: ownHeld } : probe;
-    },
-    [cardRole, useCase, draft, current, ownHeld]
+    (model: ModelProjection): RouteChange =>
+      draftProbe(base, draft.changes, useCase, cardRole(model)),
+    [cardRole, useCase, draft, base]
   );
 
   /**
@@ -1133,7 +1288,7 @@ export function RouteEditor({
       if (cached !== undefined) return cached;
       const probe = cardProbe(model);
       const verdict = withReach(
-        floorShortfalls(probe.exposedCaps, governedBy(probe)),
+        floorShortfalls(answersOf(probe), governedBy(probe)),
         base,
         probe.modelFacts,
         [useCase, ...routedOnto(draft.changes, probe.modelFacts)]
@@ -1152,7 +1307,12 @@ export function RouteEditor({
   const previewFor = useMemo(() => {
     const cache = new Map<
       string,
-      { required: CapabilityName[]; owners: string[]; offered: CapabilityName[] }
+      {
+        required: CapabilityName[];
+        owners: string[];
+        offered: CapabilityName[];
+        answers: CapabilityAnswers;
+      }
     >();
     return (model: ModelProjection) => {
       const cached = cache.get(model.role);
@@ -1163,6 +1323,7 @@ export function RouteEditor({
         required: [...unionFloor(governedByCard)],
         owners: governedByCard.filter((other) => (USE_CASE_FLOORS.get(other) ?? []).length > 0),
         offered: canonicalCaps(probe.exposedCaps),
+        answers: answersOf(probe),
       };
       cache.set(model.role, verdict);
       return verdict;
@@ -1174,12 +1335,12 @@ export function RouteEditor({
    * would expose against Golem's floor, then Details: every capability, its
    * answer and source, each card's where this model's cards disagree.
    */
-  const golemStrip = (model: ModelProjection, cards: readonly ModelProjection[]): ReactNode => {
+  const golemStrip = (model: ModelProjection): ReactNode => {
     const card = cardRole(model);
     return (
       <>
         <p className={styles.detailCard} data-testid="golem-summary">
-          {golemSummary(previewFor(card).offered)}
+          {golemSummary(previewFor(card).answers)}
         </p>
         <button
           type="button"
@@ -1194,11 +1355,10 @@ export function RouteEditor({
         </button>
         <div id={`${id}-details`} hidden={!detailsOpen}>
           <ul role="list" className={styles.answers}>
-            {capabilityAnswers(card, cards).map(({ cap, yes, source, agreement }) => (
+            {capabilityAnswers(card).map(({ cap, answer, source }) => (
               <li key={cap}>
                 <span className={styles.identifier}>{cap}</span>
-                {`: ${yes ? 'yes' : 'no'}, ${source}`}
-                {agreement !== undefined && ` · ${agreement}`}
+                {`: ${answer}, ${source}`}
               </li>
             ))}
           </ul>
@@ -1289,7 +1449,9 @@ export function RouteEditor({
     }
     // The clause the backend would refuse with, before the round trip.
     if (short.length > 0) {
-      setRefusal(`${INELIGIBLE} ${shortfallLine(short)}.`);
+      // [#459] As the backend refuses: unknown unless some answer is a no.
+      const lead = short.every((s) => s.unverified === true) ? UNVERIFIED : INELIGIBLE;
+      setRefusal(`${lead} ${shortfallLine(short)}.`);
       return;
     }
     // [W5-1] go-llm reads an empty capability list as "clear it" and derives
@@ -1443,12 +1605,19 @@ export function RouteEditor({
                 legendVisible={manual !== null}
                 required={floor}
                 owners={floorOwners}
-                declared={capabilityFacts?.caps ?? []}
+                // [#459] What the model answers yes to, or arrived exposing
+                // untouched: only a tick beyond both is the user's assertion.
+                declared={canonicalCaps([
+                  ...(capabilityFacts?.caps ?? []),
+                  ...(untouchedExposure ?? []),
+                ])}
+                held={untouchedExposure ?? undefined}
                 model={facts?.model ?? ''}
                 selected={exposed}
                 baseline={baseline.exposed}
                 mode={manual !== null ? 'declaration' : 'assertion'}
                 onToggle={(cap, on) => {
+                  setChecklistEdited(true);
                   setExposed((currentCaps) =>
                     canonicalCaps(
                       on ? [...currentCaps, cap] : currentCaps.filter((other) => other !== cap)
@@ -1470,7 +1639,7 @@ export function RouteEditor({
                   its STAGED card here, not the list card's. */}
               {manual === null && facts !== null && (
                 <span className={styles.detailCard} data-testid="card-readout">
-                  {`${facts.model}'s card lists: ${abilitiesLine(capabilityFacts?.caps ?? [])}`}
+                  {`${facts.model} answers yes for: ${abilitiesLine(capabilityFacts?.caps ?? [])}`}
                 </span>
               )}
 
@@ -1485,6 +1654,7 @@ export function RouteEditor({
                     id={`${id}-think`}
                     value={think}
                     onChange={(event) => {
+                      setChecklistEdited(true);
                       setThink(event.target.value as ThinkMode);
                       clearRefusal();
                     }}
@@ -1507,7 +1677,7 @@ export function RouteEditor({
             return;
           }
           setProvider(next);
-          setDefined(null);
+          setSelectedRole(undefined);
           setManual(null);
           completedManualName.current = null;
           clearRefusal();
@@ -1515,7 +1685,7 @@ export function RouteEditor({
         onSelect={(model) => {
           // The picker lists every provider, so a card brings its own.
           if (golem !== undefined) setProvider(model.provider);
-          setDefined(cardRole(model));
+          setSelectedRole(cardRole(model).role);
           setManual(null);
           completedManualName.current = null;
           clearRefusal();
@@ -1546,7 +1716,7 @@ export function RouteEditor({
           } else {
             setManual(next);
           }
-          if (next !== null) setDefined(null);
+          if (next !== null) setSelectedRole(undefined);
           clearRefusal();
         }}
       />
@@ -1709,12 +1879,21 @@ export function RouteEditor({
               <strong>{facts.model}</strong>: {shortfallLine(removed)}.
             </p>
           )}
-          {undeclared.length > 0 && (
+          {lacking.length > 0 && (
             <p className={styles.disclosureText}>
-              <strong>{facts.model}</strong> does not declare{' '}
-              <strong>{undeclared.map(({ cap }) => cap).join(', ')}</strong>:{' '}
-              {shortfallLine(undeclared)}. Pick a model that does, or mark{' '}
-              {undeclared.length === 1 ? 'it' : 'them'} here to declare that it can.
+              <strong>{facts.model}</strong>{' '}
+              {manual !== null ? 'does not declare' : 'answers no for'}{' '}
+              <strong>{lacking.map(({ cap }) => cap).join(', ')}</strong>: {shortfallLine(lacking)}.
+              Pick a model that does
+              {markSuffix(lacking, manual !== null ? 'declare' : 'state')}.
+            </p>
+          )}
+          {unverified.length > 0 && (
+            <p className={styles.disclosureText}>
+              <strong>{facts.model}</strong> is not verified for{' '}
+              <strong>{unverified.map(({ cap }) => cap).join(', ')}</strong>:{' '}
+              {shortfallLine(unverified)}. Pick a model that is
+              {markSuffix(unverified, 'state')}.
             </p>
           )}
         </div>

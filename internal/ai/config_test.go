@@ -28,6 +28,9 @@ func sandboxAgentConfigEnv(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("AppData", filepath.Join(home, "AppData", "Roaming"))
+	// go-llm's shared capability store (#459), per sandbox, so evidence one
+	// test writes never answers in another.
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	unsetenv(t, "GO_LLM_CONFIG")
 	return home
 }
@@ -425,7 +428,7 @@ func digestOf(providerName, canonicalEndpoint string) string {
 
 func TestResolveAgentTargetSelectsRemotePrimaryIgnoringLocalFallback(t *testing.T) {
 	cfg := loadFixtureConfig(t, agentFixture)
-	target, err := ResolveAgentTarget(cfg)
+	target, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg))
 	if err != nil {
 		t.Fatalf("ResolveAgentTarget: %v", err)
 	}
@@ -467,13 +470,13 @@ func TestResolveAgentTargetDigestNeverIncludesAPIKey(t *testing.T) {
 	cfg := loadFixtureConfig(t, agentFixture)
 	rotated := loadFixtureConfig(t, strings.Replace(agentFixture, "sk-live-secret", "sk-other-key", 1))
 
-	a, err := ResolveAgentTarget(cfg)
+	a, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg))
 	if err != nil {
 		t.Fatalf("ResolveAgentTarget: %v", err)
 	}
-	b, err := ResolveAgentTarget(rotated)
+	b, err := ResolveAgentTarget(rotated, configOnlyEvidence(rotated))
 	if err != nil {
-		t.Fatalf("ResolveAgentTarget(rotated key): %v", err)
+		t.Fatalf("ResolveAgentTarget(rotated key, configOnlyEvidence(rotated key)): %v", err)
 	}
 	if a.destination.Digest != b.destination.Digest {
 		t.Fatal("digest changed when only the API key changed")
@@ -487,7 +490,7 @@ func TestResolveAgentTargetDigestNeverIncludesAPIKey(t *testing.T) {
 // honour "none", and it stays out of the destination: writing it does not
 // change the consent digest.
 func TestResolveAgentTargetCarriesCacheAffinity(t *testing.T) {
-	plain, err := ResolveAgentTarget(loadFixtureConfig(t, agentFixture))
+	plain, err := ResolveAgentTarget(loadFixtureConfig(t, agentFixture), configOnlyEvidence(loadFixtureConfig(t, agentFixture)))
 	if err != nil {
 		t.Fatalf("ResolveAgentTarget: %v", err)
 	}
@@ -495,9 +498,9 @@ func TestResolveAgentTargetCarriesCacheAffinity(t *testing.T) {
 		t.Fatalf("cacheAffinity = %q with none written, want empty", plain.cacheAffinity)
 	}
 	cfg := loadFixtureConfig(t, strings.Replace(agentFixture, `"timeout": "90s"`, `"timeout": "90s", "cache_affinity": "none"`, 1))
-	target, err := ResolveAgentTarget(cfg)
+	target, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg))
 	if err != nil {
-		t.Fatalf("ResolveAgentTarget(cache_affinity none): %v", err)
+		t.Fatalf("ResolveAgentTarget(cache_affinity none, configOnlyEvidence(cache_affinity none)): %v", err)
 	}
 	if target.cacheAffinity != "none" {
 		t.Fatalf("cacheAffinity = %q, want the provider's none", target.cacheAffinity)
@@ -514,7 +517,7 @@ func TestResolveAgentTargetRequiresAgentRoleAndProvider(t *testing.T) {
   "models": {"chat": {"name": "m", "type": "dense", "capabilities": ["chat", "stream", "tool_call"]}},
   "defaults": {"chat": "chat"}
 }`)
-	if _, err := ResolveAgentTarget(noAgent); !errors.Is(err, ErrAgentConfigInvalid) {
+	if _, err := ResolveAgentTarget(noAgent, configOnlyEvidence(noAgent)); !errors.Is(err, ErrAgentConfigInvalid) {
 		t.Fatalf("no agent default: err = %v, want ErrAgentConfigInvalid", err)
 	}
 
@@ -526,7 +529,7 @@ func TestResolveAgentTargetRequiresAgentRoleAndProvider(t *testing.T) {
 		},
 		Defaults: map[string]string{"agent": "agent-role"},
 	}
-	if _, err := ResolveAgentTarget(dangling); !errors.Is(err, ErrAgentConfigInvalid) {
+	if _, err := ResolveAgentTarget(dangling, configOnlyEvidence(dangling)); !errors.Is(err, ErrAgentConfigInvalid) {
 		t.Fatalf("missing provider: err = %v, want ErrAgentConfigInvalid", err)
 	}
 
@@ -537,7 +540,7 @@ func TestResolveAgentTargetRequiresAgentRoleAndProvider(t *testing.T) {
 		},
 		Defaults: map[string]string{"agent": "agent-role"},
 	}
-	if _, err := ResolveAgentTarget(empty); !errors.Is(err, ErrAgentConfigInvalid) {
+	if _, err := ResolveAgentTarget(empty, configOnlyEvidence(empty)); !errors.Is(err, ErrAgentConfigInvalid) {
 		t.Fatalf("empty provider: err = %v, want ErrAgentConfigInvalid", err)
 	}
 }
@@ -550,7 +553,7 @@ func TestResolveAgentTargetRequiresChatStreamAndToolCall(t *testing.T) {
   "models": {"chat": {"name": "m", "type": "dense"}},
   "defaults": {"agent": "chat", "chat": "chat"}
 }`)
-	if _, err := ResolveAgentTarget(derived); !errors.Is(err, ErrAgentConfigInvalid) {
+	if _, err := ResolveAgentTarget(derived, configOnlyEvidence(derived)); !errors.Is(err, ErrAgentConfigInvalid) {
 		t.Fatalf("derived caps: err = %v, want ErrAgentConfigInvalid", err)
 	}
 
@@ -559,7 +562,7 @@ func TestResolveAgentTargetRequiresChatStreamAndToolCall(t *testing.T) {
   "models": {"chat": {"name": "m", "type": "dense", "capabilities": ["chat", "stream"]}},
   "defaults": {"agent": "chat", "chat": "chat"}
 }`)
-	if _, err := ResolveAgentTarget(partial); !errors.Is(err, ErrAgentConfigInvalid) {
+	if _, err := ResolveAgentTarget(partial, configOnlyEvidence(partial)); !errors.Is(err, ErrAgentConfigInvalid) {
 		t.Fatalf("missing tool_call: err = %v, want ErrAgentConfigInvalid", err)
 	}
 }
@@ -571,7 +574,7 @@ func TestResolveAgentTargetRejectsAnUnnormalizableEndpoint(t *testing.T) {
   "models": {"chat": {"name": "m", "type": "dense", "capabilities": ["chat", "stream", "tool_call"]}},
   "defaults": {"agent": "chat", "chat": "chat"}
 }`)
-	if _, err := ResolveAgentTarget(cfg); !errors.Is(err, ErrAgentConfigInvalid) {
+	if _, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg)); !errors.Is(err, ErrAgentConfigInvalid) {
 		t.Fatalf("query endpoint: err = %v, want ErrAgentConfigInvalid", err)
 	}
 }
@@ -590,7 +593,7 @@ func TestResolveAgentTargetSourcePathNeverReachesTheDestination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDefaultAgentConfig: %v", err)
 	}
-	target, err := ResolveAgentTarget(loaded.Config)
+	target, err := ResolveAgentTarget(loaded.Config, configOnlyEvidence(loaded.Config))
 	if err != nil {
 		t.Fatalf("ResolveAgentTarget: %v", err)
 	}
@@ -890,10 +893,10 @@ func TestLoadDefaultAgentConfigTypeMismatchStaysCoarse(t *testing.T) {
 		loaded.ConfigDiagnostic.Subject != "" {
 		t.Fatalf("ConfigDiagnostic = %+v", loaded.ConfigDiagnostic)
 	}
-	projection := buildSettingsProjection(loaded, err)
+	projection := projectConfigOnly(loaded, err)
 	if projection.State != "invalid" || len(projection.Diagnostics) != 1 ||
 		projection.Diagnostics[0].Code != codeConfigInvalid || !projection.Diagnostics[0].Blocking {
-		t.Fatalf("buildSettingsProjection(type mismatch) = %+v, want invalid config_invalid", projection)
+		t.Fatalf("projectConfigOnly(type mismatch) = %+v, want invalid config_invalid", projection)
 	}
 }
 
@@ -927,7 +930,7 @@ func TestLoadDefaultAgentConfigUnsetEnvKeyStaysCoarse(t *testing.T) {
 		loaded.ConfigDiagnostic.Subject != "h" {
 		t.Fatalf("ConfigDiagnostic = %+v", loaded.ConfigDiagnostic)
 	}
-	projection := buildSettingsProjection(loaded, err)
+	projection := projectConfigOnly(loaded, err)
 	want := Diagnostic{Code: codeKeyReferenceUnavailable, SubjectKind: "provider", SubjectName: "h", Blocking: true}
 	if loaded.Config != nil || projection.State != "invalid" || projection.Editable || len(projection.Providers) != 0 ||
 		len(projection.Diagnostics) != 1 || projection.Diagnostics[0] != want {
@@ -1054,7 +1057,7 @@ func TestLoadAgentConfigUnreadableFileStaysConfigInvalid(t *testing.T) {
 	if !loaded.HasConfigDiagnostic || loaded.ConfigDiagnostic.Code != config.CodeIO {
 		t.Fatalf("ConfigDiagnostic = %+v (has %v), want code %q", loaded.ConfigDiagnostic, loaded.HasConfigDiagnostic, config.CodeIO)
 	}
-	proj := buildSettingsProjection(loaded, err)
+	proj := projectConfigOnly(loaded, err)
 	found := false
 	for _, d := range proj.Diagnostics {
 		if d.Code == codeConfigInvalid {

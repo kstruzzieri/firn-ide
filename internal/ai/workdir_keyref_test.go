@@ -94,7 +94,7 @@ func TestWorkingDirectoryKeyReferenceIsRefused(t *testing.T) {
 				t.Fatalf("origin = %q, want working_directory", loaded.Origin)
 			}
 
-			p := buildSettingsProjection(loaded, err)
+			p := projectConfigOnly(loaded, err)
 			want := Diagnostic{Code: codeKeyReferenceRefused, SubjectKind: "provider", SubjectName: "hosted", Blocking: true}
 			if p.State != "invalid" || p.SourceOrigin != "working_directory" ||
 				len(p.Diagnostics) != 1 || p.Diagnostics[0] != want {

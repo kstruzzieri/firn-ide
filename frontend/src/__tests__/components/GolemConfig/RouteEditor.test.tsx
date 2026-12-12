@@ -15,6 +15,7 @@ import {
 } from '../../../types/golemConfig';
 import {
   CAPABILITY_NAMES,
+  type CapabilityFacts,
   type CapabilityName,
   type ModelProjection,
   type ProviderProjection,
@@ -25,6 +26,7 @@ jest.mock('../../../wails/bindings', () => ({
   RetryGolemCredentials: jest.fn(),
 }));
 import { ReloadGolemSettings } from '../../../wails/bindings';
+import { derivedFacts, listedFacts } from '../../helpers/capabilityFacts';
 
 const testRevision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -34,7 +36,7 @@ const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -51,10 +53,7 @@ const other = model({
   role: 'other-role',
   modelName: 'gpt-5',
   effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-  capabilityFacts: {
-    caps: ['chat', 'stream', 'tool_call', 'thinking'],
-    knownCaps: [...CAPABILITY_NAMES],
-  },
+  capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
   exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
   routedUseCases: [],
   removable: true,
@@ -148,6 +147,8 @@ it.each([true, false])(
       modelFacts: { provider: 'hosted', model: target.modelName, type: 'dense' },
       capabilityFacts: target.capabilityFacts,
       exposedCaps: [...(eligible ? wide : narrow)],
+      // [#459] The other route's checklist was edited: it asserts this set.
+      assertCapabilities: [...(eligible ? wide : narrow)],
       thinkMode: '',
       confirmUnknown: false,
     };
@@ -247,6 +248,7 @@ describe('RoutingCard rows', () => {
         modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
         capabilityFacts: other.capabilityFacts,
         exposedCaps: ['chat'],
+        assertCapabilities: ['chat'], // [#459] the narrowed checklist is asserted
         thinkMode: '',
         confirmUnknown: false,
       }),
@@ -581,7 +583,7 @@ describe('RouteEditor', () => {
         role: 'summarize-role',
         modelName: 'gpt-5',
         effectiveCapabilities: ['chat', 'stream', 'thinking'],
-        capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
         exposedCapabilities: ['chat', 'stream', 'thinking'],
         thinkMode: 'auto',
         routedUseCases: ['summarize'],
@@ -654,10 +656,7 @@ describe('RouteEditor', () => {
           modelName: 'gpt-5',
           // Declares four capabilities…
           effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
           // …but the selector override `summarize` authored exposes two.
           exposedCapabilities: ['chat', 'stream'],
           routedUseCases: ['summarize'],
@@ -875,10 +874,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
           routedUseCases: ['agent'],
         }),
@@ -908,10 +904,7 @@ describe('RouteEditor', () => {
       role: 'agent-role',
       modelName: 'gpt-5',
       effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-      capabilityFacts: {
-        caps: ['chat', 'stream', 'tool_call', 'thinking'],
-        knownCaps: [...CAPABILITY_NAMES],
-      },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
       routedUseCases: ['agent'],
     });
@@ -960,10 +953,7 @@ describe('RouteEditor', () => {
       'effectiveCapabilities' | 'capabilityFacts' | 'exposedCapabilities'
     > = {
       effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-      capabilityFacts: {
-        caps: ['chat', 'stream', 'tool_call', 'thinking'],
-        knownCaps: [...CAPABILITY_NAMES],
-      },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
     };
     const routes = [
@@ -1061,7 +1051,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['generate'],
-          capabilityFacts: { caps: ['generate'], knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(['generate']),
           exposedCapabilities: ['generate'],
         }),
       ],
@@ -1082,10 +1072,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'generate', 'stream'],
-          capabilityFacts: {
-            caps: ['chat', 'generate', 'stream'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'generate', 'stream']),
           exposedCapabilities: ['chat', 'generate', 'stream'],
         }),
         other,
@@ -1127,10 +1114,7 @@ describe('RouteEditor', () => {
       role: 'agent-role',
       modelName: 'gpt-5',
       effectiveCapabilities: ['chat', 'generate', 'stream', 'tool_call', 'thinking'],
-      capabilityFacts: {
-        caps: ['chat', 'generate', 'stream', 'tool_call', 'thinking'],
-        knownCaps: [...CAPABILITY_NAMES],
-      },
+      capabilityFacts: listedFacts(['chat', 'generate', 'stream', 'tool_call', 'thinking']),
       exposedCapabilities: ['chat', 'generate', 'stream', 'tool_call', 'thinking'],
       routedUseCases: ['agent'],
     });
@@ -1142,6 +1126,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
       capabilityFacts: agentModel.capabilityFacts,
       exposedCaps: ['chat', 'stream', 'tool_call', 'thinking'],
+      assertCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
       thinkMode: 'always',
       confirmUnknown: false,
     };
@@ -1171,10 +1156,7 @@ describe('RouteEditor', () => {
       role: 'agent-role',
       modelName: 'gpt-5',
       effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-      capabilityFacts: {
-        caps: ['chat', 'stream', 'tool_call', 'thinking'],
-        knownCaps: [...CAPABILITY_NAMES],
-      },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
       routedUseCases: ['agent'],
     });
@@ -1211,7 +1193,7 @@ describe('RouteEditor', () => {
       role: 'agent-role',
       routedUseCases: ['agent'],
       exposedCapabilities: ['chat', 'stream', 'thinking'],
-      capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
       effectiveCapabilities: ['chat', 'stream', 'thinking'],
     });
     const override: RouteChange = {
@@ -1247,7 +1229,7 @@ describe('RouteEditor', () => {
       modelName: 'shared-model',
       type: 'embedding',
       effectiveCapabilities: ['embed'],
-      capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['embed']),
       exposedCapabilities: ['embed'],
       routedUseCases: ['embedding'],
     });
@@ -1269,7 +1251,7 @@ describe('RouteEditor', () => {
         model({
           modelName: 'chat-model',
           effectiveCapabilities: derivedDense,
-          capabilityFacts: { caps: derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(derivedDense),
           exposedCapabilities: derivedDense,
         }),
         embedModel,
@@ -1311,6 +1293,8 @@ describe('RouteEditor', () => {
           knownCaps: [...CAPABILITY_NAMES],
         },
         exposedCaps: ['chat', 'stream', 'tool_call', 'thinking'],
+        // [#459] A hand declaration asserts what it exposes.
+        assertCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
         thinkMode: 'always',
         confirmUnknown: false,
       };
@@ -1496,10 +1480,7 @@ describe('RouteEditor', () => {
     // would silently widen the override and drop its Think.
     const current = model({
       effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-      capabilityFacts: {
-        caps: ['chat', 'stream', 'tool_call', 'thinking'],
-        knownCaps: [...CAPABILITY_NAMES],
-      },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
     });
     const override: RouteChange = {
@@ -1508,6 +1489,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: current.capabilityFacts,
       exposedCaps: ['chat', 'stream', 'thinking'],
+      assertCapabilities: ['chat', 'stream', 'thinking'],
       thinkMode: 'toggle',
       confirmUnknown: false,
     };
@@ -1538,10 +1520,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
           thinkMode: 'auto',
           routedUseCases: ['agent'],
@@ -1576,10 +1555,7 @@ describe('RouteEditor', () => {
     model({
       modelName: 'gpt-5',
       effectiveCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
-      capabilityFacts: {
-        caps: ['chat', 'stream', 'tool_call', 'thinking'],
-        knownCaps: [...CAPABILITY_NAMES],
-      },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'tool_call', 'thinking'],
       thinkMode: 'auto',
       ...over,
@@ -1730,11 +1706,19 @@ describe('RouteEditor', () => {
    */
   const OWNED: CapabilityName[] = ['chat', 'stream', 'tool_call'];
   const DERIVED: CapabilityName[] = ['chat', 'generate', 'stream'];
+  // [#459] What gpt-5 answers once no role on it holds a list, as the backend
+  // projects it for a listed selector: the type floor, and tool_call from
+  // go-llm's catalog.
+  const GPT5_UNLISTED: CapabilityFacts = {
+    caps: ['chat', 'generate', 'stream', 'tool_call'],
+    knownCaps: ['chat', 'generate', 'stream', 'tool_call'],
+  };
   const gpt5Owner = (over: Partial<ModelProjection>): ModelProjection =>
     model({
       modelName: 'gpt-5',
       effectiveCapabilities: OWNED,
-      capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(OWNED),
+      unlistedFacts: GPT5_UNLISTED,
       exposedCapabilities: OWNED,
       capabilityOverride: OWNED,
       ...over,
@@ -1746,10 +1730,156 @@ describe('RouteEditor', () => {
     model({
       modelName: 'gpt-5',
       effectiveCapabilities: DERIVED,
-      capabilityFacts: { caps: DERIVED, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(DERIVED),
+      unlistedFacts: GPT5_UNLISTED,
       exposedCapabilities: exposed,
       ...over,
     });
+
+  it('[#459] asks no one to mark a capability already ticked that no source has verified', async () => {
+    // An Ollama card with no list: its type ticks chat and stream, but no
+    // source has answered them. Ticking cannot assert what is ticked, so the
+    // refusal offers only another model; tool_call, unticked, stays markable.
+    const listless = model({
+      provider: 'local',
+      modelName: 'acme-local:8b',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: derivedFacts([]),
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: ['chat'],
+    });
+    const local = providerRow({
+      name: 'local',
+      endpoint: 'http://127.0.0.1:11434',
+      classification: 'local',
+      apiFormat: 'ollama',
+    });
+    const first = renderRouting({ models: [listless], providers: [local] });
+    await openRoute('chat');
+    const notice = screen.getByText(/is not verified for/);
+    expect(notice).toHaveTextContent(
+      'acme-local:8b is not verified for chat, stream: chat needs chat; chat needs stream. Pick a model that is.'
+    );
+    first.unmount();
+
+    renderRouting({
+      routes: [{ useCase: 'agent', role: 'chat-role' }],
+      models: [{ ...listless, routedUseCases: ['agent'] }],
+      providers: [local],
+    });
+    await openRoute('agent');
+    expect(screen.getByText(/is not verified for/)).toHaveTextContent(
+      'acme-local:8b is not verified for chat, stream, tool_call: agent needs chat; agent needs stream; agent needs tool_call. Pick a model that is, or mark tool_call here to state that it can.'
+    );
+  });
+
+  it('[#459] judges its own pick on the draft as it will be staged, withdrawal included', async () => {
+    // agent-role holds gpt-5's only list and agent is staged away; without
+    // it no source answers for gpt-5. analysis joined gpt-5 asserting OWNED.
+    // chat picks gpt-5 (seeded on OWNED) and edits back to what gpt-5 holds
+    // untouched: that withdraws the group's assertion, the list is gone, and
+    // gpt-5 is not verified for chat or stream.
+    // (Stable-id order: agent leaves before either join, so no lock.)
+    const none: CapabilityFacts = { caps: [], knownCaps: [] };
+    const analysisJoin: RouteChange = {
+      kind: 'route',
+      useCase: 'analysis',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: OWNED,
+      assertCapabilities: OWNED,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'analysis', role: 'analysis-role' },
+        { useCase: 'chat', role: 'chat-role' },
+      ],
+      models: [
+        gpt5Owner({ role: 'agent-role', routedUseCases: ['agent'], unlistedFacts: none }),
+        model({ role: 'analysis-role', modelName: 'gpt-5-a', routedUseCases: ['analysis'] }),
+        model({ routedUseCases: ['chat'] }),
+      ],
+      draft: draftWith(routedAway('agent'), analysisJoin),
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(screen.getByLabelText(/^tool_call/)).toBeChecked();
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
+    await userEvent.click(screen.getByLabelText(/^generate/));
+    expect(screen.getByLabelText(/^tool_call/)).not.toBeChecked();
+    expect(screen.getByText(/is not verified for/)).toHaveTextContent('chat, stream');
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+  });
+
+  it('[#459] judges a card on what its model answers once the draft takes its list away', async () => {
+    // chat-role holds gpt-5's only list (tool_call yes) and routes chat;
+    // chat is staged away, so gpt-5 answers what it says without a list,
+    // with no tool_call answer. planning needs tool_call: the gpt-5 card no
+    // longer fits, though its applied list says yes.
+    const open: CapabilityFacts = {
+      caps: ['chat', 'generate', 'stream'],
+      knownCaps: ['chat', 'generate', 'stream'],
+    };
+    const routes = [
+      { useCase: 'chat', role: 'chat-role' },
+      { useCase: 'planning', role: 'plan-role' },
+    ];
+    const models = [
+      gpt5Owner({ role: 'chat-role', routedUseCases: ['chat'], unlistedFacts: open }),
+      model({ role: 'plan-role', modelName: 'gpt-5-plan', routedUseCases: ['planning'] }),
+    ];
+    const offersGpt5 = () =>
+      within(screen.getByRole('listbox', { name: /Models/ }))
+        .queryAllByRole('option')
+        .some((option) => within(option).queryByText('gpt-5') !== null);
+
+    const kept = renderRouting({ routes, models });
+    await openRoute('planning');
+    expect(offersGpt5()).toBe(true);
+    kept.unmount();
+
+    renderRouting({ routes, models, draft: draftWith(routedAway('chat')) });
+    await openRoute('planning');
+    expect(offersGpt5()).toBe(false);
+  });
+
+  it("[#459] restores the route's own staged list when a pick returns to its staged model", async () => {
+    // chat is staged onto gpt-5 asserting P (with thinking). Reopened, the
+    // user picks gpt-5-mini, then gpt-5 again: the checklist comes back on P,
+    // as Think comes back from the same staging, not on gpt-5's own set.
+    const P: CapabilityName[] = [...OWNED, 'thinking'];
+    const onGpt5: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: { caps: OWNED, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: P,
+      assertCapabilities: P,
+      thinkMode: 'auto',
+      confirmUnknown: false,
+    };
+    renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'agent', role: 'agent-role' },
+      ],
+      models: [
+        model({ routedUseCases: ['chat'] }),
+        gpt5Deriving(OWNED, { role: 'agent-role', routedUseCases: ['agent'] }),
+      ],
+      draft: draftWith(onGpt5),
+    });
+    await openRoute('chat');
+    expect(screen.getByLabelText(/^thinking/)).toBeChecked();
+    await pickModel('gpt-5-mini');
+    await pickModel('gpt-5');
+    expect(screen.getByLabelText('Think mode')).toHaveValue('auto');
+    expect(screen.getByLabelText(/^thinking/)).toBeChecked();
+  });
 
   it('refuses a join whose exposure differs from the override a sibling owns on the model', async () => {
     // #335: agent-role sets gpt-5's capabilities explicitly. A role joining the
@@ -1858,6 +1988,30 @@ describe('RouteEditor', () => {
     expect(onStage).toHaveBeenCalledTimes(1);
   });
 
+  it('[#459] lets an untouched pick join before the only list owner leaves', async () => {
+    // Agent joins before chat leaves. The checklist already shows what the
+    // model will expose without the list, but the join writes no competing list.
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'chat', role: 'chat-role' },
+      ],
+      models: [
+        model({ role: 'agent-role', routedUseCases: ['agent'] }),
+        gpt5Owner({ role: 'chat-role', routedUseCases: ['chat'] }),
+      ],
+      draft: draftWith(routedAway('chat')),
+    });
+    await openRoute('agent');
+    await pickModel('gpt-5');
+    expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(DERIVED);
+    expect(sent.assertCapabilities).toBeUndefined();
+  });
+
   it('names an owner by role when its route leaves only after this join', async () => {
     // Route plans run in stable-id order: `route:agent` joins gpt-5 before
     // `route:chat` moves chat-role off it, so the owner is still there — with
@@ -1946,6 +2100,7 @@ describe('RouteEditor', () => {
         modelFacts: { provider: owner.provider, model: owner.modelName, type },
         capabilityFacts: { caps: [...OWNED, 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
         exposedCaps: [...OWNED, 'thinking'],
+        assertCapabilities: [...OWNED, 'thinking'],
         thinkMode: '',
         confirmUnknown: false,
       };
@@ -2024,6 +2179,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'moe' },
       capabilityFacts: { caps: [...OWNED, 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: [...OWNED, 'thinking'],
+      assertCapabilities: [...OWNED, 'thinking'],
       thinkMode: '',
       confirmUnknown: true,
     });
@@ -2120,7 +2276,7 @@ describe('RouteEditor', () => {
           role: 'chat-role',
           routedUseCases: ['chat'],
           effectiveCapabilities: withThinking,
-          capabilityFacts: { caps: withThinking, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(withThinking),
           exposedCapabilities: withThinking,
           capabilityOverride: withThinking,
           thinkMode: 'auto',
@@ -2237,6 +2393,7 @@ describe('RouteEditor', () => {
         modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
         capabilityFacts: { caps: set, knownCaps: [...CAPABILITY_NAMES] },
         exposedCaps: set,
+        assertCapabilities: set,
         thinkMode: think ? 'auto' : '',
         confirmUnknown: false,
       };
@@ -2252,7 +2409,7 @@ describe('RouteEditor', () => {
             role: 'chat-role',
             routedUseCases: ['chat'],
             effectiveCapabilities: set,
-            capabilityFacts: { caps: set, knownCaps: [...CAPABILITY_NAMES] },
+            capabilityFacts: listedFacts(set),
             exposedCapabilities: set,
             capabilityOverride: set,
             thinkMode: think ? 'auto' : '',
@@ -2291,7 +2448,11 @@ describe('RouteEditor', () => {
     });
     await openRoute('planning');
     await pickModel('gpt-5');
+    // [#459] chat-role's list leaves with it: the pick seeds what gpt-5
+    // derives. Ticking thinking asserts a list, which answers no for all it
+    // leaves out, so it must name tool_call for planning's floor.
     await userEvent.click(screen.getByLabelText(/^thinking/));
+    await userEvent.click(screen.getByLabelText(/^tool_call/));
     expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();
     await stage();
     expect(onStage).toHaveBeenCalledTimes(1);
@@ -2317,6 +2478,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: owner.provider, model: owner.modelName, type: 'moe' },
       capabilityFacts: { caps: [...OWNED, 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: [...OWNED, 'thinking'],
+      assertCapabilities: [...OWNED, 'thinking'],
       thinkMode: '',
       confirmUnknown: true,
     };
@@ -2423,12 +2585,64 @@ describe('RouteEditor', () => {
     expect(screen.queryByText(/already exposes/)).not.toBeInTheDocument();
     await stage();
     expect(onStage).toHaveBeenCalledTimes(1);
+    // [#459] The owner's list leaves with it: the pick seeds what gpt-5 derives.
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual([
       'chat',
+      'generate',
       'stream',
-      'tool_call',
       'thinking',
     ]);
+  });
+
+  it('[#459] reseeds the checklist when the pick moves between two cards of one model', async () => {
+    // y-model has a dense role and an embedding role, neither with a list:
+    // each card seeds what its own role holds. Moving from the dense card to
+    // the embedding card without touching the checklist asserts nothing.
+    const onY = (role: string, type: 'dense' | 'embedding', caps: CapabilityName[]) =>
+      model({
+        role,
+        modelName: 'y-model',
+        type,
+        effectiveCapabilities: caps,
+        capabilityFacts: derivedFacts(caps),
+        exposedCapabilities: caps,
+        routedUseCases: [],
+        removable: true,
+      });
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'summarize-role' },
+      ],
+      models: [
+        model(),
+        model({ role: 'summarize-role', modelName: 'gpt-5', routedUseCases: ['summarize'] }),
+        onY('y-dense', 'dense', ['chat', 'generate', 'stream']),
+        onY('y-embed', 'embedding', ['embed']),
+      ],
+    });
+    await openRoute('summarize');
+    const cardOfType = (type: string) => {
+      const card = within(screen.getByRole('listbox', { name: /Models/ }))
+        .getAllByRole('option')
+        .find(
+          (option) =>
+            within(option).queryByText('y-model') !== null &&
+            within(option).queryByText(new RegExp(`^${type}$`, 'i')) !== null
+        );
+      if (card === undefined) throw new Error(`no y-model card of type ${type}`);
+      return card;
+    };
+    await userEvent.click(cardOfType('DENSE'));
+    await userEvent.click(cardOfType('EMBEDDING'));
+    expect(screen.getByLabelText(/^embed/)).toBeChecked();
+    expect(screen.getByLabelText(/^chat/)).not.toBeChecked();
+    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    await stage();
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.modelFacts.type).toBe('embedding');
+    expect(sent.exposedCaps).toEqual(['embed']);
+    expect(sent.assertCapabilities).toBeUndefined();
   });
 
   it('requires the unknown-requirement acknowledgement and sets confirmUnknown', async () => {
@@ -2480,7 +2694,7 @@ describe('RouteEditor', () => {
           role: 'fast-role',
           modelName: 'fast',
           effectiveCapabilities: ALL,
-          capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(ALL),
           exposedCapabilities: ALL,
           capabilityOverride: ALL,
           routedUseCases: ['completion', 'summarize'],
@@ -2517,7 +2731,7 @@ describe('RouteEditor', () => {
           role: 'sum-role',
           modelName: 'shared',
           effectiveCapabilities: ALL,
-          capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(ALL),
           exposedCapabilities: ALL,
           capabilityOverride: ALL,
           routedUseCases: ['summarize'],
@@ -2549,7 +2763,7 @@ describe('RouteEditor', () => {
         role,
         modelName: 'shared',
         effectiveCapabilities: ALL,
-        capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
+        capabilityFacts: listedFacts(ALL),
         exposedCapabilities: ALL,
         capabilityOverride: ALL,
         routedUseCases: [useCase],
@@ -2565,6 +2779,7 @@ describe('RouteEditor', () => {
       modelFacts: { provider: 'hosted', model: 'shared', type: 'dense' },
       capabilityFacts: { caps: ALL, knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: true,
       confirmUnknownUseCases: ['summarize'],
@@ -2761,10 +2976,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
         }),
@@ -2790,10 +3002,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
         }),
@@ -2819,7 +3028,7 @@ describe('RouteEditor', () => {
         model({
           role: 'summarize-role',
           effectiveCapabilities: ['chat'],
-          capabilityFacts: { caps: ['chat'], knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(['chat']),
           exposedCapabilities: ['chat'],
           routedUseCases: ['summarize'],
         }),
@@ -2887,10 +3096,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent'],
         }),
@@ -2958,10 +3164,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent'],
         }),
@@ -2976,10 +3179,12 @@ describe('RouteEditor', () => {
         .focus()
     );
 
-    await userEvent.keyboard('{Home}'); // gpt-5 — the card agent already sits on
+    // [#459] Previewing gpt-5, the card agent sits on: a pick asserts no
+    // list, so only chat's floor applies and tool_call is not required.
+    await userEvent.keyboard('{Home}');
     expect(strip()).toHaveAttribute('data-state', 'previewing');
-    const shared = within(strip()).getByRole('group', { name: 'Required by chat and agent' });
-    expect(within(shared).getByRole('checkbox', { name: 'tool_call, required' })).toBeChecked();
+    const shared = within(strip()).getByRole('group', { name: 'Required by chat' });
+    expect(within(shared).queryByRole('checkbox', { name: 'tool_call, required' })).toBeNull();
 
     await userEvent.keyboard('{End}'); // gpt-5-lone — no siblings
     const lone = within(strip()).getByRole('group', { name: 'Required by chat' });
@@ -2993,6 +3198,106 @@ describe('RouteEditor', () => {
     const legend = editor.querySelector('legend');
     expect(legend).toHaveTextContent('Route chat');
     expect(legend).toHaveClass('srOnly');
+  });
+
+  it('[#459] lets Apply judge a hand-declared Ollama model its type alone does not answer', async () => {
+    // nomic-embed-text on Ollama: no type floor offline, but go-llm's catalog
+    // answers embed, which the page cannot see. The declaration, ticks equal
+    // to its type, stages without a list and carries its ticks; Apply decides.
+    const local = providerRow({
+      name: 'local',
+      endpoint: 'http://127.0.0.1:11434',
+      classification: 'local',
+      apiFormat: 'ollama',
+    });
+    const { onStage } = renderRouting({ providers: [local] });
+    await openRoute('embedding', 'Assign');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'local');
+    await declareModel('nomic-embed-text');
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'embedding');
+    expect(screen.queryByText(/is not verified for/)).not.toBeInTheDocument();
+    await stage();
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.assertCapabilities).toBeUndefined();
+    expect(sent.capabilityFacts).toEqual({ caps: ['embed'], knownCaps: ['embed'] });
+  });
+
+  it('[#459] keeps an untouched editor on a sibling override staged while it is open', async () => {
+    // chat and analysis share chat-role. analysis's editor is open and
+    // untouched when chat stages an override adding thinking with Think
+    // Always: analysis follows it, checklist and Think, and reads as no
+    // change of its own, so its Done neither blocks nor undoes chat's Think.
+    const routes = [
+      { useCase: 'chat', role: 'chat-role' },
+      { useCase: 'analysis', role: 'chat-role' },
+    ];
+    const models = [model({ routedUseCases: ['analysis', 'chat'] })];
+    const onStage = jest.fn();
+    const onUnstagedChange = jest.fn();
+    const card = (draft: ReturnType<typeof cleanDraft>) => {
+      const projection = projectDraft({ routes, models }, draft);
+      return (
+        <RoutingCard
+          routes={routes}
+          models={models}
+          providers={[providerRow()]}
+          draft={draft}
+          changes={projection.changes}
+          rows={new Map()}
+          roleRows={new Map()}
+          selectorUseCases={projection.selectorUseCases}
+          routeReach={projection.routeReach}
+          reachGroups={projection.reachGroups}
+          diagnostics={[]}
+          editable
+          onStage={onStage}
+          onUnstagedChange={onUnstagedChange}
+        />
+      );
+    };
+    const { rerender } = render(card(cleanDraft(testRevision)));
+    await openRoute('analysis');
+    const widened: CapabilityName[] = ['chat', 'stream', 'thinking'];
+    rerender(
+      card(
+        draftWith({
+          kind: 'route',
+          useCase: 'chat',
+          modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+          capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+          exposedCaps: widened,
+          assertCapabilities: widened,
+          thinkMode: 'always',
+          confirmUnknown: false,
+        })
+      )
+    );
+    expect(screen.getByLabelText(/^thinking/)).toBeChecked();
+    expect(screen.getByLabelText('Think mode')).toHaveValue('always');
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+  });
+
+  it('[#459] asserts a hand declaration only for ticks beyond its declared type', async () => {
+    const { onStage } = renderRouting({ providers: [providerRow()] });
+    await openRoute('embedding', 'Assign');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+    await declareModel('nomic-embed');
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'embedding');
+    // A tick the embedding type does not derive is the user's statement.
+    await userEvent.click(
+      within(
+        screen.getByRole('group', { name: 'Capabilities this model supports' })
+      ).getByLabelText('thinking')
+    );
+    await stage();
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(['embed', 'thinking']);
+    expect(sent.assertCapabilities).toEqual(['embed', 'thinking']);
+    expect(sent.capabilityFacts).toEqual({
+      caps: ['embed', 'thinking'],
+      knownCaps: [...CAPABILITY_NAMES],
+    });
   });
 
   it('assigns a new role from complete manual facts and requires the type', async () => {
@@ -3019,9 +3324,10 @@ describe('RouteEditor', () => {
           kind: 'route',
           useCase: 'embedding',
           modelFacts: { provider: 'hosted', model: 'nomic-embed', type: 'embedding' },
-          // A manual declaration is authoritative: the checked set over the
-          // full vocabulary, with no unknown capability fact to confirm.
-          capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+          // [#459] Ticks that equal what the embedding type derives assert
+          // nothing and write no list; the request carries what go-llm
+          // answers offline for it on an openai-compat provider: its type.
+          capabilityFacts: { caps: ['embed'], knownCaps: ['embed'] },
           exposedCaps: ['embed'],
           thinkMode: '',
           confirmUnknown: false,
@@ -3113,10 +3419,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
         }),
@@ -3177,10 +3480,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
         }),
@@ -3340,10 +3640,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent'],
           fallbacks: ['pro-role'],
@@ -3352,10 +3649,7 @@ describe('RouteEditor', () => {
           role: 'pro-role',
           modelName: 'deepseek',
           effectiveCapabilities: ['chat', 'generate', 'stream'],
-          capabilityFacts: {
-            caps: ['chat', 'generate', 'stream'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'generate', 'stream']),
           exposedCapabilities: ['chat', 'generate', 'stream'],
           thinkMode: 'auto',
           routedUseCases: ['agent', 'analysis'],
@@ -3397,10 +3691,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent'],
           fallbacks: ['pro-role'],
@@ -3409,10 +3700,7 @@ describe('RouteEditor', () => {
           role: 'pro-role',
           modelName: 'deepseek',
           effectiveCapabilities: ['chat', 'generate', 'stream'],
-          capabilityFacts: {
-            caps: ['chat', 'generate', 'stream'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'generate', 'stream']),
           exposedCapabilities: ['chat', 'generate', 'stream'],
           thinkMode: 'auto',
           routedUseCases: ['agent', 'analysis'],
@@ -3447,10 +3735,7 @@ describe('RouteEditor', () => {
           role: 'a-role',
           modelName: 'deepseek',
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: '',
           routedUseCases: ['agent'],
@@ -3459,10 +3744,7 @@ describe('RouteEditor', () => {
           role: 'agent-role',
           modelName: 'gpt-5',
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent'],
           fallbacks: ['a-role'],
@@ -3471,10 +3753,7 @@ describe('RouteEditor', () => {
           role: 'pro-role',
           modelName: 'deepseek',
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
           routedUseCases: ['analysis'],
@@ -3504,19 +3783,19 @@ describe('RouteEditor', () => {
     expect(onStage).not.toHaveBeenCalled();
   });
 
-  it('reopens a staged route on its list card with the declaration as staged, facts kept', async () => {
-    // A declaration that widened gpt-5-mini's set by hand (or a sibling's,
-    // coalesced onto this change) is the SELECTOR's: reopening shows the card,
-    // exposes what is staged, and Done re-sends the staged declaration with
-    // the card's own context window — not a hand declaration rebuilt from the
-    // record, which would lose it.
+  it('reopens a staged assertion on its list card, facts kept', async () => {
+    // [#459] What the user stated by hand rides on the change as its
+    // assertion; the card reads the model's own evidence. Reopening shows the
+    // card, exposes what is staged, and Done re-sends the assertion with the
+    // card's own context window.
     const listed = model({ contextWindow: 262144 });
     const widened: RouteChange = {
       kind: 'route',
       useCase: 'chat',
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense', contextWindow: 262144 },
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream', 'tool_call'],
+      assertCapabilities: ['chat', 'stream', 'tool_call'],
       thinkMode: '',
       confirmUnknown: false,
     };
@@ -3528,28 +3807,23 @@ describe('RouteEditor', () => {
         selected: true,
       })
     ).toHaveTextContent('gpt-5-mini');
-    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
 
-    // The reopened route reads its STAGED card, not the list card's own two
-    // caps — the fact the payload assertions below protect, said in plain
-    // words on the readout and on the chip's own provenance mark.
     const caps = screen.getByRole('group', {
       name: 'Capabilities exposed to chat — from gpt-5-mini',
     });
-    // Anchored: a substring matcher would still pass for a readout that
-    // gained a cap.
+    // Anchored: the readout is the model's evidence, not the assertion.
     expect(screen.getByTestId('card-readout')).toHaveTextContent(
-      /^gpt-5-mini's card lists: chat stream tool_call$/
+      /^gpt-5-mini answers yes for: chat stream$/
     );
-    const toolCall = within(caps).getByRole('checkbox', { name: 'tool_call' });
-    expect(toolCall.closest('label')).toHaveAttribute('data-oncard');
-    expect(toolCall.closest('label')).not.toHaveAttribute('data-asserted');
+    const toolCall = within(caps).getByRole('checkbox', { name: /^tool_call/ });
+    expect(toolCall).toBeChecked();
+    expect(toolCall.closest('label')).toHaveAttribute('data-asserted');
 
     await userEvent.click(screen.getByRole('checkbox', { name: /^generate/ }));
-    expect(summary()).toBe('Capabilities: + generate');
     await stage();
-    const sent = onStage.mock.calls[0][0][0];
-    expect(sent.capabilityFacts.caps).toEqual(['chat', 'stream', 'tool_call']);
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.assertCapabilities).toEqual(['chat', 'generate', 'stream', 'tool_call']);
+    expect(sent.capabilityFacts.caps).toEqual(['chat', 'stream']);
     expect(sent.modelFacts).toEqual({
       provider: 'hosted',
       model: 'gpt-5-mini',
@@ -3558,65 +3832,60 @@ describe('RouteEditor', () => {
     });
   });
 
-  it('shows the staged declaration on the reopened card, and re-picking the card narrows it', async () => {
+  it('[#459] withdraws a group assertion though another staged route on the model carries it', async () => {
+    // chat and summarize both moved onto gpt-5-mini asserting P. Reopening
+    // chat and unticking back to gpt-5-mini's own exposure sends no assertion.
+    const P: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const onto = (useCase: string): RouteChange => ({
+      kind: 'route',
+      useCase,
+      modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: P,
+      assertCapabilities: P,
+      thinkMode: '',
+      confirmUnknown: false,
+    });
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'sum-role' },
+      ],
+      models: [
+        { ...other, role: 'chat-role', routedUseCases: ['chat'] },
+        model({ role: 'sum-role', routedUseCases: ['summarize'] }),
+      ],
+      draft: draftWith(onto('chat'), onto('summarize')),
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('checkbox', { name: /^tool_call/ }));
+    await stage();
+    const sent = onStage.mock.calls.at(-1)?.[0]?.[0] as RouteChange | undefined;
+    expect(sent?.exposedCaps).toEqual(['chat', 'stream']);
+    expect(sent?.assertCapabilities).toBeUndefined();
+  });
+
+  it("withdraws a staged assertion when the checklist returns to the model's own exposure", async () => {
+    // [#459] Unticking back to what the card exposes asserts nothing, so Apply
+    // writes no list and the model's evidence keeps deciding.
     const widened: RouteChange = {
       kind: 'route',
       useCase: 'chat',
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
-      exposedCaps: ['chat', 'stream'],
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream', 'tool_call'],
+      assertCapabilities: ['chat', 'stream', 'tool_call'],
       thinkMode: '',
       confirmUnknown: false,
     };
-    renderRouting({ draft: draftWith(widened) });
+    const { onStage } = renderRouting({ draft: draftWith(widened) });
     await openRoute('chat');
-    const strip = () => screen.getByTestId('model-detail');
-    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
-    // The readout reads the declaration Done re-sends — tool_call declared
-    // though not exposed — not the list card's own set, and the unchecked
-    // tool_call chip is marked as ON that card, never as a bare assertion.
-    expect(screen.getByTestId('card-readout')).toHaveTextContent(
-      "gpt-5-mini's card lists: chat stream tool_call"
-    );
-    const caps = screen.getByRole('group', {
-      name: 'Capabilities exposed to chat — from gpt-5-mini',
-    });
-    const toolCall = within(caps).getByRole('checkbox', { name: 'tool_call' });
-    expect(toolCall.closest('label')).toHaveAttribute('data-oncard');
-    expect(toolCall.closest('label')).not.toHaveAttribute('data-asserted');
-    // Walking the grid previews the walked card — its OWN card, read out in the
-    // same words — while walking back onto the assigned card previews the
-    // SELECTION, declaration and all; Escape leaves the strip on it.
-    act(() =>
-      within(screen.getByRole('listbox', { name: /Models/ }))
-        .getByRole('option', { selected: true })
-        .focus()
-    );
-    await userEvent.keyboard('{End}');
-    expect(strip()).toHaveAttribute('data-state', 'previewing');
-    expect(
-      within(strip()).getByText("gpt-5's card lists: chat stream tool_call thinking")
-    ).toBeInTheDocument();
-    await userEvent.keyboard('{Home}');
-    expect(strip()).toHaveAttribute('data-state', 'assigned');
-    // Anchored, and read off the readout element itself: a substring matcher
-    // passes for a readout that GAINED a cap, and "chat stream" is a prefix of
-    // every wider reading.
-    expect(within(strip()).getByTestId('card-readout')).toHaveTextContent(
-      /^gpt-5-mini's card lists: chat stream tool_call$/
-    );
-    await userEvent.keyboard('{Escape}');
-    expect(within(strip()).getByTestId('card-readout')).toHaveTextContent(
-      /^gpt-5-mini's card lists: chat stream tool_call$/
-    );
-    // The card is the one affordance for undoing a hand-widened declaration.
-    await pickModel('gpt-5-mini');
-    expect(summary()).toBe('Declares: − tool_call');
-    // The readout narrows with the declaration: tool_call is gone from the
-    // card, not just from the exposure checklist.
-    expect(within(strip()).getByTestId('card-readout')).toHaveTextContent(
-      /^gpt-5-mini's card lists: chat stream$/
-    );
+    await userEvent.click(screen.getByRole('checkbox', { name: /^tool_call/ }));
+    await stage();
+    // Back to the applied route: nothing staged carries an assertion (the
+    // route is unstaged outright, or staged with none).
+    const staged = (onStage.mock.calls.at(-1)?.[0] ?? []) as RouteChange[];
+    expect(staged.filter((change) => change.assertCapabilities !== undefined)).toEqual([]);
   });
 
   it('names the Think an unassigned row would get back with its model', async () => {
@@ -3624,10 +3893,7 @@ describe('RouteEditor', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
         }),
@@ -4129,7 +4395,7 @@ describe('GolemConfigWorkspace route editing', () => {
       role: 'summarize-role',
       modelName: 'gpt-5',
       effectiveCapabilities: ['chat', 'stream', 'thinking'],
-      capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'thinking'],
       thinkMode: 'auto',
       routedUseCases: ['summarize'],
@@ -4217,7 +4483,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     role: 'agent-role',
     modelName: 'gpt-5',
     effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-    capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
     exposedCapabilities: ['chat', 'stream', 'tool_call'],
     routedUseCases: ['agent'],
   });
@@ -4248,10 +4514,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           capabilityOverride: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent', 'chat'],
@@ -4298,6 +4561,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      // [#459] The user narrowed the checklist: an assertion.
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: false,
     };
@@ -4309,10 +4574,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           capabilityOverride: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent', 'chat'],
@@ -4383,6 +4645,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream', 'thinking'],
+      assertCapabilities: ['chat', 'stream', 'thinking'],
       thinkMode: 'auto',
       confirmUnknown: true,
     };
@@ -4418,6 +4681,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      // [#459] The join asserts its list, so Apply writes it on the selector.
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: true,
     };
@@ -4458,6 +4723,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      // [#459] The join asserts its list, so Apply writes it on the selector.
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: true,
     };
@@ -4518,6 +4785,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      // [#459] The user narrowed the checklist: an assertion.
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: false,
     };
@@ -4529,10 +4798,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'tool_call'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
           exposedCapabilities: ['chat', 'stream', 'tool_call'],
           capabilityOverride: ['chat', 'stream', 'tool_call'],
           routedUseCases: ['agent', 'chat'],
@@ -4574,7 +4840,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       const deriving = (over: Partial<ModelProjection>): ModelProjection =>
         model({
           effectiveCapabilities: derived,
-          capabilityFacts: { caps: derived, knownCaps: [...CAPABILITY_NAMES] },
+          capabilityFacts: listedFacts(derived),
           exposedCapabilities: derived,
           ...over,
         });
@@ -4589,10 +4855,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
             role: 'coder-role',
             modelName: 'coder-model',
             effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-            capabilityFacts: {
-              caps: ['chat', 'stream', 'tool_call'],
-              knownCaps: [...CAPABILITY_NAMES],
-            },
+            capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
             exposedCapabilities: ['chat', 'stream', 'tool_call'],
             routedUseCases: ['agent'],
             fallbacks: ['pro-role'],
@@ -4623,8 +4886,9 @@ describe('RouteEditor union floor (wave 4c)', () => {
     }
   );
 
-  it('hides a card its own selector siblings refuse, and names the sibling', async () => {
-    // gpt-5-mid serves chat's floor, but agent is routed to it and needs tool_call.
+  it('[#459] offers a card whose selector siblings fall short: picking it asserts nothing', async () => {
+    // Picking gpt-5-mid for chat writes no list there, so agent (on the same
+    // model, short of tool_call) is not this change's to gate.
     const mid = model({ role: 'agent-role', modelName: 'gpt-5-mid', routedUseCases: ['agent'] });
     renderRouting({
       routes: [
@@ -4634,44 +4898,10 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [model(), mid, other],
     });
     await openRoute('chat');
-    // The band's own line names only what EVERY card serves…
     expect(screen.getByText('Model — every card below can serve chat')).toBeInTheDocument();
-    // …(cards are role-alpha within the provider: chat-role, then other-role)…
-    expect(names()).toEqual(['gpt-5-mini', 'gpt-5']);
-    // …and the card agent already uses says why it is out.
-    await userEvent.click(screen.getByRole('button', { name: /1 model is not eligible/ }));
-    expect(within(cardNamed('gpt-5-mid')).getByText('agent needs tool_call')).toBeInTheDocument();
+    expect(names().sort()).toEqual(['gpt-5', 'gpt-5-mid', 'gpt-5-mini']);
+    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
   });
-
-  it('names the chain on a card a sibling reaches through a fallback', async () => {
-    // [#311] agent runs on agent-role and falls back to mid-role. gpt-5-mid
-    // serves chat's floor, but a join exposing its set (not what dense
-    // derives) is an override that gates mid-role, which agent reaches: the
-    // card's verdict names agent and how it gets there.
-    const agentRole = model({
-      role: 'agent-role',
-      modelName: 'agent-model',
-      effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
-      exposedCapabilities: ['chat', 'stream', 'tool_call'],
-      routedUseCases: ['agent'],
-      fallbacks: ['mid-role'],
-    });
-    const mid = model({ role: 'mid-role', modelName: 'gpt-5-mid', routedUseCases: ['agent'] });
-    renderRouting({
-      routes: [
-        { useCase: 'chat', role: 'chat-role' },
-        { useCase: 'agent', role: 'agent-role' },
-      ],
-      models: [model(), agentRole, mid, other],
-    });
-    await openRoute('chat');
-    await userEvent.click(screen.getByRole('button', { name: /1 model is not eligible/ }));
-    expect(
-      within(cardNamed('gpt-5-mid')).getByText('agent (via agent-role → mid-role) needs tool_call')
-    ).toBeInTheDocument();
-  });
-
   it('names no chain for the edited use case itself when it would move onto its fallback model', async () => {
     // [#311] agent runs on front-role and falls back to pro-role on deepseek.
     // Promoting deepseek to agent's own model routes agent there directly,
@@ -4710,7 +4940,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       role: 'pro-role',
       modelName: 'deepseek',
       effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
       exposedCapabilities: ['chat', 'stream', 'tool_call'],
       routedUseCases: ['agent', 'analysis'],
     });
@@ -4738,7 +4968,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     );
   });
 
-  it('locks a sibling floor in the exposure checklist once the card is chosen', async () => {
+  it('[#459] leaves a sibling floor free in the exposure checklist when the pick asserts nothing', async () => {
     const { onStage } = renderRouting({
       routes: [
         { useCase: 'chat', role: 'chat-role' },
@@ -4749,42 +4979,60 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await openRoute('chat');
     await pickModel('gpt-5');
 
+    // [#459] The pick asserts nothing, so agent's floor is not this change's:
+    // tool_call arrives checked and stays free, and Done sends no assertion.
     const caps = screen.getByRole('group', { name: 'Capabilities exposed to chat — from gpt-5' });
-    const toolCall = within(caps).getByRole('checkbox', { name: 'tool_call, required' });
+    const toolCall = within(caps).getByRole('checkbox', { name: /^tool_call/ });
     expect(toolCall).toBeChecked();
-    expect(toolCall).toBeDisabled();
-    expect(
-      within(caps).getByRole('group', { name: 'Required by chat and agent' })
-    ).toBeInTheDocument();
+    expect(toolCall).toBeEnabled();
+    expect(within(caps).getByRole('group', { name: 'Required by chat' })).toBeInTheDocument();
     await stage();
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual(['chat', 'stream', 'tool_call']);
+    expect(onStage.mock.calls[0][0][0].assertCapabilities).toBeUndefined();
+  });
+
+  it('[#459] lets the user withdraw a required tick already verified by the catalog', async () => {
+    const exposed: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const catalogued = model({
+      role: 'agent-role',
+      modelName: 'qwen3:8b',
+      routedUseCases: ['agent'],
+      effectiveCapabilities: exposed,
+      exposedCapabilities: exposed,
+      capabilityFacts: derivedFacts([...exposed, 'tool_call'], 'catalog'),
+    });
+    renderRouting({
+      routes: [{ useCase: 'agent', role: 'agent-role' }],
+      models: [catalogued],
+    });
+    await openRoute('agent');
+    const toolCall = screen.getByLabelText(/^tool_call/);
+    expect(toolCall).not.toBeChecked();
+    await userEvent.click(toolCall);
+    expect(toolCall).toBeChecked();
+    expect(toolCall).toBeEnabled();
+    expect(toolCall).not.toHaveAttribute('aria-describedby');
+    await userEvent.click(toolCall);
+    expect(toolCall).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
   });
 
   it('footnotes an exposure the card does not list and describes the chip with it', async () => {
-    // A sandbox-like model: its card declares chat/generate/stream, but the
-    // applied exposure also carries tool_call — a hand-ticked assertion the
-    // card does not back. Sharing chat-role with agent puts tool_call on the
-    // floor too (from agent+chat), so the chip is required and asserted —
-    // footnoted, and still enabled.
+    // [#459] A tick beyond what the model answers yes to and what the route
+    // arrived exposing is the user's own assertion.
     const sandbox = model({
       modelName: 'sandbox',
       effectiveCapabilities: ['chat', 'generate', 'stream'],
-      capabilityFacts: { caps: ['chat', 'generate', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
-      exposedCapabilities: ['chat', 'generate', 'stream', 'tool_call'],
-      routedUseCases: ['chat', 'agent'],
+      capabilityFacts: listedFacts(['chat', 'generate', 'stream']),
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: ['chat'],
     });
-    renderRouting({
-      routes: [
-        { useCase: 'chat', role: 'chat-role' },
-        { useCase: 'agent', role: 'chat-role' },
-      ],
-      models: [sandbox],
-    });
+    renderRouting({ routes: [{ useCase: 'chat', role: 'chat-role' }], models: [sandbox] });
     await openRoute('chat');
 
     const caps = screen.getByRole('group', { name: 'Capabilities exposed to chat — from sandbox' });
-    // Exposed by hand, not by the card: checked, footnoted, and — the lock is
-    // the card's, not the tick's — still enabled, so the assertion can be undone.
+    await userEvent.click(within(caps).getByRole('checkbox', { name: /^tool_call/ }));
     const toolCall = within(caps).getByRole('checkbox', {
       name: "tool_call, not on the model's card",
     });
@@ -4796,7 +5044,6 @@ describe('RouteEditor union floor (wave 4c)', () => {
       "* Turned on by hand, not on sandbox's card: tool_call. Golem does not check; if the model cannot really do it, the routes that need it fail when they try."
     );
   });
-
   it('never asserts a floor cap the applied model lacks: it names the shortfall and refuses', async () => {
     // agent on gpt-5-mini (the Incompatible row): tool_call is required but NOT
     // declared, so nothing ticks it for the user. Ticking it is an explicit
@@ -4812,9 +5059,9 @@ describe('RouteEditor union floor (wave 4c)', () => {
     });
     expect(within(caps).getByLabelText('tool_call')).not.toBeChecked();
     expect(within(caps).getByLabelText('tool_call')).toBeEnabled();
-    const notice = screen.getByText(/does not declare/);
+    const notice = screen.getByText(/answers no for/);
     expect(notice).toHaveTextContent(
-      'gpt-5-mini does not declare tool_call: agent needs tool_call. Pick a model that does, or mark it here to declare that it can.'
+      'gpt-5-mini answers no for tool_call: agent needs tool_call. Pick a model that does, or mark it here to state that it can.'
     );
     expect(notice.closest('[data-tone]')).toHaveAttribute('data-tone', 'blocking');
     // Nothing differs from the row yet, so there is no Done to refuse: the
@@ -4823,7 +5070,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     expect(onStage).not.toHaveBeenCalled();
 
     await userEvent.click(within(caps).getByLabelText('tool_call'));
-    expect(screen.queryByText(/does not declare/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/answers no for/)).not.toBeInTheDocument();
     // Ticking it asserts it: the model still does not declare it, so the chip
     // is footnoted (not on the model's card) and stays enabled — an assertion
     // the user may take back; unticking it brings the refusal straight back.
@@ -4834,7 +5081,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     expect(toolCall).toBeEnabled();
     await userEvent.click(toolCall);
     expect(toolCall).not.toBeChecked();
-    expect(screen.getByText(/does not declare/)).toBeInTheDocument();
+    expect(screen.getByText(/answers no for/)).toBeInTheDocument();
     await userEvent.click(toolCall);
     await stage();
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual(['chat', 'stream', 'tool_call']);
@@ -4971,7 +5218,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
 describe('RouteEditor reach sentence (#307, #349)', () => {
   const caps = (list: CapabilityName[]) => ({
     effectiveCapabilities: list,
-    capabilityFacts: { caps: list, knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(list),
     exposedCapabilities: list,
   });
   /** The open editor's sentence about the chosen model (a routing row may say "belong to" too). */
@@ -5265,7 +5512,7 @@ describe('[#506] the Declare form context window', () => {
     const sized = model({
       contextWindow: 32768,
       effectiveCapabilities: toolCaps,
-      capabilityFacts: { caps: toolCaps, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(toolCaps),
       exposedCapabilities: toolCaps,
     });
     const leaves: RouteChange = {
@@ -5316,7 +5563,7 @@ describe('[#506] the Declare form context window', () => {
       routedUseCases: ['agent'],
       contextWindow: 32768,
       effectiveCapabilities: toolCaps,
-      capabilityFacts: { caps: toolCaps, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(toolCaps),
       exposedCapabilities: toolCaps,
     });
     const departs: RouteChange = {

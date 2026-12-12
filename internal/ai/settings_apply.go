@@ -420,20 +420,25 @@ func (o *optionalTrue) UnmarshalJSON(data []byte) error {
 // rules. The backend never sends a Change to the frontend, so there is no
 // matching MarshalJSON.
 type Change struct {
-	Kind                   string           `json:"kind"`
-	UseCase                string           `json:"useCase,omitempty"`
-	Role                   string           `json:"role,omitempty"`
-	Name                   string           `json:"name,omitempty"`
-	Endpoint               *string          `json:"endpoint,omitempty"`
-	APIFormat              *string          `json:"apiFormat,omitempty"`
-	DeleteStoredKey        bool             `json:"deleteStoredKey,omitempty"`
-	ModelFacts             *ModelFacts      `json:"modelFacts,omitempty"`
-	CapabilityFacts        *CapabilityFacts `json:"capabilityFacts,omitempty"`
-	ExposedCaps            []string         `json:"exposedCaps,omitempty"`
-	ThinkMode              string           `json:"thinkMode,omitempty"`
-	ConfirmUnknown         bool             `json:"confirmUnknown,omitempty"`
-	ConfirmUnknownUseCases []string         `json:"confirmUnknownUseCases,omitempty"`
-	ConfirmDrops           []string         `json:"confirmDrops,omitempty"`
+	Kind            string           `json:"kind"`
+	UseCase         string           `json:"useCase,omitempty"`
+	Role            string           `json:"role,omitempty"`
+	Name            string           `json:"name,omitempty"`
+	Endpoint        *string          `json:"endpoint,omitempty"`
+	APIFormat       *string          `json:"apiFormat,omitempty"`
+	DeleteStoredKey bool             `json:"deleteStoredKey,omitempty"`
+	ModelFacts      *ModelFacts      `json:"modelFacts,omitempty"`
+	CapabilityFacts *CapabilityFacts `json:"capabilityFacts,omitempty"`
+	ExposedCaps     []string         `json:"exposedCaps,omitempty"`
+	// AssertCapabilities is a capability list the user stated by hand in the
+	// exposure checklist (#459): present only then, and the only thing that
+	// writes an explicit `capabilities` list. Absent, the route writes no
+	// list for an unowned selector, so go-llm's evidence keeps deciding.
+	AssertCapabilities     []string `json:"assertCapabilities,omitempty"`
+	ThinkMode              string   `json:"thinkMode,omitempty"`
+	ConfirmUnknown         bool     `json:"confirmUnknown,omitempty"`
+	ConfirmUnknownUseCases []string `json:"confirmUnknownUseCases,omitempty"`
+	ConfirmDrops           []string `json:"confirmDrops,omitempty"`
 }
 
 func (c *Change) UnmarshalJSON(data []byte) error {
@@ -523,6 +528,7 @@ func (c *Change) unmarshalRoute(data []byte) error {
 		ModelFacts             *ModelFacts         `json:"modelFacts"`
 		CapabilityFacts        *CapabilityFacts    `json:"capabilityFacts"`
 		ExposedCaps            []string            `json:"exposedCaps"`
+		AssertCapabilities     optionalStringSlice `json:"assertCapabilities"`
 		ThinkMode              *string             `json:"thinkMode"`
 		ConfirmUnknown         *bool               `json:"confirmUnknown"`
 		ConfirmUnknownUseCases optionalStringSlice `json:"confirmUnknownUseCases"`
@@ -540,7 +546,8 @@ func (c *Change) unmarshalRoute(data []byte) error {
 	*c = Change{
 		Kind: wire.Kind, UseCase: wire.UseCase,
 		ModelFacts: wire.ModelFacts, CapabilityFacts: wire.CapabilityFacts,
-		ExposedCaps: wire.ExposedCaps, ThinkMode: *wire.ThinkMode,
+		ExposedCaps: wire.ExposedCaps, AssertCapabilities: wire.AssertCapabilities.slice(),
+		ThinkMode:              *wire.ThinkMode,
 		ConfirmUnknown:         *wire.ConfirmUnknown,
 		ConfirmUnknownUseCases: wire.ConfirmUnknownUseCases.slice(),
 		ConfirmDrops:           wire.ConfirmDrops.slice(),
@@ -767,7 +774,11 @@ func loadProfileDocument(ctx context.Context, id string) (doc *config.Document, 
 // preview plus the provenance a profile-origin Apply must send back. Slice B
 // calls it only for the fixed curated bootstrap; the loader itself is the one
 // profile-loading path, so Slice C's selector adds no second one.
-func LoadGolemProfile(ctx context.Context, id string) GolemProfileLoadResult {
+//
+// explain reads the capability store for the profile's models (the
+// Service's, under no key: a profile is credential-free); nil explains from
+// the config, catalog and type alone (#459).
+func LoadGolemProfile(ctx context.Context, id string, explain evidenceExplainer) GolemProfileLoadResult {
 	doc, revision, code := loadProfileDocument(ctx, id)
 	if code != "" {
 		d := ProfileDiagnostic{Code: code}
@@ -780,7 +791,8 @@ func LoadGolemProfile(ctx context.Context, id string) GolemProfileLoadResult {
 	}
 	// First read of the document, and it is already scrubbed. ReadOnly stays
 	// false by construction: a read-only document could not have been scrubbed.
-	p := buildSettingsProjection(loadedAgentConfig{Config: doc.Config(), Revision: revision}, nil)
+	p := buildSettingsProjection(loadedAgentConfig{Config: doc.Config(), Revision: revision}, nil,
+		explain.explain(doc.Config(), nil, forProfile))
 	return GolemProfileLoadResult{
 		Status: "loaded", ProfileID: id, SourceRevision: revision,
 		Projection: &ProfileDraftProjection{
@@ -820,7 +832,9 @@ func profileSourceDocument(ctx context.Context, req SettingsApplyRequest) (*conf
 	// The source carries every mutation this Apply makes, so it faces the same
 	// two write gates the active target faces (§5.2) — recomputed here on the
 	// document as it is right now, never on what the draft preview reported.
-	p := buildSettingsProjection(loadedAgentConfig{Config: doc.Config(), Revision: revision}, nil)
+	// A refusal here returns the projection's diagnostics, so the agent's
+	// capability diagnostic is read from the evidence the config gives.
+	p := buildSettingsProjection(loadedAgentConfig{Config: doc.Config(), Revision: revision}, nil, configOnlyEvidence(doc.Config()))
 	if p.State != "ready" {
 		return nil, nil, limitedResult(p.Diagnostics)
 	}
@@ -1169,8 +1183,14 @@ func validateRouteChange(change Change) error {
 		!canonicalCapabilityNames(change.ExposedCaps) {
 		return errApplyInvalidField
 	}
-	if !capabilitySubset(caps.Caps, caps.KnownCaps) ||
-		!capabilitySubset(change.ExposedCaps, caps.KnownCaps) {
+	// ExposedCaps is the config's set for display, and an assertion may name
+	// a capability no source has answered (#459): neither is bounded by the
+	// facts' known set, which the server never reads for a gate anyway.
+	if !capabilitySubset(caps.Caps, caps.KnownCaps) {
+		return errApplyInvalidField
+	}
+	if change.AssertCapabilities != nil &&
+		(len(change.AssertCapabilities) == 0 || !canonicalCapabilityNames(change.AssertCapabilities)) {
 		return errApplyInvalidField
 	}
 	// Confirmation arrays are omitted when empty and must otherwise be the
@@ -1301,7 +1321,7 @@ type preparedSettingsApply struct {
 // the target the refusal reloaded (nil when none was), so a conflict
 // projection overlays the cache for the same document it was built from.
 func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
-	return prepareSettingsApplyFor(ctx, req, mode, storeState, nil)
+	return prepareSettingsApplyFor(ctx, req, mode, storeState, nil, nil)
 }
 
 // prepareSettingsApplyFor is prepareSettingsApply for an Apply that decided
@@ -1309,7 +1329,17 @@ func prepareSettingsApply(ctx context.Context, req SettingsApplyRequest, mode ap
 // probe). A target loaded under another origin is a conflict before any rule
 // of that origin applies: the key destination was settled for another file,
 // and the draft is reviewed against the one now active.
-func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string, probeOrigin *sourceOrigin) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
+//
+// explainerFor reads the capability store for a config of a given origin
+// (Service.explainer, #459); nil explains from the config, catalog and type
+// alone.
+func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode applyMode, storeState string, probeOrigin *sourceOrigin, explainerFor func(workingDirectory bool) evidenceExplainer) (*preparedSettingsApply, *SettingsApplyResult, []credentialRow) {
+	explainFor := func(origin sourceOrigin) evidenceExplainer {
+		if explainerFor == nil {
+			return nil
+		}
+		return explainerFor(origin == originWorkingDirectory)
+	}
 	// The request is the trust boundary and Confirm resends it in full, so
 	// both entry points revalidate here rather than trusting Call 1's verdict.
 	if err := validateSettingsApplyRequest(req, mode); err != nil {
@@ -1324,7 +1354,7 @@ func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode
 		}
 		return nil, blockingDiagnostics(Diagnostic{Code: code}), nil
 	}
-	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision)
+	target, active, loaded, result := loadApplyTarget(mode, req.TargetRevision, explainFor)
 	// Discovery fills Origin even when the load fails, and a failure only the
 	// new origin raises (a working-directory copy refusing a ${NAME} reference)
 	// must not stand in for the conflict. Only a target that loaded carries a
@@ -1333,7 +1363,7 @@ func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode
 		if loaded.Config == nil {
 			return nil, conflictTarget(nil), buildCredentialRows(loaded)
 		}
-		projection := buildSettingsProjection(loaded, nil)
+		projection := buildSettingsProjection(loaded, nil, explainFor(loaded.Origin).explain(loaded.Config, nil, forPage))
 		return nil, conflictTarget(&projection), buildCredentialRows(loaded)
 	}
 	if result != nil {
@@ -1382,7 +1412,7 @@ func prepareSettingsApplyFor(ctx context.Context, req SettingsApplyRequest, mode
 	if result != nil {
 		return nil, result, nil
 	}
-	gates, result := deriveApplyGates(ctx, req, active, doc, consumed, decision)
+	gates, result := deriveApplyGates(ctx, req, active, doc, consumed, decision, explainFor(target.origin))
 	if result != nil {
 		return nil, result, nil
 	}
@@ -1482,7 +1512,10 @@ func verifyTargetRevision(target settingsWriteTarget) error {
 // newly unreadable -> config_invalid; it is newly read-only or carries an
 // identifier Firn cannot write -> limited. Only the conflict raised on a target
 // that DID reload safely may carry a projection.
-func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget, *config.Document, loadedAgentConfig, *SettingsApplyResult) {
+func loadApplyTarget(mode applyMode, wantRevision *string, explainFor func(sourceOrigin) evidenceExplainer) (settingsWriteTarget, *config.Document, loadedAgentConfig, *SettingsApplyResult) {
+	conflictProjection := func(loaded loadedAgentConfig) SettingsProjection {
+		return buildSettingsProjection(loaded, nil, explainFor(loaded.Origin).explain(loaded.Config, nil, forPage))
+	}
 	doc, loaded, err := loadAgentConfigDocument()
 	if mode == applyModeCreate {
 		// Create is offered only for config_missing. A target that appeared —
@@ -1503,7 +1536,7 @@ func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget,
 		if err != nil {
 			return settingsWriteTarget{}, nil, loaded, conflictTarget(nil)
 		}
-		projection := buildSettingsProjection(loaded, nil)
+		projection := conflictProjection(loaded)
 		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
 	if err != nil {
@@ -1521,7 +1554,7 @@ func loadApplyTarget(mode applyMode, wantRevision *string) (settingsWriteTarget,
 		}
 		return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeConfigInvalid})
 	}
-	projection := buildSettingsProjection(loaded, nil)
+	projection := conflictProjection(loaded)
 	if wantRevision == nil || *wantRevision != loaded.Revision {
 		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
@@ -1623,7 +1656,9 @@ func blankSourceDocument(req SettingsApplyRequest) (*config.Document, map[string
 		Model: config.ModelSpec{
 			Name: facts.Model, Type: facts.Type, Parameters: derefString(facts.Parameters),
 			ContextWindow: derefInt(facts.ContextWindow), Dimensions: derefInt(facts.Dimensions),
-			Capabilities: overrideCapabilities(agentRoute.ExposedCaps), ThinkMode: agentRoute.ThinkMode,
+			// Only a stated list is written (#459); with none, go-llm's evidence
+			// answers for the model.
+			Capabilities: overrideCapabilities(agentRoute.AssertCapabilities), ThinkMode: agentRoute.ThinkMode,
 		},
 	}, config.DocumentOptions{})
 	if err != nil {
@@ -1788,6 +1823,8 @@ func verifySelectorGroups(plans []routePlan) *SettingsApplyResult {
 
 func sameSelectorFields(a, b Change) bool {
 	return slices.Equal(a.ExposedCaps, b.ExposedCaps) &&
+		(a.AssertCapabilities == nil) == (b.AssertCapabilities == nil) &&
+		slices.Equal(a.AssertCapabilities, b.AssertCapabilities) &&
 		slices.Equal(a.CapabilityFacts.Caps, b.CapabilityFacts.Caps) &&
 		slices.Equal(a.CapabilityFacts.KnownCaps, b.CapabilityFacts.KnownCaps) &&
 		slices.Equal(a.ConfirmUnknownUseCases, b.ConfirmUnknownUseCases) &&
@@ -2037,11 +2074,14 @@ func noAccountRefusal(name string) *SettingsApplyResult {
 // selector-wide state and refuses to remove the last role supplying it
 // (selectorStateDrop) while siblings depend on it — siblings a Firn since
 // #311 joined with no list of their own, beside exactly such a redundant
-// one. Cleared under that condition, the list leaves every survivor
-// resolving the same set it did. A list a sibling of another type would
-// resolve differently without is left alone, and so is a role whose slots
-// value no sibling holds (the rewrite clears slots, and the removal guard
-// would otherwise lose that one too): go-llm's refusal stands for both.
+// one. A list a sibling of another type would resolve differently without is
+// left alone, and so is a role whose slots value no sibling holds (the rewrite
+// clears slots, and the removal guard would otherwise lose that one too):
+// go-llm's refusal stands for both. Since #459 a list also answers no for
+// every capability it leaves out, so it is cleared only when every
+// floor a survivor serves gets the same verdict from the evidence without it
+// (survivorVerdicts): a deliberate no is never traded for a catalog or
+// checked yes on a route that needs it.
 func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *applyGates) *SettingsApplyResult {
 	cfg := doc.Config()
 	m, ok := cfg.Models[role]
@@ -2073,10 +2113,26 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	if !survivors || !slotsKept {
 		return nil
 	}
-	caps, err := provider.ParseCapsStrict(derived)
-	if err != nil {
-		return blockingDiagnostics(Diagnostic{Code: codeInvalidArgument, SubjectKind: "role", SubjectName: role})
+	// Use the very same unlisted answers to decide, to gate the rewrite
+	// upstream, and to check for drift in the finished document. A second
+	// read here could silently accept a refresh that changed the verdict.
+	with := gates.evidence(cfg)
+	without := gates.evidence(withoutLists(cfg, selector))
+	verdicts, same := survivorVerdicts(cfg, role, selector, with, without)
+	if gates.listDecisionDrift(role, !same) {
+		// The evidence changed under this Apply: the page reloads and asks again.
+		return conflictTarget(nil)
 	}
+	if !same {
+		return nil // the list answers differently from the evidence: go-llm's refusal stands
+	}
+	if !gates.isDry() {
+		if gates.survivors == nil {
+			gates.survivors = map[modelSelector]map[string]provider.CapVerdict{}
+		}
+		gates.survivors[selector] = verdicts
+	}
+	caps, known := without.masks(selector)
 	if _, err := doc.SetRoleModel(role, config.ModelFacts{
 		Key:           provider.ModelKey{Provider: m.Provider, Model: m.Name},
 		Type:          m.Type,
@@ -2086,7 +2142,7 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	}, config.SetRoleModelOpts{
 		Requirements:   gates.floors(),
 		Caps:           caps,
-		KnownMask:      provider.CanonicalCaps(),
+		KnownMask:      known,
 		ConfirmUnknown: true,
 		ThinkMode:      m.ThinkMode,
 		ThinkTags:      m.ThinkTags,
@@ -2094,6 +2150,31 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 		return actionDiagnostics(err)
 	}
 	return nil
+}
+
+// survivorVerdicts returns the verdicts that permit dropping role's list,
+// or false if any would change. Every surviving floor counts, irrespective
+// of the Apply's scope.
+func survivorVerdicts(cfg *config.Config, role string, selector modelSelector, with, without capabilityEvidence) (map[string]provider.CapVerdict, bool) {
+	verdicts := map[string]provider.CapVerdict{}
+	routed, _ := roleUsage(cfg)
+	for other, m := range cfg.Models {
+		if other == role || (modelSelector{provider: m.Provider, model: m.Name}) != selector {
+			continue
+		}
+		for _, useCase := range routed[other] {
+			floor, ok := firnUseCaseFloors[useCase]
+			if !ok {
+				continue
+			}
+			verdict := without.verdict(selector, floor)
+			if with.verdict(selector, floor) != verdict {
+				return nil, false
+			}
+			verdicts[useCase] = verdict
+		}
+	}
+	return verdicts, true
 }
 
 // applyRoutePlans runs the role-level mutations, binding each role it creates
@@ -2153,17 +2234,17 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 		}
 	}
 	for _, plan := range overrides {
-		caps, known, err := changeCapabilities(plan.change)
-		if err != nil {
-			return blockingDiagnostics(Diagnostic{Code: codeInvalidArgument})
+		cfg := doc.Config()
+		caps, known := gates.selectorMasks(cfg, plan.selector, plan.change.ModelFacts.Type, "")
+		// The user's assertion, else the list the selector already holds:
+		// RoleOverrides replaces the whole value, so nil would CLEAR an
+		// owner's list that a Think-only edit never touched, and a list here
+		// on a selector holding none would freeze detection off (#459).
+		explicit := overrideCapabilities(plan.change.AssertCapabilities)
+		if explicit == nil {
+			explicit = ownedList(cfg, plan.selector)
 		}
-		// Always the explicit list here, never assertedCapabilities: on a role
-		// that holds a list, nil would CLEAR it (RoleOverrides), not keep it.
-		// On a role holding none this writes the exposed set as a list; one
-		// equal to the derived set owns nothing (assertedCapabilities), so it
-		// widens no later join.
-		explicit := overrideCapabilities(plan.change.ExposedCaps)
-		if result := refuseIneligible(doc.Config(), plan, explicit, caps, known, gates); result != nil {
+		if result := refuseIneligible(cfg, plan, explicit, caps, known, gates); result != nil {
 			return result
 		}
 		gates.recordWrite(plan.selector)
@@ -2185,14 +2266,29 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 }
 
 // checkPreparedDocument is the last non-writing gate. NewDocument and
-// BindUseCase guarantee go-llm validity only, so the FINISHED document must
-// still resolve Firn's agent and satisfy the Firn floor of agent and of every
-// use case the Apply touches (decision 12; a route it leaves alone may already
-// fall short, and is not this edit's to refuse) — on its primary, and on every
-// role along its chain the Apply changed; and a result Firn could not project
-// is a result Firn must not write blind.
+// BindUseCase guarantee go-llm validity only. The finished document must also
+// resolve Firn's agent, satisfy the floors for agent and the touched routes,
+// and preserve the floors that a departed role's list verified for surviving
+// roles. The projection must fit before Firn can publish it.
 func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates *applyGates) *SettingsApplyResult {
 	cfg := doc.Config()
+	// One read of the capability evidence for the finished document judges
+	// every floor below (#459): a list this Apply writes answers for its
+	// model, and a model without one answers from what go-llm has saved, the
+	// catalog and its type. A missing answer refuses as unknown, never as no.
+	ev := gates.evidence(cfg)
+	if gates.survivorDrift(ev) {
+		// The evidence changed under a dropped list's survivors: the page
+		// reloads and asks again.
+		return conflictTarget(nil)
+	}
+	refuse := func(verdict provider.CapVerdict, useCase string) *SettingsApplyResult {
+		code := codeEligibilityIneligible
+		if verdict != provider.CapIneligible {
+			code = codeEligibilityUnknown
+		}
+		return blockingDiagnostics(Diagnostic{Code: code, SubjectKind: "use_case", SubjectName: useCase})
+	}
 	// Keep the request-local verdict for an explicitly routed use case. The
 	// completed-document checks below cover changes whose effects are indirect.
 	for _, change := range req.Changes {
@@ -2203,14 +2299,12 @@ func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates
 		if !ok || !gates.inScope(change.UseCase) {
 			continue
 		}
-		if !routeMeetsFloor(cfg, change.UseCase, floor) {
-			return blockingDiagnostics(Diagnostic{
-				Code: codeEligibilityIneligible, SubjectKind: "use_case", SubjectName: change.UseCase,
-			})
+		if verdict := routeVerdict(cfg, change.UseCase, floor, ev); verdict != provider.CapEligible {
+			return refuse(verdict, change.UseCase)
 		}
 	}
-	if _, err := ResolveAgentTarget(cfg); err != nil {
-		if diagnostics := agentRouteDiagnostics(cfg); len(diagnostics) > 0 {
+	if _, err := ResolveAgentTarget(cfg, ev); err != nil {
+		if diagnostics := agentRouteDiagnostics(cfg, ev); len(diagnostics) > 0 {
 			return blockingDiagnostics(diagnostics...)
 		}
 		if diagnostic, ok := selectedAgentBlockingDiagnostic(cfg); ok {
@@ -2220,11 +2314,15 @@ func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates
 	}
 	for _, useCase := range slices.Sorted(maps.Keys(cfg.Defaults)) {
 		floor, ok := firnUseCaseFloors[useCase]
-		if ok && gates.inScope(useCase) &&
-			(!routeMeetsFloor(cfg, useCase, floor) || !changedChainMeetsFloor(cfg, useCase, floor, gates.changedSet())) {
-			return blockingDiagnostics(Diagnostic{
-				Code: codeEligibilityIneligible, SubjectKind: "use_case", SubjectName: useCase,
-			})
+		if !ok {
+			continue
+		}
+		verdict := gates.changedChainVerdict(cfg, useCase, floor, ev)
+		if gates.inScope(useCase) {
+			verdict = worseVerdict(routeVerdict(cfg, useCase, floor, ev), verdict)
+		}
+		if verdict != provider.CapEligible {
+			return refuse(verdict, useCase)
 		}
 	}
 	// §5.6: the post-mutation document is projected here, and a result that
@@ -2236,17 +2334,18 @@ func checkPreparedDocument(doc *config.Document, req SettingsApplyRequest, gates
 	return nil
 }
 
-func routeMeetsFloor(cfg *config.Config, useCase string, floor provider.Capability) bool {
+// routeVerdict is floor's verdict for useCase's primary model by ev. A use
+// case that resolves to no model is ineligible.
+func routeVerdict(cfg *config.Config, useCase string, floor provider.Capability, ev capabilityEvidence) provider.CapVerdict {
 	role, ok := cfg.RoleForUseCase(useCase)
 	if !ok {
-		return false
+		return provider.CapIneligible
 	}
 	m := cfg.RoleConfig(role)
 	if m == nil {
-		return false
+		return provider.CapIneligible
 	}
-	caps, err := provider.ParseCapsStrict(m.ResolvedCapabilities())
-	return err == nil && caps.Has(floor)
+	return ev.verdict(modelSelector{provider: m.Provider, model: m.Name}, floor)
 }
 
 // ---------------------------------------------------------------------------
@@ -2281,25 +2380,17 @@ func roleFacts(change Change) config.ModelFacts {
 }
 
 // roleOptions builds upstream's SetRoleModel options for a create, fork or
-// retarget against cfg, the document as it stands when the plan runs. When
-// the exposure is redundant and no override is sent (assertedCapabilities),
-// the eligibility facts are the set the role will actually resolve — the
-// type-derived one, fully known — not the card's declaration: a card that
-// declares less than its type derives would otherwise be refused for a
-// capability the persisted role has.
+// retarget against cfg, the document as it stands when the plan runs. The
+// eligibility facts are the server's evidence for the selector as it will
+// stand once routed (selectorMasks): counted yes, and yes or no as known
+// (#459). Upstream reads them only where no explicit list, sent or
+// inherited, answers instead.
 func roleOptions(cfg *config.Config, plan routePlan, gates *applyGates) (config.SetRoleModelOpts, error) {
-	caps, known, err := changeCapabilities(plan.change)
-	if err != nil {
-		return config.SetRoleModelOpts{}, err
+	moved := ""
+	if plan.action == routeRetarget {
+		moved = plan.role
 	}
-	asserted := assertedCapabilities(cfg, plan)
-	if asserted == nil {
-		derived := config.ModelConfig{Type: plan.change.ModelFacts.Type}.ResolvedCapabilities()
-		if caps, err = provider.ParseCapsStrict(derived); err != nil {
-			return config.SetRoleModelOpts{}, err
-		}
-		known = provider.CanonicalCaps()
-	}
+	caps, known := gates.selectorMasks(cfg, plan.selector, plan.change.ModelFacts.Type, moved)
 	return config.SetRoleModelOpts{
 		Requirements: gates.floors(),
 		Caps:         caps,
@@ -2311,37 +2402,39 @@ func roleOptions(cfg *config.Config, plan routePlan, gates *applyGates) (config.
 		// exact confirmation above, a floored one by its verdict — so the call
 		// confirms; an INELIGIBLE verdict on an in-scope floor still refuses.
 		ConfirmUnknown: true,
-		Capabilities:   asserted,
+		Capabilities:   assertedCapabilities(cfg, plan),
 		ThinkMode:      plan.change.ThinkMode,
 	}, nil
 }
 
-// assertedCapabilities is the explicit, selector-wide capability override a
-// create, fork or retarget carries — or nil when the exposure says nothing
-// the document would not resolve on its own (#311 defect 2): a set equal to
-// what the model type derives, on a selector whose roles hold no list, or
-// hold only that same list. Upstream widens its eligibility gate to every
-// role on the selector exactly when an override is sent, so a redundant one
-// made a sibling's chain use case refuse a route the model can serve
-// (`analysis` on a model `agent` reaches through a fallback chain). A role
-// holding the derived list is what every Firn before this rule left on every
-// move it made, so it cannot count as an owner: nil beside it resolves the
-// same set, upstream evaluates the mutated role against that list anyway
-// (gateRoleEligibility inherits a sibling's override), and explicit lists
-// are only ever compared with each other (selectorPairConflict). A role
-// holding any other list keeps the explicit set coming: a join must agree
-// with it, and the refusal upstream gives is the conflict it is.
+// assertedCapabilities is the explicit, selector-wide capability list a
+// create, fork or retarget writes, or nil to write none (#459). Only a real
+// user assertion writes one: the change's AssertCapabilities, set when the
+// user edited the exposure checklist. An exposure the editor staged
+// untouched writes nothing, so go-llm's evidence — a check golem saved, the
+// catalog, the type — keeps answering for the model; writing it back would
+// freeze detection off (an untouched dense exposure has no tool_call).
+//
+// With no assertion, a selector that already has an owner keeps it: a create
+// or fork joining it holds no list and go-llm answers from the owner's,
+// and a retarget in place of the selector's only holder re-sends that list,
+// because SetRoleModel clears what is not re-asserted and go-llm reads the
+// list as selector-wide state its siblings use (selectorStateDrop).
 func assertedCapabilities(cfg *config.Config, plan routePlan) []string {
-	derived := canonicalizeCapabilities(config.ModelConfig{Type: plan.change.ModelFacts.Type}.ResolvedCapabilities())
-	if !slices.Equal(canonicalizeCapabilities(plan.change.ExposedCaps), derived) {
-		return overrideCapabilities(plan.change.ExposedCaps)
+	if plan.change.AssertCapabilities != nil {
+		return overrideCapabilities(plan.change.AssertCapabilities)
 	}
-	owner, owned := selectorCapabilityOverrides(cfg)[plan.selector]
-	if !owned {
-		return nil
+	if plan.action == routeRetarget && soleListHolder(cfg, plan.role, plan.selector) {
+		return overrideCapabilities(cfg.Models[plan.role].Capabilities)
 	}
-	if !slices.Equal(owner, derived) || (plan.action == routeRetarget && soleListHolder(cfg, plan.role, plan.selector)) {
-		return overrideCapabilities(plan.change.ExposedCaps)
+	return nil
+}
+
+// ownedList is the explicit list a selector already holds in cfg, nil when
+// no role on it holds one.
+func ownedList(cfg *config.Config, selector modelSelector) []string {
+	if list, ok := selectorCapabilityOverrides(cfg)[selector]; ok {
+		return list
 	}
 	return nil
 }
@@ -2384,9 +2477,10 @@ func soleListHolder(cfg *config.Config, role string, selector modelSelector) boo
 // yet, so only an asserted override gates anything. Capabilities: the
 // asserted override with full knowledge; else an owner's override on the
 // selector (the role a retarget moves is not its own sibling); else the
-// change's own capability facts under their known mask. Use cases: every
-// default whose chain contains a gated role (roleUsage), as aggregateVerdict
-// walks them.
+// server's evidence for the selector (selectorMasks, #459), never the
+// request's facts. Use cases: every default whose chain contains a gated role
+// (roleUsage), as aggregateVerdict walks them. An unknown on a floored use
+// case refuses as unknown; only a floorless one can be confirmed.
 func refuseIneligible(cfg *config.Config, plan routePlan, asserted []string, caps, known provider.Capability, gates *applyGates) *SettingsApplyResult {
 	if gates.isDry() {
 		return nil
@@ -2440,13 +2534,13 @@ func refuseIneligible(cfg *config.Config, plan routePlan, asserted []string, cap
 				}
 				continue
 			}
+			// An unknown on a Firn floor is never confirmed through: it is
+			// not a no, and it is not a yes either (#459, design 3.2).
 			switch verdict, _ := provider.EvaluateCaps(floor, evalCaps, evalKnown); verdict {
 			case provider.CapIneligible:
 				failing[useCase] = true
 			case provider.CapUnknown:
-				if !plan.change.ConfirmUnknown && plan.newRole == "" {
-					unknown[useCase] = true
-				}
+				unknown[useCase] = true
 			}
 		}
 	}
@@ -2464,14 +2558,6 @@ func refuseIneligible(cfg *config.Config, plan routePlan, asserted []string, cap
 		})
 	}
 	return blockingDiagnostics(diagnostics...)
-}
-
-func changeCapabilities(change Change) (caps, known provider.Capability, err error) {
-	if caps, err = provider.ParseCapsStrict(change.CapabilityFacts.Caps); err != nil {
-		return 0, 0, err
-	}
-	known, err = provider.ParseCapsStrict(change.CapabilityFacts.KnownCaps)
-	return caps, known, err
 }
 
 // overrideCapabilities maps the exposed-capability contract onto upstream's

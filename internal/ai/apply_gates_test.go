@@ -60,9 +60,10 @@ func TestFirnFloorsMatchGolemExceptCompletion(t *testing.T) {
 	}
 }
 
-// applyOutcome runs Call 1 and reports the use cases a blocking ineligible
-// diagnostic names, or none when the request was accepted (applied or asking
-// for destination approval: either way past every gate).
+// applyOutcome runs Call 1 and reports the use cases a blocking eligibility
+// diagnostic names — ineligible or unknown, both refusals (#459) — or none
+// when the request was accepted (applied or asking for destination approval:
+// either way past every gate).
 func applyOutcome(t *testing.T, h *applyHarness, changes ...Change) (accepted bool, refused []string, res SettingsApplyResult) {
 	t.Helper()
 	res, err := h.svc.ApplySettings(h.request(t, changes...))
@@ -74,7 +75,7 @@ func applyOutcome(t *testing.T, h *applyHarness, changes ...Change) (accepted bo
 		return true, nil, res
 	}
 	for _, d := range res.Diagnostics {
-		if d.Code == codeEligibilityIneligible && d.SubjectKind == "use_case" {
+		if (d.Code == codeEligibilityIneligible || d.Code == codeEligibilityUnknown) && d.SubjectKind == "use_case" {
 			refused = append(refused, d.SubjectName)
 		}
 	}
@@ -124,7 +125,7 @@ func TestApplyRetargetOfAnalysisOntoAnEmbeddingModelIsRefusedByUseCase(t *testin
 // the role chat forks away from, and the fork still applies.
 func TestApplyForkDoesNotCheckTheSourceRolesOtherUseCases(t *testing.T) {
 	const target = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "agent-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -192,7 +193,7 @@ func TestApplyOverrideOnAFallbackRoleIsRefusedByTheUseCaseReachingIt(t *testing.
 // shared-model; planning's role sits beside it and derives, so it lacks
 // tool_call on its own. While agent stays, the planning route is untouched.
 const departureTargetJSON = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "shared-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},
@@ -220,6 +221,49 @@ func TestApplyRetargetTakingTheOnlyListAwayChecksTheRoutesLeftBehind(t *testing.
 		routeChange("agent", "ollama", "agent-model", "chat", "stream", "tool_call"))
 	if !slices.Equal(refused, []string{"planning"}) {
 		t.Fatalf("departure refused %v (%+v), want planning", refused, res)
+	}
+}
+
+// Moving analysis takes the only list on chat-model with it. The surviving
+// role's dense type exposes exactly the same names, but on native Ollama the
+// type alone verifies neither chat nor streaming.
+func TestApplyRetargetLosingAListWithUnchangedExposure(t *testing.T) {
+	hosted := strings.Replace(orphanedMaskJSON, `"analysis": "pro-m"`, `"analysis": "old-m"`, 1)
+	native := strings.Replace(hosted, "openai-compat", "ollama", 1)
+	fallback := strings.Replace(native, `"chat": "chat-m"`, `"chat": "primary-m"`, 1)
+	fallback = strings.Replace(fallback, `"models": {`, `"models": {
+    "primary-m": {"name": "primary", "provider": "ollama", "type": "dense",
+      "capabilities": ["chat", "stream"], "fallbacks": ["chat-m"]},`, 1)
+	for _, tc := range []struct {
+		name, body string
+		refuse     bool
+	}{
+		{"primary loses verification", native, true},
+		{"fallback loses verification", fallback, true},
+		{"type still verifies chat", hosted, false},
+		{"embedding already lacked its floor", strings.Replace(native, `"chat": "chat-m"`, `"embedding": "chat-m"`, 1), false},
+		{"another role keeps the list", strings.Replace(native, `"chat-m": {`, `"chat-m": {"capabilities": ["chat", "generate", "stream"],`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, tc.body)
+			before := h.targetBytes(t)
+			change := routeChange("analysis", "ollama", "coder-model", "chat", "stream", "tool_call")
+			change.AssertCapabilities = nil // pick an existing model without editing its checklist
+			accepted, _, res := applyOutcome(t, h, change)
+			if !tc.refuse {
+				if !accepted {
+					t.Fatalf("retarget introduced no shortfall: %+v", res)
+				}
+				return
+			}
+			want := Diagnostic{Code: codeEligibilityUnknown, SubjectKind: "use_case", SubjectName: "chat", Blocking: true}
+			if res.Status != "diagnostics" || !slices.Equal(res.Diagnostics, []Diagnostic{want}) {
+				t.Fatalf("retarget = %+v, want a blocking unverified chat diagnostic", res)
+			}
+			if !bytes.Equal(h.targetBytes(t), before) {
+				t.Fatal("a refused retarget rewrote the configuration")
+			}
+		})
 	}
 }
 
@@ -354,15 +398,18 @@ type applyGatesCard struct {
 }
 
 type applyGatesCase struct {
-	Name                string         `json:"name"`
-	Base                string         `json:"base"`
-	UseCase             string         `json:"useCase"`
-	Card                applyGatesCard `json:"card"`
-	Touched             []string       `json:"touched"`
-	Asks                []string       `json:"asks"`
-	Refused             []string       `json:"refused"`
-	Picker              []string       `json:"picker"`
-	RefusedForEveryCard string         `json:"refusedForEveryCard"`
+	Name    string         `json:"name"`
+	Base    string         `json:"base"`
+	UseCase string         `json:"useCase"`
+	Card    applyGatesCard `json:"card"`
+	// Asserts (#459): whether the change carries the user's assertion, as the
+	// route editor decides it. Never inferred from the type.
+	Asserts             *bool    `json:"asserts"`
+	Touched             []string `json:"touched"`
+	Asks                []string `json:"asks"`
+	Refused             []string `json:"refused"`
+	Picker              []string `json:"picker"`
+	RefusedForEveryCard string   `json:"refusedForEveryCard"`
 	// Exposed (#512): use case → the capabilities its route runs with once
 	// the change is applied.
 	Exposed map[string][]string `json:"exposed"`
@@ -405,7 +452,8 @@ func (f applyGatesFixture) baseDocument(t *testing.T, name string) string {
 }
 
 // change is the route change the editor stages for the card: its exposure,
-// fully known, and the acknowledgement the case expects to be asked for.
+// fully known, the user's assertion exactly where the case says the editor
+// sends one (asserts), and the acknowledgement the case expects to be asked for.
 func (c applyGatesCase) change() Change {
 	exposed := canonicalCaps(c.Card.ExposedCaps...)
 	change := Change{
@@ -415,6 +463,9 @@ func (c applyGatesCase) change() Change {
 			Caps: exposed, KnownCaps: append([]string{}, provider.CanonicalCapabilityNames...),
 		},
 		ExposedCaps: exposed,
+	}
+	if *c.Asserts {
+		change.AssertCapabilities = append([]string{}, exposed...)
 	}
 	if len(c.Asks) > 0 {
 		change = confirmUnknown(change, c.Asks...)
@@ -457,6 +508,9 @@ func TestApplyGatesFixture(t *testing.T) {
 	}
 
 	for _, tc := range fixture.Cases {
+		if tc.Asserts == nil {
+			t.Fatalf("case %q: asserts is required, never inferred from the type", tc.Name)
+		}
 		t.Run(tc.Name, func(t *testing.T) {
 			if tc.RefusedForEveryCard == "" && !slices.Equal(tc.Picker, tc.Refused) {
 				t.Fatalf("fixture: picker %v and refused %v disagree without refusedForEveryCard", tc.Picker, tc.Refused)
@@ -469,7 +523,7 @@ func TestApplyGatesFixture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gates, result := deriveApplyGates(context.Background(), request, doc, doc, nil, storeDecision{State: storeUnavailable})
+			gates, result := deriveApplyGates(context.Background(), request, doc, doc, nil, storeDecision{State: storeUnavailable}, nil)
 			if result != nil {
 				t.Fatalf("deriveApplyGates = %+v", result)
 			}
@@ -522,7 +576,7 @@ func checkExposedAfter(t *testing.T, request SettingsApplyRequest, doc *config.D
 // a new shortfall Apply refuses, naming planning.
 func TestApplyRetargetTakingTheOnlyListAwayChecksATouchedFallback(t *testing.T) {
 	const target = `{
-  "providers": {"ollama": {"base_url": "http://localhost:11434"}},
+  "providers": {"ollama": {"base_url": "http://localhost:11434", "api_format": "openai-compat"}},
   "models": {
     "agent-m": {"name": "shared-model", "provider": "ollama", "type": "dense",
       "capabilities": ["chat", "stream", "tool_call"]},

@@ -48,6 +48,8 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   config_invalid: 'The configuration was rejected while loading.',
   agent_role_missing: 'No usable agent role is configured.',
   agent_capabilities_insufficient: 'The agent model must support chat, stream, and tool_call.',
+  agent_capabilities_unverified:
+    'Not every capability the agent model needs (chat, stream, tool_call) has been verified.',
   provider_endpoint_unsupported: 'This provider endpoint is not a usable URL.',
   projection_limited: 'Configuration is too large to display in full.',
   duplicate_keys: 'Duplicate JSON keys make this configuration read-only.',

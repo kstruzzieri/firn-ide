@@ -393,7 +393,8 @@ func (s *Service) SaveGolemProfileAs(req SaveGolemProfileAsRequest) (GolemProfil
 		// duplicate (§4.8 refuses Save for Missing and Invalid alike).
 		return profileSaveDiagnostics("active_config_invalid"), nil
 	}
-	if projection := buildSettingsProjection(loaded, nil); projection.State != "ready" {
+	// State alone is read: no evidence is needed.
+	if projection := buildSettingsProjection(loaded, nil, capabilityEvidence{}); projection.State != "ready" {
 		// Limited (read-only or unsafe identifiers): §4.8's duplicate-era rule
 		// — Save requires a valid applied source at state 'ready'.
 		return profileSaveDiagnostics("active_config_invalid"), nil

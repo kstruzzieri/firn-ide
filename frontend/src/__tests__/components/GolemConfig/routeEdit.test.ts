@@ -18,6 +18,7 @@ import {
   type DraftBaseProjection,
   type RouteChange,
 } from '../../../types/golemConfig';
+import { listedFacts } from '../../helpers/capabilityFacts';
 
 const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   role: 'chat-role',
@@ -25,7 +26,7 @@ const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -63,7 +64,7 @@ const variants: Record<string, Seed> = {
     defined: model({
       role: 'completion-role',
       routedUseCases: [],
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
     }),
   }),
   inactiveThink: seed({ think: 'auto' }),
@@ -423,6 +424,7 @@ describe('card helpers', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
       capabilityFacts: { caps: GPT5, knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: GPT5,
+      assertCapabilities: GPT5, // [#459] an exposure the roles lack: the user's edit
       thinkMode: '',
       confirmUnknown: false,
     });

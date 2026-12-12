@@ -429,16 +429,16 @@ func assertNoRequiredNilCollections(t *testing.T, where string, value any) {
 func TestContractResultCollectionsNeverMarshalNull(t *testing.T) {
 	// The pure projection builder, on the branches that carry no entities.
 	assertNoRequiredNilCollections(t, "missing",
-		buildSettingsProjection(loadedAgentConfig{Origin: originUserConfig}, ErrAgentConfigMissing))
+		projectConfigOnly(loadedAgentConfig{Origin: originUserConfig}, ErrAgentConfigMissing))
 	assertNoRequiredNilCollections(t, "invalid",
-		buildSettingsProjection(loadedAgentConfig{Origin: originUserConfig}, ErrAgentConfigInvalid))
+		projectConfigOnly(loadedAgentConfig{Origin: originUserConfig}, ErrAgentConfigInvalid))
 	// A syntactically fine document with no providers, models or defaults: the
 	// ready branch with every collection legitimately empty.
-	empty := buildSettingsProjection(projectionLoaded(&config.Config{}), nil)
+	empty := projectConfigOnly(projectionLoaded(&config.Config{}), nil)
 	assertNoRequiredNilCollections(t, "ready-empty", empty)
 	assertNoRequiredNilCollections(t, "ready-empty-clone", empty.clone())
 	// A populated document, so the per-model capability slices are walked too.
-	populated := buildSettingsProjection(projectionLoaded(projectionConfig()), nil)
+	populated := projectConfigOnly(projectionLoaded(projectionConfig()), nil)
 	assertNoRequiredNilCollections(t, "ready", populated)
 	assertNoRequiredNilCollections(t, "ready-clone", populated.clone())
 

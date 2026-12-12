@@ -17,6 +17,7 @@ import {
   type RouteChange,
 } from '../../../types/golemConfig';
 import { expectSpansMatchHeaders, headerLabels } from '../../helpers/tableHeaders';
+import { derivedFacts, listedFacts, assertIfEdited } from '../../helpers/capabilityFacts';
 
 const model: ModelProjection = {
   role: 'chat-role',
@@ -24,7 +25,7 @@ const model: ModelProjection = {
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -378,21 +379,25 @@ describe('route editor Done (firn-ide#284)', () => {
 const thinking = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   ...model,
   effectiveCapabilities: ['chat', 'stream', 'thinking'],
-  capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
   exposedCapabilities: ['chat', 'stream', 'thinking'],
   thinkMode: 'auto',
   ...over,
 });
-const change = (over: Partial<RouteChange> = {}): RouteChange => ({
-  kind: 'route',
-  useCase: 'chat',
-  modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
-  capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
-  exposedCaps: ['chat', 'stream', 'thinking'],
-  thinkMode: 'always',
-  confirmUnknown: false,
-  ...over,
-});
+const change = (over: Partial<RouteChange> = {}): RouteChange =>
+  assertIfEdited(
+    {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream', 'thinking'],
+      thinkMode: 'always',
+      confirmUnknown: false,
+      ...over,
+    },
+    over
+  );
 /** Exactly what the workspace hands over: the projection of the staged changes. */
 const renderProjected = (
   routes: { useCase: string; role: string }[],
@@ -922,7 +927,7 @@ describe('a join that writes no capability list (#512)', () => {
       ...model,
       modelName: 'chat-model',
       effectiveCapabilities: derivedDense,
-      capabilityFacts: { caps: derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(derivedDense),
       exposedCapabilities: derivedDense,
     },
     {
@@ -931,7 +936,7 @@ describe('a join that writes no capability list (#512)', () => {
       modelName: 'shared-model',
       type: 'embedding',
       effectiveCapabilities: ['embed'],
-      capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['embed']),
       exposedCapabilities: ['embed'],
       routedUseCases: ['embedding'],
     },
@@ -962,17 +967,263 @@ describe('a join that writes no capability list (#512)', () => {
     expect(row).toHaveTextContent('needs embed');
   });
 
-  it('reads a route Incompatible once the selector loses the only list it ran on', () => {
+  it('[#459] reads a hand-declared dense join on an embedding model by the type it brings', () => {
+    // #512's shared join: chat joins embed-model as dense with exactly what
+    // dense derives, writing no list. go-llm's type answers are the union over
+    // the roles, dense included, so chat is answered: never "Not verified".
+    const embedder: ModelProjection = {
+      ...model,
+      role: 'embed-role',
+      modelName: 'embed-model',
+      type: 'embedding',
+      effectiveCapabilities: ['embed'],
+      capabilityFacts: derivedFacts(['embed']),
+      exposedCapabilities: ['embed'],
+      routedUseCases: ['embedding'],
+    };
+    renderProjected(
+      [
+        { useCase: 'embedding', role: 'embed-role' },
+        { useCase: 'chat', role: 'chat-role' },
+      ],
+      [embedder, { ...model, routedUseCases: ['chat'] }],
+      change({
+        useCase: 'chat',
+        modelFacts: { provider: 'hosted', model: 'embed-model', type: 'dense' },
+        capabilityFacts: { caps: derivedDense, knownCaps: derivedDense },
+        exposedCaps: derivedDense,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      })
+    );
+    const row = screen.getByTestId('route-row-chat');
+    expect(within(row).queryByText('Not verified')).not.toBeInTheDocument();
+    expect(within(row).getByText('Modified')).toBeInTheDocument();
+  });
+
+  it('[#459] reads a staged route Ready again once the departure that took its list is withdrawn', () => {
+    // planning was staged onto shared-model while agent's departure took the
+    // list (so it carries the unlisted facts); the departure is withdrawn.
+    // The list answers again: the row reads it, not the facts it was staged with.
+    const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const open = { caps: derivedDense, knownCaps: derivedDense };
+    const owner: ModelProjection = {
+      ...model,
+      role: 'agent-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: agentList,
+      capabilityFacts: listedFacts(agentList),
+      unlistedFacts: open,
+      exposedCapabilities: agentList,
+      capabilityOverride: agentList,
+      routedUseCases: ['agent'],
+    };
+    const planner: ModelProjection = {
+      ...model,
+      role: 'plan-role',
+      modelName: 'plan-model',
+      routedUseCases: ['planning'],
+    };
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'planning', role: 'plan-role' },
+      ],
+      [owner, planner],
+      change({
+        useCase: 'planning',
+        modelFacts: { provider: 'hosted', model: 'shared-model', type: 'dense' },
+        capabilityFacts: { caps: [...derivedDense], knownCaps: [...derivedDense] },
+        exposedCaps: derivedDense,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      })
+    );
+    const row = screen.getByTestId('route-row-planning');
+    expect(within(row).queryByText('Not verified')).not.toBeInTheDocument();
+  });
+
+  it('[#459] reads a staged route Not verified once a later departure takes its list away', () => {
+    // planning was staged onto shared-model while agent-role's list (tool_call
+    // yes) was there; agent is staged away after. The staged row reads what
+    // the model answers without the list, not the facts it was staged with.
+    const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const open = { caps: derivedDense, knownCaps: derivedDense };
+    const owner: ModelProjection = {
+      ...model,
+      role: 'agent-role',
+      modelName: 'shared-model',
+      effectiveCapabilities: agentList,
+      capabilityFacts: listedFacts(agentList),
+      unlistedFacts: open,
+      exposedCapabilities: agentList,
+      capabilityOverride: agentList,
+      routedUseCases: ['agent'],
+    };
+    const planner: ModelProjection = {
+      ...model,
+      role: 'plan-role',
+      modelName: 'plan-model',
+      routedUseCases: ['planning'],
+    };
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'agent-role' },
+        { useCase: 'planning', role: 'plan-role' },
+      ],
+      [owner, planner],
+      change({
+        useCase: 'planning',
+        modelFacts: { provider: 'hosted', model: 'shared-model', type: 'dense' },
+        capabilityFacts: { caps: agentList, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: agentList,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      }),
+      change({
+        useCase: 'agent',
+        modelFacts: { provider: 'hosted', model: 'agent-model', type: 'dense' },
+        capabilityFacts: { caps: agentList, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: agentList,
+        thinkMode: '',
+      })
+    );
+    const row = screen.getByTestId('route-row-planning');
+    expect(within(row).getByText('Not verified')).toBeInTheDocument();
+  });
+
+  it.each(['primary', 'fallback'])(
+    '[#459] marks a %s that loses verification even when the exposed ticks stay the same',
+    (position) => {
+      const shared: ModelProjection = {
+        ...model,
+        modelName: 'shared-model',
+        effectiveCapabilities: derivedDense,
+        exposedCapabilities: derivedDense,
+        capabilityFacts: listedFacts(derivedDense),
+        unlistedFacts: { caps: [], knownCaps: [] },
+      };
+      const owner = {
+        ...shared,
+        role: 'analysis-role',
+        capabilityOverride: derivedDense,
+        routedUseCases: ['analysis'],
+      };
+      const primary = { ...model, role: 'primary', fallbacks: [shared.role] };
+      renderProjected(
+        [
+          { useCase: 'analysis', role: owner.role },
+          { useCase: 'chat', role: position === 'primary' ? shared.role : primary.role },
+        ],
+        position === 'primary' ? [shared, owner] : [shared, owner, primary],
+        change({
+          useCase: 'analysis',
+          modelFacts: { provider: 'hosted', model: 'other-model', type: 'dense' },
+          capabilityFacts: { caps: derivedDense, knownCaps: derivedDense },
+          exposedCaps: derivedDense,
+          assertCapabilities: undefined,
+          thinkMode: '',
+        })
+      );
+      const row = screen.getByTestId('route-row-chat');
+      const status = within(row).getByText('Not verified');
+      expect(status).toHaveAttribute('data-tone', 'bad');
+      expect(status).toHaveTextContent(
+        position === 'primary' ? 'needs chat, stream' : 'fallback chat-role needs chat, stream'
+      );
+    }
+  );
+
+  it('[#459] keeps a definite agent failure visible when its fallback loses verification', () => {
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const fallback = {
+      ...model,
+      role: 'backup',
+      modelName: 'shared-model',
+      capabilityFacts: listedFacts(list),
+      exposedCapabilities: list,
+      unlistedFacts: { caps: [], knownCaps: [] },
+      routedUseCases: ['agent'],
+    };
+    renderProjected(
+      [
+        { useCase: 'agent', role: 'primary' },
+        { useCase: 'analysis', role: 'owner' },
+      ],
+      [
+        { ...model, role: 'primary', routedUseCases: ['agent'], fallbacks: ['backup'] },
+        fallback,
+        { ...fallback, role: 'owner', capabilityOverride: list, routedUseCases: ['analysis'] },
+      ],
+      change({
+        useCase: 'analysis',
+        modelFacts: { provider: 'hosted', model: 'other-model', type: 'dense' },
+      })
+    );
+    const row = screen.getByTestId('route-row-agent');
+    expect(within(row).getByText('Incompatible')).toHaveTextContent('needs tool_call');
+  });
+
+  it('[#459] prioritizes a definite no over an earlier unverified fallback after list loss', () => {
+    const fallback = (role: string, knownCaps: CapabilityName[]): ModelProjection => ({
+      ...model,
+      role,
+      modelName: role,
+      effectiveCapabilities: derivedDense,
+      exposedCapabilities: derivedDense,
+      capabilityFacts: listedFacts(derivedDense),
+      unlistedFacts: { caps: [], knownCaps },
+    });
+    const first = fallback('unknown', []);
+    const second = fallback('refused', ['stream']);
+    const owner = (m: ModelProjection, useCase: string) => ({
+      ...m,
+      role: useCase,
+      capabilityOverride: derivedDense,
+      routedUseCases: [useCase],
+    });
+    const move = (useCase: string) =>
+      change({
+        useCase,
+        modelFacts: { provider: 'hosted', model: `new-${useCase}`, type: 'dense' },
+        capabilityFacts: { caps: derivedDense, knownCaps: derivedDense },
+        exposedCaps: derivedDense,
+        assertCapabilities: undefined,
+        thinkMode: '',
+      });
+    renderProjected(
+      [
+        { useCase: 'chat', role: model.role },
+        { useCase: 'analysis', role: 'analysis' },
+        { useCase: 'summarize', role: 'summarize' },
+      ],
+      [
+        { ...model, fallbacks: [first.role, second.role] },
+        first,
+        second,
+        owner(first, 'analysis'),
+        owner(second, 'summarize'),
+      ],
+      move('analysis'),
+      move('summarize')
+    );
+    const row = screen.getByTestId('route-row-chat');
+    expect(within(row).getByText('Incompatible')).toHaveTextContent(
+      'fallback refused needs chat, stream'
+    );
+  });
+
+  it('[#459] reads a route Not verified once the selector loses the only list it ran on', () => {
     // agent's role holds shared-model's only list; planning's role derives and
     // shows that list. agent moving to its own model takes the list along, so
-    // planning is left with what Dense derives: no tool_call.
+    // what the list answered is open again: tool_call has no other answer.
     const agentList: CapabilityName[] = ['chat', 'stream', 'tool_call'];
     const onShared = (role: string, useCase: string, list?: CapabilityName[]): ModelProjection => ({
       ...model,
       role,
       modelName: 'shared-model',
       effectiveCapabilities: list ?? derivedDense,
-      capabilityFacts: { caps: list ?? derivedDense, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(agentList),
       exposedCapabilities: agentList,
       ...(list === undefined ? {} : { capabilityOverride: list }),
       routedUseCases: [useCase],
@@ -992,8 +1243,9 @@ describe('a join that writes no capability list (#512)', () => {
       })
     );
     const row = screen.getByTestId('route-row-planning');
-    expect(within(row).getByText('Incompatible')).toBeInTheDocument();
-    expect(row).toHaveTextContent('needs tool_call');
+    expect(within(row).getByText('Not verified')).toBeInTheDocument();
+    expect(within(row).queryByText('Incompatible')).not.toBeInTheDocument();
+    expect(row).toHaveTextContent('tool_call');
   });
 });
 
@@ -1056,6 +1308,8 @@ describe('Defined models — Assign (wave 4d)', () => {
         modelFacts: { provider: 'hosted', model: spare.modelName, type: 'dense' },
         capabilityFacts: spare.capabilityFacts,
         exposedCaps: [...(eligible ? wide : narrow)],
+        // [#459] The other route's checklist was edited: it asserts this set.
+        assertCapabilities: [...(eligible ? wide : narrow)],
         thinkMode: '',
         confirmUnknown: false,
       };
@@ -1091,6 +1345,185 @@ describe('Defined models — Assign (wave 4d)', () => {
       }
     }
   );
+
+  it('[#459] judges Assign on what the model answers once the draft takes its list away', async () => {
+    // chat-role holds spare-m's only list (tool_call yes) and routes chat;
+    // chat is staged away, so spare-m answers what it says without a list:
+    // no tool_call. agent is not offered, as the picker would not offer it.
+    const p = props();
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const open = {
+      caps: ['chat', 'generate', 'stream'] as CapabilityName[],
+      knownCaps: ['chat', 'generate', 'stream'] as CapabilityName[],
+    };
+    const owner: ModelProjection = {
+      ...model,
+      modelName: 'spare-m',
+      effectiveCapabilities: list,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+      capabilityOverride: list,
+      routedUseCases: ['chat'],
+    };
+    const target: ModelProjection = {
+      ...spare,
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+    };
+    const away: RouteChange = {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const draft = stageChange(p.draft, away, new KeyVault(new Map()));
+    const models = [owner, target];
+    const projected = projectDraft({ routes: p.routes, models }, draft);
+    render(
+      <RoutingCard
+        {...p}
+        models={models}
+        draft={draft}
+        changes={projected.changes}
+        rows={projected.routeRows}
+        selectorUseCases={projected.selectorUseCases}
+        routeReach={projected.routeReach}
+        reachGroups={projected.reachGroups}
+      />
+    );
+    await userEvent.click(assign());
+    expect(optionNamed('agent')).toHaveAttribute('aria-disabled', 'true');
+    expect(optionNamed('agent')).toHaveTextContent('agent needs tool_call');
+  });
+
+  it('[#459] keeps an untouched open editor on what the model holds as the draft moves', async () => {
+    // Assign opens analysis on spare-m while agent-role still owns its list;
+    // agent is staged away while that editor stays open. Done, untouched,
+    // must follow the draft: no assertion of the list that left.
+    const p = { ...props(), routes: [{ useCase: 'agent', role: 'chat-role' }] };
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const open = { caps: derived, knownCaps: derived };
+    const owner: ModelProjection = {
+      ...model,
+      modelName: 'spare-m',
+      effectiveCapabilities: list,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+      capabilityOverride: list,
+      routedUseCases: ['agent'],
+    };
+    const target: ModelProjection = {
+      ...spare,
+      effectiveCapabilities: derived,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+    };
+    const models = [owner, target];
+    const away: RouteChange = {
+      kind: 'route',
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      capabilityFacts: { caps: list, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: list,
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const card = (draft: ReturnType<typeof cleanDraft>) => {
+      const projected = projectDraft({ routes: p.routes, models }, draft);
+      return (
+        <RoutingCard
+          {...p}
+          models={models}
+          draft={draft}
+          changes={projected.changes}
+          rows={projected.routeRows}
+          selectorUseCases={projected.selectorUseCases}
+          routeReach={projected.routeReach}
+          reachGroups={projected.reachGroups}
+        />
+      );
+    };
+    const { rerender } = render(card(p.draft));
+    await userEvent.click(assign());
+    await userEvent.click(optionNamed('analysis'));
+    expect(screen.getByLabelText(/^tool_call/)).toBeChecked();
+    rerender(card(stageChange(p.draft, away, new KeyVault(new Map()))));
+    expect(screen.getByLabelText(/^tool_call/)).not.toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(p.onStage).toHaveBeenCalledTimes(1);
+    const sent = p.onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(derived);
+    expect(sent.assertCapabilities).toBeUndefined();
+  });
+
+  it('[#459] asserts nothing for an untouched Assign onto a model whose list leaves', async () => {
+    // chat-role holds spare-m's only list and agent is staged away. Assigning
+    // analysis to spare-m opens its editor on what spare-m holds after the
+    // draft (what it derives), so Done stages no list: the departed owner's
+    // set is never asserted on the user's behalf. (agent leaves before the
+    // analysis join in stable-id order, so no lock.)
+    const p = { ...props(), routes: [{ useCase: 'agent', role: 'chat-role' }] };
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const open = { caps: derived, knownCaps: derived };
+    const owner: ModelProjection = {
+      ...model,
+      modelName: 'spare-m',
+      effectiveCapabilities: list,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+      capabilityOverride: list,
+      routedUseCases: ['agent'],
+    };
+    const target: ModelProjection = {
+      ...spare,
+      effectiveCapabilities: derived,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+    };
+    const away: RouteChange = {
+      kind: 'route',
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const draft = stageChange(p.draft, away, new KeyVault(new Map()));
+    const models = [owner, target];
+    const projected = projectDraft({ routes: p.routes, models }, draft);
+    render(
+      <RoutingCard
+        {...p}
+        models={models}
+        draft={draft}
+        changes={projected.changes}
+        rows={projected.routeRows}
+        selectorUseCases={projected.selectorUseCases}
+        routeReach={projected.routeReach}
+        reachGroups={projected.reachGroups}
+      />
+    );
+    await userEvent.click(assign());
+    await userEvent.click(optionNamed('analysis'));
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(p.onStage).toHaveBeenCalledTimes(1);
+    const sent = p.onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(derived);
+    expect(sent.assertCapabilities).toBeUndefined();
+  });
 
   // #348: the band's description joins it through `.subgroup + .empty`, an
   // adjacency the stylesheet cannot see. Anything rendered between the two
@@ -1162,41 +1595,6 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(p.onStage).toHaveBeenCalledTimes(1);
     expect(p.onStage.mock.calls[0][0][0].modelFacts.model).toBe('spare-m');
     expect(p.onStage.mock.calls[0][0][0].useCase).toBe('chat');
-  });
-
-  it('names the chain in a reason when a use case reaches the model through a fallback', async () => {
-    // [#311] agent runs on agent-role and falls back to mid-role, a second
-    // role on spare-m. Joining chat onto spare-m with its own set (not what
-    // dense derives) is an override that gates mid-role, which agent
-    // reaches: the reason says so, and how.
-    const p = props();
-    const agentRole: ModelProjection = {
-      ...model,
-      role: 'agent-role',
-      modelName: 'agent-model',
-      effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-      capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
-      exposedCapabilities: ['chat', 'stream', 'tool_call'],
-      routedUseCases: ['agent'],
-      fallbacks: ['mid-role'],
-    };
-    const mid: ModelProjection = {
-      ...spare,
-      role: 'mid-role',
-      routedUseCases: ['agent'],
-      removable: false,
-    };
-    render(
-      <RoutingCard
-        {...p}
-        routes={[...p.routes, { useCase: 'agent', role: 'agent-role' }]}
-        models={[model, agentRole, mid, spare]}
-      />
-    );
-    await userEvent.click(assign());
-    expect(
-      within(optionNamed('chat')).getByText('agent (via agent-role → mid-role) needs tool_call')
-    ).toBeInTheDocument();
   });
 
   it('walks the list with the arrows, closes on Escape and returns focus to Assign', async () => {

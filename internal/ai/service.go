@@ -20,6 +20,7 @@ import (
 	"firn/internal/filesystem"
 	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
 	"github.com/kstruzzieri/go-llm/config"
+	"github.com/kstruzzieri/go-llm/fingerprint"
 	"github.com/kstruzzieri/go-llm/golem"
 
 	"github.com/google/uuid"
@@ -131,9 +132,16 @@ type serviceBinding struct {
 // outcome shared by settings, Status, and StartTurn. Backend-only, never
 // serialized. Pointer and configEpoch are guarded by Service.snapshotMu.
 type loadedSnapshot struct {
+	// loaded is the load outcome itself, kept so capability evidence is
+	// explained on every read without reloading the file (#459, decision
+	// Q6). Its config holds only env and file keys (a keychain key is never
+	// in it); it never leaves the backend.
+	loaded loadedAgentConfig
+	// projection is the config-only projection: its origin and provider
+	// names. What Settings returns is liveProjection, with evidence.
 	projection    SettingsProjection
-	target        *providerTarget // selected agent target; nil when unresolvable
-	targetErr     error           // config loaded but agent target unresolvable
+	target        *providerTarget // selected agent destination; nil when unresolvable. The capability floor is checked per send (resolveTargetLocked)
+	targetErr     error           // config loaded but agent destination unresolvable
 	loadErr       error           // discovery/load failed (sentinel-wrapped)
 	lexicalPath   string          // backend-only; Phase 3 apply verification
 	canonicalPath string          // backend-only; per-binding protection input
@@ -163,6 +171,8 @@ type Service struct {
 	storeCancel context.CancelFunc
 	credStore   CredentialStore
 	creds       *credentialCache
+	// evidence is go-llm's shared capability store, read-only (#459).
+	evidence *evidenceStore
 
 	lifecycleMu   sync.Mutex
 	closing       bool
@@ -255,6 +265,7 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		storeCancel:    storeCancel,
 		credStore:      newPlatformCredentialStore(),
 		creds:          newCredentialCache(),
+		evidence:       newEvidenceStore(os.Getenv),
 		active:         make(map[string]*activeRun),
 		conversations:  make(map[string]*conversationRecord),
 		closeDone:      make(chan struct{}),
@@ -328,13 +339,15 @@ func (s *Service) snapshotOrBuild() *loadedSnapshot {
 }
 
 // buildSnapshotLocked loads the config once and derives projection + run
-// target from that single outcome. The expanded config is NOT retained
-// (minimal secret residency). Caller holds snapshotMu.
+// target from that single outcome. The loaded config is retained, backend
+// only, so capability evidence is explained on each read (#459): it holds env
+// and file keys only, never a keychain key. Caller holds snapshotMu.
 func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 	loaded, err := s.loadConfig()
 	s.configEpoch++
 	sn := &loadedSnapshot{
-		projection:    buildSettingsProjection(loaded, err),
+		loaded:        loaded,
+		projection:    buildSettingsProjection(loaded, err, capabilityEvidence{}),
 		loadErr:       err,
 		lexicalPath:   loaded.LexicalPath,
 		canonicalPath: loaded.SourcePath,
@@ -342,7 +355,7 @@ func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 	}
 	if err == nil {
 		sn.credRows = buildCredentialRows(loaded)
-		target, terr := ResolveAgentTarget(loaded.Config)
+		target, terr := resolveAgentDestination(loaded.Config)
 		if terr != nil {
 			sn.targetErr = terr
 		} else {
@@ -802,6 +815,9 @@ func (s *Service) BindRepository(repoPath string) (RepositoryIdentity, string, e
 	next := &serviceBinding{identity: identity, repoRoot: root, policy: LoadScopePolicy(s.fs, root)}
 	next.policy.Attach() // bounded manifest reload before exposure
 	s.setBinding(next)
+	// A capability store under the new root is refused to memory, as Golem
+	// refuses it, so Golem chat's file tools never reach it (#459).
+	s.evidence.rebind(root)
 	for _, rec := range idle {
 		// Retirement closes idle runners immediately. A runtime that fails to
 		// quiesce on a repository switch is host-visible only here.
@@ -903,7 +919,122 @@ func (s *Service) resolveTargetLocked(policy *ScopePolicy) (*providerTarget, uin
 	if sn.targetErr != nil {
 		return nil, 0, sn.targetErr
 	}
+	// The floor reads the store now, not when the snapshot was built: an
+	// answer golem saved, or one that expired, counts from this send (#459).
+	sel := modelSelector{provider: sn.target.destination.Provider, model: sn.target.destination.Model}
+	if err := agentFloorError(s.snapshotExplainer(sn).explain(sn.loaded.Config, &sel, forGate), *sn.target); err != nil {
+		return nil, 0, err
+	}
 	return sn.target, sn.epoch, nil
+}
+
+// explainer reads the capability store for a config whose source origin is
+// workingDirectory or not (a working-directory config never reads the
+// keychain, so its keyless providers are keyless). It only reads: nothing is
+// listed or probed (#459).
+func (s *Service) explainer(workingDirectory bool) evidenceExplainer {
+	return s.explainerWith(workingDirectory, nil)
+}
+
+// explainerWith is explainer with the key bytes the calling Settings, Reload
+// or Apply read or wrote (transientKeys), for that call's projection only.
+func (s *Service) explainerWith(workingDirectory bool, keys transientKeys) evidenceExplainer {
+	return s.explainerKeyed(func(cfg *config.Config) func(string) string {
+		return s.evidenceKeyFor(cfg, workingDirectory, keys)
+	})
+}
+
+// profileExplainer reads capabilities for a credential-free profile. Native
+// Ollama can still use its anonymous digest. No account's access or listing
+// crosses into the preview.
+func (s *Service) profileExplainer() evidenceExplainer {
+	return s.explainerKeyed(func(*config.Config) func(string) string {
+		return func(string) string { return keyNotHeld }
+	})
+}
+
+func (s *Service) explainerKeyed(keys func(*config.Config) func(string) string) evidenceExplainer {
+	return func(cfg *config.Config, only *modelSelector, purpose explainPurpose) capabilityEvidence {
+		var ev capabilityEvidence
+		s.evidence.read(s.baseCtx, func(r fingerprint.EvidenceReader, status string) {
+			var err error
+			if ev, err = explainEvidence(s.baseCtx, cfg, keys(cfg), r, status, purpose, only); err != nil {
+				ev = capabilityEvidence{} // the Service is closing
+			}
+		})
+		return ev
+	}
+}
+
+// LoadGolemProfile is the package LoadGolemProfile with the store's evidence
+// for the profile's models (#459).
+func (s *Service) LoadGolemProfile(ctx context.Context, id string) GolemProfileLoadResult {
+	return LoadGolemProfile(ctx, id, s.profileExplainer())
+}
+
+func (s *Service) snapshotExplainer(sn *loadedSnapshot) evidenceExplainer {
+	return s.explainer(sn.loaded.Origin == originWorkingDirectory)
+}
+
+// evidenceKeyFor selects the account for each provider's access and listing
+// (#459). An env or file key takes precedence. A keychain key must be held
+// by the cache for the agent or by this call with a current ticket. Before
+// the first lookup or while the store is locked, a local send is keyless
+// and a remote account is unknown. explainEvidence separately uses the
+// native Ollama transport's anonymous identity for capability digests.
+func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool, keys transientKeys) func(string) string {
+	return func(name string) string {
+		pc := cfg.Providers[name]
+		if pc.APIKey != "" {
+			if strings.Contains(pc.APIKey, "${") {
+				return keyNotHeld
+			}
+			return pc.APIKey
+		}
+		account, ok := credentialAccountForURL(name, pc.BaseURL)
+		if workingDirectory || !ok {
+			return ""
+		}
+		if e, found := s.creds.get(account); found {
+			switch {
+			case e.State == credFound && e.Key != "":
+				return e.Key
+			case e.State == credFound:
+				if k, ok := keys[account]; ok && s.creds.stillFound(account, k.read) {
+					return k.key
+				}
+				return keyNotHeld // a key exists; Firn holds no bytes of it
+			case e.State == credNotFound || e.State == credUnavailable:
+				return ""
+			}
+		}
+		if _, local, err := NormalizeEndpoint(pc.BaseURL); err == nil && local {
+			return ""
+		}
+		return keyNotHeld
+	}
+}
+
+// liveProjection is the snapshot's projection with the capability evidence
+// read now (#459).
+//
+// keys are the key bytes the calling Settings, Reload or Apply read or wrote,
+// for this projection only; nil uses only what the cache holds.
+func (s *Service) liveProjection(sn *loadedSnapshot, keys transientKeys) SettingsProjection {
+	if sn.loadErr != nil || sn.loaded.Config == nil {
+		return sn.projection.clone()
+	}
+	for {
+		ev := s.explainerWith(sn.loaded.Origin == originWorkingDirectory, keys).explain(sn.loaded.Config, nil, forPage)
+		// A key that stopped standing during the read (a newer read or write,
+		// a lock) may have shaped a listing or access answer: read again
+		// without it. Each pass drops at least one key, so this ends.
+		held := keys.stillFound(s.creds)
+		if len(held) == len(keys) {
+			return buildSettingsProjection(sn.loaded, nil, ev)
+		}
+		keys = held
+	}
 }
 
 // ensureAgentCredential looks up the active openai-compat agent's stored key
@@ -1797,8 +1928,9 @@ func (s *Service) Settings() (SettingsProjection, error) {
 	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 
+	var found transientKeys
 	if !skipStore {
-		s.refreshCredentials(s.storeCtx, rows, false, ticket)
+		found = s.refreshCredentials(s.storeCtx, rows, false, ticket)
 	}
 
 	s.bindingGate.RLock()
@@ -1807,7 +1939,7 @@ func (s *Service) Settings() (SettingsProjection, error) {
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: settings rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
+	return mergeCredentialProjection(s.liveProjection(sn, found), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // RetryCredentials prompts the OS credential store for any store-eligible
@@ -1828,6 +1960,7 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 
+	var found transientKeys
 	if !skipStore {
 		var retryRows []credentialRow
 		for _, r := range rows {
@@ -1847,9 +1980,9 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 			retryRows[0] = first
 		}
 		if len(retryRows) > 0 {
-			s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
+			found = s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
 		} else {
-			s.refreshCredentials(s.storeCtx, nil, false, ticket)
+			found = s.refreshCredentials(s.storeCtx, nil, false, ticket)
 		}
 	}
 
@@ -1859,7 +1992,9 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(sn.projection.clone(), sn.credRows, s.creds, s.credStore.Backend()), nil
+	// The keys this retry just read stand for their accounts in its own
+	// projection while the cache holds those reads, as Settings' do (#459).
+	return mergeCredentialProjection(s.liveProjection(sn, found), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
@@ -1893,10 +2028,11 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 		skipStore = skipStore || s.applying.Load()
 		ticket := s.creds.begin()
 		s.bindingGate.Unlock()
+		var found transientKeys
 		if !skipStore {
-			s.refreshCredentials(s.storeCtx, rows, false, ticket)
+			found = s.refreshCredentials(s.storeCtx, rows, false, ticket)
 		}
-		cur := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
+		cur := mergeCredentialProjection(s.liveProjection(sn, found), rows, s.creds, s.credStore.Backend())
 		return SettingsReloadResult{Busy: true, Projection: cur}, nil
 	}
 
@@ -1912,12 +2048,13 @@ func (s *Service) ReloadSettings() (SettingsReloadResult, error) {
 	s.retireCachedRunners("settings-reload")
 	s.bindingGate.Unlock()
 
+	var found transientKeys
 	if !skipStore {
-		s.refreshCredentials(s.storeCtx, rows, false, ticket)
+		found = s.refreshCredentials(s.storeCtx, rows, false, ticket)
 	}
 
 	s.emit(EventGolemStatusChanged, nil)
-	proj := mergeCredentialProjection(sn.projection.clone(), rows, s.creds, s.credStore.Backend())
+	proj := mergeCredentialProjection(s.liveProjection(sn, found), rows, s.creds, s.credStore.Backend())
 	return SettingsReloadResult{Busy: false, Projection: proj}, nil
 }
 
@@ -2131,12 +2268,17 @@ func storeOpAccounts(ops []storeOp) []string {
 }
 
 // applyDoneStoreOpsToCache records the store operations that succeeded, with
-// no extra store read.
-func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
+// no extra store read. It returns each stored key with its write's ticket.
+func (s *Service) applyDoneStoreOpsToCache(done []storeOp) transientKeys {
+	var stored transientKeys
 	for _, op := range done {
 		switch op.Kind {
 		case storeOpSet, storeOpMigrate:
-			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
+			ticket := s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
+			if stored == nil {
+				stored = transientKeys{}
+			}
+			stored[op.Account] = foundRead{key: op.Secret, read: ticket}
 		case storeOpDelete:
 			s.creds.put(op.Account, credEntry{State: credNotFound})
 		}
@@ -2144,6 +2286,7 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 	if len(done) > 0 {
 		s.creds.setStoreState(storeAvailable)
 	}
+	return stored
 }
 
 // errUnknownStoreOp refuses a storeOp built without a kind: it fails like a
@@ -2339,7 +2482,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 	}
 
-	prepared, result, conflictRows := prepareSettingsApplyFor(s.baseCtx, req, mode, storeState, probeOrigin)
+	prepared, result, conflictRows := prepareSettingsApplyFor(s.baseCtx, req, mode, storeState, probeOrigin, s.explainer)
 	if result != nil {
 		if result.Projection != nil {
 			// The conflict projection reads the cache for the target it reloaded
@@ -2351,7 +2494,9 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	}
 	// Both destination sets come from the freshly prepared documents, never
 	// from a draft or a cached snapshot.
-	preSet, postSet := reachableDestinations(prepared.prior), reachableDestinations(prepared.doc.Config())
+	explain := s.explainer(prepared.target.origin == originWorkingDirectory)
+	preSet := reachableDestinations(prepared.prior, explain.explain(prepared.prior, nil, forGate))
+	postSet := reachableDestinations(prepared.doc.Config(), explain.explain(prepared.doc.Config(), nil, forGate))
 	targetDigest := prepared.target.identityDigest()
 	requestDigest := canonicalApplyDigest(req, mode, targetDigest, destinationsOf(preSet), destinationsOf(postSet))
 
@@ -2399,14 +2544,15 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			s.bindingGate.Unlock()
 			gateHeld = false
 
+			var found transientKeys
 			if !skipStore {
-				s.refreshCredentials(storeCtx, rows, false, ticket)
+				found = s.refreshCredentials(storeCtx, rows, false, ticket)
 			}
 
 			s.bindingGate.RLock()
 			if !s.isClosing() {
 				sn2 := s.snapshotOrBuild()
-				merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+				merged := mergeCredentialProjection(s.liveProjection(sn2, found), sn2.credRows, s.creds, s.credStore.Backend())
 				res.Projection = &merged
 			}
 			s.bindingGate.RUnlock()
@@ -2485,7 +2631,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	res.CredentialOutcome = credOutcome
 	if res.Status == "applied" {
 		sn := s.snapshotOrBuild()
-		s.applyDoneStoreOpsToCache(doneOps)
+		stored := s.applyDoneStoreOpsToCache(doneOps)
 		doneAccounts := make(map[string]bool, len(doneOps))
 		for _, op := range doneOps {
 			doneAccounts[op.Account] = true
@@ -2501,14 +2647,23 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		s.bindingGate.Unlock()
 		gateHeld = false
 
+		var found transientKeys
 		if !skipStore && len(unsettled) > 0 {
-			s.refreshCredentials(storeCtx, unsettled, false, ticket)
+			found = s.refreshCredentials(storeCtx, unsettled, false, ticket)
+		}
+		// The keys this Apply stored stand for their accounts in its own
+		// projection while the cache still holds this very write (#459).
+		for account, key := range stored {
+			if found == nil {
+				found = transientKeys{}
+			}
+			found[account] = key
 		}
 
 		s.bindingGate.RLock()
 		if !s.isClosing() {
 			sn2 := s.snapshotOrBuild()
-			merged := mergeCredentialProjection(sn2.projection.clone(), sn2.credRows, s.creds, s.credStore.Backend())
+			merged := mergeCredentialProjection(s.liveProjection(sn2, found), sn2.credRows, s.creds, s.credStore.Backend())
 			res.Projection = &merged
 		}
 		s.bindingGate.RUnlock()
@@ -2570,6 +2725,8 @@ func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode app
 	s.snapshotMu.Unlock()
 	s.retireCachedRunners("settings-write")
 	*after = append(*after, EventGolemStatusChanged)
+	// Both callers replace this with the live projection once the write lock
+	// is released; reading the store here would hold the writer for it.
 	projection := sn.projection.clone()
 	return SettingsApplyResult{Status: "applied", Projection: &projection, Warning: warning}
 }
@@ -2666,7 +2823,8 @@ func (s *Service) PrepareDestinationGrants() (DestinationGrantsResult, error) {
 		// what is wrong with the configuration (§5.4).
 		return DestinationGrantsResult{Status: "config_invalid"}, nil
 	}
-	grants := newRemoteDestinations(nil, reachableDestinations(loaded.Config), s.consent)
+	explain := s.explainer(loaded.Origin == originWorkingDirectory)
+	grants := newRemoteDestinations(nil, reachableDestinations(loaded.Config, explain.explain(loaded.Config, nil, forGate)), s.consent)
 	if len(grants) == 0 {
 		return DestinationGrantsResult{Status: "none"}, nil
 	}
@@ -2736,6 +2894,14 @@ func (s *Service) ConfirmDestinationGrants(token string) (DestinationGrantsResul
 		!constantTimeEqual(loaded.Revision, record.revision) {
 		return DestinationGrantsResult{Status: "conflict"}, nil
 	}
+	// Reachability reads the evidence as it is now (#459, design §2.2): an
+	// answer golem saved since the challenge can change which destinations
+	// Golem would send to, with models.json untouched.
+	explain := s.explainer(loaded.Origin == originWorkingDirectory)
+	fresh := newRemoteDestinations(nil, reachableDestinations(loaded.Config, explain.explain(loaded.Config, nil, forGate)), s.consent)
+	if staleGrants(record.grants, fresh, s.consent) {
+		return DestinationGrantsResult{Status: "conflict"}, nil
+	}
 	if err := s.grantSettingsDestinations(record.grants, &after); err != nil {
 		return DestinationGrantsResult{Status: "uncertain"}, nil
 	}
@@ -2746,6 +2912,28 @@ func (s *Service) ConfirmDestinationGrants(token string) (DestinationGrantsResul
 		after = append(after, EventGolemStatusChanged)
 	}
 	return DestinationGrantsResult{Status: "granted"}, nil
+}
+
+// staleGrants reports whether a challenge's grants no longer match what the
+// evidence gives now: a destination it never asked about needs consent, or
+// one it asked about is neither needed nor already granted.
+func staleGrants(asked, fresh []ReachableDestination, consent *ConsentStore) bool {
+	want := make(map[string]bool, len(asked))
+	for _, d := range asked {
+		want[d.Destination.Digest] = true
+	}
+	for _, d := range fresh {
+		if !want[d.Destination.Digest] {
+			return true
+		}
+		delete(want, d.Destination.Digest)
+	}
+	for digest := range want {
+		if !consent.Has(digest) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close shuts the service down. The first call marks `closing` under
@@ -2811,6 +2999,9 @@ func (s *Service) shutdown(cancels []context.CancelFunc) {
 		}
 	}
 	s.baseCancel()
+	if err := s.evidence.close(); err != nil {
+		log.Printf("ai: capability store close failed") // no cause: it can name a path (§5.4)
+	}
 	// Runner close errors carry runtime/transport text that can embed paths;
 	// host-log the raw joined cause and publish only its fixed projection.
 	if raw := errors.Join(errs...); raw != nil {

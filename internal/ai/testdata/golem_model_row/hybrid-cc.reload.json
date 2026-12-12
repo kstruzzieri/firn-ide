@@ -1,6 +1,7 @@
 {
   "busy": false,
   "projection": {
+    "capabilityStore": "file",
     "credentialStore": {
       "backend": "keychain",
       "state": "available"
@@ -14,6 +15,43 @@
             "chat",
             "stream",
             "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "stream",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "tool_call",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "insert",
+              "source": "explicit",
+              "state": "no"
+            }
           ],
           "knownCaps": [
             "chat",
@@ -56,7 +94,21 @@
         "role": "agent",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -64,6 +116,43 @@
             "chat",
             "stream",
             "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "stream",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "tool_call",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "insert",
+              "source": "explicit",
+              "state": "no"
+            }
           ],
           "knownCaps": [
             "chat",
@@ -105,7 +194,19 @@
         "role": "cc-agent",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        }
       },
       {
         "capabilityFacts": {
@@ -113,6 +214,43 @@
             "chat",
             "stream",
             "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "stream",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "tool_call",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "insert",
+              "source": "explicit",
+              "state": "no"
+            }
           ],
           "knownCaps": [
             "chat",
@@ -157,10 +295,8 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "moe"
-      },
-      {
-        "capabilityFacts": {
+        "type": "moe",
+        "unlistedFacts": {
           "caps": [
             "chat",
             "generate",
@@ -169,11 +305,61 @@
           "knownCaps": [
             "chat",
             "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "stream"
+          ]
+        }
+      },
+      {
+        "capabilityFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
           ]
         },
         "description": "CommandCode GOAT: cheap bulk workhorse. Full $70 allocation ($0.22/$0.66 per 1M), 1M ctx. Summaries, drafts, scaffolds.",
@@ -215,14 +401,50 @@
             "generate",
             "stream"
           ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "type:dense",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "type:dense",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "type:dense",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
           "knownCaps": [
             "chat",
             "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "stream"
           ]
         },
         "description": "CommandCode GOAT: frontier alternate, 500K ctx. Fallback for cc-review.",
@@ -260,14 +482,50 @@
             "generate",
             "stream"
           ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "type:dense",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "type:dense",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "type:dense",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
           "knownCaps": [
             "chat",
             "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "stream"
           ]
         },
         "description": "CommandCode GOAT: only GPT in plan. Fast frontier, zero reasoning-token overhead - interactive quick asks, cross-family judge.",
@@ -302,14 +560,50 @@
             "generate",
             "stream"
           ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
           "knownCaps": [
             "chat",
             "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "stream"
           ]
         },
         "description": "CommandCode GOAT: 98% off promo while it lasts - near-free 1M-ctx burst model.",
@@ -348,14 +642,50 @@
             "generate",
             "stream"
           ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
           "knownCaps": [
             "chat",
             "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "stream"
           ]
         },
         "description": "CommandCode GOAT: analysis/reasoning workhorse, 1M ctx. Reasoning model - needs generous max_tokens.",
@@ -397,14 +727,50 @@
             "generate",
             "stream"
           ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "type:moe",
+              "source": "type",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
           "knownCaps": [
             "chat",
             "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "stream"
           ]
         },
         "description": "CommandCode GOAT: frontier-tier review/consults, 1M ctx. Likely $20 credit tier - single-shot, never loops.",
@@ -440,16 +806,55 @@
           "caps": [
             "chat",
             "generate",
-            "stream"
+            "stream",
+            "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "catalog:qwen3-coder-next",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "catalog:qwen3-coder-next",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "catalog:qwen3-coder-next",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "method": "catalog:qwen3-coder-next",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
           ],
           "knownCaps": [
             "chat",
             "generate",
             "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "tool_call"
           ]
         },
         "description": "Qwen3-Coder-Next MoE - 70.6% SWE-bench, dedicated agentic coding.",
@@ -487,14 +892,46 @@
           "caps": [
             "embed"
           ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "generate",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "stream",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "embed",
+              "method": "catalog:qwen3-embedding",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "tool_call",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
+          ],
           "knownCaps": [
-            "chat",
-            "generate",
-            "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "embed"
           ]
         },
         "description": "Qwen3 embedding - #1 MTEB multilingual, strong code retrieval. llama-swap entry must start llama-server with --embeddings.",
@@ -524,6 +961,43 @@
             "chat",
             "stream",
             "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "stream",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "tool_call",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "insert",
+              "source": "explicit",
+              "state": "no"
+            }
           ],
           "knownCaps": [
             "chat",
@@ -569,14 +1043,65 @@
           "completion"
         ],
         "thinkMode": "",
-        "type": "moe"
+        "type": "moe",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
           "caps": [
             "chat",
-            "generate",
-            "stream"
+            "stream",
+            "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "stream",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "tool_call",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "insert",
+              "source": "explicit",
+              "state": "no"
+            }
           ],
           "knownCaps": [
             "chat",
@@ -616,14 +1141,65 @@
           "chat"
         ],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
           "caps": [
             "chat",
-            "generate",
-            "stream"
+            "stream",
+            "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "stream",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "tool_call",
+              "source": "explicit",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "explicit",
+              "state": "no"
+            },
+            {
+              "capability": "insert",
+              "source": "explicit",
+              "state": "no"
+            }
           ],
           "knownCaps": [
             "chat",
@@ -660,23 +1236,76 @@
         "role": "judge",
         "routedUseCases": [],
         "thinkMode": "",
-        "type": "dense"
+        "type": "dense",
+        "unlistedFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream",
+            "tool_call"
+          ]
+        }
       },
       {
         "capabilityFacts": {
           "caps": [
             "chat",
             "generate",
-            "stream"
+            "stream",
+            "tool_call"
+          ],
+          "evidence": [
+            {
+              "capability": "chat",
+              "method": "catalog:qwen3.5",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "generate",
+              "method": "catalog:qwen3.5",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "stream",
+              "method": "catalog:qwen3.5",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "embed",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "tool_call",
+              "method": "catalog:qwen3.5",
+              "source": "catalog",
+              "state": "yes"
+            },
+            {
+              "capability": "thinking",
+              "source": "none",
+              "state": "unknown"
+            },
+            {
+              "capability": "insert",
+              "source": "none",
+              "state": "unknown"
+            }
           ],
           "knownCaps": [
             "chat",
             "generate",
             "stream",
-            "embed",
-            "tool_call",
-            "thinking",
-            "insert"
+            "tool_call"
           ]
         },
         "description": "Qwen3.5 9B MTP - lightweight FIM / inline completion, simple tasks.",

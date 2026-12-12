@@ -176,7 +176,7 @@ func TestProjectionNoticesProviderNameGolemCannotAddress(t *testing.T) {
 	cfg := projectionConfig()
 	cfg.Providers["b x"] = config.ProviderConfig{BaseURL: "https://b.example.com/v1", APIFormat: "openai-compat"}
 	cfg.Providers["c\x01y"] = config.ProviderConfig{BaseURL: "https://c.example.com/v1", APIFormat: "openai-compat"}
-	p := buildSettingsProjection(loadedAgentConfig{Config: cfg, Origin: originUserConfig, Revision: testSettingsRevision}, nil)
+	p := projectConfigOnly(loadedAgentConfig{Config: cfg, Origin: originUserConfig, Revision: testSettingsRevision}, nil)
 
 	var got []Diagnostic
 	for _, d := range p.Diagnostics {

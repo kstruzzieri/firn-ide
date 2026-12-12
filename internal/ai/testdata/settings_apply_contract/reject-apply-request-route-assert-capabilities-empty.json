@@ -1,0 +1,43 @@
+{
+  "verdict": "reject",
+  "document": "apply_request",
+  "mode": "apply",
+  "value": {
+    "targetRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "source": {
+      "kind": "applied"
+    },
+    "changes": [
+      {
+        "kind": "route",
+        "useCase": "agent",
+        "modelFacts": {
+          "provider": "hosted",
+          "model": "wire-model",
+          "type": "dense"
+        },
+        "capabilityFacts": {
+          "caps": [
+            "chat",
+            "generate",
+            "stream"
+          ],
+          "knownCaps": [
+            "chat",
+            "generate",
+            "stream"
+          ]
+        },
+        "exposedCaps": [
+          "chat",
+          "stream",
+          "tool_call"
+        ],
+        "assertCapabilities": [],
+        "thinkMode": "",
+        "confirmUnknown": false
+      }
+    ],
+    "keys": {}
+  }
+}

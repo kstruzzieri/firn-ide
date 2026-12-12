@@ -21,7 +21,7 @@ import {
 } from '../../../components/GolemConfig/configCloseGuard';
 import * as golemConfig from '../../../types/golemConfig';
 import { ACTIVE_PROFILE_KEY } from '../../../types/golemConfig';
-import { GolemContractError, CAPABILITY_NAMES } from '../../../types/golem';
+import { GolemContractError } from '../../../types/golem';
 import type { CapabilityName, ModelProjection, ProviderProjection } from '../../../types/golem';
 
 jest.mock('../../../wails/bindings', () => ({
@@ -50,6 +50,7 @@ import {
   ReloadGolemSettings,
   RetryGolemCredentials,
 } from '../../../wails/bindings';
+import { listedFacts } from '../../helpers/capabilityFacts';
 
 const testRevision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const movedRevision = 'f'.repeat(64);
@@ -63,7 +64,7 @@ const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -80,7 +81,7 @@ const other = model({
   role: 'other-role',
   modelName: 'gpt-5',
   effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-  capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
   exposedCapabilities: ['chat', 'stream', 'tool_call'],
   routedUseCases: [],
   hasThinkTags: false,
@@ -611,10 +612,7 @@ describe('terminal apply results', () => {
       models: [
         model({
           effectiveCapabilities: ['chat', 'stream', 'thinking'],
-          capabilityFacts: {
-            caps: ['chat', 'stream', 'thinking'],
-            knownCaps: [...CAPABILITY_NAMES],
-          },
+          capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
           exposedCapabilities: ['chat', 'stream', 'thinking'],
           thinkMode: 'auto',
           hasThinkTags: false,
@@ -1396,7 +1394,7 @@ describe('grant-only destination approval', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Approve 2 destinations' }));
 
     expect(
-      await screen.findByText(/configuration changed while this approval was open/, {
+      await screen.findByText(/a model capability answer changed, or it expired/, {
         selector: 'p',
       })
     ).toBeVisible();
@@ -1781,7 +1779,7 @@ describe('alert regions mounted before their messages', () => {
 
     await waitFor(() =>
       expect(region).toHaveTextContent(
-        'The configuration moved while this draft was open, so models.json was not written.'
+        'The configuration or a model capability answer changed while this draft was open, so models.json was not written.'
       )
     );
     expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
@@ -2701,7 +2699,7 @@ describe('route picker floors (wave 4c)', () => {
     role: 'agent-role',
     modelName: 'gpt-5',
     effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-    capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+    capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
     exposedCapabilities: ['chat', 'stream', 'tool_call'],
     routedUseCases: ['agent'],
     fallbacks: ['reason-role'],
@@ -2777,7 +2775,7 @@ describe('selector-wide siblings (firn-ide#315)', () => {
   const thinking = (over: Partial<ModelProjection>) =>
     model({
       effectiveCapabilities: ['chat', 'stream', 'thinking'],
-      capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
       exposedCapabilities: ['chat', 'stream', 'thinking'],
       thinkMode: 'auto',
       hasThinkTags: false,
@@ -2826,7 +2824,7 @@ describe('selector-wide siblings (firn-ide#315)', () => {
     // The projection contract: effective = the declared caps, exposed ⊆ known.
     const declares = (caps: CapabilityName[]) => ({
       effectiveCapabilities: caps,
-      capabilityFacts: { caps, knownCaps: [...CAPABILITY_NAMES] },
+      capabilityFacts: listedFacts(caps),
       exposedCapabilities: caps,
     });
     reload({

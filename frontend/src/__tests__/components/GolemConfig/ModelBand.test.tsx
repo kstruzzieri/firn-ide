@@ -4,9 +4,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { ModelBand, type ModelBandProps } from '../../../components/GolemConfig/ModelBand';
 import { buildModelRows } from '../../../components/GolemConfig/modelRows';
-import { CAPABILITY_NAMES, type CapabilityName, type ModelProjection } from '../../../types/golem';
+import { type CapabilityName, type ModelProjection } from '../../../types/golem';
 import { floorShortfalls } from '../../../types/golemConfig';
 import { expectIdentifierInput } from '../../helpers/identifierInput';
+import { listedFacts } from '../../helpers/capabilityFacts';
 
 const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   role: 'chat-role',
@@ -14,7 +15,7 @@ const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -30,7 +31,7 @@ const agentModel = model({
   role: 'agent-role',
   modelName: 'gpt-5',
   effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-  capabilityFacts: { caps: ['chat', 'stream', 'tool_call'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
   exposedCapabilities: ['chat', 'stream', 'tool_call'],
 });
 
@@ -38,7 +39,7 @@ const embedModel = model({
   role: 'embed-role',
   modelName: 'nomic-embed',
   effectiveCapabilities: ['embed'],
-  capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['embed']),
   exposedCapabilities: ['embed'],
 });
 
@@ -51,7 +52,7 @@ function renderBand(over: Partial<ModelBandProps> = {}) {
     useCase: 'chat',
     floor: ['chat', 'stream'] as readonly CapabilityName[],
     required: ['chat', 'stream'] as readonly CapabilityName[],
-    shortfalls: (candidate) => floorShortfalls(candidate.exposedCapabilities, ['chat']),
+    shortfalls: (candidate) => floorShortfalls(candidate.capabilityFacts, ['chat']),
     models: [model(), agentModel, embedModel],
     provider: 'hosted',
     providers: [
@@ -343,7 +344,7 @@ describe('ModelBand floor filter', () => {
     renderBand({
       floor: ['chat', 'stream', 'tool_call'],
       required: ['chat', 'stream', 'tool_call'],
-      shortfalls: (candidate) => floorShortfalls(candidate.exposedCapabilities, ['chat', 'agent']),
+      shortfalls: (candidate) => floorShortfalls(candidate.capabilityFacts, ['chat', 'agent']),
     });
     expect(screen.getByText('Model — every card below can serve chat')).toBeVisible();
     expect(screen.getByText('filter: chat · stream · tool_call')).toBeVisible();
@@ -364,7 +365,7 @@ describe('ModelBand floor filter', () => {
       shortfalls: (candidate) =>
         candidate.modelName === 'gpt-5-mini'
           ? [{ cap: 'tool_call', useCases: ['agent'] }]
-          : floorShortfalls(candidate.exposedCapabilities, ['chat']),
+          : floorShortfalls(candidate.capabilityFacts, ['chat']),
     });
     expect(screen.getByText('Model — every card below can serve chat')).toBeVisible();
     expect(cards().map((card) => within(card).getByText(/gpt|nomic/).textContent)).toEqual([
@@ -886,7 +887,7 @@ describe('ModelBand detail strip', () => {
     expect(within(detail).getByRole('checkbox', { name: 'tool_call, required' })).toBeChecked();
     for (const box of within(detail).getAllByRole('checkbox')) expect(box).toBeDisabled();
     expect(within(detail).getByText('used by chat')).toBeInTheDocument();
-    expect(within(detail).getByText("gemma4:31b's card lists: chat stream")).toBeInTheDocument();
+    expect(within(detail).getByText('gemma4:31b answers yes for: chat stream')).toBeInTheDocument();
     expect(within(detail).getByText('Dense reasoning.')).toBeInTheDocument();
     expect(within(detail).queryByText(/declares/i)).toBeNull();
     expect(detail.querySelector('[data-asserted], [aria-describedby]')).toBeNull();

@@ -463,7 +463,7 @@ func probeWorkspace(root, configSource string) (string, agenttools.ScopeGuard, e
 }
 
 func probeTarget(cfg *config.Config, override string) (providerTarget, error) {
-	target, err := ResolveAgentTarget(cfg)
+	target, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg))
 	if err != nil || override == "" {
 		return target, err
 	}

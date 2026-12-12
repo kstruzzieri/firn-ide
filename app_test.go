@@ -29,6 +29,11 @@ func TestMain(m *testing.M) {
 			log.Fatalf("sandbox %s: %v", key, err)
 		}
 	}
+	// go-llm's shared capability store follows XDG_DATA_HOME before HOME
+	// (#459), so a developer's own setting must not reach it either.
+	if err := os.Setenv("XDG_DATA_HOME", home+string(os.PathSeparator)+"data"); err != nil {
+		log.Fatalf("sandbox XDG_DATA_HOME: %v", err)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)

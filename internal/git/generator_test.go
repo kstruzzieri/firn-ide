@@ -399,9 +399,23 @@ func TestMessageGenerator_Generate_UsesEphemeralSession(t *testing.T) {
 			t.Fatalf("session header %q reached an endpoint that is not opencode", session)
 		}
 	}
+	// Resolving the model opens go-llm's shared capability store, as golem
+	// does (#459): those files are the only ones the data directory may hold.
+	// A generation's conversation lives only in memory.
 	entries, err := os.ReadDir(dataDir)
-	if err != nil || len(entries) != 0 {
+	if err != nil || len(entries) > 1 || (len(entries) == 1 && entries[0].Name() != "golem") {
 		t.Fatalf("generation persisted data: entries = %v, err = %v", entries, err)
+	}
+	if len(entries) == 1 {
+		golemEntries, err := os.ReadDir(filepath.Join(dataDir, "golem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range golemEntries {
+			if !strings.HasPrefix(e.Name(), "fingerprints.db") {
+				t.Fatalf("generation persisted %s beside the capability store", e.Name())
+			}
+		}
 	}
 }
 

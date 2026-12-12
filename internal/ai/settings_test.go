@@ -107,7 +107,7 @@ func projectionDiagnostic(p SettingsProjection, code string) (Diagnostic, bool) 
 }
 
 func TestProjectionDocumentStateInvariants(t *testing.T) {
-	ready := buildSettingsProjection(projectionLoaded(projectionConfig()), nil)
+	ready := projectConfigOnly(projectionLoaded(projectionConfig()), nil)
 	if ready.State != "ready" || ready.Revision != testSettingsRevision ||
 		ready.ReadOnly || !ready.Editable {
 		t.Fatalf("Ready document facts = %+v", ready)
@@ -118,15 +118,15 @@ func TestProjectionDocumentStateInvariants(t *testing.T) {
 	duplicate.ReadOnlyDiagnostic = config.Diagnostic{
 		Code: config.CodeDuplicateKeys, SubjectKind: config.SubjectProvider, Subject: "hosted",
 	}
-	limited := buildSettingsProjection(duplicate, nil)
+	limited := projectConfigOnly(duplicate, nil)
 	if limited.State != "limited" || limited.Revision != testSettingsRevision ||
 		!limited.ReadOnly || !limited.Editable || len(limited.Models) != 1 ||
 		!projectionHasDiagnostic(limited, codeDuplicateKeys, false) {
 		t.Fatalf("duplicate document projection = %+v", limited)
 	}
 
-	missing := buildSettingsProjection(loadedAgentConfig{}, ErrAgentConfigMissing)
-	invalid := buildSettingsProjection(
+	missing := projectConfigOnly(loadedAgentConfig{}, ErrAgentConfigMissing)
+	invalid := projectConfigOnly(
 		loadedAgentConfig{Origin: originEnv}, ErrAgentConfigInvalid)
 	for name, p := range map[string]SettingsProjection{"missing": missing, "invalid": invalid} {
 		if p.Revision != "" || p.ReadOnly || p.Editable {
@@ -145,7 +145,7 @@ func TestProjectionReadOnlyDiagnosticNeverBlocks(t *testing.T) {
 	loaded := projectionLoaded(projectionConfig())
 	loaded.ReadOnly = true
 	loaded.ReadOnlyDiagnostic = config.Diagnostic{Code: config.ErrorCode("future_read_only_reason")}
-	p := buildSettingsProjection(loaded, nil)
+	p := projectConfigOnly(loaded, nil)
 	if p.State != "limited" || len(p.Models) != 1 {
 		t.Fatalf("read-only unknown-code projection = %+v", p)
 	}
@@ -169,7 +169,7 @@ func TestProjectionCompleteModelFacts(t *testing.T) {
 		Name: "embedding-model", Provider: "hosted", Type: "embedding",
 	}
 
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	got := projectedModel(t, p, "agent-m")
 	wantCaps := []string{"chat", "stream", "tool_call"}
 	wantKnown := []string{"chat", "generate", "stream", "embed", "tool_call", "thinking", "insert"}
@@ -200,7 +200,7 @@ func TestProjectionSelectorWideExposedCapabilities(t *testing.T) {
 		"beta": {Name: "shared", Provider: "hosted", Type: "dense"},
 	}
 	cfg.Defaults = map[string]string{"agent": "alpha"}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	alpha, beta := projectedModel(t, p, "alpha"), projectedModel(t, p, "beta")
 	if !reflect.DeepEqual(alpha.ExposedCapabilities, []string{"chat"}) ||
 		!reflect.DeepEqual(beta.ExposedCapabilities, []string{"chat"}) ||
@@ -221,7 +221,7 @@ func TestProjectionCapabilityOverride(t *testing.T) {
 		"gamma": {Name: "other", Provider: "hosted", Type: "dense"},
 	}
 	cfg.Defaults = map[string]string{"agent": "alpha"}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	alpha, beta := projectedModel(t, p, "alpha"), projectedModel(t, p, "beta")
 	gamma := projectedModel(t, p, "gamma")
 	// #335: the explicit override is reported on the role that OWNS it,
@@ -290,7 +290,7 @@ func TestProjectionFallbacks(t *testing.T) {
 		"mimo-m": {Name: "mimo-model", Provider: "hosted", Type: "moe"},
 	}
 	cfg.Defaults = map[string]string{"agent": "agent-m"}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	agent, pro := projectedModel(t, p, "agent-m"), projectedModel(t, p, "pro-m")
 	// #311: the fallback chain itself, in authored order, so the editor can
 	// name HOW a use case reaches a model it never routes to directly.
@@ -336,7 +336,7 @@ func TestProjectionFallbacksSanitized(t *testing.T) {
 	m.Fallbacks = []string{"weird\u202e"}
 	cfg.Models["agent-m"] = m
 	cfg.Models["weird\u202e"] = config.ModelConfig{Name: "weird-model", Provider: "hosted", Type: "dense"}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" {
 		t.Fatalf("projection state = %q, want limited", p.State)
 	}
@@ -388,7 +388,7 @@ func TestProjectionUnsafeIdentifierLimited(t *testing.T) {
 	delete(cfg.Models, "agent-m")
 	cfg.Models["agent\u202e"] = m
 	cfg.Defaults["agent"] = "agent\u202e"
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" || p.Editable || len(p.Models) != 1 ||
 		p.Models[0].Role != "agent\ufffd" {
 		t.Fatalf("unsafe identifier projection = %+v", p)
@@ -407,10 +407,10 @@ func TestProjectionIdentityDiagnosticDeterministic(t *testing.T) {
 		"bravo\u202e":   "agent-m",
 	}
 	for build := 0; build < 64; build++ {
-		p := buildSettingsProjection(projectionLoaded(cfg), nil)
+		p := projectConfigOnly(projectionLoaded(cfg), nil)
 		d, ok := projectionDiagnostic(p, codeIdentifierNotEditable)
 		if !ok || d.SubjectKind != "use_case" || d.SubjectName != "alpha\ufffd" {
-			t.Fatalf("buildSettingsProjection(unsafe identities) diagnostic = %+v, want use_case alpha�", d)
+			t.Fatalf("projectConfigOnly(unsafe identities) diagnostic = %+v, want use_case alpha�", d)
 		}
 	}
 }
@@ -420,7 +420,7 @@ func TestProjectionUnsafeParametersLimited(t *testing.T) {
 	model := cfg.Models["agent-m"]
 	model.Parameters = "7b\u0600"
 	cfg.Models["agent-m"] = model
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	projected := projectedModel(t, p, "agent-m")
 	if p.State != "limited" || p.Editable || projected.Parameters != "7b\ufffd" {
 		t.Fatalf("unsafe parameters projection = %+v", p)
@@ -435,7 +435,7 @@ func TestProjectionEmptyIdentityWithheld(t *testing.T) {
 	cfg := projectionConfig()
 	cfg.Defaults = map[string]string{"": ""}
 	cfg.Models = map[string]config.ModelConfig{"": cfg.Models["agent-m"]}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" || p.Revision != testSettingsRevision || p.Editable ||
 		len(p.Routes) != 0 || len(p.Models) != 0 || len(p.Providers) != 0 ||
 		!projectionHasDiagnostic(p, codeIdentifierNotEditable, false) {
@@ -446,7 +446,7 @@ func TestProjectionEmptyIdentityWithheld(t *testing.T) {
 func TestProjectionSanitizedCollisionWithheld(t *testing.T) {
 	cfg := projectionConfig()
 	cfg.Defaults = map[string]string{"a\u202d": "agent-m", "a\u202e": "agent-m"}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" || p.Editable || len(p.Routes)+len(p.Models)+len(p.Providers) != 0 {
 		t.Fatalf("sanitized collision projection = %+v", p)
 	}
@@ -463,7 +463,7 @@ func TestProjectionSanitizedModelSelectorCollisionWithheld(t *testing.T) {
 		"beta":  {Name: "m\u202e", Provider: "hosted", Type: "dense"},
 	}
 	cfg.Defaults = map[string]string{"agent": "alpha"}
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" || p.Editable ||
 		len(p.Routes)+len(p.Models)+len(p.Providers) != 0 {
 		t.Fatalf("sanitized selector collision projection = %+v", p)
@@ -493,7 +493,7 @@ func TestProjectionNewBounds(t *testing.T) {
 				m := cfg.Models["agent-m"]
 				tc.set(&m, tc.at+edge.delta)
 				cfg.Models["agent-m"] = m
-				if got := buildSettingsProjection(projectionLoaded(cfg), nil).State; got != edge.want {
+				if got := projectConfigOnly(projectionLoaded(cfg), nil).State; got != edge.want {
 					t.Fatalf("value %d: state=%q want %q", tc.at+edge.delta, got, edge.want)
 				}
 			}
@@ -514,12 +514,12 @@ func TestProjectionFallbackCountBounded(t *testing.T) {
 	}
 	m.Fallbacks[maxProjectionEntries] = "late\u202e"
 	cfg.Models["agent-m"] = m
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" || !projectionHasDiagnostic(p, codeProjectionLimited, false) {
 		t.Fatalf("fallback-count projection = %+v", p)
 	}
 	if d, ok := projectionDiagnostic(p, codeIdentifierNotEditable); ok {
-		t.Fatalf("buildSettingsProjection(oversized fallbacks) inspected the capped tail: %+v", d)
+		t.Fatalf("projectConfigOnly(oversized fallbacks) inspected the capped tail: %+v", d)
 	}
 }
 
@@ -537,7 +537,7 @@ func TestProjectionDiagnosticsStayBounded(t *testing.T) {
 	loaded := projectionLoaded(cfg)
 	loaded.ReadOnly = true
 	loaded.ReadOnlyDiagnostic = config.Diagnostic{Code: config.CodeDuplicateKeys}
-	p := buildSettingsProjection(loaded, nil)
+	p := projectConfigOnly(loaded, nil)
 	if len(p.Diagnostics) != maxProjectionDiagnostics ||
 		!projectionHasDiagnostic(p, codeProviderEndpointUnsupported, true) ||
 		!projectionHasDiagnostic(p, codeDuplicateKeys, false) {
@@ -551,7 +551,7 @@ func TestProjectionDiagnosticsStayBounded(t *testing.T) {
 }
 
 func TestBuildSettingsProjectionReady(t *testing.T) {
-	p := buildSettingsProjection(loadFixture(t, settingsFixtureJSON), nil)
+	p := projectConfigOnly(loadFixture(t, settingsFixtureJSON), nil)
 
 	if p.State != "ready" || p.SourceOrigin != "user_config" {
 		t.Fatalf("state=%q origin=%q", p.State, p.SourceOrigin)
@@ -602,7 +602,7 @@ func TestBuildSettingsProjectionReady(t *testing.T) {
 // D6: a floor requirement is not a binding — an unauthored defaults.planning
 // must produce no row, no RoutedUseCases entry, nothing.
 func TestUnauthoredPlanningIsNeverSynthesized(t *testing.T) {
-	p := buildSettingsProjection(projectionLoaded(projectionConfig()), nil)
+	p := projectConfigOnly(projectionLoaded(projectionConfig()), nil)
 	for _, m := range p.Models {
 		for _, uc := range m.RoutedUseCases {
 			if uc == "planning" {
@@ -616,7 +616,7 @@ func TestBuildSettingsProjectionAgentEndpointBlocks(t *testing.T) {
 	bad := strings.Replace(settingsFixtureJSON,
 		`"hosted": {"base_url": "https://api.example.com:8443/v1/",`,
 		`"hosted": {"base_url": "https://u:p@host/",`, 1)
-	p := buildSettingsProjection(loadFixture(t, bad), nil)
+	p := projectConfigOnly(loadFixture(t, bad), nil)
 	found := false
 	for _, d := range p.Diagnostics {
 		if d.Code == "provider_endpoint_unsupported" && d.SubjectName == "hosted" && d.Blocking {
@@ -638,7 +638,7 @@ func TestBuildSettingsProjectionBidiEndpointHostUnsupported(t *testing.T) {
 	bad := strings.Replace(settingsFixtureJSON,
 		`"hosted": {"base_url": "https://api.example.com:8443/v1/",`,
 		`"hosted": {"base_url": "https://ex\u202eample.com/",`, 1)
-	p := buildSettingsProjection(loadFixture(t, bad), nil)
+	p := projectConfigOnly(loadFixture(t, bad), nil)
 	var hosted *ProviderProjection
 	for i := range p.Providers {
 		if p.Providers[i].Name == "hosted" {
@@ -662,7 +662,7 @@ func TestBuildSettingsProjectionBidiEndpointHostUnsupported(t *testing.T) {
 func TestBuildSettingsProjectionAgentRoleDiagnostics(t *testing.T) {
 	t.Run("no agent default", func(t *testing.T) {
 		j := strings.Replace(settingsFixtureJSON, `"agent": "agent-m", `, "", 1)
-		p := buildSettingsProjection(loadFixture(t, j), nil)
+		p := projectConfigOnly(loadFixture(t, j), nil)
 		if p.State != "ready" {
 			t.Fatalf("state: %q", p.State)
 		}
@@ -679,7 +679,7 @@ func TestBuildSettingsProjectionAgentRoleDiagnostics(t *testing.T) {
 	t.Run("caps missing tool_call", func(t *testing.T) {
 		j := strings.Replace(settingsFixtureJSON,
 			`["Tool_Call", "chat", "chat", "stream"]`, `["chat", "stream"]`, 1)
-		p := buildSettingsProjection(loadFixture(t, j), nil)
+		p := projectConfigOnly(loadFixture(t, j), nil)
 		found := false
 		for _, d := range p.Diagnostics {
 			if d.Code == "agent_capabilities_insufficient" && d.Blocking && d.SubjectName == "agent-m" {
@@ -694,7 +694,7 @@ func TestBuildSettingsProjectionAgentRoleDiagnostics(t *testing.T) {
 
 func TestBuildSettingsProjectionFailures(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
-		p := buildSettingsProjection(loadedAgentConfig{Origin: originNone},
+		p := projectConfigOnly(loadedAgentConfig{Origin: originNone},
 			fmt.Errorf("%w: nothing found", ErrAgentConfigMissing))
 		if p.State != "missing" || p.SourceOrigin != "none" {
 			t.Fatalf("%+v", p)
@@ -707,21 +707,21 @@ func TestBuildSettingsProjectionFailures(t *testing.T) {
 		}
 	})
 	t.Run("missing under an env override", func(t *testing.T) {
-		p := buildSettingsProjection(loadedAgentConfig{Origin: originEnv},
+		p := projectConfigOnly(loadedAgentConfig{Origin: originEnv},
 			fmt.Errorf("%w: nothing found", ErrAgentConfigMissing))
 		if p.State != "missing" || p.SourceOrigin != "env" {
 			t.Fatalf("%+v", p)
 		}
 	})
 	t.Run("json syntax", func(t *testing.T) {
-		p := buildSettingsProjection(loadedAgentConfig{Origin: originEnv},
+		p := projectConfigOnly(loadedAgentConfig{Origin: originEnv},
 			fmt.Errorf("%w: %w", ErrAgentConfigInvalid, errConfigJSONSyntax))
 		if p.State != "invalid" || p.SourceOrigin != "env" || p.Diagnostics[0].Code != "json_invalid" {
 			t.Fatalf("%+v", p)
 		}
 	})
 	t.Run("coarse invalid", func(t *testing.T) {
-		p := buildSettingsProjection(loadedAgentConfig{Origin: originLegacy},
+		p := projectConfigOnly(loadedAgentConfig{Origin: originLegacy},
 			fmt.Errorf("%w: configuration failed to load", ErrAgentConfigInvalid))
 		if p.State != "invalid" || p.Diagnostics[0].Code != "config_invalid" {
 			t.Fatalf("%+v", p)
@@ -730,7 +730,7 @@ func TestBuildSettingsProjectionFailures(t *testing.T) {
 }
 
 func TestBuildSettingsProjectionNilConfigDegrades(t *testing.T) {
-	p := buildSettingsProjection(loadedAgentConfig{Origin: originUserConfig}, nil)
+	p := projectConfigOnly(loadedAgentConfig{Origin: originUserConfig}, nil)
 	if p.State != "invalid" || len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != "config_invalid" {
 		t.Fatalf("%+v", p)
 	}
@@ -758,7 +758,7 @@ func overLimitConfigJSON(n int, agentEndpointBad bool) string {
 }
 
 func TestBuildSettingsProjectionLimited(t *testing.T) {
-	p := buildSettingsProjection(loadFixture(t, overLimitConfigJSON(257, false)), nil)
+	p := projectConfigOnly(loadFixture(t, overLimitConfigJSON(257, false)), nil)
 	if p.State != "limited" {
 		t.Fatalf("state: %q", p.State)
 	}
@@ -774,7 +774,7 @@ func TestBuildSettingsProjectionLimited(t *testing.T) {
 // conceal an unusable agent route — at most one bounded blocking agent
 // diagnostic rides along (spec amendment).
 func TestBuildSettingsProjectionLimitedKeepsAgentBlocking(t *testing.T) {
-	p := buildSettingsProjection(loadFixture(t, overLimitConfigJSON(257, true)), nil)
+	p := projectConfigOnly(loadFixture(t, overLimitConfigJSON(257, true)), nil)
 	if p.State != "limited" {
 		t.Fatalf("state: %q", p.State)
 	}
@@ -793,7 +793,7 @@ func TestBuildSettingsProjectionOverlongIdentifierLimited(t *testing.T) {
 	long := strings.Repeat("x", 257)
 	j := strings.Replace(settingsFixtureJSON, `"chat-m"`, fmt.Sprintf("%q", long), 1)
 	j = strings.Replace(j, `"chat": "chat-m"`, fmt.Sprintf(`"chat": %q`, long), 1)
-	p := buildSettingsProjection(loadFixture(t, j), nil)
+	p := projectConfigOnly(loadFixture(t, j), nil)
 	if p.State != "limited" {
 		t.Fatalf("state: %q", p.State)
 	}
@@ -802,7 +802,7 @@ func TestBuildSettingsProjectionOverlongIdentifierLimited(t *testing.T) {
 func TestBuildSettingsProjectionOverlongEndpointLimited(t *testing.T) {
 	long := "http://localhost/" + strings.Repeat("a", maxProjectionEndpointLen)
 	j := strings.Replace(settingsFixtureJSON, "http://localhost:11434", long, 1)
-	p := buildSettingsProjection(loadFixture(t, j), nil)
+	p := projectConfigOnly(loadFixture(t, j), nil)
 	if p.State != "limited" {
 		t.Fatalf("state: %q", p.State)
 	}
@@ -814,10 +814,10 @@ func TestBuildSettingsProjectionOverlongEndpointLimited(t *testing.T) {
 func TestBuildSettingsProjectionBoundEdges(t *testing.T) {
 	t.Run("providers at 256 ready, 257 limited", func(t *testing.T) {
 		// overLimitConfigJSON(n, _) emits n numbered providers plus agent-p.
-		if p := buildSettingsProjection(loadFixture(t, overLimitConfigJSON(255, false)), nil); p.State != "ready" {
+		if p := projectConfigOnly(loadFixture(t, overLimitConfigJSON(255, false)), nil); p.State != "ready" {
 			t.Fatalf("256 providers: state %q", p.State)
 		}
-		if p := buildSettingsProjection(loadFixture(t, overLimitConfigJSON(256, false)), nil); p.State != "limited" {
+		if p := projectConfigOnly(loadFixture(t, overLimitConfigJSON(256, false)), nil); p.State != "limited" {
 			t.Fatalf("257 providers: state %q", p.State)
 		}
 	})
@@ -827,11 +827,11 @@ func TestBuildSettingsProjectionBoundEdges(t *testing.T) {
 		at := "http://h/" + strings.Repeat("a", maxProjectionEndpointLen-9)
 		over := at + "a"
 		base := strings.Replace(settingsFixtureJSON, "http://localhost:11434", at, 1)
-		if p := buildSettingsProjection(loadFixture(t, base), nil); p.State != "ready" {
+		if p := projectConfigOnly(loadFixture(t, base), nil); p.State != "ready" {
 			t.Fatalf("endpoint at limit: state %q", p.State)
 		}
 		base = strings.Replace(settingsFixtureJSON, "http://localhost:11434", over, 1)
-		if p := buildSettingsProjection(loadFixture(t, base), nil); p.State != "limited" {
+		if p := projectConfigOnly(loadFixture(t, base), nil); p.State != "limited" {
 			t.Fatalf("endpoint over limit: state %q", p.State)
 		}
 	})
@@ -839,7 +839,7 @@ func TestBuildSettingsProjectionBoundEdges(t *testing.T) {
 		exact := strings.Repeat("x", maxProjectionIdentifierLen)
 		j := strings.Replace(settingsFixtureJSON, `"chat-m"`, fmt.Sprintf("%q", exact), 1)
 		j = strings.Replace(j, `"chat": "chat-m"`, fmt.Sprintf(`"chat": %q`, exact), 1)
-		if p := buildSettingsProjection(loadFixture(t, j), nil); p.State != "ready" {
+		if p := projectConfigOnly(loadFixture(t, j), nil); p.State != "ready" {
 			t.Fatalf("identifier at limit: state %q", p.State)
 		}
 	})
@@ -865,7 +865,7 @@ func TestBuildSettingsProjectionFromRealLoad(t *testing.T) {
 		t.Fatalf("config.LoadDocument: %v", err)
 	}
 	readOnlyDiagnostic, readOnly := doc.ReadOnly()
-	proj := buildSettingsProjection(loadedAgentConfig{
+	proj := projectConfigOnly(loadedAgentConfig{
 		Config: doc.Config(), SourcePath: p, LexicalPath: p, Origin: originUserConfig,
 		Revision: doc.Revision(), ReadOnly: readOnly,
 		ReadOnlyDiagnostic: readOnlyDiagnostic,
@@ -907,7 +907,7 @@ func TestBuildSettingsProjectionSanitizesIdentifiers(t *testing.T) {
 	j = strings.Replace(j, `"local":`, `"lo\u0007cal":`, 1)
 	j = strings.Replace(j, `"provider": "local"`, `"provider": "lo\u0007cal"`, 1)
 
-	p := buildSettingsProjection(loadFixture(t, j), nil)
+	p := projectConfigOnly(loadFixture(t, j), nil)
 	if p.State != "limited" || p.Editable || p.ReadOnly ||
 		p.Revision != testSettingsRevision ||
 		!projectionHasDiagnostic(p, codeIdentifierNotEditable, false) {
@@ -989,7 +989,7 @@ func TestSettingsProjectionCarriesModelDescription(t *testing.T) {
 			m := cfg.Models["agent-m"]
 			m.Description = tc.desc
 			cfg.Models["agent-m"] = m
-			p := buildSettingsProjection(projectionLoaded(cfg), nil)
+			p := projectConfigOnly(projectionLoaded(cfg), nil)
 			if got := projectedModel(t, p, "agent-m").Description; got != tc.want {
 				t.Fatalf("description = %q, want %q", got, tc.want)
 			}
@@ -1003,7 +1003,7 @@ func TestSettingsProjectionTrimsModelDescriptionWithoutSplittingARune(t *testing
 	// 342 three-byte runes = 1026 bytes: the 1024-byte cut lands inside a rune.
 	m.Description = strings.Repeat("€", 342)
 	cfg.Models["agent-m"] = m
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "ready" {
 		t.Fatalf("state = %q; a long note never withholds the projection", p.State)
 	}
@@ -1018,7 +1018,7 @@ func TestSettingsProjectionTrimsLeadingBlanksBeforeTheBound(t *testing.T) {
 	m := cfg.Models["agent-m"]
 	m.Description = strings.Repeat(" ", 1024) + "kept"
 	cfg.Models["agent-m"] = m
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if got := projectedModel(t, p, "agent-m").Description; got != "kept" {
 		t.Fatalf("description = %q; leading blanks spent the budget", got)
 	}
@@ -1034,7 +1034,7 @@ func TestSettingsProjectionTrimsABlankExposedByTheCut(t *testing.T) {
 	m := cfg.Models["agent-m"]
 	m.Description = strings.Repeat("x", 1023) + " " + "tail"
 	cfg.Models["agent-m"] = m
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	want := strings.Repeat("x", 1023)
 	if got := projectedModel(t, p, "agent-m").Description; got != want {
 		t.Fatalf("description = %q (%d bytes), want %q (%d bytes); the post-cut trim did not run",
@@ -1048,7 +1048,7 @@ func TestSettingsProjectionOmitsAnAbsentOrBlankModelDescription(t *testing.T) {
 		m := cfg.Models["agent-m"]
 		m.Description = desc
 		cfg.Models["agent-m"] = m
-		p := buildSettingsProjection(projectionLoaded(cfg), nil)
+		p := projectConfigOnly(projectionLoaded(cfg), nil)
 		raw, err := json.Marshal(projectedModel(t, p, "agent-m"))
 		if err != nil {
 			t.Fatal(err)
@@ -1062,8 +1062,8 @@ func TestSettingsProjectionOmitsAnAbsentOrBlankModelDescription(t *testing.T) {
 // TestSettingsProjectionSerializationLeaksNothing is the boundary proof.
 func TestSettingsProjectionSerializationLeaksNothing(t *testing.T) {
 	projections := []SettingsProjection{
-		buildSettingsProjection(loadFixture(t, settingsFixtureJSON), nil),
-		buildSettingsProjection(loadedAgentConfig{Origin: originEnv, LexicalPath: "/secret/lexical/models.json", SourcePath: "/secret/canonical/models.json"},
+		projectConfigOnly(loadFixture(t, settingsFixtureJSON), nil),
+		projectConfigOnly(loadedAgentConfig{Origin: originEnv, LexicalPath: "/secret/lexical/models.json", SourcePath: "/secret/canonical/models.json"},
 			fmt.Errorf("%w: %w", ErrAgentConfigInvalid, errConfigJSONSyntax)),
 	}
 	for i, p := range projections {
@@ -1227,23 +1227,13 @@ func validateSettingsProjection(p SettingsProjection) error {
 			!strictStringList(model.RoutedUseCases) {
 			return fmt.Errorf("model[%d] non-canonical array", i)
 		}
-		// caps ⊆ knownCaps (§5.6), stated explicitly rather than left implied
-		// by the full-vocabulary rule below: if knownCaps ever narrows to a
-		// per-model set, the subset relation is what still has to hold.
-		if !capabilitySubset(model.EffectiveCapabilities, model.CapabilityFacts.KnownCaps) ||
-			!capabilitySubset(model.ExposedCapabilities, model.CapabilityFacts.KnownCaps) {
-			return fmt.Errorf("model[%d] capability array is not a knownCaps subset", i)
+		if err := checkContractEvidence(model.CapabilityFacts); err != nil {
+			return fmt.Errorf("model[%d] %w", i, err)
 		}
 		for _, useCase := range model.RoutedUseCases {
 			if !contractIdentifier(useCase) {
 				return fmt.Errorf("model[%d] routed use case %q", i, useCase)
 			}
-		}
-		if !slices.Equal(model.CapabilityFacts.Caps, model.EffectiveCapabilities) {
-			return fmt.Errorf("model[%d] capability facts disagree with effective capabilities", i)
-		}
-		if !slices.Equal(model.CapabilityFacts.KnownCaps, provider.CanonicalCapabilityNames) {
-			return fmt.Errorf("model[%d] known capability vocabulary is incomplete", i)
 		}
 		if i > 0 && p.Models[i-1].Role >= model.Role {
 			return fmt.Errorf("models are not unique canonical role order")
@@ -1554,7 +1544,7 @@ func projectionEntitiesStructuralCheck(root map[string]json.RawMessage, where st
 		if err != nil {
 			return err
 		}
-		for _, key := range []string{"caps", "knownCaps"} {
+		for _, key := range []string{"caps", "knownCaps", "evidence"} {
 			if _, err := contractArrayField(facts, key, where+".capabilityFacts"); err != nil {
 				return err
 			}
@@ -1861,7 +1851,7 @@ func TestLoadDiagnosticsForCeilingPriceAndCacheAffinity(t *testing.T) {
 			if err == nil {
 				t.Fatal("the configuration loaded, want a refusal")
 			}
-			p := buildSettingsProjection(loaded, err)
+			p := projectConfigOnly(loaded, err)
 			if p.State != "invalid" || len(p.Diagnostics) != 1 || p.Diagnostics[0] != tc.want {
 				t.Fatalf("projection = %+v, want invalid with %+v", p, tc.want)
 			}
@@ -1879,7 +1869,7 @@ func TestLoadDiagnosticsForCeilingPriceAndCacheAffinity(t *testing.T) {
 func TestSettingsDiagnosticCodesContractOrder(t *testing.T) {
 	want := []string{
 		"config_missing", "json_invalid", "config_invalid",
-		"agent_role_missing", "agent_capabilities_insufficient",
+		"agent_role_missing", "agent_capabilities_insufficient", "agent_capabilities_unverified",
 		"provider_endpoint_unsupported", "projection_limited",
 		"duplicate_keys", "provider_required", "provider_name_invalid",
 		"provider_endpoint_invalid", "provider_format_invalid",
@@ -1922,7 +1912,7 @@ func TestProjectionUsesTypedLoadDiagnostic(t *testing.T) {
 		},
 		HasConfigDiagnostic: true,
 	}
-	p := buildSettingsProjection(loaded,
+	p := projectConfigOnly(loaded,
 		fmt.Errorf("%w: configuration failed to load", ErrAgentConfigInvalid))
 	if p.State != "invalid" || len(p.Diagnostics) != 1 {
 		t.Fatalf("projection = %+v", p)
@@ -1949,7 +1939,7 @@ func TestProjectionLoadErrorDiagnosticSubjectBounded(t *testing.T) {
 		},
 		HasConfigDiagnostic: true,
 	}
-	p := buildSettingsProjection(loaded,
+	p := projectConfigOnly(loaded,
 		fmt.Errorf("%w: configuration failed to load", ErrAgentConfigInvalid))
 	if len(p.Diagnostics) != 1 {
 		t.Fatalf("diagnostics = %+v", p.Diagnostics)
@@ -1976,7 +1966,7 @@ func TestProjectionForcesTypedLoadDiagnosticBlocking(t *testing.T) {
 		},
 		HasConfigDiagnostic: true,
 	}
-	p := buildSettingsProjection(loaded,
+	p := projectConfigOnly(loaded,
 		fmt.Errorf("%w: configuration failed to load", ErrAgentConfigInvalid))
 	if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != codeDuplicateKeys ||
 		!p.Diagnostics[0].Blocking {
@@ -1999,7 +1989,7 @@ func TestProjectionLoadErrorConfigNotFoundProjectsAsMissing(t *testing.T) {
 		ConfigDiagnostic:    config.Diagnostic{Code: config.CodeConfigNotFound},
 		HasConfigDiagnostic: true,
 	}
-	p := buildSettingsProjection(loaded,
+	p := projectConfigOnly(loaded,
 		fmt.Errorf("%w: configuration failed to load", ErrAgentConfigInvalid))
 	if p.State != "missing" || p.SourceOrigin != "user_config" {
 		t.Fatalf("projection = %+v", p)
@@ -2022,7 +2012,7 @@ func TestProjectionUnknownDiagnosticFailsClosed(t *testing.T) {
 		},
 		HasConfigDiagnostic: true,
 	}
-	p := buildSettingsProjection(loaded,
+	p := projectConfigOnly(loaded,
 		fmt.Errorf("%w: configuration failed to load", ErrAgentConfigInvalid))
 	if len(p.Diagnostics) != 1 {
 		t.Fatalf("diagnostics = %+v", p.Diagnostics)
@@ -2047,7 +2037,7 @@ func TestProjectionHiddenModelFacts(t *testing.T) {
 	cfg.Models["hidden-m"] = hidden
 	cfg.Defaults["chat"] = "hidden-m"
 
-	p := buildSettingsProjection(projectionLoaded(cfg), nil)
+	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if m := projectedModel(t, p, "agent-m"); m.HasThinkTags || m.HasSlots {
 		t.Fatalf("plain model reports hidden facts: %+v", m)
 	}
@@ -2095,7 +2085,7 @@ func TestModelProjectionReportsPriceAndCeiling(t *testing.T) {
 			}
 			cfg.Models["agent-m"] = m
 
-			p := buildSettingsProjection(projectionLoaded(cfg), nil)
+			p := projectConfigOnly(projectionLoaded(cfg), nil)
 			got := projectedModel(t, p, "agent-m")
 			if got.HasPrice != tc.price || got.HasQualityCtxCeiling != tc.ceiling {
 				t.Fatalf("hasPrice = %v, hasQualityCtxCeiling = %v; want %v, %v",
@@ -2156,4 +2146,36 @@ func TestSettingsProjectionIsDeepCopied(t *testing.T) {
 	if third.Models[0].Role == "tampered" {
 		t.Fatalf("reload result shares memory with the cached snapshot: %+v", third)
 	}
+}
+
+// checkContractEvidence is the #459 capability contract: one evidence entry
+// per canonical capability in canonical order, closed vocabularies, caps the
+// saved yes answers and knownCaps the saved yes and no answers (so caps ⊆
+// knownCaps). Effective and exposed capabilities are config facts and are not
+// bounded by it.
+func checkContractEvidence(f ModelCapabilityFacts) error {
+	if len(f.Evidence) != len(provider.CanonicalCapabilityNames) {
+		return fmt.Errorf("evidence has %d entries, want %d", len(f.Evidence), len(provider.CanonicalCapabilityNames))
+	}
+	var yes, known []string
+	for i, e := range f.Evidence {
+		if e.Capability != provider.CanonicalCapabilityNames[i] ||
+			!slices.Contains(factStates, e.State) || !slices.Contains(factSources, e.Source) {
+			return fmt.Errorf("evidence[%d] = %+v", i, e)
+		}
+		if e.Unsaved {
+			continue
+		}
+		switch e.State {
+		case "yes":
+			yes = append(yes, e.Capability)
+			known = append(known, e.Capability)
+		case "no":
+			known = append(known, e.Capability)
+		}
+	}
+	if !slices.Equal(f.Caps, yes) || !slices.Equal(f.KnownCaps, known) {
+		return fmt.Errorf("caps %v / knownCaps %v disagree with the evidence", f.Caps, f.KnownCaps)
+	}
+	return nil
 }

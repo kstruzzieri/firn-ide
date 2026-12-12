@@ -11,6 +11,7 @@ import {
   type DraftBaseProjection,
   type RouteChange,
 } from '../../../types/golemConfig';
+import { listedFacts, assertIfEdited } from '../../helpers/capabilityFacts';
 
 // ---------------------------------------------------------------------------
 // Wave 6: the bar groups route changes by the model they land on and says
@@ -24,7 +25,7 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   provider: 'hosted',
   type: 'dense',
   effectiveCapabilities: ['chat', 'stream'],
-  capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(['chat', 'stream']),
   exposedCapabilities: ['chat', 'stream'],
   thinkMode: '',
   routedUseCases: ['chat'],
@@ -37,7 +38,7 @@ const modelRow = (over: Partial<ModelProjection> = {}): ModelProjection => ({
 });
 const caps = (list: CapabilityName[]) => ({
   effectiveCapabilities: list,
-  capabilityFacts: { caps: list, knownCaps: [...CAPABILITY_NAMES] },
+  capabilityFacts: listedFacts(list),
   exposedCapabilities: list,
 });
 // agent-role and analysis-role share gpt-5; completion reaches gpt-5 only through
@@ -63,16 +64,20 @@ const base: DraftBaseProjection = {
     modelRow({ role: 'coding-role', modelName: 'gpt-coder', routedUseCases: ['completion'] }),
   ],
 };
-const route = (over: Partial<RouteChange> = {}): RouteChange => ({
-  kind: 'route',
-  useCase: 'agent',
-  modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
-  capabilityFacts: { caps: GPT5, knownCaps: [...CAPABILITY_NAMES] },
-  exposedCaps: [...GPT5, 'generate'],
-  thinkMode: 'auto',
-  confirmUnknown: false,
-  ...over,
-});
+const route = (over: Partial<RouteChange> = {}): RouteChange =>
+  assertIfEdited(
+    {
+      kind: 'route',
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: { caps: GPT5, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: [...GPT5, 'generate'],
+      thinkMode: 'auto',
+      confirmUnknown: false,
+      ...over,
+    },
+    over
+  );
 const toGpt6 = (useCase: string): RouteChange =>
   route({
     useCase,

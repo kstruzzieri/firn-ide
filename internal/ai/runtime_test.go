@@ -1178,7 +1178,7 @@ func TestGolemRuntimeResolveRemoteTargetMakesZeroRequests(t *testing.T) {
   "defaults": {"agent": "agent-m"}
 }`, endpoint))
 
-	target, err := ResolveAgentTarget(cfg)
+	target, err := ResolveAgentTarget(cfg, configOnlyEvidence(cfg))
 	if err != nil {
 		t.Fatalf("ResolveAgentTarget: %v", err)
 	}

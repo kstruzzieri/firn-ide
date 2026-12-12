@@ -121,8 +121,8 @@ func TestReachableSetIsTheGolemModel(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LoadDocument: %v", err)
 			}
-			got := reachableDestinations(doc.Config())
-			target, err := ResolveAgentTarget(doc.Config())
+			got := reachableDestinations(doc.Config(), configOnlyEvidence(doc.Config()))
+			target, err := ResolveAgentTarget(doc.Config(), configOnlyEvidence(doc.Config()))
 			if tc.name == "absent-agent-binding" {
 				if err == nil || len(got) != 0 {
 					t.Fatalf("reachable = %+v, target error = %v, want chat's refusal and nothing to approve", got, err)

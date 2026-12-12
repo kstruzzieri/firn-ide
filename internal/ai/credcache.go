@@ -185,8 +185,9 @@ func (c *credentialCache) settleWindow(accounts, unchanged []string) {
 }
 
 // put records an entry Apply settled, keeping its key only when account is
-// the agent's, ahead of every refresh still in flight.
-func (c *credentialCache) put(account string, e credEntry) {
+// the agent's, ahead of every refresh still in flight. It returns the write's
+// ticket: for a found key, what stillFound needs to hold it to this write.
+func (c *credentialCache) put(account string, e credEntry) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.written[account] = c.tick()
@@ -195,6 +196,7 @@ func (c *credentialCache) put(account string, e credEntry) {
 		c.foundAt[account] = c.written[account]
 	}
 	c.store(account, e)
+	return c.written[account]
 }
 
 // publish records the answer a refresh begun at batch read at read, unless a
@@ -509,9 +511,14 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // disproved. ctx ends the whole refresh: a probe or Get it cuts short is no
 // answer, so neither that row nor any later one is published, and the summary
 // counts only what was answered. Must be called with NO Service lock held.
-func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) {
+//
+// It returns the key bytes it read, by account, each with the ticket of its
+// read: for the calling Settings or Reload's own projection only (#459), which
+// uses one only while the cache still holds that read as the account's found
+// answer (stillFound). The caller never keeps them.
+func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) (found transientKeys) {
 	if ctx.Err() != nil {
-		return // ended before it began: no store call, nothing published
+		return nil // ended before it began: no store call, nothing published
 	}
 	summary := ""
 	var at uint64 // the ticket of the latest answer the summary counts
@@ -586,6 +593,10 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
 			s.creds.publish(row.Account, batch, read, credEntry{State: credFound, Key: val, prompted: prompt}, false)
+			if found == nil {
+				found = transientKeys{}
+			}
+			found[row.Account] = foundRead{key: val, read: read}
 		case errors.Is(err, ErrCredentialNotFound):
 			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
@@ -613,6 +624,47 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			return
 		}
 	}
+	return found
+}
+
+// foundRead is one key a store read or write produced, for one call's
+// projection (#459). read is the nonzero ticket of that read or write.
+// The key remains usable only while stillFound recognizes that ticket.
+type foundRead struct {
+	key  string
+	read uint64
+}
+
+// transientKeys are the key bytes one Settings, Reload or Apply call read or
+// wrote, by account. They are used for that call's capability explanation
+// only, so the current key's access and listing show for a provider whose
+// key the cache keeps no bytes for; they are never cached, kept in a snapshot,
+// projected or logged.
+type transientKeys map[string]foundRead
+
+// stillFound is the keys whose ticket c still holds (credentialCache.stillFound).
+func (k transientKeys) stillFound(c *credentialCache) transientKeys {
+	var out transientKeys
+	for account, key := range k {
+		if c.stillFound(account, key.read) {
+			if out == nil {
+				out = transientKeys{}
+			}
+			out[account] = key
+		}
+	}
+	return out
+}
+
+// stillFound reports whether account's entry is still the found answer read
+// or written at ticket read, outside an Apply window: what a transient key
+// needs to stand for the account's current key. Anything else (a newer read
+// or write, a lock, a deletion, a window, no ticket) leaves it uncertain.
+func (c *credentialCache) stillFound(account string, read uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return read != 0 && c.entries[account].State == credFound && !c.inWindow[account] &&
+		c.foundAt[account] == read
 }
 
 // A confirmed collection or item lock revokes cached keys. A failed probe,

@@ -13,6 +13,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import * as golemModel from '../../../components/GolemConfig/golemModel';
+import { derivedFacts } from '../../helpers/capabilityFacts';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
@@ -179,8 +180,17 @@ describe('the picker', () => {
     await mount();
     const fold = await openPicker();
     const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
+    // [#459] go-llm's catalog says yes to tool calls for the two qwen3 models
+    // with no list; an explicit list answers for the rest.
     expect(optionNames(can).sort()).toEqual(
-      ['gemma4:31b', 'moonshotai/Kimi-K2.7-Code', 'qwen3.6:35b-a3b', 'zai-org/GLM-5.2'].sort()
+      [
+        'gemma4:31b',
+        'moonshotai/Kimi-K2.7-Code',
+        'qwen3-coder-next:latest',
+        'qwen3.5:9b-mtp',
+        'qwen3.6:35b-a3b',
+        'zai-org/GLM-5.2',
+      ].sort()
     );
     // The current model is marked.
     expect(within(optionNamed(can, 'qwen3.6:35b-a3b')).getByText('current')).toBeInTheDocument();
@@ -193,7 +203,7 @@ describe('the picker', () => {
       within(within(fold).getByLabelText('Provider')).getByRole('option', { name: 'All providers' })
     ).toBeInTheDocument();
 
-    const toggle = within(fold).getByRole('button', { name: "9 can't run Golem" });
+    const toggle = within(fold).getByRole('button', { name: "7 can't run Golem" });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     const cannot = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     expect(cannot).not.toBeVisible();
@@ -202,12 +212,13 @@ describe('the picker', () => {
     expect(document.activeElement).toBe(toggle);
     expect(cannot).toBeVisible();
     const items = within(cannot).getAllByRole('listitem');
-    expect(items).toHaveLength(9);
+    expect(items).toHaveLength(7);
     const reasonOf = (name: string) =>
       items
         .find((item) => item.querySelector('[data-model-name]')?.textContent === name)
         ?.querySelector('[data-reason]')?.textContent;
-    expect(reasonOf('qwen3-embedding:8b')).toBe("Embedding model: can't chat");
+    // [#459] Its type answers embed only; nothing has said no to chat.
+    expect(reasonOf('qwen3-embedding:8b')).toBe('Embedding model: chat not verified');
     for (const name of [
       'deepseek/deepseek-v4-pro',
       'deepseek/deepseek-v4-flash',
@@ -215,12 +226,10 @@ describe('the picker', () => {
       'xai/grok-4.6',
       'gpt-5.6-luna',
       'xiaomi/mimo-v2.5-pro',
-      'qwen3-coder-next:latest',
-      'qwen3.5:9b-mtp',
     ])
       expect(reasonOf(name)).toBe('Tool support not verified');
 
-    // 4 + 9: thirteen models, each once.
+    // 6 + 7: thirteen models, each once.
     const all = [
       ...optionNames(can),
       ...items.map((item) => item.querySelector('[data-model-name]')?.textContent),
@@ -243,14 +252,18 @@ describe('the picker', () => {
     await mount();
     const fold = await openPicker();
     const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
-    // gemma4:31b backs three cards; only one lists tool_call. The change the
-    // picker stages carries that card's facts, so the entry can run Golem.
+    // gemma4:31b backs three cards; one lists tool_call, and go-llm answers
+    // for the whole model from that list (#459), so every card agrees.
     await userEvent.click(optionNamed(can, 'gemma4:31b'));
     const details = within(fold).getByRole('button', { name: 'Details of gemma4:31b' });
     await userEvent.click(details);
     const table = document.getElementById(details.getAttribute('aria-controls')!)!;
     expect(table).toBeVisible();
-    expect(within(table).getByText(/1 of 3 cards for this model says yes/)).toBeInTheDocument();
+    expect(
+      within(table)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toContain('tool_call: yes, listed in the configuration');
 
     (ApplyGolemSettings as jest.Mock).mockResolvedValue({
       status: 'diagnostics',
@@ -466,11 +479,15 @@ describe('Use model', () => {
     expect(picker()).not.toContainElement(region);
     await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
     expect(
-      await within(picker()).findByText(/The configuration moved while this draft was open/)
+      await within(picker()).findByText(
+        /The configuration or a model capability answer changed while this draft was open/
+      )
     ).toBeInTheDocument();
     expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
     await waitFor(() =>
-      expect(region).toHaveTextContent(/The configuration moved while this draft was open/)
+      expect(region).toHaveTextContent(
+        /The configuration or a model capability answer changed while this draft was open/
+      )
     );
   });
 
@@ -522,7 +539,9 @@ describe('Use model', () => {
       await act(async () => jest.advanceTimersByTime(1));
       expect(published).toHaveLength(1);
       expect(published[0].focus).toBe(moveFocus ? title : changeButton());
-      expect(published[0].text).toContain('The configuration moved while this draft was open');
+      expect(published[0].text).toContain(
+        'The configuration or a model capability answer changed while this draft was open'
+      );
       expect(screen.getByTestId('golem-conflict-alert')).toBe(region);
       expect(within(picker()).getByRole('button', { name: 'Reload & review draft' })).toBeEnabled();
 
@@ -696,7 +715,11 @@ describe('Codex round 1', () => {
     expect(optionNames(can).filter((name) => name === 'gemma4:31b')).toHaveLength(1);
     await userEvent.click(optionNamed(can, 'gemma4:31b'));
     await userEvent.click(within(fold).getByRole('button', { name: 'Details of gemma4:31b' }));
-    expect(within(fold).getByText(/1 of 3 cards for this model says yes/)).toBeInTheDocument();
+    expect(
+      within(fold)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent)
+    ).toContain('tool_call: yes, listed in the configuration');
   });
 });
 
@@ -868,6 +891,24 @@ describe('Codex round 3', () => {
     ).toBeInTheDocument();
   });
 
+  it('[#459] asks no one in the picker to mark a capability: it has no checklist', async () => {
+    // The agent's model holds no list and no source has answered tool_call.
+    const reload = hybrid();
+    const models = reload.projection.models as Array<Record<string, unknown>>;
+    for (const row of models.filter((m) => m.modelName === 'qwen3.6:35b-a3b')) {
+      delete row.capabilityOverride;
+      delete row.unlistedFacts;
+      row.effectiveCapabilities = ['chat', 'generate', 'stream'];
+      row.exposedCapabilities = ['chat', 'generate', 'stream'];
+      row.capabilityFacts = derivedFacts(['chat', 'generate', 'stream']);
+    }
+    await mount(reload);
+    await openPicker();
+    expect(screen.getByText(/is not verified for/)).toHaveTextContent(
+      'qwen3.6:35b-a3b is not verified for tool_call: agent needs tool_call. Pick a model that is.'
+    );
+  });
+
   it('groups the picker by golemModelVerdict', async () => {
     const verdict = jest
       .spyOn(golemModel, 'golemModelVerdict')
@@ -882,7 +923,7 @@ describe('Codex round 3', () => {
       await mount();
       const fold = await openPicker();
       expect(optionNames(can())).not.toContain('qwen3.6:35b-a3b');
-      await userEvent.click(within(fold).getByRole('button', { name: "10 can't run Golem" }));
+      await userEvent.click(within(fold).getByRole('button', { name: "8 can't run Golem" }));
       expect(within(fold).getByText('Held back by the verdict')).toBeInTheDocument();
     } finally {
       verdict.mockRestore();
@@ -1084,9 +1125,7 @@ describe('passive selector updates in the Golem picker', () => {
 });
 
 describe('#435: the picker during a credential Retry', () => {
-  // A Retry holds the write gate, so the picker only stages: nothing is sent
-  // behind it, to land after a discard or remount an editor opened meanwhile.
-  it('reads Done and leaves the pick staged, before and after the Retry', async () => {
+  function lockedHybrid() {
     const reload = hybrid();
     reload.projection.credentialStore = { backend: 'keychain', state: 'locked' };
     const providers = reload.projection.providers as Array<Record<string, unknown>>;
@@ -1095,6 +1134,51 @@ describe('#435: the picker during a credential Retry', () => {
         ? { ...provider, credentialSource: 'none', credentialState: 'store_locked' }
         : provider
     );
+    return reload;
+  }
+
+  it('[#459] refreshes an open editor and its baseline when Retry returns new evidence', async () => {
+    const reload = lockedHybrid();
+    const models = reload.projection.models as Array<Record<string, unknown>>;
+    const agent = {
+      ...models.find((model) => model.role === 'cc-luna')!,
+      routedUseCases: ['agent'],
+    };
+    reload.projection.models = [agent];
+    reload.projection.routes = [{ useCase: 'agent', role: 'cc-luna' }];
+    await mount(reload);
+    await userEvent.click(sharedToggle());
+    await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
+    const editor = within(screen.getByRole('group', { name: 'Route agent' }));
+    expect(editor.getByText(/is not verified for/)).toHaveTextContent('tool_call');
+
+    // A CLI check updated the shared store without changing the file revision.
+    (RetryGolemCredentials as jest.Mock).mockResolvedValueOnce({
+      ...reload.projection,
+      models: [
+        {
+          ...agent,
+          capabilityFacts: derivedFacts(['chat', 'generate', 'stream', 'tool_call'], 'probe'),
+        },
+      ],
+    });
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider commandcode' })
+    );
+    expect(editor.queryByText(/is not verified for/)).not.toBeInTheDocument();
+    expect(editor.getByTestId('card-readout')).toHaveTextContent('tool_call');
+    expect(editor.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    expect(editor.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    const fold = await openPicker();
+    expect(optionNames(within(fold).getByRole('listbox', { name: 'Can run Golem' }))).toContain(
+      'gpt-5.6-luna'
+    );
+  });
+
+  // A Retry holds the write gate, so the picker only stages: nothing is sent
+  // behind it, to land after a discard or remount an editor opened meanwhile.
+  it('reads Done and leaves the pick staged, before and after the Retry', async () => {
+    const reload = lockedHybrid();
     let settleRetry: (value: unknown) => void = () => {};
     (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
       new Promise((resolve) => {
