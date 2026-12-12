@@ -49,7 +49,7 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   agent_role_missing: 'No usable agent role is configured.',
   agent_capabilities_insufficient: 'The agent model must support chat, stream, and tool_call.',
   agent_capabilities_unverified:
-    "The agent model's support for chat, stream, and tool_call has not been verified.",
+    'Not every capability the agent model needs (chat, stream, tool_call) has been verified.',
   provider_endpoint_unsupported: 'This provider endpoint is not a usable URL.',
   projection_limited: 'Configuration is too large to display in full.',
   duplicate_keys: 'Duplicate JSON keys make this configuration read-only.',

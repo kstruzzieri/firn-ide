@@ -13,6 +13,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import * as golemModel from '../../../components/GolemConfig/golemModel';
+import { derivedFacts } from '../../helpers/capabilityFacts';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
@@ -881,6 +882,24 @@ describe('Codex round 3', () => {
     expect(
       within(agentRow).getByText('Firn sends only to the first; the golem CLI uses the rest')
     ).toBeInTheDocument();
+  });
+
+  it('[#459] asks no one in the picker to mark a capability: it has no checklist', async () => {
+    // The agent's model holds no list and no source has answered tool_call.
+    const reload = hybrid();
+    const models = reload.projection.models as Array<Record<string, unknown>>;
+    for (const row of models.filter((m) => m.modelName === 'qwen3.6:35b-a3b')) {
+      delete row.capabilityOverride;
+      delete row.unlistedFacts;
+      row.effectiveCapabilities = ['chat', 'generate', 'stream'];
+      row.exposedCapabilities = ['chat', 'generate', 'stream'];
+      row.capabilityFacts = derivedFacts(['chat', 'generate', 'stream']);
+    }
+    await mount(reload);
+    await openPicker();
+    expect(screen.getByText(/is not verified for/)).toHaveTextContent(
+      'qwen3.6:35b-a3b is not verified for tool_call: agent needs tool_call. Pick a model that is.'
+    );
   });
 
   it('groups the picker by golemModelVerdict', async () => {

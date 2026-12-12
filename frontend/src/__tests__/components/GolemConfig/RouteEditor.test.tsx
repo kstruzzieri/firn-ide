@@ -26,7 +26,7 @@ jest.mock('../../../wails/bindings', () => ({
   RetryGolemCredentials: jest.fn(),
 }));
 import { ReloadGolemSettings } from '../../../wails/bindings';
-import { listedFacts } from '../../helpers/capabilityFacts';
+import { derivedFacts, listedFacts } from '../../helpers/capabilityFacts';
 
 const testRevision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -1735,6 +1735,43 @@ describe('RouteEditor', () => {
       exposedCapabilities: exposed,
       ...over,
     });
+
+  it('[#459] asks no one to mark a capability already ticked that no source has verified', async () => {
+    // An Ollama card with no list: its type ticks chat and stream, but no
+    // source has answered them. Ticking cannot assert what is ticked, so the
+    // refusal offers only another model; tool_call, unticked, stays markable.
+    const listless = model({
+      provider: 'local',
+      modelName: 'acme-local:8b',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: derivedFacts([]),
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: ['chat'],
+    });
+    const local = providerRow({
+      name: 'local',
+      endpoint: 'http://127.0.0.1:11434',
+      classification: 'local',
+      apiFormat: 'ollama',
+    });
+    const first = renderRouting({ models: [listless], providers: [local] });
+    await openRoute('chat');
+    const notice = screen.getByText(/is not verified for/);
+    expect(notice).toHaveTextContent(
+      'acme-local:8b is not verified for chat, stream: chat needs chat; chat needs stream. Pick a model that is.'
+    );
+    first.unmount();
+
+    renderRouting({
+      routes: [{ useCase: 'agent', role: 'chat-role' }],
+      models: [{ ...listless, routedUseCases: ['agent'] }],
+      providers: [local],
+    });
+    await openRoute('agent');
+    expect(screen.getByText(/is not verified for/)).toHaveTextContent(
+      'acme-local:8b is not verified for chat, stream, tool_call: agent needs chat; agent needs stream; agent needs tool_call. Pick a model that is, or mark tool_call here to state that it can.'
+    );
+  });
 
   it('[#459] judges a card on what its model answers once the draft takes its list away', async () => {
     // chat-role holds gpt-5's only list (tool_call yes) and routes chat;

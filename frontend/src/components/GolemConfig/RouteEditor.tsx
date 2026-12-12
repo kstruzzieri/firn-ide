@@ -1154,6 +1154,38 @@ export function RouteEditor({
   );
 
   /**
+   * [#459] The shortfall capabilities the user can still tick here: the
+   * checklist is shown (never in the Golem picker) and the capability is not
+   * already ticked. A ticked one cannot be asserted by ticking it, so the
+   * refusal never asks for that.
+   */
+  const markable = (caps: readonly FloorShortfall[]): CapabilityName[] =>
+    golem !== undefined ? [] : caps.map(({ cap }) => cap).filter((cap) => !exposed.includes(cap));
+  const markSuffix = (
+    shortfall: readonly FloorShortfall[],
+    verb: 'declare' | 'state'
+  ): ReactNode => {
+    const caps = markable(shortfall);
+    if (caps.length === 0) return null;
+    // Every one named can be ticked: "it"/"them"; only some: name those.
+    const which =
+      caps.length === shortfall.length ? (
+        caps.length === 1 ? (
+          'it'
+        ) : (
+          'them'
+        )
+      ) : (
+        <strong>{caps.join(', ')}</strong>
+      );
+    return (
+      <>
+        , or mark {which} here to {verb} that it can
+      </>
+    );
+  };
+
+  /**
    * [#512][#459] A card's probe, judged on the draft as a pick would seed it:
    * what the model holds after the draft (`keptFor`, as `offeredCaps`), and
    * what it answers then (`factsAfterDraft`: a list the draft takes away is
@@ -1777,16 +1809,16 @@ export function RouteEditor({
               <strong>{facts.model}</strong>{' '}
               {manual !== null ? 'does not declare' : 'answers no for'}{' '}
               <strong>{lacking.map(({ cap }) => cap).join(', ')}</strong>: {shortfallLine(lacking)}.
-              Pick a model that does, or mark {lacking.length === 1 ? 'it' : 'them'} here to{' '}
-              {manual !== null ? 'declare' : 'state'} that it can.
+              Pick a model that does
+              {markSuffix(lacking, manual !== null ? 'declare' : 'state')}.
             </p>
           )}
           {unverified.length > 0 && (
             <p className={styles.disclosureText}>
               <strong>{facts.model}</strong> is not verified for{' '}
               <strong>{unverified.map(({ cap }) => cap).join(', ')}</strong>:{' '}
-              {shortfallLine(unverified)}. Pick a model that is, or mark{' '}
-              {unverified.length === 1 ? 'it' : 'them'} here to state that it can.
+              {shortfallLine(unverified)}. Pick a model that is
+              {markSuffix(unverified, 'state')}.
             </p>
           )}
         </div>
