@@ -409,6 +409,21 @@ func TestSettingsListingAndAccessForAKeychainKeyIsTransient(t *testing.T) {
 			t.Fatalf("locked store: listing = %+v, want none", pr.Listing)
 		}
 	}
+
+	// Retry unlocks it: the retry's own projection uses the key it just read.
+	h.credStore.defaultGetErr = nil
+	h.credStore.probe = storeAvailable
+	if p, err = h.svc.RetryCredentials("cc"); err != nil {
+		t.Fatalf("RetryCredentials: %v", err)
+	}
+	for _, pr := range p.Providers {
+		if pr.Name == "cc" && (pr.Listing == nil || !slices.Equal(pr.Listing.Models, []string{"secret-model-of-key-b"})) {
+			t.Fatalf("after a retry listing = %+v, want key B's", pr.Listing)
+		}
+	}
+	if e, _ := h.svc.creds.get(account); e.Key != "" {
+		t.Fatal("the retry left a non-agent key's bytes in the cache")
+	}
 }
 
 // The projection's JSON holds no key, no account, no path and no listing of

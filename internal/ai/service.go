@@ -1963,6 +1963,7 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 
+	var found transientKeys
 	if !skipStore {
 		var retryRows []credentialRow
 		for _, r := range rows {
@@ -1982,9 +1983,9 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 			retryRows[0] = first
 		}
 		if len(retryRows) > 0 {
-			s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
+			found = s.refreshCredentials(s.storeCtx, retryRows, true, ticket)
 		} else {
-			s.refreshCredentials(s.storeCtx, nil, false, ticket)
+			found = s.refreshCredentials(s.storeCtx, nil, false, ticket)
 		}
 	}
 
@@ -1994,7 +1995,9 @@ func (s *Service) RetryCredentials(provider string) (SettingsProjection, error) 
 		return SettingsProjection{}, s.publicErr("settings", fmt.Errorf("%w: credential retry rejected", errServiceClosing))
 	}
 	sn := s.snapshotOrBuild()
-	return mergeCredentialProjection(s.liveProjection(sn, nil), sn.credRows, s.creds, s.credStore.Backend()), nil
+	// The keys this retry just read stand for their accounts in its own
+	// projection while the cache holds those reads, as Settings' do (#459).
+	return mergeCredentialProjection(s.liveProjection(sn, found), sn.credRows, s.creds, s.credStore.Backend()), nil
 }
 
 // ReloadSettings rebuilds the effective snapshot under the idle barrier:
