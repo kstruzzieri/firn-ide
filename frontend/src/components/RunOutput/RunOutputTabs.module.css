@@ -36,29 +36,6 @@
   color: var(--text-disabled);
 }
 
-/* Run-state glyphs (#697): still, never spun or pulsed. A class plus an
-   attribute, so the colour outranks `.sessionTab svg` in the terminal's run
-   tabs, which tints every icon with the accent. */
-.runState {
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-}
-.runState[data-state='running'],
-.runState[data-state='success'] {
-  color: var(--status-success);
-}
-.runState[data-state='failed'] {
-  color: var(--status-error);
-}
-.runState[data-state='stopping'] {
-  color: var(--status-warning);
-}
-.runState[data-state='stopped'],
-.runState[data-state='idle'] {
-  color: var(--text-muted);
-}
-
 /* Active tab name colors */
 .nameRunning {
   color: var(--status-success);

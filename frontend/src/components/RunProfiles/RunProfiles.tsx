@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import { useEffectiveRunTarget } from '../../hooks/useEffectiveRunTarget';
 import { Panel, PanelAction } from '../layout';
-import { PlayIcon, PlusIcon } from '../icons';
-import { RunProfileCard } from './RunProfileCard';
+import { ChevronRightIcon, PlayIcon, PlusIcon, SearchIcon, StopIcon } from '../icons';
+import { RunProfileRow } from './RunProfileRow';
+import { ProfileDetail } from './ProfileDetail';
 import { RunProfileForm } from './RunProfileForm';
 import { TreeViewToggle } from '../FileExplorer/TreeViewToggle';
 import { ReloadRunProfiles } from '../../wails/bindings';
@@ -17,23 +26,24 @@ import {
   useRunProfileForm,
   useTreeViewMode,
   useActiveWorkspaceId,
+  useWorkspace,
   useWorkspaces,
   isLiveRunState,
   representativeRunInstanceId,
 } from '../../stores/ideStore';
 import { getVisualState } from '../../utils/visualState';
 import { estimateRemaining } from '../../utils/estimateCompletion';
+import { groupProfiles, SECTION_LABEL } from '../../utils/groupProfiles';
 import {
-  groupProfiles,
-  isJustRan,
-  SECTION_LABEL,
-  type SectionGroup,
-  type WorkspaceGroup,
-} from '../../utils/groupProfiles';
+  startProfile,
+  stopProfile,
+  stopRunInstance,
+  restartProfile,
+} from '../../utils/profileActions';
+import { accentVar } from '../../utils/accent';
 import type { RunProfile } from '../../types/runProfile';
 import type { RunOutput } from '../../types/runOutput';
 import styles from './RunProfiles.module.css';
-import { accentVar } from '../../utils/accent';
 
 export function RunProfiles() {
   const profiles = useRunProfiles();
@@ -58,23 +68,28 @@ export function RunProfiles() {
   const restartingRunIds = useIDEStore((s) => s.restartingRunInstanceIds);
   const runStartTimestamps = useIDEStore((s) => s.runStartTimestamps);
   const focusProfileOutput = useIDEStore((s) => s.focusProfileOutput);
+  const setSelectedProfile = useIDEStore((s) => s.setSelectedProfile);
   const runProfileState = useRunProfileState();
   const runProfileForm = useRunProfileForm();
   const openRunProfileForm = useIDEStore((s) => s.openRunProfileForm);
   const viewMode = useTreeViewMode(); // 'project' | 'workspace'
   const activeWorkspaceId = useActiveWorkspaceId();
+  const rootWorkspace = useWorkspace();
   const workspaces = useWorkspaces();
   const effectiveTargetId = useEffectiveRunTarget();
 
-  // The form replaces the list and New profile while it is open, so closing it
-  // unmounts whatever had focus and WebKit leaves focus on <body>. If focus is
-  // lost when the form closes, put it on New profile; focus the user moved
-  // elsewhere is left alone. Not on the edited profile's card: a save,
-  // reassignment or delete is followed by runprofiles:changed, which can remove
-  // the card or remount it in another section after it was focused, and Cancel
-  // or Back can close the form while such a write is still in flight.
+  const [filterText, setFilterText] = useState('');
+  const [detailProfileId, setDetailProfileId] = useState<string | null>(null);
+  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
+  const [expandedDetected, setExpandedDetected] = useState<Record<string, boolean>>({});
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+
+  const panelBodyRef = useRef<HTMLDivElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
   const newProfileButton = useRef<HTMLButtonElement>(null);
   const formWasOpen = useRef(runProfileForm != null);
+
+  // Restore focus to New profile if closing the form leaves WebKit focus on <body>.
   useEffect(() => {
     const closed = formWasOpen.current && runProfileForm == null;
     formWasOpen.current = runProfileForm != null;
@@ -83,6 +98,7 @@ export function RunProfiles() {
       newProfileButton.current?.focus();
     }
   }, [runProfileForm]);
+
   const currentRun = useCallback(
     (profileId: string) => {
       const ordinaryRunInstanceId = representativeRunInstanceId(
@@ -111,6 +127,7 @@ export function RunProfiles() {
       compoundIdByRunInstance,
     ]
   );
+
   const currentVisualState = useCallback(
     (profileId: string) => {
       const execution = currentRun(profileId);
@@ -127,17 +144,23 @@ export function RunProfiles() {
     [currentRun, stoppingIds, restartingIds, stoppingRunIds, restartingRunIds]
   );
 
-  // Render-time "now" for the just-ran recency window. Kept out of any memo deps
-  // so grouping stays pure/memoized; recomputed each render (e.g. via etaTick).
-  const nowMs = Date.now();
-
-  // Filter out hidden profiles
+  // Filter out hidden profiles and apply search filter.
   const visibleProfiles = useMemo(
     () => profiles.filter((p) => !hiddenProfileIds.includes(p.id)),
     [profiles, hiddenProfileIds]
   );
 
-  // Detect duplicate names for disambiguation
+  const normalizedFilter = filterText.trim().toLowerCase();
+  const filteredProfiles = useMemo(() => {
+    if (!normalizedFilter) return visibleProfiles;
+    return visibleProfiles.filter(
+      (p) =>
+        p.name.toLowerCase().includes(normalizedFilter) ||
+        (p.command ?? '').toLowerCase().includes(normalizedFilter) ||
+        (p.workspaceName ?? '').toLowerCase().includes(normalizedFilter)
+    );
+  }, [visibleProfiles, normalizedFilter]);
+
   const nameCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of visibleProfiles) {
@@ -146,8 +169,6 @@ export function RunProfiles() {
     return counts;
   }, [visibleProfiles]);
 
-  // Periodic tick to refresh ETA sort order while profiles are running.
-  // Without this, Date.now() in the sort memo stales until a store change.
   const hasRunning = useMemo(
     () => visibleProfiles.some((p) => currentVisualState(p.id) === 'running'),
     [visibleProfiles, currentVisualState]
@@ -159,15 +180,13 @@ export function RunProfiles() {
     return () => clearInterval(interval);
   }, [hasRunning]);
 
-  // Helper: sort running profiles by ETA ascending (finishing soonest first),
-  // then non-running profiles in their original order.
   const sortByEta = useMemo(() => {
-    return (profiles: RunProfile[]): RunProfile[] => {
+    return (list: RunProfile[]): RunProfile[] => {
       const now = Date.now();
       const running: { profile: RunProfile; eta: number }[] = [];
       const rest: RunProfile[] = [];
 
-      for (const p of profiles) {
+      for (const p of list) {
         const vs = currentVisualState(p.id);
         if (vs === 'running') {
           const runInstanceId = currentRun(p.id).runInstanceId;
@@ -178,7 +197,6 @@ export function RunProfiles() {
           const elapsed = now - startTs;
           const history = runHistory[p.id] ?? [];
           const eta = estimateRemaining(history, elapsed);
-          // null ETA (insufficient data) sorts to end of running group
           running.push({ profile: p, eta: eta ?? Infinity });
         } else {
           rest.push(p);
@@ -188,92 +206,264 @@ export function RunProfiles() {
       running.sort((a, b) => a.eta - b.eta);
       return [...running.map((r) => r.profile), ...rest];
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- etaTick forces re-sort when ETA estimates update
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- etaTick refreshes running ETA order
   }, [currentRun, currentVisualState, runHistory, runStartTimestamps, etaTick]);
 
-  // Apply ETA sort BEFORE grouping so running-soonest profiles bubble up within
-  // their section (groupProfiles preserves input order for activated/pinned/detected).
-  const sortedVisible = useMemo(() => sortByEta(visibleProfiles), [visibleProfiles, sortByEta]);
+  const sortedFiltered = useMemo(() => sortByEta(filteredProfiles), [filteredProfiles, sortByEta]);
+
   const grouped = useMemo(
-    () => groupProfiles(sortedVisible, runProfileState, { viewMode, activeWorkspaceId }),
-    [sortedVisible, runProfileState, viewMode, activeWorkspaceId]
+    () => groupProfiles(sortedFiltered, runProfileState, { viewMode, activeWorkspaceId }),
+    [sortedFiltered, runProfileState, viewMode, activeWorkspaceId]
   );
 
-  const renderCard = (profile: RunProfile, section: SectionGroup['key']) => {
-    const execution = currentRun(profile.id);
-    const ordinaryOutput = execution.runInstanceId
-      ? runOutputs[execution.runInstanceId]
-      : undefined;
-    const compoundRun =
-      runCompounds[compoundIdByRunInstance[latestRunInstanceIdByProfile[profile.id]]];
-    // A compound never produces an ordinary RunOutput (its output lives in
-    // stepOutputs), so synthesize the card-facing view from the aggregate run.
-    // The aggregate carries no entries — matching the pre-Phase-2A card — but it
-    // does carry state + exitCode, which the card needs for the failed/stop UI.
-    const runOutput: RunOutput | undefined =
-      ordinaryOutput ??
-      (compoundRun
-        ? {
-            profileId: profile.id,
-            runInstanceId: compoundRun.runInstanceId,
-            state: compoundRun.state,
-            exitCode: compoundRun.exitCode ?? 0,
-            entries: [],
-          }
-        : undefined);
-    const vs = currentVisualState(profile.id);
-    const isDormant = !runOutput && !runHistory[profile.id]?.length;
-    const isDuplicate = (nameCounts.get(profile.name) ?? 0) > 1;
-    // Drives both the "Run another" affordance (room for one more) and the
-    // concurrency badge (more than one live), so it is counted once.
-    const liveRunCount = (runInstanceIdsByProfile[profile.id] ?? []).filter((id) =>
-      isLiveRunState(runOutputs[id]?.state)
-    ).length;
-
-    return (
-      <RunProfileCard
-        key={profile.id}
-        profile={profile}
-        visualState={vs}
-        runOutput={runOutput}
-        runHistory={runHistory[profile.id] ?? []}
-        isDormant={isDormant}
-        isDuplicate={isDuplicate}
-        section={section}
-        isSelectedTarget={effectiveTargetId === profile.id}
-        canRunAnother={profile.type === 'single' && liveRunCount === 1}
-        liveRunCount={liveRunCount}
-        isFreshestRun={
-          grouped.freshestRunId === profile.id &&
-          isJustRan(runProfileState[profile.id]?.lastRunAt, nowMs)
-        }
-        onFocusOutput={focusProfileOutput}
-      />
-    );
-  };
-
-  const renderSection = (g: SectionGroup, collapseDetected: boolean) => {
-    if (collapseDetected && g.key === 'detected') {
-      return (
-        <details key={g.key} className={styles.group}>
-          <summary className={styles.groupLabel}>
-            {SECTION_LABEL[g.key]} <span className={styles.sectionCount}>{g.profiles.length}</span>
-          </summary>
-          {g.profiles.map((p) => renderCard(p, g.key))}
-        </details>
-      );
+  // Flat keyboard-navigation order matching currently visible rows.
+  const navOrder = useMemo(() => {
+    const out: RunProfile[] = [];
+    if (viewMode === 'workspace') {
+      for (const s of grouped.sections) out.push(...s.profiles);
+      return out;
     }
-    return (
-      <div key={g.key} className={styles.group}>
-        <span className={styles.groupLabel}>
-          {SECTION_LABEL[g.key]} <span className={styles.sectionCount}>{g.profiles.length}</span>
-        </span>
-        {g.profiles.map((p) => renderCard(p, g.key))}
-      </div>
+    for (const wg of grouped.workspaceGroups) {
+      if (collapsedWorkspaces[wg.workspaceId]) continue;
+      const primary = wg.sections.filter((s) => s.key !== 'detected').flatMap((s) => s.profiles);
+      const detected = wg.sections.filter((s) => s.key === 'detected').flatMap((s) => s.profiles);
+      out.push(...primary);
+      const detOpen =
+        primary.length === 0 || !!expandedDetected[wg.workspaceId] || normalizedFilter.length > 0;
+      if (detOpen) out.push(...detected);
+    }
+    return out;
+  }, [grouped, viewMode, collapsedWorkspaces, expandedDetected, normalizedFilter]);
+
+  const profileDataFor = useCallback(
+    (profile: RunProfile) => {
+      const execution = currentRun(profile.id);
+      const ordinaryOutput = execution.runInstanceId
+        ? runOutputs[execution.runInstanceId]
+        : undefined;
+      const compoundRun =
+        runCompounds[compoundIdByRunInstance[latestRunInstanceIdByProfile[profile.id]]];
+      const runOutput: RunOutput | undefined =
+        ordinaryOutput ??
+        (compoundRun
+          ? {
+              profileId: profile.id,
+              runInstanceId: compoundRun.runInstanceId,
+              state: compoundRun.state,
+              exitCode: compoundRun.exitCode ?? 0,
+              entries: [],
+            }
+          : undefined);
+      const visualState = currentVisualState(profile.id);
+      const history = runHistory[profile.id] ?? [];
+      const isDormant = !runOutput && history.length === 0;
+      const liveRunCount = (runInstanceIdsByProfile[profile.id] ?? []).filter((id) =>
+        isLiveRunState(runOutputs[id]?.state)
+      ).length;
+      return {
+        runOutput,
+        compoundRun,
+        visualState,
+        history,
+        isDormant,
+        liveRunCount,
+        canRunAnother: profile.type === 'single' && liveRunCount === 1,
+      };
+    },
+    [
+      currentRun,
+      currentVisualState,
+      runOutputs,
+      runCompounds,
+      compoundIdByRunInstance,
+      latestRunInstanceIdByProfile,
+      runHistory,
+      runInstanceIdsByProfile,
+    ]
+  );
+
+  const detailProfile = useMemo(
+    () =>
+      detailProfileId ? (visibleProfiles.find((p) => p.id === detailProfileId) ?? null) : null,
+    [detailProfileId, visibleProfiles]
+  );
+
+  const findRow = useCallback(
+    (profileId: string) =>
+      panelBodyRef.current?.querySelector<HTMLElement>(
+        `[data-profile-row="${CSS.escape(profileId)}"]`
+      ),
+    []
+  );
+
+  const focusRow = useCallback(
+    (profileId: string) => {
+      requestAnimationFrame(() => {
+        const row = findRow(profileId);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView?.({ block: 'nearest' });
+      });
+    },
+    [findRow]
+  );
+
+  // The first launch can move a detected row into Recent, remounting it
+  // under a different parent. Restore focus only if that removal lost it.
+  const focusedRow = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const previous = focusedRow.current;
+    if (!previous || previous.isConnected) return;
+    focusedRow.current = null;
+    const id = previous.dataset.profileRow;
+    if (id && document.activeElement === document.body) {
+      findRow(id)?.focus({ preventScroll: true });
+    }
+  }, [navOrder, detailProfile, runProfileForm, findRow]);
+
+  const focusDetail = useCallback(() => {
+    requestAnimationFrame(() => {
+      const subview = panelBodyRef.current?.querySelector<HTMLElement>('[data-profile-detail]');
+      subview?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const handleInspectProfile = useCallback(
+    (profileId: string) => {
+      setDetailProfileId(profileId);
+      focusDetail();
+    },
+    [focusDetail]
+  );
+
+  const handleBackFromDetail = useCallback(() => {
+    const returnId = detailProfileId ?? effectiveTargetId;
+    setDetailProfileId(null);
+    if (returnId) focusRow(returnId);
+  }, [detailProfileId, effectiveTargetId, focusRow]);
+
+  // Workspace actions include profiles outside the current filter. Ordinary
+  // runs have independent stop controls, while a pipeline owns its steps.
+  const liveByWorkspace = useMemo(() => {
+    const groups = new Map<string, { profile: RunProfile; runId?: string }[]>();
+    for (const profile of profiles) {
+      const ws = profile.workspaceId ?? '';
+      const runs = groups.get(ws) ?? [];
+      if (profile.type === 'compound') {
+        if (currentVisualState(profile.id) === 'running') runs.push({ profile });
+      } else {
+        for (const runId of runInstanceIdsByProfile[profile.id] ?? []) {
+          if (isLiveRunState(runOutputs[runId]?.state) && !stoppingRunIds.includes(runId)) {
+            runs.push({ profile, runId });
+          }
+        }
+      }
+      if (runs.length) groups.set(ws, runs);
+    }
+    return groups;
+  }, [profiles, currentVisualState, runInstanceIdsByProfile, runOutputs, stoppingRunIds]);
+
+  const triggerPrimaryByKeyboard = useCallback(
+    (profile: RunProfile) => {
+      const vs = currentVisualState(profile.id);
+      if (vs === 'stopping') return;
+      if (vs === 'running') stopProfile(profile.id, profile.name);
+      else if (vs === 'failed' || vs === 'stopped') restartProfile(profile.id, profile.name);
+      else startProfile(profile.id, profile.name);
+    },
+    [currentVisualState]
+  );
+
+  const handlePanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (runProfileForm) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const target = e.target as HTMLElement | null;
+    const inInput = !!target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+
+    if (e.key === 'Escape') {
+      if (inInput && target === filterInputRef.current) {
+        e.preventDefault();
+        if (filterText) {
+          setFilterText('');
+        } else {
+          filterInputRef.current?.blur();
+          if (effectiveTargetId) focusRow(effectiveTargetId);
+        }
+        return;
+      }
+      if (detailProfile) {
+        e.preventDefault();
+        handleBackFromDetail();
+      }
+      return;
+    }
+
+    if (inInput) return;
+
+    if (e.key === '/') {
+      e.preventDefault();
+      if (detailProfile) {
+        setDetailProfileId(null);
+        requestAnimationFrame(() => filterInputRef.current?.focus());
+      } else {
+        filterInputRef.current?.focus();
+      }
+      return;
+    }
+
+    if (detailProfile) {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleBackFromDetail();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (navOrder.length > 0) {
+          e.preventDefault();
+          const curIdx = Math.max(
+            0,
+            navOrder.findIndex((p) => p.id === detailProfile.id)
+          );
+          const delta = e.key === 'ArrowDown' ? 1 : -1;
+          const next = navOrder[(curIdx + delta + navOrder.length) % navOrder.length];
+          setDetailProfileId(next.id);
+          focusDetail();
+        }
+        return;
+      }
+      if (
+        e.key === 'Enter' &&
+        !target?.closest('button, a, input, select, textarea, [role="button"], [role="menuitem"]')
+      ) {
+        e.preventDefault();
+        triggerPrimaryByKeyboard(detailProfile);
+      }
+      return;
+    }
+
+    if (navOrder.length === 0) return;
+    const rowId = target?.closest<HTMLElement>('[data-profile-row]')?.dataset.profileRow;
+    const curIdx = Math.max(
+      0,
+      navOrder.findIndex((p) => p.id === (rowId ?? effectiveTargetId))
     );
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const next = navOrder[(curIdx + delta + navOrder.length) % navOrder.length];
+      setSelectedProfile(next.id);
+      focusRow(next.id);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      handleInspectProfile(navOrder[curIdx].id);
+    } else if (e.key === 'Enter' && !target?.closest('button, a, input, select, textarea')) {
+      e.preventDefault();
+      triggerPrimaryByKeyboard(navOrder[curIdx]);
+    }
   };
 
-  // Counter scoped to the current view: running count + total.
+  // Counts scoped to current view.
   const scopedProfiles = useMemo(
     () =>
       viewMode === 'workspace'
@@ -281,19 +471,14 @@ export function RunProfiles() {
         : visibleProfiles,
     [visibleProfiles, viewMode, activeWorkspaceId]
   );
-  // Running count for an arbitrary profile list (used for both the global header
-  // counter and the per-workspace group counter in Project View).
+
   const countRunning = (list: RunProfile[]): number =>
     list.filter((p) => currentVisualState(p.id) === 'running').length;
+  const countFailed = (list: RunProfile[]): number =>
+    list.filter((p) => currentVisualState(p.id) === 'failed').length;
+
   const runningCount = countRunning(scopedProfiles);
   const totalCountScoped = scopedProfiles.length;
-
-  // Per-workspace running·total for Project-View group headers. Flatten the
-  // group's section profiles so the counter reflects that workspace only.
-  const groupCounts = (wg: WorkspaceGroup): { running: number; total: number } => {
-    const groupProfilesList = wg.sections.flatMap((s) => s.profiles);
-    return { running: countRunning(groupProfilesList), total: groupProfilesList.length };
-  };
 
   const hideableProfiles = useMemo(
     () =>
@@ -303,27 +488,24 @@ export function RunProfiles() {
     [profiles, viewMode, activeWorkspaceId]
   );
 
-  // Derive hidden count from intersection with the *view-scoped* profile set so a
-  // hidden profile in another workspace doesn't inflate the Workspace-View count.
   const hiddenCount = useMemo(() => {
-    const profileIds = new Set(hideableProfiles.map((p) => p.id));
-    return hiddenProfileIds.filter((id) => profileIds.has(id)).length;
+    const ids = new Set(hideableProfiles.map((p) => p.id));
+    return hiddenProfileIds.filter((id) => ids.has(id)).length;
   }, [hideableProfiles, hiddenProfileIds]);
 
   const counts = (
     <span className={styles.counts}>
-      {runningCount > 0 && <span className={styles.runningCount}>{runningCount} running</span>}
+      {runningCount > 0 && (
+        <>
+          <span className={styles.runningCount}>{runningCount} running</span>
+          <span aria-hidden="true">·</span>
+        </>
+      )}
       <span className={styles.totalCount}>{totalCountScoped} total</span>
       {hiddenCount > 0 && <span className={styles.hiddenCount}>({hiddenCount} hidden)</span>}
     </span>
   );
 
-  // Re-reads the saved profiles in place. Unlike Retry, this is not a workspace
-  // open: running profiles and language servers must survive it, so it skips the
-  // full load path. The runprofiles:changed event applies the snapshot to the
-  // store; the returned copy is only read to tell whether a load problem remains.
-  // A click while a reload is in flight is ignored, so a double click shows one
-  // toast. The flag lives in the store, so a remount mid-reload keeps it.
   const handleReload = async () => {
     if (useIDEStore.getState().profilesReloading) return;
     setProfilesReloading(true);
@@ -332,10 +514,6 @@ export function RunProfiles() {
       if (remaining.length > 0) {
         showToast('Run profiles reloaded, but a problem with the saved profiles remains', 'error');
       } else {
-        // The button unmounts once the clean snapshot lands, which may happen
-        // before this result arrives, and a remount mid-reload replaces the
-        // region; so look the region up now and take over focus unless the user
-        // has moved outside the notice (which also contains the Reload button).
         const region = document.querySelector<HTMLElement>('[data-run-profiles-status]');
         const active = document.activeElement;
         if (
@@ -354,12 +532,36 @@ export function RunProfiles() {
     }
   };
 
-  // View-aware "nothing to show" gate. The active workspace may have zero
-  // profiles while other workspaces have some, so we can't gate on the global
-  // visible list — that left Workspace View blank. Gate on the rendered set.
+  const renderRow = (profile: RunProfile) => {
+    const data = profileDataFor(profile);
+    return (
+      <RunProfileRow
+        key={profile.id}
+        profile={profile}
+        visualState={data.visualState}
+        runOutput={data.runOutput}
+        compoundRun={data.compoundRun}
+        runHistory={data.history}
+        isDormant={data.isDormant}
+        isDuplicate={(nameCounts.get(profile.name) ?? 0) > 1}
+        isSelectedTarget={effectiveTargetId === profile.id}
+        liveRunCount={data.liveRunCount}
+        workspacePath={rootWorkspace?.path}
+        onSelect={setSelectedProfile}
+        onInspect={handleInspectProfile}
+      />
+    );
+  };
+
   const isViewEmpty =
     viewMode === 'project' ? grouped.workspaceGroups.length === 0 : grouped.sections.length === 0;
   const showLoadNotice = !isLoading && loadWarnings.length > 0;
+  const showListChrome = !runProfileForm && !detailProfile;
+
+  const detailData = detailProfile ? profileDataFor(detailProfile) : null;
+  const detailWorkspace = detailProfile
+    ? workspaces.find((w) => w.id === detailProfile.workspaceId)
+    : undefined;
 
   return (
     <Panel
@@ -377,23 +579,34 @@ export function RunProfiles() {
         )
       }
       toolbar={
-        // The form hides the view toggle; the counts stay in view beside it.
-        <>
-          {!runProfileForm && <TreeViewToggle ariaLabel="Run profiles view" />}
-          {counts}
-        </>
+        detailProfile ? undefined : (
+          <>
+            {!runProfileForm && <TreeViewToggle ariaLabel="Run profiles view" />}
+            {counts}
+          </>
+        )
       }
     >
-      <div className={styles.panelBody}>
+      <div
+        ref={panelBodyRef}
+        className={styles.panelBody}
+        tabIndex={-1}
+        onKeyDown={handlePanelKeyDown}
+        onFocusCapture={(e) => {
+          focusedRow.current = e.target.closest<HTMLElement>('[data-profile-row]');
+        }}
+        onBlurCapture={(e) => {
+          if (e.relatedTarget) focusedRow.current = null;
+        }}
+      >
         <div
           className={
             showLoadNotice ? `${styles.loadNoticeSlot} ${styles.loadNotice}` : styles.loadNoticeSlot
           }
         >
-          {/* Always mounted and unstyled, in the form view too, so warnings are
-              announced when they appear. Hide stale warnings while loading, but
-              keep the empty region in the accessibility tree. Reload is a sibling
-              so its changing label never re-announces unchanged warnings. */}
+          {/* Always mounted in every view so VoiceOver announces load warnings
+              when they arrive. Reload stays outside the live region so its
+              "Reloading…" label never re-announces unchanged warnings. */}
           <div
             data-run-profiles-status=""
             role="status"
@@ -401,8 +614,6 @@ export function RunProfiles() {
             aria-atomic="true"
             tabIndex={-1}
           >
-            {/* Focusable so the keyboard can scroll it: WebKit does not make an
-                overflow container keyboard-scrollable otherwise. */}
             {showLoadNotice && (
               <div
                 className={styles.loadNoticeMessages}
@@ -421,7 +632,7 @@ export function RunProfiles() {
           {showLoadNotice && (
             <button
               type="button"
-              className={`${styles.createButton} ${styles.textButton}`}
+              className={styles.reloadButton}
               onClick={handleReload}
               aria-disabled={reloading}
             >
@@ -429,55 +640,211 @@ export function RunProfiles() {
             </button>
           )}
         </div>
+
         {runProfileForm ? (
           <RunProfileForm state={runProfileForm} />
+        ) : detailProfile && detailData ? (
+          <ProfileDetail
+            profile={detailProfile}
+            workspaceName={detailWorkspace?.name ?? detailProfile.workspaceName ?? 'Workspace'}
+            workspaceAccent={detailWorkspace?.accent}
+            visualState={detailData.visualState}
+            runOutput={detailData.runOutput}
+            compoundRun={detailData.compoundRun}
+            runHistory={detailData.history}
+            isSelectedTarget={effectiveTargetId === detailProfile.id}
+            canRunAnother={detailData.canRunAnother}
+            liveRunCount={detailData.liveRunCount}
+            allProfiles={profiles}
+            onBack={handleBackFromDetail}
+            onFocusOutput={focusProfileOutput}
+          />
         ) : (
-          <div className={styles.list}>
-            {isLoading ? (
-              <div className={styles.empty}>
-                <p>Loading profiles...</p>
+          <>
+            {showListChrome && (
+              <div className={styles.filterRow}>
+                <div className={styles.filterBox}>
+                  <SearchIcon className={styles.filterIcon} aria-hidden="true" />
+                  <input
+                    ref={filterInputRef}
+                    type="search"
+                    className={styles.filterInput}
+                    value={filterText}
+                    onChange={(e) => setFilterText(e.target.value)}
+                    placeholder="Filter profiles… (/)"
+                    aria-label="Filter run profiles"
+                  />
+                </div>
               </div>
-            ) : error ? (
-              <div className={styles.empty}>
-                <p className={styles.errorText}>{error}</p>
-                <button
-                  type="button"
-                  className={`${styles.createButton} ${styles.textButton}`}
-                  onClick={reloadRunProfiles}
-                >
-                  Retry
-                </button>
-              </div>
-            ) : isViewEmpty ? (
-              <RunProfilesEmpty />
-            ) : viewMode === 'project' ? (
-              grouped.workspaceGroups.map((wg) => {
-                const counts = groupCounts(wg);
-                const accent = workspaces.find((w) => w.id === wg.workspaceId)?.accent;
-                return (
-                  <div
-                    key={wg.workspaceId}
-                    className={styles.workspaceGroup}
-                    style={
-                      { ['--region-accent' as string]: accentVar(accent) } as React.CSSProperties
-                    }
-                  >
-                    <div className={styles.workspaceHeader}>
-                      <span className={styles.workspaceName}>{wg.workspaceName}</span>
-                      {counts.running > 0 && (
-                        <span className={styles.runningCount}>{counts.running} running</span>
-                      )}
-                      <span className={styles.groupTotal}>· {counts.total}</span>
-                    </div>
-                    {wg.sections.map((s) => renderSection(s, true))}
-                  </div>
-                );
-              })
-            ) : (
-              grouped.sections.map((s) => renderSection(s, false))
             )}
-            <HiddenSection profiles={hideableProfiles} hiddenProfileIds={hiddenProfileIds} />
-          </div>
+
+            <div
+              className={`${styles.list} ${viewMode === 'project' ? styles.wellField : ''}`}
+              role="listbox"
+              aria-label="Run profiles"
+            >
+              {isLoading ? (
+                <div className={styles.empty}>
+                  <p>Loading profiles...</p>
+                </div>
+              ) : error ? (
+                <div className={styles.empty}>
+                  <p className={styles.errorText}>{error}</p>
+                  <button type="button" className={styles.reloadButton} onClick={reloadRunProfiles}>
+                    Retry
+                  </button>
+                </div>
+              ) : isViewEmpty ? (
+                <RunProfilesEmpty hasFilter={normalizedFilter.length > 0} />
+              ) : viewMode === 'project' ? (
+                grouped.workspaceGroups.map((wg) => {
+                  const allItems = wg.sections.flatMap((s) => s.profiles);
+                  const runs = liveByWorkspace.get(wg.workspaceId) ?? [];
+                  const live = runs.length;
+                  const failed = countFailed(allItems);
+                  const primary = wg.sections
+                    .filter((s) => s.key !== 'detected')
+                    .flatMap((s) => s.profiles);
+                  const detected = wg.sections
+                    .filter((s) => s.key === 'detected')
+                    .flatMap((s) => s.profiles);
+                  const wsAccent = workspaces.find((w) => w.id === wg.workspaceId)?.accent;
+                  const collapsed = !!collapsedWorkspaces[wg.workspaceId];
+                  const detOpen = !!expandedDetected[wg.workspaceId] || normalizedFilter.length > 0;
+                  const statusLabel =
+                    live > 0
+                      ? `${live} running`
+                      : failed > 0
+                        ? `${failed} failed`
+                        : `${allItems.length}`;
+
+                  return (
+                    <section
+                      key={wg.workspaceId}
+                      className={styles.well}
+                      style={
+                        {
+                          ['--region-accent' as string]: accentVar(wsAccent),
+                        } as React.CSSProperties
+                      }
+                      aria-label={wg.workspaceName}
+                    >
+                      <div
+                        className={`${styles.wellHead} ${collapsed ? styles.wellHeadCollapsed : ''}`}
+                      >
+                        <button
+                          type="button"
+                          className={styles.wellCollapse}
+                          aria-expanded={!collapsed}
+                          onClick={() =>
+                            setCollapsedWorkspaces((prev) => ({
+                              ...prev,
+                              [wg.workspaceId]: !prev[wg.workspaceId],
+                            }))
+                          }
+                        >
+                          <span className={styles.wellBar} aria-hidden="true" />
+                          <span className={styles.wellName}>{wg.workspaceName}</span>
+                          <span className={styles.wellChev} aria-hidden="true">
+                            <ChevronRightIcon />
+                          </span>
+                        </button>
+
+                        <div className={styles.wellTail}>
+                          <span
+                            className={`${styles.wellStatus} ${failed > 0 && live === 0 ? styles.wellStatusFailed : ''}`}
+                          >
+                            {statusLabel}
+                          </span>
+
+                          <span className={styles.wellHeadActs}>
+                            <button
+                              type="button"
+                              className={styles.wellAct}
+                              title={`New profile in ${wg.workspaceName}`}
+                              aria-label={`New profile in ${wg.workspaceName}`}
+                              onClick={() =>
+                                openRunProfileForm({ mode: 'create', workspaceId: wg.workspaceId })
+                              }
+                            >
+                              <PlusIcon aria-hidden="true" />
+                            </button>
+                            {live > 0 && (
+                              <button
+                                type="button"
+                                className={`${styles.wellAct} ${styles.wellActStop}`}
+                                title={`Stop all in ${wg.workspaceName}`}
+                                aria-label={`Stop all in ${wg.workspaceName}`}
+                                onClick={() => {
+                                  for (const { profile, runId } of runs) {
+                                    if (runId) stopRunInstance(runId, profile.name);
+                                    else stopProfile(profile.id, profile.name);
+                                  }
+                                }}
+                              >
+                                <StopIcon aria-hidden="true" />
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+
+                      {!collapsed && (
+                        <div className={styles.wellBody}>
+                          {primary.map((p) => renderRow(p))}
+                          {primary.length === 0
+                            ? detected.map((p) => renderRow(p))
+                            : detected.length > 0 && (
+                                <div className={styles.detectedTray}>
+                                  <button
+                                    type="button"
+                                    className={styles.detectedToggle}
+                                    aria-expanded={detOpen}
+                                    onClick={() =>
+                                      setExpandedDetected((prev) => ({
+                                        ...prev,
+                                        [wg.workspaceId]: !prev[wg.workspaceId],
+                                      }))
+                                    }
+                                  >
+                                    <span className={styles.detectedChev} aria-hidden="true">
+                                      <ChevronRightIcon />
+                                    </span>
+                                    <span>Detected</span>
+                                    <span className={styles.detectedCount}>{detected.length}</span>
+                                  </button>
+                                  {detOpen && detected.map((p) => renderRow(p))}
+                                </div>
+                              )}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })
+              ) : (
+                grouped.sections.map((section) => (
+                  <section
+                    key={section.key}
+                    className={styles.wsSection}
+                    aria-label={SECTION_LABEL[section.key]}
+                  >
+                    <div className={styles.wsSectionHead}>
+                      <span>{SECTION_LABEL[section.key]}</span>
+                      <span className={styles.sectionCount}>{section.profiles.length}</span>
+                    </div>
+                    {section.profiles.map((p) => renderRow(p))}
+                  </section>
+                ))
+              )}
+
+              <HiddenSection
+                profiles={hideableProfiles}
+                hiddenProfileIds={hiddenProfileIds}
+                open={hiddenOpen}
+                onToggle={() => setHiddenOpen((v) => !v)}
+              />
+            </div>
+          </>
         )}
       </div>
     </Panel>
@@ -487,42 +854,64 @@ export function RunProfiles() {
 function HiddenSection({
   profiles,
   hiddenProfileIds,
+  open,
+  onToggle,
 }: {
   profiles: RunProfile[];
   hiddenProfileIds: string[];
+  open: boolean;
+  onToggle: () => void;
 }) {
   const unhideProfile = useIDEStore((s) => s.unhideProfile);
   const hidden = profiles.filter((p) => hiddenProfileIds.includes(p.id));
   if (hidden.length === 0) return null;
   return (
-    <details className={styles.group}>
-      <summary className={styles.groupLabel}>
-        Hidden <span className={styles.sectionCount}>{hidden.length}</span>
-      </summary>
-      {hidden.map((p) => (
-        <div key={p.id} className={styles.hiddenRow}>
-          <div className={styles.hiddenName}>{p.name}</div>
-          <button
-            type="button"
-            className={styles.hiddenShow}
-            onClick={() => unhideProfile(p.id)}
-            aria-label={`Show ${p.name}`}
-          >
-            Show
-          </button>
-        </div>
-      ))}
-    </details>
+    <div className={styles.hiddenFooter}>
+      <button
+        type="button"
+        className={styles.detectedToggle}
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <span className={styles.detectedChev} aria-hidden="true">
+          <ChevronRightIcon />
+        </span>
+        <span>Hidden</span>
+        <span className={styles.detectedCount}>{hidden.length}</span>
+      </button>
+      {open &&
+        hidden.map((p) => (
+          <div key={p.id} className={styles.hiddenRow}>
+            <span className={styles.hiddenName}>{p.name}</span>
+            <button
+              type="button"
+              className={styles.hiddenShow}
+              onClick={() => unhideProfile(p.id)}
+              aria-label={`Show ${p.name}`}
+            >
+              Show
+            </button>
+          </div>
+        ))}
+    </div>
   );
 }
 
-function RunProfilesEmpty() {
+function RunProfilesEmpty({ hasFilter }: { hasFilter: boolean }) {
   return (
     <div className={styles.empty}>
-      <span className={styles.emptyText}>No profiles detected.</span>
+      <span className={styles.emptyTitle}>
+        {hasFilter ? 'No matching profiles' : 'No profiles detected.'}
+      </span>
       <span className={styles.emptyHint}>
-        Add a profile with <strong>+</strong> or open a project with package.json, go.mod, or
-        Makefile.
+        {hasFilter ? (
+          'Try a different filter term.'
+        ) : (
+          <>
+            Add a profile with <strong>+</strong> or open a project with package.json, go.mod, or
+            Makefile.
+          </>
+        )}
       </span>
     </div>
   );

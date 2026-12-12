@@ -327,45 +327,53 @@ func (m *ProjectRunProfileManager) profileIDExistsOutsideUnitLocked(id string, a
 	return false
 }
 
-// ValidateProfile validates a profile and additionally checks that its target
-// workspace is known to this repo, so the frontend's pre-save validation
-// matches what SaveProfile will actually accept. An empty workspaceId is valid
-// (it routes to the repo-root owner).
+// ValidateProfile applies the same workspace and identity checks as SaveProfile.
 func (m *ProjectRunProfileManager) ValidateProfile(p RunProfile) ValidationResult {
-	result := Validate(p)
-	if !result.Valid {
-		return result
-	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if _, _, ok := m.unitAndOwnerForWorkspaceLocked(p.WorkspaceID); !ok {
-		return ValidationResult{Valid: false, Errors: []ValidationError{
+
+	_, _, result := m.validateProfileLocked(p)
+	return result
+}
+
+func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile) (*storeUnit, workspace.WorkspaceDef, ValidationResult) {
+	result := Validate(p)
+	if !result.Valid {
+		return nil, workspace.WorkspaceDef{}, result
+	}
+
+	unit, owner, ok := m.unitAndOwnerForWorkspaceLocked(p.WorkspaceID)
+	if !ok {
+		return nil, owner, ValidationResult{Errors: []ValidationError{
 			{Field: "workspaceId", Message: fmt.Sprintf("unknown workspace: %q", p.WorkspaceID)},
 		}}
 	}
-	return result
+	if m.profileIDExistsOutsideUnitLocked(p.ID, unit) {
+		return nil, owner, ValidationResult{Errors: []ValidationError{
+			{Field: "id", Message: fmt.Sprintf("profile id already exists in another workspace: %s", p.ID)},
+		}}
+	}
+
+	// Live runs and retained output are keyed by profile ID. Changing its type
+	// would route controls for an existing run to the wrong execution state.
+	for _, current := range m.combineUnitLocked(unit) {
+		if current.ID == p.ID && current.Type != p.Type {
+			return nil, owner, ValidationResult{Errors: []ValidationError{
+				{Field: "type", Message: "Create a new profile to use a different profile type."},
+			}}
+		}
+	}
+	return unit, owner, result
 }
 
 // SaveProfile validates and saves a profile to its owning workspace store.
 func (m *ProjectRunProfileManager) SaveProfile(p RunProfile) (ValidationResult, error) {
-	result := Validate(p)
-	if !result.Valid {
-		return result, nil
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	unit, owner, ok := m.unitAndOwnerForWorkspaceLocked(p.WorkspaceID)
-	if !ok || unit == nil {
-		return ValidationResult{Valid: false, Errors: []ValidationError{
-			{Field: "workspaceId", Message: fmt.Sprintf("unknown workspace: %q", p.WorkspaceID)},
-		}}, nil
-	}
-	if m.profileIDExistsOutsideUnitLocked(p.ID, unit) {
-		return ValidationResult{Valid: false, Errors: []ValidationError{
-			{Field: "id", Message: fmt.Sprintf("profile id already exists in another workspace: %s", p.ID)},
-		}}, nil
+	unit, owner, result := m.validateProfileLocked(p)
+	if !result.Valid {
+		return result, nil
 	}
 
 	p.Source = ProfileSourceUser

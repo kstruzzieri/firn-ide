@@ -98,12 +98,6 @@ const KEPT: Kept[] = [
     where: '.welcomeLogo',
     why: 'the welcome logo: the brand moment',
   },
-  {
-    check: 'glow',
-    file: 'components/RunProfiles/RunProfileCard.module.css',
-    where: '@keyframes failedPulse',
-    why: 'run card state effects: left to the Run Profiles revamp',
-  },
 ];
 
 const toPosix = (path: string) => path.split(sep).join('/');
@@ -585,8 +579,8 @@ describe('#697 no curved edge bars, status dots or glows', () => {
     expect(unread).toEqual([]);
     expect(theme.length).toBeGreaterThan(100);
     expect(
-      composition.get('components/RunProfiles/RunProfileCard.module.css')?.get('.justRan')
-    ).toContain('.card');
+      composition.get('components/RunProfiles/RunProfileRow.module.css')?.get('.selectedTarget')
+    ).toContain('.row');
     // Concatenated className expressions count too.
     expect(
       composition.get('components/FileExplorer/TreeRow.module.css')?.get('.row')?.size

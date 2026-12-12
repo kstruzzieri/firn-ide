@@ -8,31 +8,12 @@ import {
   useActiveRunOutputId,
 } from '../../stores/ideStore';
 import { getVisualState } from '../../utils/visualState';
-import { AlertCircleIcon, CheckIcon, LoaderIcon, StopIcon } from '../icons';
 import { ALL_PROFILES_ID, historyIdFromSelection, historySelectionId } from '../../types/runOutput';
 import type { VisualState } from '../../types/runOutput';
+import { RunStateGlyph } from './RunStateGlyph';
 import styles from './RunOutputTabs.module.css';
 
-// #697: a still glyph per run state, in place of the pulsing dots. The running
-// arc is never spun. Each is named, because a run tab's own name is only its label.
-const RUN_STATE_GLYPHS = {
-  running: [LoaderIcon, 'Running'],
-  success: [CheckIcon, 'Passed'],
-  failed: [AlertCircleIcon, 'Failed'],
-  stopping: [StopIcon, 'Stopping'],
-  stopped: [StopIcon, 'Stopped'],
-  idle: [StopIcon, 'Idle'],
-} as const;
-
-/** Run-state glyph shared by the run output tabs and the terminal's run tabs. */
-export function RunStateGlyph({ state }: { state: string }) {
-  // A saved run's state is a free-form backend string: an unknown one draws as idle.
-  const known = Object.hasOwn(RUN_STATE_GLYPHS, state)
-    ? (state as keyof typeof RUN_STATE_GLYPHS)
-    : 'idle';
-  const [Icon, label] = RUN_STATE_GLYPHS[known];
-  return <Icon role="img" aria-label={label} data-state={known} className={styles.runState} />;
-}
+export { RunStateGlyph };
 
 export function RunOutputTabs() {
   const runOutputs = useRunOutputs();

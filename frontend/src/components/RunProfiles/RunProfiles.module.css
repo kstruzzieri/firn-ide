@@ -1,239 +1,498 @@
-/* Holds the status region above whichever view is showing (list or form), so the
-   load notice stays mounted when the form replaces the list. */
+/* RunProfiles — Direction 1A Workspace Wells (post-#697 compliant:
+   zero curved edge bars, zero status dots, zero coloured glows). */
+
 .panelBody {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-.list {
-  padding: 8px;
-  height: 100%;
-  overflow-y: auto;
-  /* Darker than the --surface-panel section so the panel reads recessed and the
-     flat (transparent) cards sit on a uniform dark field like the file tree. */
+  min-height: 0;
   background: var(--surface-frame);
 }
 
-.group {
-  margin-bottom: 12px;
+.panelBody:focus {
+  outline: none;
 }
 
-.groupLabel {
-  display: block;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-  padding: 4px 8px;
-  margin-bottom: 2px;
-}
-
-.errorText {
-  color: var(--status-error);
-}
-
-/* Wraps the warning status region and its sibling Reload button. Always
-   applied, so the wrapper's display type never changes: WebKit rebuilds the
-   live region's accessibility object on a display change, and VoiceOver then
-   does not announce the warning that arrived with it. Positioned for the same
-   reason: the notice's triangle needs an anchor, and this never toggles. */
-.loadNoticeSlot {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-}
-
-/* Added while there are warnings; decoration only, never display. A bordered
-   box with a warning triangle, not an amber edge bar (#697). The left padding
-   makes room for the triangle: 8px inset, 13px mark, 6px gap. */
-.loadNotice {
-  padding: 8px 8px 8px 27px;
-  margin: 8px 8px 0;
-  border: 1px solid var(--surface-border);
-  border-radius: 4px;
-}
-
-/* Feather's alert-triangle as a mask, drawn in CSS so the live region inside
-   keeps its DOM for VoiceOver; the copy says what went wrong, so the mark
-   stays out of the accessibility tree. Only the SVG's alpha counts. Top
-   centres it on the first 16.5px line of .loadNoticeText. */
-.loadNotice::before {
-  content: '';
-  position: absolute;
-  top: 10px;
-  left: 8px;
-  width: 13px;
-  height: 13px;
-  background-color: var(--status-warning);
-  -webkit-mask-image: var(--glyph-warning);
-  -webkit-mask-position: center;
-  -webkit-mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-  mask: var(--glyph-warning) center / contain no-repeat;
-}
-
-/* Long or many warnings scroll here so they never squeeze the list away, and
-   the Reload button below stays visible. */
-.loadNoticeMessages {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 10rem;
-  overflow-y: auto;
-}
-
-/* Inset so the ring is not clipped by the notice's edge. */
-.loadNoticeMessages:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-
-.loadNoticeText {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-  /* Warnings carry absolute paths; break unbroken tokens instead of overflowing. */
-  overflow-wrap: anywhere;
-}
-
-/* Empty state */
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 32px 16px;
-  text-align: center;
-  gap: 6px;
-}
-
-.emptyText {
-  font-size: 11px;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.emptyHint {
-  font-size: 10px;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-
-.emptyHint strong {
-  color: var(--text-primary);
-}
-
-/* Counters, on the toolbar row beside the view toggle (#652) */
 .counts {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 6px;
-  margin-left: auto;
-  white-space: nowrap;
+  gap: 5px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
-.totalCount,
+.runningCount {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.totalCount {
+  color: var(--text-muted);
+}
+
 .hiddenCount {
   color: var(--text-muted);
 }
 
-.sectionCount {
-  font-size: 10px;
-  color: var(--text-muted);
-  font-weight: 500;
+.filterRow {
+  flex: none;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--surface-border-subtle);
+  background: var(--surface-panel);
 }
 
-.runningCount {
-  font-weight: 600;
-  color: var(--accent);
-}
-
-.workspaceGroup {
-  margin-bottom: 14px;
-}
-
-.workspaceHeader {
+.filterBox {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
-}
-
-.workspaceName {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-/* Per-workspace total in Project-View group headers (the "· M" in "N running · M") */
-.groupTotal {
-  font-size: 9px;
-  font-weight: 600;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-base);
   color: var(--text-muted);
-  font-family: var(--font-mono);
-  letter-spacing: 0.03em;
-  margin-left: 4px;
 }
 
-details.group > summary {
-  cursor: pointer;
-  list-style: revert;
+.filterBox:focus-within {
+  border-color: var(--accent);
 }
 
-.createButton {
+.filterIcon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.filterInput {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  width: 100%;
+  min-width: 0;
+  outline: none;
+}
+
+.filterInput::placeholder {
+  color: var(--text-muted);
+}
+
+/* Always-mounted live region slot; keeps display:flex invariant so WebKit
+   never rebuilds the VoiceOver accessibility node when warnings appear/clear. */
+.loadNoticeSlot {
+  flex: none;
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.loadNotice {
+  position: relative;
+  margin: 8px 8px 0;
+  padding: 9px 10px 9px 31px;
+  border-radius: 6px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-panel);
+  gap: 8px;
+}
+
+.loadNotice::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 11px;
+  width: 14px;
+  height: 14px;
+  background-color: var(--status-warning);
+  mask: var(--glyph-warning) no-repeat center / contain;
+  -webkit-mask-image: var(--glyph-warning);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+}
+
+.loadNoticeMessages {
+  width: 100%;
+  min-width: 0;
+  max-height: 96px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.loadNoticeMessages:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.loadNoticeText {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.reloadButton {
+  width: auto;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
+}
+
+.reloadButton:hover {
+  background: var(--surface-hover);
+}
+
+.reloadButton[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wellField {
+  padding: 8px 6px 14px;
+  gap: 8px;
+}
+
+/* 1A Workspace Well */
+.well {
+  flex: none;
+  background: var(--surface-panel);
+  border: 1px solid var(--surface-border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.wellHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 7px 0 9px;
+  background: color-mix(
+    in srgb,
+    var(--region-accent, var(--accent-project)) 7%,
+    var(--surface-elevated)
+  );
+  border-bottom: 1px solid var(--surface-border-subtle);
+}
+
+.wellHeadCollapsed {
+  border-bottom: none;
+}
+
+.wellCollapse {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.wellBar {
+  width: 2px;
+  height: 11px;
+  background: var(--region-accent, var(--accent-project));
+  flex: none;
+}
+
+.wellName {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wellChev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+  flex: none;
+}
+
+.wellChev svg {
+  width: 11px;
+  height: 11px;
+}
+
+.wellHead:hover .wellChev,
+.wellHead:focus-within .wellChev,
+.wellHeadCollapsed .wellChev {
+  opacity: 1;
+}
+
+.wellCollapse[aria-expanded='true'] .wellChev {
+  transform: rotate(90deg);
+}
+
+.wellTail {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  flex: none;
+}
+
+.wellStatus {
+  grid-area: 1 / 1;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding-right: 4px;
+  transition: opacity 120ms ease;
+}
+
+.wellStatusFailed {
+  color: var(--status-error);
+}
+
+.wellHeadActs {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.wellHead:hover .wellHeadActs,
+.wellHead:focus-within .wellHeadActs {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.wellHead:hover .wellStatus,
+.wellHead:focus-within .wellStatus {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.wellAct {
   width: 22px;
   height: 22px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.04);
-  border: none;
-  color: #888;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
   cursor: pointer;
-  font-size: 15px;
+  flex: none;
+  padding: 0;
+  line-height: 1;
 }
-.createButton:hover {
-  color: #cfcfcf;
+
+.wellAct svg {
+  width: 11px;
+  height: 11px;
 }
-/* createButton is a fixed 22px icon square, too narrow for a word. Scoped under
-   .panelBody (an ancestor of both the Reload and Retry buttons) so this beats
-   .createButton whatever the source order. */
-.panelBody .textButton {
-  width: auto;
-  padding: 0 8px;
+
+.wellAct:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  border-color: var(--surface-border);
+}
+
+.wellActStop:hover {
+  color: var(--status-error);
+}
+
+.wellBody {
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* Inline Detected tray inside a Workspace Well */
+.detectedTray {
+  flex: none;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid var(--surface-border-subtle);
+}
+
+.detectedToggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
   font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 4px;
+  text-align: left;
 }
-.panelBody .textButton[aria-disabled='true'] {
-  opacity: 0.4;
-  cursor: default;
+
+.detectedToggle:hover {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
 }
+
+.detectedChev {
+  display: inline-flex;
+  transition: transform 140ms ease;
+}
+
+.detectedChev svg {
+  width: 11px;
+  height: 11px;
+}
+
+.detectedToggle[aria-expanded='true'] .detectedChev {
+  transform: rotate(90deg);
+}
+
+.detectedCount {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+/* Workspace-view section blocks */
+.wsSection {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 6px;
+}
+
+.wsSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.sectionCount {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hidden disclosure footer */
+.hiddenFooter {
+  flex: none;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--surface-border-subtle);
+}
+
 .hiddenRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 8px;
+  gap: 8px;
+  padding: 5px 8px 5px 24px;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
+
 .hiddenName {
-  font-size: 11px;
-  color: #ccc;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
 .hiddenShow {
-  font-size: 9px;
-  font-weight: 500;
-  padding: 2px 8px;
+  border: 1px solid var(--surface-border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 7px;
   border-radius: 4px;
-  background: rgba(56, 189, 248, 0.1);
-  color: #38bdf8;
-  border: none;
   cursor: pointer;
+  flex: none;
+}
+
+.hiddenShow:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+/* Empty & error states */
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 28px 18px;
+  color: var(--text-muted);
+}
+
+.emptyTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.emptyHint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  max-width: 240px;
+}
+
+.errorText {
+  margin: 0;
+  font-size: 12px;
+  color: var(--status-error);
 }
