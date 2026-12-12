@@ -1359,6 +1359,58 @@ func TestBashIntegrationUnquotedRunKeepsShellWorking(t *testing.T) {
 	}
 }
 
+// TestBashIntegrationKeepsLastArgument: $_ holds the last argument of the
+// previous command, in typed commands and in prompt commands, as in plain
+// bash. Firn's DEBUG trap and prompt steps are commands too, and must hand
+// $_ back unchanged. The first prompt is left out: there plain bash still has
+// the last argument from ~/.bashrc, and Firn has a word from its own setup,
+// which runs after that file.
+func TestBashIntegrationKeepsLastArgument(t *testing.T) {
+	bash, rcfile := integratedBashFiles(t)
+	// The first command appends a prompt command at the prompt, as tools do:
+	// on the DEBUG-trap path it runs after Firn's closing step.
+	const commands = "PROMPT_COMMAND+=$'\\n''echo \"late=$_\"'\necho foo bar\necho \"u=$_\"\nfalse baz\necho \"u=$_\"\necho one two; echo \"u=$_\"\necho end here\n\necho \"u=$_\"\nexit 0\n"
+	lines := regexp.MustCompile(`(?m)^(?:u|pc|pc2|late)=.*$`)
+	// late is the line plain bash prints from the appended prompt command
+	// after echo foo bar.
+	type tc struct{ userRC, late string }
+	cases := map[string]tc{
+		"string": {"PROMPT_COMMAND='echo \"pc=$_\"'\n", "late=pc=bar"},
+	}
+	if promptCommandArrays(t, bash) {
+		// Plain bash restores $_ before each element: pc2 sees bar, not x.
+		// The appended command joins the first element, after true x.
+		cases["array"] = tc{"PROMPT_COMMAND=('echo \"pc=$_\"; true x' 'echo \"pc2=$_\"')\n", "late=x"}
+	}
+	for name, c := range cases {
+		userRC := c.userRC
+		plain := runIntegratedBash(t, bash, "", userRC, commands)
+		want := lines.FindAllString(plain.stdout, -1)
+		if !slices.Contains(want, "u=bar") || !slices.Contains(want, "pc=bar") || !slices.Contains(want, c.late) {
+			t.Fatalf("%s: plain bash printed %q; the test premise is wrong", name, want)
+		}
+		for path, pathRC := range markerPaths {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				r := runIntegratedBash(t, bash, rcfile, pathRC+userRC, commands)
+				got := lines.FindAllString(oscMarker.ReplaceAllString(r.stdout, ""), -1)
+				// Drop the first prompt's lines, before the first typed
+				// command's output, from both.
+				skip := func(l []string) []string {
+					for i, s := range l {
+						if strings.HasPrefix(s, "u=") || s == "pc=bar" {
+							return l[i:]
+						}
+					}
+					return l
+				}
+				if r.code != 0 || !slices.Equal(skip(got), skip(want)) {
+					t.Fatalf("exit %d, saw %q, want %q (plain bash)\nstdout:\n%q\nstderr:\n%q", r.code, got, want, r.stdout, r.stderr)
+				}
+			})
+		}
+	}
+}
+
 // TestBashIntegrationIgnoresUserTestCommand: Firn's functions are defined
 // after ~/.bashrc runs, so an alias from it is expanded inside them, and the
 // user may also replace test with a function or turn the builtin off with

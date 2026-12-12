@@ -188,8 +188,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands through `PS0`, nothing of Firn's runs after your prompt commands,
   so a DEBUG trap they arm, as bash-preexec's does, sees the first command
   too. Some limits remain. The first prompt command in the string, or in an
-  array's first element, sees `$?` but not the whole `PIPESTATUS`, and `$_`
-  is the name of Firn's step. A condition or variable assignment put in front
+  array's first element, sees `$?` but not the whole `PIPESTATUS`. A condition or variable assignment put in front
   of the whole value applies to Firn's step rather than to your first prompt
   command. A prompt command that rewrites `PS0` drops the marker that gives
   commands their bars. Under `set -e`, prompt commands run from a saved
@@ -202,6 +201,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supported: your prompt commands do not run then, and with the DEBUG trap
   commands can lose their bars. `docs/shell-integration-bash.md` lists which
   bash setups Firn supports and the known differences. (#667)
+
+- Firn's bash hooks now preserve `$_` (the previous command's last argument)
+  for prompt commands and for typed commands on macOS's bash 3.2. Previously,
+  those commands saw the name of a Firn function. At startup, `$_` still
+  holds a value from Firn's setup until a command updates it in the current
+  shell. (#693)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
