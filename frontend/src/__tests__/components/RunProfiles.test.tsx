@@ -1124,6 +1124,23 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     expect(navigateToEditorLocation).toHaveBeenLastCalledWith('/repo/frontend/src/file.ts', 15, 2);
   });
 
+  it('resolves links from a repository-root launch even after the profile moves to a subfolder', () => {
+    useIDEStore.setState({
+      workspace: { name: 'repo', path: '/repo' },
+      runProfiles: [{ ...pinnedProfile, workingDir: 'frontend' }],
+      runOutputs: {
+        r1: {
+          ...makeRunOutput(pinnedProfile.id, 'failed', 'r1', 1, 'src/file.ts:15:2'),
+          workingDir: undefined,
+        },
+      },
+      runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+    });
+    render(<RunProfiles />);
+    fireEvent.click(screen.getByText('src/file.ts:15'));
+    expect(navigateToEditorLocation).toHaveBeenCalledWith('/repo/src/file.ts', 15, 2);
+  });
+
   it('keeps the run target while inspecting and browsing until explicitly changed', () => {
     render(<RunProfiles />);
     fireEvent.click(screen.getByRole('button', { name: 'Inspect Go Test' }));
@@ -1190,6 +1207,30 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
       useIDEStore.setState({ runProfileState: { [detectedProfile.id]: { lastRunAt: Date.now() } } })
     );
     expect(filter).toHaveFocus();
+  });
+
+  it('can still run and return to a profile moved from Working Set to Detected during inspection', async () => {
+    useIDEStore.setState({ runProfileState: { [detectedProfile.id]: { adopted: true } } });
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    await user.click(screen.getByRole('button', { name: 'Inspect Lint' }));
+    act(() => useIDEStore.setState({ runProfileState: {} }));
+    await user.keyboard('{Enter}');
+    expect(mockStartProfile).toHaveBeenCalledWith(detectedProfile.id);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('option', { name: 'Lint' })).toHaveFocus();
+  });
+
+  it('leaves warning scroll keys and Enter alone when profiles are present', () => {
+    useIDEStore.setState({ profilesLoadWarnings: ['bad file'] });
+    render(<RunProfiles />);
+    const messages = screen.getByRole('group', { name: 'Run profile load problems' });
+    messages.focus();
+    expect(fireEvent.keyDown(messages, { key: 'ArrowDown' })).toBe(true);
+    fireEvent.keyDown(messages, { key: 'Enter' });
+    expect(mockStartProfile).not.toHaveBeenCalled();
+    expect(messages).toHaveFocus();
+    expect(useIDEStore.getState().selectedProfileId).toBe(pinnedProfile.id);
   });
 
   it('filters profiles live and supports ArrowDown, ArrowRight, ArrowLeft, and Enter', () => {

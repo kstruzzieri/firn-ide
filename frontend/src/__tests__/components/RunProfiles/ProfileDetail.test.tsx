@@ -1,11 +1,21 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { ProfileDetail } from '../../../components/RunProfiles/ProfileDetail';
+import userEvent from '@testing-library/user-event';
+import {
+  ProfileDetail,
+  type ProfileDetailProps,
+} from '../../../components/RunProfiles/ProfileDetail';
 import { useIDEStore } from '../../../stores/ideStore';
 import { useGolemStore } from '../../../stores/golemStore';
 import { useDraftStore } from '../../../golem/draftStore';
 import type { RunProfile } from '../../../types/runProfile';
 import { ALL_PROFILES_ID, type RunOutput } from '../../../types/runOutput';
-import { AdoptRunProfile, runhistory, UnadoptRunProfile } from '../../../wails/bindings';
+import {
+  AdoptRunProfile,
+  runhistory,
+  UnadoptRunProfile,
+  PinRunProfile,
+  UnpinRunProfile,
+} from '../../../wails/bindings';
 
 const mockStart = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
 const mockStop = jest.fn<Promise<void>, [string]>(() => Promise.resolve());
@@ -51,12 +61,31 @@ const failedOutput: RunOutput = {
   entries: [{ stream: 'stderr', text: 'provider/admission_test.go:148: fail', timestamp: 100 }],
 };
 
+function detailProps(overrides: Partial<ProfileDetailProps> = {}): ProfileDetailProps {
+  return {
+    profile: failedProfile,
+    workspaceName: 'go-llm',
+    workspaceAccent: 'go',
+    visualState: 'failed',
+    runOutput: failedOutput,
+    compoundRun: undefined,
+    runHistory: [{ state: 'failed', duration: 4200, timestamp: Date.now() - 5000 }],
+    isSelectedTarget: false,
+    canRunAnother: false,
+    liveRunCount: 0,
+    allProfiles: [failedProfile],
+    onBack: jest.fn(),
+    onFocusOutput: useIDEStore.getState().focusProfileOutput,
+    ...overrides,
+  };
+}
+
 describe('ProfileDetail', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     useDraftStore.getState().installAll({});
     useIDEStore.setState({
-      runProfileState: {},
+      ...useIDEStore.getInitialState(),
       runInstanceIdsByProfile: { 'p-go': ['r1', 'r2'] },
       runOutputViewMode: 'merged',
       activeRunOutputId: null,
@@ -84,33 +113,18 @@ describe('ProfileDetail', () => {
         handoff: 0,
       },
       selectedConversationId: 'ws.c1',
-      conversations: { 'ws.c1': {} as never },
+      hydratedIdentity: { repoEpoch: 1, workspaceId: 'ws', conversationId: 'ws' },
+      conversations: {
+        'ws.c1': {
+          identity: { repoEpoch: 1, workspaceId: 'ws', conversationId: 'ws.c1' },
+        } as never,
+      },
     });
   });
 
-  function renderFailedProfile(onFocusOutput = useIDEStore.getState().focusProfileOutput) {
-    render(
-      <ProfileDetail
-        profile={failedProfile}
-        workspaceName="go-llm"
-        workspaceAccent="go"
-        visualState="failed"
-        runOutput={failedOutput}
-        compoundRun={undefined}
-        runHistory={[{ state: 'failed', duration: 4200, timestamp: Date.now() - 5000 }]}
-        isSelectedTarget={false}
-        canRunAnother={false}
-        liveRunCount={0}
-        allProfiles={[failedProfile]}
-        onBack={jest.fn()}
-        onFocusOutput={onFocusOutput}
-      />
-    );
-  }
-
   it('renders Ask Golem, Diff, and more options on a failed profile', () => {
     const onFocusOutput = jest.fn();
-    renderFailedProfile(onFocusOutput);
+    render(<ProfileDetail {...detailProps({ onFocusOutput })} />);
 
     // Ask Golem icon button seeds Golem draft
     fireEvent.click(screen.getByRole('button', { name: 'Ask Golem to diagnose failure' }));
@@ -142,7 +156,7 @@ describe('ProfileDetail', () => {
         isFilesPanelCollapsed: true,
         centerReveal: 'golem',
       });
-      renderFailedProfile();
+      render(<ProfileDetail {...detailProps()} />);
 
       fireEvent.click(screen.getByTitle('View archived run output'));
 
@@ -176,7 +190,7 @@ describe('ProfileDetail', () => {
         },
       },
     });
-    renderFailedProfile();
+    render(<ProfileDetail {...detailProps()} />);
 
     const rows = screen.getAllByTitle('View archived run output');
     expect(rows).toHaveLength(5);
@@ -186,17 +200,119 @@ describe('ProfileDetail', () => {
     expect(useIDEStore.getState().activeRunOutputId).toBe('history:h-2');
   });
 
-  it('updates the Working Set action when a saved user profile is adopted', () => {
-    renderFailedProfile();
-    const more = screen.getByRole('button', { name: /More options/i });
-    fireEvent.click(more);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Add to Working Set' }));
-    expect(AdoptRunProfile).toHaveBeenCalledWith(failedProfile.id);
+  it('opens plain output from the header or preview even after a diff', () => {
+    render(<ProfileDetail {...detailProps()} />);
+    for (const name of ['Open in Output panel', /Open full output for/]) {
+      fireEvent.click(screen.getByRole('button', { name: 'Diff against previous run' }));
+      expect(useIDEStore.getState().runOutputViewMode).toBe('diff');
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(useIDEStore.getState().runOutputViewMode).toBe('merged');
+    }
+  });
 
+  it('diffs the latest launch against the first even if only the first is still running', () => {
+    const running: RunOutput = { ...failedOutput, runInstanceId: 'r1', state: 'running' };
+    useIDEStore.setState({
+      runOutputs: { r1: running, r2: failedOutput },
+      runLaunchSeqByInstance: { r1: 1, r2: 2 },
+      latestRunInstanceIdByProfile: { 'p-go': 'r2' },
+    });
+    render(
+      <ProfileDetail
+        {...detailProps({ runOutput: running, visualState: 'running', liveRunCount: 1 })}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Diff last 2' }));
+    expect(useIDEStore.getState()).toMatchObject({
+      activeRunOutputId: 'r2',
+      runOutputViewMode: 'diff',
+      activeTerminalTab: 'output',
+    });
+  });
+
+  it.each(['single', 'compound'] as const)(
+    'omits adoption and destructive unpin for user-created %s profiles',
+    (type) => {
+      render(<ProfileDetail {...detailProps({ profile: { ...failedProfile, type } })} />);
+      fireEvent.click(screen.getByRole('button', { name: /More options/i }));
+      expect(screen.queryByRole('menuitem', { name: /Working Set/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitem', { name: /pin profile/i })).not.toBeInTheDocument();
+    }
+  );
+
+  it('offers Working Set actions only for detected commands and keeps unpin for their pinned copies', () => {
+    const profile: RunProfile = { ...failedProfile, id: 'detected-go-test', source: 'detected' };
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /More options/i }));
+    const { rerender } = render(<ProfileDetail {...detailProps({ profile })} />);
+    open();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add to Working Set' }));
+    expect(AdoptRunProfile).toHaveBeenCalledWith(profile.id);
+    act(() => useIDEStore.getState().adoptProfileLocal(profile.id));
+    open();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from Working Set' }));
+    expect(UnadoptRunProfile).toHaveBeenCalledWith(profile.id);
+    act(() => useIDEStore.getState().unadoptProfileLocal(profile.id));
+    open();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin profile' }));
+    expect(PinRunProfile).toHaveBeenCalledWith(profile.id);
+    rerender(<ProfileDetail {...detailProps({ profile: { ...profile, source: 'user' } })} />);
+    open();
+    expect(screen.queryByRole('menuitem', { name: /Working Set/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin profile' }));
+    expect(UnpinRunProfile).toHaveBeenCalledWith(profile.id);
+  });
+
+  it('lets a saved profile clear a previous adoption without offering adoption again', () => {
+    render(<ProfileDetail {...detailProps()} />);
+    const more = screen.getByRole('button', { name: /More options/i });
     act(() => useIDEStore.getState().adoptProfileLocal(failedProfile.id));
     fireEvent.click(more);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from Working Set' }));
     expect(UnadoptRunProfile).toHaveBeenCalledWith(failedProfile.id);
+    act(() => useIDEStore.getState().unadoptProfileLocal(failedProfile.id));
+    fireEvent.click(more);
+    expect(screen.queryByRole('menuitem', { name: /Working Set/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps arrow keys inside the options menu and restores trigger focus on Escape', async () => {
+    const user = userEvent.setup();
+    const parent = jest.fn();
+    render(
+      <div onKeyDown={parent}>
+        <ProfileDetail {...detailProps()} />
+      </div>
+    );
+    const trigger = screen.getByRole('button', { name: /More options/i });
+    trigger.focus();
+    await user.keyboard('{ArrowDown}');
+    const items = screen.getAllByRole('menuitem');
+    expect(items[0]).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(items[1]).toHaveFocus();
+    await user.keyboard('{ArrowUp}{ArrowUp}');
+    expect(items.at(-1)).toHaveFocus();
+    await user.keyboard('{ArrowLeft}{Escape}');
+    expect(parent).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('activates the focused menu command without forwarding Enter to the panel', async () => {
+    const user = userEvent.setup();
+    const parent = jest.fn();
+    const onFocusOutput = jest.fn();
+    render(
+      <div onKeyDown={parent}>
+        <ProfileDetail {...detailProps({ onFocusOutput })} />
+      </div>
+    );
+    const trigger = screen.getByRole('button', { name: /More options/i });
+    await user.click(trigger);
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(parent).not.toHaveBeenCalled();
+    expect(onFocusOutput).toHaveBeenCalledWith(failedProfile.id);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 
   it('opens a detected loopback endpoint in the browser when running', () => {

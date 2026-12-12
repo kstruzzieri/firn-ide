@@ -110,7 +110,10 @@ export function buildProfileFromForm(
 
   if (profileType === 'compound') {
     const steps = (values.steps ?? []).filter((s) => s.trim() !== '');
+    // The pipeline editor doesn't expose the command or environment settings.
+    // Keep them on same-type edits without copying hidden inputs into a new pipeline.
     return {
+      ...carried,
       ...baseFields,
       steps,
     };

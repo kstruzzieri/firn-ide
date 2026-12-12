@@ -5,6 +5,7 @@ import (
 	"firn/internal/workspace"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -423,6 +424,14 @@ func (m *ProjectRunProfileManager) UnpinProfile(id string) error {
 	unit := m.unitForProfileIDLocked(id)
 	if unit == nil {
 		return fmt.Errorf("profile not found: %s", id)
+	}
+	// A pin can outlive its script or be converted into a pipeline. Only
+	// remove a saved profile if its detected counterpart will resurface.
+	twin := slices.IndexFunc(unit.detected, func(p RunProfile) bool { return p.ID == id })
+	if twin < 0 || !slices.ContainsFunc(unit.store.GetAll(), func(p RunProfile) bool {
+		return p.ID == id && p.Type == unit.detected[twin].Type
+	}) {
+		return fmt.Errorf("cannot unpin %q: only saved copies of detected profiles can be unpinned", id)
 	}
 	if err := unit.store.Delete(id); err != nil {
 		return fmt.Errorf("unpin profile %s: %w", id, err)

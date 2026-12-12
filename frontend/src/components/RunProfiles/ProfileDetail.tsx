@@ -98,6 +98,7 @@ export function ProfileDetail({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const tailRef = useRef<HTMLDivElement>(null);
 
   const isRunningOrStopping = visualState === 'running' || visualState === 'stopping';
@@ -106,27 +107,55 @@ export function ProfileDetail({
 
   const { start, stop, restart } = useProfileActions(profile);
 
-  // Close options menu on outside click or Escape.
+  const closeMenu = () => {
+    setMenuOpen(false);
+    menuButtonRef.current?.focus();
+  };
+
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
+    menuWrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    const onOutside = (e: Event) => {
+      if (!menuWrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
     };
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        setMenuOpen(false);
+        closeMenu();
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('focusin', onOutside);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('focusin', onOutside);
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [menuOpen]);
+
+  const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!menuOpen) {
+      if (e.key === 'ArrowDown') {
+        e.stopPropagation();
+        e.preventDefault();
+        setMenuOpen(true);
+      }
+      return;
+    }
+    // Profile navigation must never move the inspection target under an open menu.
+    e.stopPropagation();
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    const index = items.findIndex((item) => item === document.activeElement);
+    if (e.key === 'Home') items[0]?.focus();
+    else if (e.key === 'End') items.at(-1)?.focus();
+    else if (e.key === 'ArrowUp') items[index > 0 ? index - 1 : items.length - 1]?.focus();
+    else items[(index + 1) % items.length]?.focus();
+  };
 
   const tailEntries = useMemo(
     () => (runOutput?.entries ?? []).slice(-PREVIEW_TAIL_LINES),
@@ -146,12 +175,19 @@ export function ProfileDetail({
     [runHistorySummaries, profile.id]
   );
 
-  const retainedRunCount = (runInstanceIdsByProfile[profile.id] ?? []).length;
-  const canDiff = profile.type === 'single' && retainedRunCount >= 2;
-  const isDiffActive =
-    runOutputViewMode === 'diff' &&
-    activeRunOutputId !== null &&
-    (runInstanceIdsByProfile[profile.id] ?? []).includes(activeRunOutputId);
+  // The output panel compares a run with its immediate predecessor in this
+  // launch-ordered list. The ordinary focus action prefers a live sibling.
+  const retainedIds = runInstanceIdsByProfile[profile.id] ?? [];
+  const diffRunId =
+    profile.type === 'single' && retainedIds.length >= 2 ? retainedIds.at(-1) : undefined;
+  const isDiffActive = runOutputViewMode === 'diff' && activeRunOutputId === diffRunId;
+  // Only detected profiles can move into Working Set. A saved profile may
+  // already have an adoption flag from before it was pinned.
+  const canToggleWorkingSet = profile.source === 'detected' || isAdopted;
+  // Pin clears detectedFrom. The detector and migrations preserve the ID prefix.
+  const canTogglePin =
+    profile.source === 'detected' ||
+    (profile.type === 'single' && profile.id.startsWith('detected-'));
 
   const loopback = visualState === 'running' ? detectLoopbackUrl(runOutput?.entries) : null;
   const lastHistory = runHistory.length > 0 ? runHistory[runHistory.length - 1] : undefined;
@@ -181,16 +217,24 @@ export function ProfileDetail({
               ? 'Stopped'
               : 'Ready';
 
-  const handleOpenDiff = () => {
+  const handleOpenOutput = () => {
     onFocusOutput(profile.id);
+    if (runOutputViewMode === 'diff' || runOutputViewMode === 'timeline') {
+      setRunOutputViewMode('merged');
+    }
+  };
+
+  const handleOpenDiff = () => {
+    if (!diffRunId) return;
+    onFocusOutput(profile.id);
+    setActiveRunOutput(diffRunId);
     setRunOutputViewMode('diff');
   };
 
   const handleOpenArchivedRun = (historyId: string) => {
     // Focusing the dock selects the current run, so select the archive afterwards.
-    onFocusOutput(profile.id);
+    handleOpenOutput();
     setActiveRunOutput(historySelectionId(historyId));
-    if (runOutputViewMode === 'diff') setRunOutputViewMode('merged');
   };
 
   const handleVariantPick = (variantName: string) => {
@@ -201,7 +245,7 @@ export function ProfileDetail({
   };
 
   const handleToggleWorkingSet = () => {
-    setMenuOpen(false);
+    closeMenu();
     const fn = isAdopted ? UnadoptRunProfile : AdoptRunProfile;
     fn(profile.id).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -210,7 +254,7 @@ export function ProfileDetail({
   };
 
   const handleTogglePin = () => {
-    setMenuOpen(false);
+    closeMenu();
     const fn = profile.source === 'detected' ? PinRunProfile : UnpinRunProfile;
     fn(profile.id).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -230,14 +274,14 @@ export function ProfileDetail({
   };
 
   const handleAskGolem = () => {
-    setMenuOpen(false);
+    if (menuOpen) closeMenu();
     void askGolemAboutFailure(profile, runOutput);
   };
 
   const handleTailKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      onFocusOutput(profile.id);
+      handleOpenOutput();
     }
   };
 
@@ -383,8 +427,9 @@ export function ProfileDetail({
             </button>
           )}
 
-          <div className={styles.menuWrap} ref={menuWrapRef}>
+          <div className={styles.menuWrap} ref={menuWrapRef} onKeyDown={handleMenuKeyDown}>
             <button
+              ref={menuButtonRef}
               type="button"
               className={styles.iconBtn}
               onClick={() => setMenuOpen((o) => !o)}
@@ -414,8 +459,8 @@ export function ProfileDetail({
                   role="menuitem"
                   className={styles.menuItem}
                   onClick={() => {
-                    setMenuOpen(false);
-                    onFocusOutput(profile.id);
+                    closeMenu();
+                    handleOpenOutput();
                   }}
                 >
                   <span>Open Output tab</span>
@@ -426,7 +471,7 @@ export function ProfileDetail({
                     role="menuitem"
                     className={styles.menuItem}
                     onClick={() => {
-                      setMenuOpen(false);
+                      closeMenu();
                       setSelectedProfile(profile.id);
                     }}
                   >
@@ -443,22 +488,26 @@ export function ProfileDetail({
                     {profile.source === 'detected' ? 'Customize profile…' : 'Edit profile…'}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  onClick={handleToggleWorkingSet}
-                >
-                  <span>{isAdopted ? 'Remove from Working Set' : 'Add to Working Set'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.menuItem}
-                  onClick={handleTogglePin}
-                >
-                  <span>{profile.source === 'detected' ? 'Pin profile' : 'Unpin profile'}</span>
-                </button>
+                {canToggleWorkingSet && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={handleToggleWorkingSet}
+                  >
+                    <span>{isAdopted ? 'Remove from Working Set' : 'Add to Working Set'}</span>
+                  </button>
+                )}
+                {canTogglePin && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.menuItem}
+                    onClick={handleTogglePin}
+                  >
+                    <span>{profile.source === 'detected' ? 'Pin profile' : 'Unpin profile'}</span>
+                  </button>
+                )}
                 <hr className={styles.menuDivider} aria-hidden="true" />
                 <button
                   type="button"
@@ -598,7 +647,7 @@ export function ProfileDetail({
                     <img src={golemIcon} alt="" className={styles.golemImg} aria-hidden="true" />
                   </button>
                 )}
-                {canDiff && (
+                {diffRunId && (
                   <button
                     type="button"
                     className={`${styles.headIconBtn} ${isDiffActive ? styles.headIconBtnActive : ''}`}
@@ -612,7 +661,7 @@ export function ProfileDetail({
                 <button
                   type="button"
                   className={styles.headIconBtn}
-                  onClick={() => onFocusOutput(profile.id)}
+                  onClick={handleOpenOutput}
                   title="Open in Output panel"
                   aria-label="Open in Output panel"
                 >
@@ -627,7 +676,7 @@ export function ProfileDetail({
               tabIndex={0}
               onClick={() => {
                 if ((window.getSelection()?.toString().length ?? 0) > 0) return;
-                onFocusOutput(profile.id);
+                handleOpenOutput();
               }}
               onKeyDown={handleTailKeyDown}
               aria-label={`Open full output for ${profile.name}`}
@@ -645,7 +694,7 @@ export function ProfileDetail({
           <section className={styles.card} aria-label="Run history">
             <div className={styles.cardHead}>
               <span className={styles.secLabel}>Run History</span>
-              {canDiff ? (
+              {diffRunId ? (
                 <button type="button" className={styles.headLink} onClick={handleOpenDiff}>
                   <DiffIcon aria-hidden="true" />
                   <span>Diff last 2</span>

@@ -127,20 +127,32 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   }, [allProfiles, workspaces, values.workspaceId]);
 
   const editingId = isEdit && !saveAsNew ? state.profile.id : undefined;
+  const singleProfiles = useMemo(
+    () =>
+      new Map(
+        allProfiles.filter((p) => p.type === 'single' && p.id !== editingId).map((p) => [p.id, p])
+      ),
+    [allProfiles, editingId]
+  );
+
   const stepIds = useMemo(() => values.steps ?? [], [values.steps]);
   const availableSteps = useMemo(
-    () =>
-      allProfiles.filter(
-        (p) => p.type === 'single' && p.id !== editingId && !stepIds.includes(p.id)
-      ),
-    [allProfiles, editingId, stepIds]
+    () => [...singleProfiles.values()].filter((p) => !stepIds.includes(p.id)),
+    [singleProfiles, stepIds]
   );
-  const selfReference = editingId !== undefined && stepIds.includes(editingId);
-  const stepsError = selfReference ? 'Remove this pipeline from its own steps.' : fieldErrors.steps;
+
+  // A detector refresh can remove a command while the form is open.
+  const invalidStep = isPipeline ? stepIds.findIndex((id) => !singleProfiles.has(id)) : -1;
+  const stepWarning =
+    invalidStep === -1
+      ? null
+      : stepIds[invalidStep] === editingId
+        ? 'Remove this pipeline from its own steps.'
+        : `Step ${invalidStep + 1} is unavailable. Remove it or replace it with a single profile.`;
 
   const dupKeys = duplicateEnvKeys(values.envRows);
   const formComplete = isPipeline
-    ? values.name.trim() !== '' && stepIds.length > 0 && !selfReference
+    ? values.name.trim() !== '' && stepIds.length > 0 && invalidStep === -1
     : values.name.trim() !== '' && values.command.trim() !== '' && dupKeys.length === 0;
   const canSave = formComplete && !saving;
 
@@ -211,7 +223,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     patch({ envRows: values.envRows.filter((_, idx) => idx !== i) });
 
   const addStep = (stepId: string) => {
-    if (!stepId || stepIds.includes(stepId)) return;
+    if (!singleProfiles.has(stepId) || stepIds.includes(stepId)) return;
     patch({ steps: [...stepIds, stepId] });
   };
 
@@ -306,6 +318,9 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     }
   };
 
+  // Saved pipelines may repeat a command. Key each occurrence independently
+  // of its position so reordering a step doesn't remount its focused controls.
+  const stepOccurrences = new Map<string, number>();
   const multiWorkspace = workspaces.length > 1;
   const variantCount = state.mode === 'edit' ? (state.profile.envVariants?.length ?? 0) : 0;
   const mismatchWarning = !isPipeline
@@ -415,6 +430,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
             </div>
           )}
           {mismatchWarning && <div className={styles.warning}>{mismatchWarning}</div>}
+          {stepWarning && <div className={styles.warning}>{stepWarning}</div>}
         </div>
 
         <label className={styles.group}>
@@ -437,9 +453,11 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
                 <div className={styles.pipeEmpty}>Add steps below to run in sequence.</div>
               ) : (
                 stepIds.map((sid, idx) => {
-                  const sp = allProfiles.find((x) => x.id === sid);
+                  const sp = singleProfiles.get(sid);
+                  const occurrence = stepOccurrences.get(sid) ?? 0;
+                  stepOccurrences.set(sid, occurrence + 1);
                   return (
-                    <div key={sid} className={styles.pipeStepItem}>
+                    <div key={`${occurrence}:${sid}`} className={styles.pipeStepItem}>
                       <span className={styles.pipeIdx}>{idx + 1}.</span>
                       <span className={styles.pipeStepName}>{sp ? sp.name : sid}</span>
                       <span className={styles.pipeStepCtrls}>
@@ -491,7 +509,9 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
                 ))}
               </select>
             )}
-            {stepsError && <span className={styles.fieldError}>{stepsError}</span>}
+            {!stepWarning && fieldErrors.steps && (
+              <span className={styles.fieldError}>{fieldErrors.steps}</span>
+            )}
           </div>
         ) : (
           <>

@@ -312,6 +312,60 @@ func TestProjectManagerPinRoutesToOwningWorkspace(t *testing.T) {
 	if len(pm.GetAllProfiles()) != 8 {
 		t.Errorf("expected 8 after pin, got %d", len(pm.GetAllProfiles()))
 	}
+	if err := pm.UnpinProfile(frontendDevID); err != nil {
+		t.Fatalf("UnpinProfile() error: %v", err)
+	}
+	if p := findProfile(pm.GetAllProfiles(), frontendDevID); p == nil || p.Source != ProfileSourceDetected {
+		t.Errorf("expected detected profile to resurface, got %+v", p)
+	}
+}
+
+func TestProjectManagerUnpinRequiresDetectedTwin(t *testing.T) {
+	files := monorepoFixture()
+	pm := NewProjectManager(newProjectTestFS(files), "/repo")
+	if err := pm.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	staleID := scopedDetectedID("frontend", "package.json", "dev")
+	if err := pm.PinProfile(staleID); err != nil {
+		t.Fatal(err)
+	}
+	files["/repo/frontend/package.json"] = []byte(`{"scripts":{"build":"vite build"}}`)
+	if !pm.HandleFileChange("/repo/frontend/package.json") {
+		t.Fatal("expected re-detection after removing the dev script")
+	}
+
+	shadowID := scopedDetectedID("frontend", "package.json", "test")
+	for _, p := range []RunProfile{
+		{ID: "custom", Name: "Custom", Type: ProfileTypeSingle, Command: "npm run build", WorkspaceID: "frontend"},
+		{ID: "pipeline", Name: "Pipeline", Type: ProfileTypeCompound, Steps: []string{"custom"}, WorkspaceID: "frontend"},
+		{ID: shadowID, Name: "Converted pin", Type: ProfileTypeCompound, Steps: []string{"custom"}, WorkspaceID: "frontend"},
+	} {
+		if result, err := pm.SaveProfile(p); err != nil || !result.Valid {
+			t.Fatalf("SaveProfile(%q) err=%v result=%+v", p.ID, err, result)
+		}
+	}
+
+	// A previously saved pipeline can collide with a newly discovered script.
+	files["/repo/frontend/package.json"] = []byte(`{"scripts":{"test":"jest"}}`)
+	if !pm.HandleFileChange("/repo/frontend/package.json") {
+		t.Fatal("expected re-detection after adding the test script")
+	}
+
+	const path = "/repo/frontend/.firn/run-profiles.json"
+	before := string(files[path])
+	for _, id := range []string{"custom", "pipeline", shadowID, staleID} {
+		if err := pm.UnpinProfile(id); err == nil {
+			t.Errorf("UnpinProfile(%q) should fail", id)
+		}
+		if p := findProfile(pm.GetAllProfiles(), id); p == nil || p.Source != ProfileSourceUser {
+			t.Errorf("lost saved profile %q", id)
+		}
+	}
+	if string(files[path]) != before {
+		t.Error("refused unpins changed the saved profiles on disk")
+	}
 }
 
 func TestProjectManagerMutationUnknownIDErrors(t *testing.T) {
