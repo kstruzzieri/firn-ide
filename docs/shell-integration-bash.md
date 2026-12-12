@@ -40,18 +40,19 @@ On bash 4.4 or newer:
 - Your own DEBUG and ERR traps, and tools that install a DEBUG trap from a
   prompt command, such as bash-preexec. They fire for your commands as in
   plain bash, including for the first command.
-- `$_` holds the last argument of the previous command, in typed commands and
-  in prompt commands, on every bash Firn supports, including macOS's
-  `/bin/bash` 3.2. The first prompt is the exception listed below.
+- Firn's prompt and DEBUG hooks preserve `$_` (the previous command's last
+  argument) for both typed commands and prompt commands. This also works on
+  macOS's `/bin/bash` 3.2. The startup exception is described below.
 
 ## 2. Works, with known differences
 
 - **The first prompt command.** The one first in a string value, or in an
   array's first element, sees `$?` but not the whole `PIPESTATUS`.
-- **`$_` at the first prompt.** Plain bash still holds the last argument of
-  the last command in `~/.bashrc`. Firn runs its own setup after that file,
-  so `$_` holds a word from that setup. From the second prompt on, `$_`
-  matches plain bash.
+- **`$_` at startup.** Firn runs its own setup after reading your shell
+  startup files, including the login profile on macOS. The value of `$_`
+  comes from that setup until a command updates it in the current shell.
+  Pressing Enter on a blank line or running a subshell such as `( true )`
+  leaves it unchanged. After `echo foo bar`, `$_` is `bar`, as in plain bash.
 - **`set -x`.** The trace also shows Firn's own steps at every prompt.
 - **Your own traps at the prompt.** A DEBUG trap also runs for Firn's steps
   (`__firn_precmd`, `__firn_return_status`) at every prompt. An ERR trap can

@@ -96,12 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands can lose their bars. `docs/shell-integration-bash.md` lists which
   bash setups Firn supports and the known differences. (#667)
 
-- In bash, `$_` (the last argument of the previous command) now holds the
-  same value as in plain bash. Before, Firn's own steps overwrote it: your
-  prompt commands saw the name of a Firn function, and in macOS's bash 3.2
-  your typed commands did too. At the first prompt `$_` still holds a word
-  from Firn's setup rather than the last argument from your `~/.bashrc`.
-  (#693)
+- Firn's bash hooks now preserve `$_` (the previous command's last argument)
+  for prompt commands and for typed commands on macOS's bash 3.2. Previously,
+  those commands saw the name of a Firn function. At startup, `$_` still
+  holds a value from Firn's setup until a command updates it in the current
+  shell. (#693)
 
 - Picking a Python interpreter in the setup card, or clicking Reset to auto,
   no longer leaves the files that were already open without hover, Go to
