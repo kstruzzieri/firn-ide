@@ -23,7 +23,7 @@ import (
 // change touches never gets a new shortfall.
 
 // golemUseCaseRequirements is a copy of Golem's consumer declaration for the
-// same models.json (go-llm v0.5.0, cmd/golem/models_inventory.go,
+// same models.json (go-llm v0.8.0, cmd/golem/models_inventory.go,
 // golemViewRequirements). cmd/golem is a main package, so the copy is the
 // pin: bump it with go-llm.
 var golemUseCaseRequirements = map[string]provider.Capability{

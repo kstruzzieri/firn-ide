@@ -131,6 +131,15 @@ type golemTuning struct {
 	InputCeiling int
 }
 
+// golemChatTools is the frozen tool ceiling for Golem chat: the four workspace
+// reads Inspect mounts, in the order the model is offered them. Under Inspect
+// go-llm refuses every caller-supplied tool at construction whatever the
+// allowlist says, so that refusal is the profile's, not this list's. What
+// stating the list adds is a frozen ceiling on the runtime-owned tools, rather
+// than Inspect's default universe, and the same ceiling bounds any later
+// Replace or ReplaceConfiguration on the runtime.
+var golemChatTools = []string{"read_file", "search", "glob", "list"}
+
 // newGolemRunner is the backend injection seam shared by NewGolemRunner and
 // the tests that script a fake concrete provider (transport nil there).
 func newGolemRunner(
@@ -157,6 +166,8 @@ func newGolemRunner(
 	}
 	runtime, err := golem.New(ctx, golem.Options{
 		Root:               root,
+		Profile:            golem.ProfileInspect,
+		ToolAllowlist:      golemChatTools,
 		ScopeGuard:         guard,
 		Orchestrator:       orchestrator,
 		SessionStore:       sessions,
@@ -439,19 +450,29 @@ var sessionHeaderKey = func() []byte {
 }()
 
 // sessionHeaderID is the SessionID this call hands the provider in place of
-// golem's thread id; go-llm's openai-compat client sends any non-empty one as
-// the x-opencode-session header. Only opencode itself -- the openai-compat
+// golem's thread id. go-llm's openai-compat client sends any non-empty one in
+// the form it infers from the https base URL: prompt_cache_key in the body for
+// api.openai.com, x-session-id for openrouter.ai, x-opencode-session for
+// opencode.ai, and nothing elsewhere, each host matched with its subdomains,
+// a trailing dot and any port. Only opencode itself -- the openai-compat
 // format over https to exactly opencode.ai on the default port -- gets one,
 // and only blinded, since the thread id is derived from the repository path:
 // HMAC-SHA256 under sessionHeaderKey over the thread id, a 0x00 byte, and the
 // conversation's reset generation as 8 big-endian bytes. The generation is
 // read here, per request, because the cached runner outlives New chat.
-// Everything else gets "" and so no header: a trailing-dot host, a subdomain,
-// another port, or a provider merely named "opencode". Environment proxies are
-// ignored and redirects refused (buildProvider), so the canonical endpoint is
-// the real peer.
+// Everything else gets "" and so no key: OpenAI and OpenRouter, a trailing-dot
+// host, a subdomain, another port, or a provider merely named "opencode". This
+// gate, not go-llm's wider inference, is what keeps those out. Environment
+// proxies are ignored and redirects refused (buildProvider), so the canonical
+// endpoint is the real peer.
+//
+// A provider whose cache_affinity is "none" gets "" too, even at opencode.ai.
+// The setting is read only here and never handed to the client
+// (openaicompat.WithCacheAffinity), so it can only narrow this gate: any other
+// value, which in go-llm would turn a key on for another host, changes nothing
+// Firn sends.
 func (c *fixedModelCaller) sessionHeaderID(threadID string) string {
-	if threadID == "" || c.target.apiFormat != "openai-compat" {
+	if threadID == "" || c.target.apiFormat != "openai-compat" || c.target.cacheAffinity == "none" {
 		return ""
 	}
 	u, err := url.Parse(c.target.destination.Endpoint)

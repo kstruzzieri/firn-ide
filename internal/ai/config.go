@@ -96,10 +96,13 @@ type loadedAgentConfig struct {
 	AuthoredKeys        map[string]authoredKey
 }
 
-// loadDefaultAgentConfig discovers the go-llm provider config exactly the way
-// the pinned go-llm config.Default does — $GO_LLM_CONFIG, ./models.json, the
-// platform user config dir, then the legacy ~/.config path — without invoking
-// config.Default itself, because Firn needs the selected source path back.
+// loadDefaultAgentConfig discovers the go-llm provider config in the order the
+// pinned go-llm config.Default uses — $GO_LLM_CONFIG, ./models.json, the
+// platform user config dir, then the legacy ~/.config path — except that a
+// ./models.json is always the working-directory source, even when it is the
+// same file as the user config (see discoverAgentConfigSource for why). It
+// does not invoke config.Default itself, because Firn needs the selected
+// source path back.
 // The selected file is canonicalized and loaded exactly once, by
 // loadConfigDocument. No discovery step performs network I/O.
 func loadDefaultAgentConfig() (loadedAgentConfig, error) {
@@ -235,9 +238,24 @@ func parseWorkingDirectoryConfig(path string, data []byte) (*config.Document, er
 	return doc, err
 }
 
-// discoverAgentConfigSource mirrors the pinned go-llm discovery order and
+// discoverAgentConfigSource follows the pinned go-llm discovery order and
 // reports which branch matched. A set $GO_LLM_CONFIG always decides —
-// set-but-empty is an error, never a fallthrough, matching go-llm.
+// set-but-empty is an error, never a fallthrough, matching go-llm. It does
+// not apply go-llm v0.8.0's same-file rule, on purpose: go-llm treats a
+// ./models.json that is the same file as the user-config or legacy candidate
+// as that candidate. For a hard link to the user config, a regular file in the
+// repository whose staged bytes are the config, that would make the source
+// path the user config, outside the repository, and drop ./models.json's
+// repository-relative name from the workspace policy's protected set. That
+// name is what keeps a staged config out of commit-message generation when no
+// live file carries its identity, for example a hard link staged and then
+// deleted. A symlink to an external user config is not what the name covers:
+// canonicalizeConfigSource resolves it to the external path before the policy
+// sees it, so it has no protected name with or without go-llm's rule. The
+// working-directory key-reference refusal applies to both link types. So
+// ./models.json is always the working-directory origin. The cost is one
+// corner: Firn started inside the user's config folder still refuses ${NAME}
+// references there, where go-llm allows them.
 func discoverAgentConfigSource() (string, sourceOrigin, error) {
 	if envPath, ok := os.LookupEnv("GO_LLM_CONFIG"); ok {
 		if envPath == "" {
@@ -323,6 +341,10 @@ type providerTarget struct {
 	model       config.ModelConfig
 	thinkMode   *provider.ThinkMode
 	thinkTags   *provider.ThinkTags
+	// cacheAffinity is the provider's cache_affinity as written. Only "none"
+	// is read, by sessionHeaderID; it is not part of the destination, so it
+	// never changes the consent digest.
+	cacheAffinity string
 }
 
 // requiredAgentCaps is the capability set the agent role's primary model must
@@ -395,12 +417,13 @@ func resolveModelTarget(cfg *config.Config, model *config.ModelConfig) (provider
 			Classification: classification,
 			Digest:         destinationDigest(model.Provider, endpoint),
 		},
-		apiFormat: prov.APIFormat,
-		apiKey:    prov.APIKey,
-		timeout:   prov.Timeout.Duration,
-		model:     *model,
-		thinkMode: thinkMode,
-		thinkTags: thinkTags,
+		apiFormat:     prov.APIFormat,
+		apiKey:        prov.APIKey,
+		timeout:       prov.Timeout.Duration,
+		model:         *model,
+		thinkMode:     thinkMode,
+		thinkTags:     thinkTags,
+		cacheAffinity: prov.CacheAffinity,
 	}, nil
 }
 

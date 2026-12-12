@@ -38,6 +38,8 @@ const validProjection = (): Record<string, unknown> => ({
       routedUseCases: ['agent', 'chat'],
       hasThinkTags: false,
       hasSlots: false,
+      hasPrice: false,
+      hasQualityCtxCeiling: false,
       removable: false,
     },
   ],
@@ -113,6 +115,26 @@ describe('parseSettingsProjection', () => {
     const value = validProjection();
     (value.models as Record<string, unknown>[])[0].fallbacks = ['pro-m', 'mimo-m'];
     expect(parseSettingsProjection(value).models[0].fallbacks).toEqual(['pro-m', 'mimo-m']);
+  });
+
+  it('reads the price and quality ceiling facts back, each on its own', () => {
+    // #480: go-llm clears both when a model change moves the role, so the
+    // route editor reads them; a swapped pair must not pass.
+    for (const [hasPrice, hasQualityCtxCeiling] of [
+      [true, false],
+      [false, true],
+    ]) {
+      const value = validProjection();
+      Object.assign((value.models as Record<string, unknown>[])[0], {
+        hasPrice,
+        hasQualityCtxCeiling,
+      });
+      const model = parseSettingsProjection(value).models[0];
+      expect([model.hasPrice, model.hasQualityCtxCeiling]).toEqual([
+        hasPrice,
+        hasQualityCtxCeiling,
+      ]);
+    }
   });
 
   it('accepts a store Firn has not checked yet, and a provider whose stored key it has not looked up', () => {
@@ -258,6 +280,31 @@ describe('parseSettingsProjection', () => {
       },
     ],
     [
+      // #480: what a backend from before the price fact sends.
+      'a projection without hasPrice',
+      (v: Record<string, unknown>) => {
+        delete (v.models as Record<string, unknown>[])[0].hasPrice;
+      },
+    ],
+    [
+      'a projection without hasQualityCtxCeiling',
+      (v: Record<string, unknown>) => {
+        delete (v.models as Record<string, unknown>[])[0].hasQualityCtxCeiling;
+      },
+    ],
+    [
+      'a non-boolean hasPrice',
+      (v: Record<string, unknown>) => {
+        (v.models as Record<string, unknown>[])[0].hasPrice = 'true';
+      },
+    ],
+    [
+      'a null hasQualityCtxCeiling',
+      (v: Record<string, unknown>) => {
+        (v.models as Record<string, unknown>[])[0].hasQualityCtxCeiling = null;
+      },
+    ],
+    [
       'a capability outside knownCaps',
       (v: Record<string, unknown>) => {
         const model = (v.models as Record<string, unknown>[])[0];
@@ -383,10 +430,10 @@ describe('parseSettingsProjection', () => {
 });
 
 describe('settings diagnostic mapping contract', () => {
-  it('contains 31 pinned upstream codes plus the unknown-future case', () => {
-    expect(settingsDiagnosticMappingCases).toHaveLength(32);
+  it('contains 32 pinned upstream codes plus the unknown-future case', () => {
+    expect(settingsDiagnosticMappingCases).toHaveLength(33);
     expect(settingsDiagnosticMappingCases.at(-1)?.input).toBe('certified_future_code');
-    expect(new Set(settingsDiagnosticMappingCases.map(({ input }) => input)).size).toBe(32);
+    expect(new Set(settingsDiagnosticMappingCases.map(({ input }) => input)).size).toBe(33);
     // The role-lifecycle slice (#462) took the upstream vocabulary from 27 to
     // 31; all four action codes fail closed onto config_invalid at load.
     for (const code of [

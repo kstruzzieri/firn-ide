@@ -483,6 +483,30 @@ func TestResolveAgentTargetDigestNeverIncludesAPIKey(t *testing.T) {
 	}
 }
 
+// The provider's cache_affinity rides on the target so sessionHeaderID can
+// honour "none", and it stays out of the destination: writing it does not
+// change the consent digest.
+func TestResolveAgentTargetCarriesCacheAffinity(t *testing.T) {
+	plain, err := ResolveAgentTarget(loadFixtureConfig(t, agentFixture))
+	if err != nil {
+		t.Fatalf("ResolveAgentTarget: %v", err)
+	}
+	if plain.cacheAffinity != "" {
+		t.Fatalf("cacheAffinity = %q with none written, want empty", plain.cacheAffinity)
+	}
+	cfg := loadFixtureConfig(t, strings.Replace(agentFixture, `"timeout": "90s"`, `"timeout": "90s", "cache_affinity": "none"`, 1))
+	target, err := ResolveAgentTarget(cfg)
+	if err != nil {
+		t.Fatalf("ResolveAgentTarget(cache_affinity none): %v", err)
+	}
+	if target.cacheAffinity != "none" {
+		t.Fatalf("cacheAffinity = %q, want the provider's none", target.cacheAffinity)
+	}
+	if target.destination != plain.destination {
+		t.Fatalf("destination = %+v, want %+v: cache_affinity is not part of it", target.destination, plain.destination)
+	}
+}
+
 func TestResolveAgentTargetRequiresAgentRoleAndProvider(t *testing.T) {
 	// No "agent" default at all: RoleForUseCase("agent") has no fallback chain.
 	noAgent := loadFixtureConfig(t, `{

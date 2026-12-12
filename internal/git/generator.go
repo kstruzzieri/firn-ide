@@ -357,9 +357,17 @@ func (g *MessageGenerator) generate(ctx context.Context, root, diff string, with
 		opts.Budget.InputCeiling = noWindowInputCeiling
 	}
 	opts.Root = root
+	// The staged diff is the only content a message may use, so the model is
+	// offered no tools: a non-nil empty allowlist mounts none under Inspect.
+	opts.Profile = golem.ProfileInspect
+	opts.ToolAllowlist = []string{}
 	opts.ScopeGuard = func(string, bool) error { return errNoToolAccess }
 	opts.System = generateSystem
-	opts.MaxSteps = 1 // Never send built-in read-tool output in a second provider request.
+	// Never send tool output in a second provider request. With no tools
+	// mounted, the deny-all guard and this cap stay as defence in depth; the
+	// cap also keeps go-llm from spending a second request recovering an
+	// answer from a reasoning-only reply.
+	opts.MaxSteps = 1
 	// Every generation is one isolated conversation. Keep its session only in
 	// memory; a non-empty ThreadID otherwise opens golem's durable store.
 	opts.SessionStore = ai.NewMemorySessionStore()

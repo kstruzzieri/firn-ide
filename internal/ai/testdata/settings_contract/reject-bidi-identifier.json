@@ -25,6 +25,8 @@
         "routedUseCases": [],
         "hasThinkTags": false,
         "hasSlots": false,
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "removable": true
       }
     ],

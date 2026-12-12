@@ -74,7 +74,7 @@
   {
     "input": "invalid_argument",
     "output": "config_invalid",
-    "keepSubject": false,
+    "keepSubject": true,
     "blocking": true
   },
   { "input": "role_not_found", "output": "config_invalid", "keepSubject": false, "blocking": true },
@@ -133,6 +133,12 @@
     "input": "drop_confirmation_required",
     "output": "config_invalid",
     "keepSubject": false,
+    "blocking": true
+  },
+  {
+    "input": "key_reference_refused",
+    "output": "key_reference_refused",
+    "keepSubject": true,
     "blocking": true
   },
   {

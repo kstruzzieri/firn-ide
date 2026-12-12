@@ -783,6 +783,10 @@ export class ModelFacts {
  * HasThinkTags/HasSlots are EXISTENCE facts only: a real model retarget drops
  * these authored, model-specific members, so the editor has to disclose the
  * loss before staging. The values themselves never cross the boundary.
+ * HasPrice/HasQualityCtxCeiling are existence facts too: go-llm clears both,
+ * without asking, when the role moves to another provider or model, and keeps
+ * both on an edit that stays on the same one, so the editor says so rather
+ * than asks.
  * 
  * Description is the entry's authored note (config `description`): prose,
  * not an identifier. ASCII line breaks, tabs, NEL (U+0085), and the Unicode
@@ -813,6 +817,8 @@ export class ModelProjection {
     "fallbacks"?: string[];
     "hasThinkTags": boolean;
     "hasSlots": boolean;
+    "hasPrice": boolean;
+    "hasQualityCtxCeiling": boolean;
     "removable": boolean;
 
     /** Creates a new ModelProjection instance. */
@@ -849,6 +855,12 @@ export class ModelProjection {
         }
         if (!("hasSlots" in $$source)) {
             this["hasSlots"] = false;
+        }
+        if (!("hasPrice" in $$source)) {
+            this["hasPrice"] = false;
+        }
+        if (!("hasQualityCtxCeiling" in $$source)) {
+            this["hasQualityCtxCeiling"] = false;
         }
         if (!("removable" in $$source)) {
             this["removable"] = false;

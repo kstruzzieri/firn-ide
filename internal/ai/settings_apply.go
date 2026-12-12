@@ -2796,10 +2796,14 @@ func forkRefusal(plan routePlan, err error) *SettingsApplyResult {
 // vocabulary. Spec §5.1 defers the nine action-only codes to "Phase 3 action
 // responses" — this is that mapping, and it is deliberately NOT
 // mapConfigDiagnostic, which fails those codes closed because they cannot
-// arise from a load. The three codes the pinned upstream added after §5.6
-// froze the Firn vocabulary (role_exists, role_in_use, use_case_not_found) map
-// onto the closest existing meaning rather than inventing copy the total
-// message map does not have.
+// arise from a load. invalid_argument is the exception: since go-llm v0.7.0 a
+// load can refuse a provider's bad cache_affinity with it, and
+// mapConfigDiagnostic reports that as a rejected configuration naming the
+// provider, while here it stays invalid_argument, the refusal of a staged
+// change. The three codes the pinned upstream added after §5.6 froze the Firn
+// vocabulary (role_exists, role_in_use, use_case_not_found) map onto the
+// closest existing meaning rather than inventing copy the total message map
+// does not have.
 func actionDiagnostics(err error) *SettingsApplyResult {
 	d, ok := config.DiagnosticOf(err)
 	if !ok {

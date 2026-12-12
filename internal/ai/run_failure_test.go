@@ -1,21 +1,26 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
 	"github.com/kstruzzieri/go-llm/golem"
 	"github.com/kstruzzieri/go-llm/ollama"
 	"github.com/kstruzzieri/go-llm/provider"
@@ -311,6 +316,122 @@ func TestGolemRuntimeProviderTimeoutFailsRun(t *testing.T) {
 	}
 	if !strings.Contains(payload, "hosted didn't answer in time") {
 		t.Fatalf("run.failed payload %q does not name the timeout", payload)
+	}
+}
+
+// go-llm v0.8.0 reports a provider's 4xx refusal, other than 401, 403 and 429,
+// as provider_rejected where v0.5.0 said internal. The user sees no change:
+// runFailureMessage picks its sentence from the error, not the code. A 429 is
+// still the provider being unavailable.
+func TestGolemRunFailedCarriesProviderRejected(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		code    string
+		message string
+	}{
+		{http.StatusBadRequest, "provider_rejected", "hosted refused the request for model big-coder (HTTP 400)."},
+		{http.StatusNotFound, "provider_rejected", "hosted refused the request for model big-coder (HTTP 404)."},
+		{http.StatusUnprocessableEntity, "provider_rejected", "hosted refused the request for model big-coder (HTTP 422)."},
+		{http.StatusTooManyRequests, "provider_unavailable", "hosted is rate limiting requests for model big-coder (HTTP 429)."},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			tgt := testTarget("hosted", "big-coder")
+			perr := providerError(t, &tgt, tc.status, `{"error":{"message":"no"}}`)
+			backend := &scriptedProvider{name: "hosted", err: perr}
+			runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil,
+				NewMemorySessionStore(), backend, nil, golemTuning{})
+			if err != nil {
+				t.Fatalf("newGolemRunner: %v", err)
+			}
+			t.Cleanup(func() { _ = runner.Close() })
+
+			var events []golem.Event
+			_, _ = runner.Run(context.Background(), golem.Turn{ThreadID: "t", RunID: "run-1", Message: "hi"}, collectSink(&events))
+			var payload struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			for _, e := range events {
+				if e.Type == "run.failed" {
+					if err := json.Unmarshal(e.Payload, &payload); err != nil {
+						t.Fatalf("decode run.failed: %v", err)
+					}
+				}
+			}
+			if payload.Code != tc.code {
+				t.Fatalf("run.failed code = %q, want %q", payload.Code, tc.code)
+			}
+			if payload.Message != tc.message {
+				t.Fatalf("run.failed message = %q, want %q", payload.Message, tc.message)
+			}
+		})
+	}
+}
+
+// A provider that echoes the configured key back in a 500 gets the key into
+// neither the chat nor the host log (#494). The log line is the raw run
+// error, the same error runFailureMessage reads, so this holds only because
+// go-llm's openai-compat client redacts the key from the errors it returns.
+func TestOpenAICompatErrorDoesNotCarryTheKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprintf(w, `{"error":{"message":"upstream refused key %s (Bearer %s)"}}`, svcKeyMarker, svcKeyMarker)
+	}))
+	t.Cleanup(srv.Close)
+	h := newServiceHarness(t, srv.URL)
+	h.svc.newRunner = func(ctx context.Context, root string, target providerTarget,
+		guard agenttools.ScopeGuard, sessions sessionStore) (Runner, error) {
+		return NewGolemRunner(ctx, root, target, guard, sessions, "")
+	}
+	repoID, _ := h.bind(t)
+	id := runIdentityFor(repoID, "project")
+
+	var logs bytes.Buffer
+	previousLog := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previousLog) })
+
+	if _, err := h.svc.StartTurn(context.Background(), turnFor(id)); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	var failed RelayedEvent
+	waitUntil(t, "run.failed relay", func() bool {
+		for _, e := range h.rec.relayed() {
+			if e.RunID == id.RunID && e.Type == "run.failed" {
+				failed = e
+				return true
+			}
+		}
+		return false
+	})
+	drainRuns(t, h.svc)
+
+	var payload struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(failed.Payload, &payload); err != nil {
+		t.Fatalf("decode run.failed: %v", err)
+	}
+	if want := "hosted had a server error for model wire-model (HTTP 500)."; payload.Message != want {
+		t.Fatalf("run.failed message = %q, want %q", payload.Message, want)
+	}
+	logged := logs.String()
+	// The echo reached the error, redacted: the check below is not passing
+	// only because the provider's text was dropped.
+	if !strings.Contains(logged, fmt.Sprintf("ai: golem run %s failed: ", id.RunID)) ||
+		!strings.Contains(logged, "[redacted]") {
+		t.Fatalf("host log = %q, want the failure line with the redacted echo", logged)
+	}
+	relayed, err := json.Marshal(h.rec.relayed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"host log": logged, "relayed events": string(relayed)} {
+		if strings.Contains(text, svcKeyMarker) {
+			t.Fatalf("%s carries the key: %s", name, text)
+		}
 	}
 }
 

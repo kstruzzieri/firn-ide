@@ -1561,8 +1561,10 @@ func projectionEntitiesStructuralCheck(root map[string]json.RawMessage, where st
 		}
 		// hasThinkTags/hasSlots are EXISTENCE facts (amendment 13): the
 		// authored ThinkTags/Slots values themselves never cross the boundary,
-		// only whether a retarget would drop them.
-		for _, key := range []string{"removable", "hasThinkTags", "hasSlots"} {
+		// only whether a retarget would drop them. hasPrice and
+		// hasQualityCtxCeiling likewise say only whether a model change clears
+		// them (#480).
+		for _, key := range []string{"removable", "hasThinkTags", "hasSlots", "hasPrice", "hasQualityCtxCeiling"} {
 			if err := contractBoolField(fields, key, where); err != nil {
 				return err
 			}
@@ -1708,10 +1710,12 @@ func loadSettingsDiagnosticMapping(t *testing.T) []settingsDiagnosticMappingCase
 }
 
 // upstreamDiagnosticCodes is the PINNED go-llm config vocabulary, written out
-// so a bump that adds, renames, or drops a code cannot slip through: a rename
-// or removal breaks the build here, and an addition breaks
-// TestMapConfigDiagnosticContract's row count against the shared mapping
-// fixture. The role-lifecycle slice (#462) took this from 27 to 31.
+// so a bump that renames or drops a code breaks the build here. An upstream
+// addition fails nothing by itself, because this list cannot know about it:
+// whoever bumps the pin must read config/diagnostic.go and add the new codes
+// here, which then fails TestUpstreamDiagnosticVocabularyPinned until each has
+// a mapping row. The role-lifecycle slice (#462) took this from 27 to 31, and
+// go-llm v0.8.0 (#480) to 32 with key_reference_refused.
 var upstreamDiagnosticCodes = []config.ErrorCode{
 	config.CodeConfigNotFound, config.CodeConfigDiscoveryInvalid, config.CodeIO,
 	config.CodeParseError, config.CodeRenderError, config.CodeDuplicateKeys,
@@ -1726,6 +1730,7 @@ var upstreamDiagnosticCodes = []config.ErrorCode{
 	config.CodeTargetExists, config.CodeRevisionConflict,
 	config.CodeDurabilityUncertain, config.CodeRoleExists, config.CodeRoleInUse,
 	config.CodeUseCaseNotFound, config.CodeDropConfirmationRequired,
+	config.CodeKeyReferenceRefused,
 }
 
 // TestUpstreamDiagnosticVocabularyPinned is the drift check: every pinned
@@ -1733,8 +1738,8 @@ var upstreamDiagnosticCodes = []config.ErrorCode{
 // the constant set. A future upstream addition therefore fails here (missing
 // row) instead of silently failing closed in production.
 func TestUpstreamDiagnosticVocabularyPinned(t *testing.T) {
-	if len(upstreamDiagnosticCodes) != 31 {
-		t.Fatalf("pinned upstream vocabulary = %d codes, want 31", len(upstreamDiagnosticCodes))
+	if len(upstreamDiagnosticCodes) != 32 {
+		t.Fatalf("pinned upstream vocabulary = %d codes, want 32", len(upstreamDiagnosticCodes))
 	}
 	rows := map[string]bool{}
 	for _, tc := range loadSettingsDiagnosticMapping(t) {
@@ -1754,8 +1759,8 @@ func TestUpstreamDiagnosticVocabularyPinned(t *testing.T) {
 
 func TestMapConfigDiagnosticContract(t *testing.T) {
 	cases := loadSettingsDiagnosticMapping(t)
-	if len(cases) != 32 {
-		t.Fatalf("mapping rows = %d, want 31 upstream codes plus unknown", len(cases))
+	if len(cases) != 33 {
+		t.Fatalf("mapping rows = %d, want 32 upstream codes plus unknown", len(cases))
 	}
 	if got := cases[len(cases)-1].Input; got != "certified_future_code" {
 		t.Fatalf("last mapping input = %q, want unknown-future sentinel", got)
@@ -1807,6 +1812,61 @@ func TestMapConfigDiagnosticSubjectKinds(t *testing.T) {
 			if got.Code != codeModelInvalid || got.SubjectKind != tc.wantKind ||
 				got.SubjectName != tc.wantName || !got.Blocking {
 				t.Fatalf("mapConfigDiagnostic = %+v", got)
+			}
+		})
+	}
+}
+
+// go-llm v0.8.0 refuses a bad quality_ctx_ceiling, price or cache_affinity at
+// load. The page names the role or provider at fault and the shared code's
+// sentence; which field is wrong exists only in go-llm's error text, which
+// Firn never shows.
+func TestLoadDiagnosticsForCeilingPriceAndCacheAffinity(t *testing.T) {
+	body := func(providers, models string) string {
+		return `{"providers": {` + providers + `}, "models": {` + models + `}, "defaults": {"agent": "a-m"}}`
+	}
+	const local = `"local": {"base_url": "http://localhost:11434"}`
+	role := func(name, extra string) string {
+		return `"` + name + `": {"name": "m", "provider": "local", "type": "dense", "capabilities": ["chat", "stream", "tool_call"]` + extra + `}`
+	}
+	cases := []struct {
+		name, body string
+		want       Diagnostic
+	}{
+		{"negative quality_ctx_ceiling",
+			body(local, role("a-m", `, "quality_ctx_ceiling": -1`)),
+			Diagnostic{Code: codeModelInvalid, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"conflicting quality_ctx_ceiling on one selector",
+			body(local, role("a-m", `, "quality_ctx_ceiling": 4096`)+", "+role("b-m", `, "quality_ctx_ceiling": 8192`)),
+			Diagnostic{Code: codeSelectorConflict, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"price without output",
+			body(local, role("a-m", `, "price": {"input": 1}`)),
+			Diagnostic{Code: codeModelInvalid, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"conflicting price on one selector",
+			body(local, role("a-m", `, "price": {"input": 1, "output": 2}`)+", "+role("b-m", `, "price": {"input": 1, "output": 3}`)),
+			Diagnostic{Code: codeSelectorConflict, SubjectKind: "role", SubjectName: "a-m", Blocking: true}},
+		{"unknown cache_affinity",
+			body(local+`, "oai": {"base_url": "http://localhost:8080", "api_format": "openai-compat", "cache_affinity": "bogus"}`, role("a-m", "")),
+			Diagnostic{Code: codeConfigInvalid, SubjectKind: "provider", SubjectName: "oai", Blocking: true}},
+		{"cache_affinity on an ollama provider",
+			body(`"local": {"base_url": "http://localhost:11434", "cache_affinity": "openai"}`, role("a-m", "")),
+			Diagnostic{Code: codeConfigInvalid, SubjectKind: "provider", SubjectName: "local", Blocking: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxAgentConfigEnv(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("GO_LLM_CONFIG", writeAgentConfigBody(t, tc.body))
+			loaded, err := loadDefaultAgentConfig()
+			if err == nil {
+				t.Fatal("the configuration loaded, want a refusal")
+			}
+			p := buildSettingsProjection(loaded, err)
+			if p.State != "invalid" || len(p.Diagnostics) != 1 || p.Diagnostics[0] != tc.want {
+				t.Fatalf("projection = %+v, want invalid with %+v", p, tc.want)
+			}
+			if err := validateSettingsProjection(p); err != nil {
+				t.Fatalf("projection breaks the contract: %v", err)
 			}
 		})
 	}
@@ -2006,6 +2066,45 @@ func TestProjectionHiddenModelFacts(t *testing.T) {
 	}
 	if err := validateSettingsProjection(p); err != nil {
 		t.Fatalf("projection with hidden facts rejected: %v", err)
+	}
+}
+
+// TestModelProjectionReportsPriceAndCeiling: go-llm v0.8.0 clears a model's
+// hand-written price and quality context ceiling, without asking, when its
+// role moves to another provider or model. The route editor says so before
+// Apply, which it can only do if the projection reports whether each is set.
+// Each fact is checked alone, so two swapped fields cannot pass together.
+func TestModelProjectionReportsPriceAndCeiling(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		price, ceiling bool
+	}{
+		{"neither", false, false},
+		{"price only", true, false},
+		{"ceiling only", false, true},
+		{"both", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := projectionConfig()
+			m := cfg.Models["agent-m"]
+			if tc.price {
+				m.Price = &config.ModelPrice{Input: 3, Output: 15}
+			}
+			if tc.ceiling {
+				m.QualityCtxCeiling = 32768
+			}
+			cfg.Models["agent-m"] = m
+
+			p := buildSettingsProjection(projectionLoaded(cfg), nil)
+			got := projectedModel(t, p, "agent-m")
+			if got.HasPrice != tc.price || got.HasQualityCtxCeiling != tc.ceiling {
+				t.Fatalf("hasPrice = %v, hasQualityCtxCeiling = %v; want %v, %v",
+					got.HasPrice, got.HasQualityCtxCeiling, tc.price, tc.ceiling)
+			}
+			if err := validateSettingsProjection(p); err != nil {
+				t.Fatalf("projection rejected: %v", err)
+			}
+		})
 	}
 }
 

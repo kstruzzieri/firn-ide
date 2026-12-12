@@ -39,6 +39,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "agent-model",
@@ -78,6 +80,8 @@
           "generate",
           "stream"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "analysis-model",
@@ -111,6 +115,8 @@
         "exposedCapabilities": [
           "embed"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "embed-model",
@@ -194,6 +200,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "agent-model",
@@ -227,6 +235,8 @@
         "exposedCapabilities": [
           "embed"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "embed-model",
@@ -306,6 +316,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -345,6 +357,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -384,6 +398,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -467,6 +483,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -506,6 +524,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -553,6 +573,8 @@
         "fallbacks": [
           "fb-m"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "plan-model",
@@ -632,6 +654,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "agent-model",
@@ -675,6 +699,8 @@
         "fallbacks": [
           "fast-m"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "chat-model",
@@ -719,6 +745,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "fast-model",
@@ -803,6 +831,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "agent-model",
@@ -842,6 +872,8 @@
           "generate",
           "stream"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "chat-model",
@@ -932,6 +964,8 @@
           "lightweight",
           "cc-coder"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "gemma4:31b",
@@ -979,6 +1013,8 @@
           "cc-coder",
           "fast"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "zai-org/GLM-5.2",
@@ -1025,6 +1061,8 @@
         "fallbacks": [
           "cc-pro"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "moonshotai/Kimi-K2.7-Code",
@@ -1070,6 +1108,8 @@
         "fallbacks": [
           "cc-mimo"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "deepseek/deepseek-v4-flash",
@@ -1117,6 +1157,8 @@
         "fallbacks": [
           "cc-luna"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "xai/grok-4.6",
@@ -1157,6 +1199,8 @@
           "generate",
           "stream"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "gpt-5.6-luna",
@@ -1197,6 +1241,8 @@
           "generate",
           "stream"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "xiaomi/mimo-v2.5-pro",
@@ -1244,6 +1290,8 @@
         "fallbacks": [
           "cc-flash"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "deepseek/deepseek-v4-pro",
@@ -1291,6 +1339,8 @@
         "fallbacks": [
           "cc-grok"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "moonshotai/Kimi-K3",
@@ -1336,6 +1386,8 @@
           "lightweight",
           "cc-coder"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "qwen3-coder-next:latest",
@@ -1370,6 +1422,8 @@
         "exposedCapabilities": [
           "embed"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "qwen3-embedding:8b",
@@ -1419,6 +1473,8 @@
           "lightweight",
           "cc-coder"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "qwen3.6:35b-a3b",
@@ -1466,6 +1522,8 @@
           "lightweight",
           "cc-pro"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "gemma4:31b",
@@ -1510,6 +1568,8 @@
           "fast",
           "lightweight"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "gemma4:31b",
@@ -1548,6 +1608,8 @@
           "generate",
           "stream"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "qwen3.5:9b-mtp",
@@ -1658,6 +1720,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -1697,6 +1761,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",
@@ -1776,6 +1842,8 @@
           "stream",
           "tool_call"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "agent-model",
@@ -1815,6 +1883,8 @@
           "generate",
           "stream"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "chat-model",
@@ -1848,6 +1918,8 @@
         "exposedCapabilities": [
           "embed"
         ],
+        "hasPrice": false,
+        "hasQualityCtxCeiling": false,
         "hasSlots": false,
         "hasThinkTags": false,
         "modelName": "shared-model",

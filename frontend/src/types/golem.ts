@@ -706,6 +706,12 @@ export interface ModelProjection {
   /** Existence facts only — a retarget drops these, the values never cross. */
   hasThinkTags: boolean;
   hasSlots: boolean;
+  /**
+   * [#480] Existence facts too: go-llm clears both, without asking, when the
+   * role moves to another provider or model, and keeps both otherwise.
+   */
+  hasPrice: boolean;
+  hasQualityCtxCeiling: boolean;
   removable: boolean;
 }
 
@@ -1024,13 +1030,15 @@ function readModel(value: unknown): ModelProjection | null {
       'fallbacks',
       'hasThinkTags',
       'hasSlots',
+      'hasPrice',
+      'hasQualityCtxCeiling',
       'removable',
     ])
   )
     return null;
 
   const { role, modelName, provider, type, thinkMode, removable } = value;
-  const { hasThinkTags, hasSlots } = value;
+  const { hasThinkTags, hasSlots, hasPrice, hasQualityCtxCeiling } = value;
   if (
     !isIdentifier(role) ||
     !isIdentifier(modelName) ||
@@ -1039,7 +1047,9 @@ function readModel(value: unknown): ModelProjection | null {
     !isOneOf(thinkMode, THINK_MODES) ||
     typeof removable !== 'boolean' ||
     typeof hasThinkTags !== 'boolean' ||
-    typeof hasSlots !== 'boolean'
+    typeof hasSlots !== 'boolean' ||
+    typeof hasPrice !== 'boolean' ||
+    typeof hasQualityCtxCeiling !== 'boolean'
   )
     return null;
 
@@ -1147,6 +1157,8 @@ function readModel(value: unknown): ModelProjection | null {
     ...(fallbacks === undefined ? {} : { fallbacks }),
     hasThinkTags,
     hasSlots,
+    hasPrice,
+    hasQualityCtxCeiling,
     removable,
   };
 }

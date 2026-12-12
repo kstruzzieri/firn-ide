@@ -40,6 +40,8 @@ const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   routedUseCases: ['chat'],
   hasThinkTags: false,
   hasSlots: false,
+  hasPrice: false,
+  hasQualityCtxCeiling: false,
   removable: false,
   ...over,
 });
@@ -3886,6 +3888,154 @@ describe('RouteEditor drop acknowledgement', () => {
     await pickModel('gpt-5-mini');
     await userEvent.click(screen.getByLabelText('generate'));
     expect(screen.queryByText(/set up by hand/)).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #480: go-llm v0.8.0 clears a hand-written price and quality context ceiling
+// when the role moves to another provider or model, and asks nothing; a
+// shared role forks instead, and the new entry starts without them. Said,
+// never confirmed: the confirm set stays slots and think_tags.
+// ---------------------------------------------------------------------------
+
+describe('RouteEditor price and quality ceiling notice', () => {
+  const priced = model({ hasPrice: true, hasQualityCtxCeiling: true });
+  const BOTH =
+    'The current model has a price and a quality context ceiling set up by hand. This change will not copy them to the model you pick.';
+  const notice = () => screen.queryByText(/a price|a quality context ceiling/);
+
+  it('names both when the model changes, with no checkbox and nothing held back', async () => {
+    const { onStage } = renderRouting({ models: [priced, other] });
+    await openRoute('chat');
+    expect(notice()).toBeNull();
+
+    await pickModel('gpt-5');
+    const text = notice();
+    expect(text).toHaveTextContent(BOTH);
+    const box = text?.closest('[data-tone]');
+    expect(box).toHaveAttribute('data-tone', 'caution');
+    expect(within(box as HTMLElement).queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByLabelText('Remove them and continue')).not.toBeInTheDocument();
+    // Read in place, like the drop notice: no live region speaks it.
+    expect(text?.closest('[aria-live], [role="alert"], [role="status"]')).toBeNull();
+
+    await stage();
+    expect(onStage).toHaveBeenCalledTimes(1);
+    expect(onStage.mock.calls[0][0][0].confirmDrops).toBeUndefined();
+  });
+
+  it.each([
+    [
+      { hasPrice: true },
+      'The current model has a price set up by hand. This change will not copy it to the model you pick.',
+    ],
+    [
+      { hasQualityCtxCeiling: true },
+      'The current model has a quality context ceiling set up by hand. This change will not copy it to the model you pick.',
+    ],
+  ])('names %p alone', async (facts, sentence) => {
+    renderRouting({ models: [model(facts), other] });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(notice()).toHaveTextContent(sentence);
+  });
+
+  it('still says nothing is copied when another entry on the pick has its own ceiling', async () => {
+    // go-llm resolves the ceiling across every entry on a provider and model,
+    // so gpt-5 already has one from other-role. The sentence claims only that
+    // this change copies nothing across, which stays true.
+    renderRouting({
+      models: [
+        model({ hasQualityCtxCeiling: true }),
+        model({ ...other, hasQualityCtxCeiling: true }),
+      ],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(notice()).toHaveTextContent(
+      'The current model has a quality context ceiling set up by hand. This change will not copy it to the model you pick.'
+    );
+  });
+
+  it('says the same, and nothing about removing them, when a shared role forks', async () => {
+    // summarize keeps the original entry, price and ceiling included; only
+    // the new entry for chat starts without them.
+    renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'chat-role' },
+      ],
+      models: [model({ ...priced, routedUseCases: ['chat', 'summarize'] }), other],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(screen.getByText(/run on/)).toHaveTextContent(/summarize keeps gpt-5-mini/);
+    expect(notice()).toHaveTextContent(BOTH);
+    expect(notice()).not.toHaveTextContent(/remove/i);
+  });
+
+  it('says nothing for an edit that keeps the provider and model', async () => {
+    // A new context window on the same model is a real retarget, and go-llm
+    // keeps the price and ceiling through it.
+    const { onStage } = renderRouting({ models: [priced, other] });
+    await openRoute('chat');
+    await declareModel('scratch');
+    const name = screen.getByLabelText('Model name');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'gpt-5-mini');
+    await userEvent.tab();
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'dense');
+    await userEvent.type(screen.getByLabelText('Context window'), '65536');
+    expect(notice()).toBeNull();
+
+    await stage();
+    expect((onStage.mock.calls[0][0][0] as RouteChange).modelFacts).toStrictEqual({
+      provider: 'hosted',
+      model: 'gpt-5-mini',
+      type: 'dense',
+      contextWindow: 65536,
+    });
+  });
+
+  it('names them when only the provider changes', async () => {
+    const elsewhere = model({
+      role: 'backup-role',
+      provider: 'backup',
+      routedUseCases: [],
+      removable: true,
+    });
+    renderRouting({
+      models: [priced, elsewhere, other],
+      providers: [
+        providerRow(),
+        providerRow({ name: 'backup', endpoint: 'https://backup.example.com/v1' }),
+      ],
+    });
+    await openRoute('chat');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'backup');
+    await pickModel('gpt-5-mini');
+    expect(notice()).toHaveTextContent(BOTH);
+  });
+
+  it('leaves the slot confirmation exactly as it was beside it', async () => {
+    const { onStage } = renderRouting({
+      models: [model({ hasSlots: true, hasPrice: true }), other],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(screen.getByText(/slot configuration set up by hand/).closest('div')).toHaveAttribute(
+      'data-tone',
+      'blocking'
+    );
+    expect(notice()).toHaveTextContent(
+      'The current model has a price set up by hand. This change will not copy it to the model you pick.'
+    );
+
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByLabelText('Remove them and continue'));
+    await stage();
+    expect(onStage.mock.calls[0][0][0].confirmDrops).toEqual(['slots']);
   });
 });
 

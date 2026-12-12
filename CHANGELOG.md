@@ -52,6 +52,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Golem runs on go-llm v0.8.0. Chat now states its read-only limit to the
+  runtime, which refuses any tool other than its four file reads. When a
+  model's reply holds only its reasoning and no answer, Golem asks once more
+  for the answer if the run has a step left, which is one extra request to the
+  same model. Commit message generation no longer offers the model any file
+  tools: it could never use them there, and a model that tried one made
+  generation fail. (#480)
+
+- In Golem settings, changing a route's model says when a price or a quality
+  context ceiling written into `models.json` by hand for the current model will
+  not be copied to the one you pick. Nothing is asked: the notice is there so
+  it is not a surprise. An edit that keeps the same provider and model keeps
+  both. (#480)
+
 - Golem's header names the folder and workspace the open chat belongs to, and
   says "Read-only" when you can't continue that chat here. The row of labels
   under the header is gone: the chat bar takes its place, and a model button
@@ -87,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   properties of `firn.exe` show its version and product details. (#526)
 
 ### Fixed
+
+- A provider whose `cache_affinity` names a mode that does not exist, or that
+  is set on an Ollama provider, is now named when the configuration is
+  rejected. Setting `"cache_affinity": "none"` on an opencode.ai provider now
+  stops Golem chat from sending that provider a session key. (#480)
 
 - On macOS, the undocked Golem window keeps its saved size across restarts.
   Before, it came back a point narrower and shorter every time Firn started.

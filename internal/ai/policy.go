@@ -81,7 +81,7 @@ var firnSensitiveFloor = []string{
 	"**/*credential*/**",
 	"**/*secret*",
 	"**/*secret*/**",
-	// go-llm v0.5.0's credential set (agent/interceptor IsCredentialPath),
+	// go-llm v0.8.0's credential set (agent/interceptor IsCredentialPath),
 	// which its read_file invariant refuses and its search skips.
 	// newGolemRunner installs that invariant, but it inspects read_file only
 	// and nothing in go-llm filters list or glob, so the floor carries the set
@@ -114,7 +114,7 @@ var firnSensitiveFloor = []string{
 	"**/.agent/**",
 }
 
-// go-llm v0.5.0's APFS/HFS+ aliases; ToLower alone misses these spellings.
+// go-llm v0.8.0's APFS/HFS+ aliases; ToLower alone misses these spellings.
 var floorPathAliases = strings.NewReplacer(
 	"\u017F", "s", "\u212A", "k", "\u00DF", "ss", "\u1E9E", "ss",
 	"\uFB00", "ff", "\uFB01", "fi", "\uFB02", "fl", "\uFB03", "ffi", "\uFB04", "ffl",

@@ -154,6 +154,78 @@ func TestWorkingDirectoryConfigNamedByGoLLMConfigExpands(t *testing.T) {
 	}
 }
 
+// A ./models.json that is the user's own config file, because Firn started
+// inside its folder or the working directory links to it, is still a
+// working-directory config, on purpose. go-llm v0.8.0 discovers such a file
+// under the user or legacy origin; Firn does not, because that would make the
+// source path the user-config path, outside the repository, and drop
+// ./models.json's repository-relative name from the workspace policy's
+// protected set. That name is what keeps a staged config, whose bytes can hold
+// a literal key, out of commit-message generation once no live file carries
+// its identity. The cost is that its ${NAME} keys are refused here, where
+// go-llm allows them.
+func TestDiscoveryKeepsWorkingDirectoryOriginForTheUsersOwnFile(t *testing.T) {
+	body := workdirAgentConfig("http://127.0.0.1:1", "${"+workdirSecretName+"}")
+	userDir := func(t *testing.T) string {
+		t.Helper()
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatalf("UserConfigDir: %v", err)
+		}
+		return filepath.Join(configDir, "go-llm")
+	}
+	legacyDir := func(t *testing.T) string {
+		t.Helper()
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatalf("UserHomeDir: %v", err)
+		}
+		// Keep os.UserConfigDir away from ~/.config so only the legacy step can
+		// match on Linux too.
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-elsewhere"))
+		return filepath.Join(home, ".config", "go-llm")
+	}
+	for _, tc := range []struct {
+		name       string
+		dir        func(*testing.T) string
+		viaSymlink bool
+	}{
+		{"working directory is the user config folder", userDir, false},
+		{"working directory links to the user config", userDir, true},
+		{"working directory is the legacy folder", legacyDir, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandboxAgentConfigEnv(t)
+			t.Setenv(workdirSecretName, workdirSecretMarker)
+			dir := tc.dir(t)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "models.json")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			work := dir
+			if tc.viaSymlink {
+				work = t.TempDir()
+				if err := os.Symlink(path, filepath.Join(work, "models.json")); err != nil {
+					t.Skipf("symlinks unavailable here (Windows without the privilege): %v", err)
+				}
+			}
+			t.Chdir(work)
+
+			loaded, err := loadDefaultAgentConfig()
+			if loaded.Origin != originWorkingDirectory {
+				t.Fatalf("origin = %q, want working_directory", loaded.Origin)
+			}
+			if loaded.Config != nil {
+				t.Fatal("a refused config still produced a document")
+			}
+			assertKeyReferenceRefusal(t, err)
+		})
+	}
+}
+
 // A literal key in a working-directory config keeps loading, with the
 // identity and revision LoadDocument gives the same file.
 func TestWorkingDirectoryLiteralKeyKeepsIdentityAndRevision(t *testing.T) {

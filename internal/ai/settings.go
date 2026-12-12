@@ -77,9 +77,12 @@ const (
 	// maps upstream action failures and its own refusals (consent and save
 	// failures, credential-store refusals and failures) onto them, and request
 	// validation maps its one caller-actionable break — a key value that is
-	// empty or over the size limit — onto codeKeyValueInvalid. They share one
-	// vocabulary with the projection because they share one SettingsDiagnostic
-	// type across the boundary (spec §5.6).
+	// empty or over the size limit — onto codeKeyValueInvalid. Since go-llm
+	// v0.7.0 a load can raise upstream invalid_argument (a provider's bad
+	// cache_affinity), but mapConfigDiagnostic reports that as
+	// codeConfigInvalid naming the provider, not as codeInvalidArgument. They
+	// share one vocabulary with the projection because they share one
+	// SettingsDiagnostic type across the boundary (spec §5.6).
 	codeInvalidArgument            = "invalid_argument"
 	codeRoleNotFound               = "role_not_found"
 	codeProviderExists             = "provider_exists"
@@ -234,6 +237,10 @@ type RouteProjection struct {
 // HasThinkTags/HasSlots are EXISTENCE facts only: a real model retarget drops
 // these authored, model-specific members, so the editor has to disclose the
 // loss before staging. The values themselves never cross the boundary.
+// HasPrice/HasQualityCtxCeiling are existence facts too: go-llm clears both,
+// without asking, when the role moves to another provider or model, and keeps
+// both on an edit that stays on the same one, so the editor says so rather
+// than asks.
 //
 // Description is the entry's authored note (config `description`): prose,
 // not an identifier. ASCII line breaks, tabs, NEL (U+0085), and the Unicode
@@ -254,13 +261,15 @@ type ModelProjection struct {
 	CapabilityFacts       CapabilityFacts `json:"capabilityFacts"`
 	ExposedCapabilities   []string        `json:"exposedCapabilities"`
 	// Omitted, never empty: the frontend reads absence as "none".
-	CapabilityOverride []string `json:"capabilityOverride,omitempty"`
-	ThinkMode          string   `json:"thinkMode"`
-	RoutedUseCases     []string `json:"routedUseCases"`
-	Fallbacks          []string `json:"fallbacks,omitempty"`
-	HasThinkTags       bool     `json:"hasThinkTags"`
-	HasSlots           bool     `json:"hasSlots"`
-	Removable          bool     `json:"removable"`
+	CapabilityOverride   []string `json:"capabilityOverride,omitempty"`
+	ThinkMode            string   `json:"thinkMode"`
+	RoutedUseCases       []string `json:"routedUseCases"`
+	Fallbacks            []string `json:"fallbacks,omitempty"`
+	HasThinkTags         bool     `json:"hasThinkTags"`
+	HasSlots             bool     `json:"hasSlots"`
+	HasPrice             bool     `json:"hasPrice"`
+	HasQualityCtxCeiling bool     `json:"hasQualityCtxCeiling"`
+	Removable            bool     `json:"removable"`
 }
 
 // clone deep-copies every slice a projection owns. Settings() and
@@ -369,8 +378,17 @@ func mapConfigDiagnostic(d config.Diagnostic) Diagnostic {
 		code = codeKeyReferenceMalformed
 	case config.CodeKeyReferenceUnavailable:
 		code = codeKeyReferenceUnavailable
+	case config.CodeKeyReferenceRefused:
+		code = codeKeyReferenceRefused
 	case config.CodeSelectorConflict:
 		code = codeSelectorConflict
+	case config.CodeInvalidArgument:
+		// Since go-llm v0.7.0 a load can refuse a provider's cache_affinity
+		// with this code. Firn's invalid_argument sentence speaks of a staged
+		// change, which a file that failed to load is not, so this reports a
+		// rejected configuration and keeps the provider it names: that name is
+		// the only pointer the page can give to the bad field.
+		code = codeConfigInvalid
 	default:
 		return Diagnostic{Code: codeConfigInvalid, Blocking: true}
 	}
@@ -632,12 +650,14 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error) Setting
 				KnownCaps: append([]string{}, provider.CanonicalCapabilityNames...),
 			},
 			ExposedCapabilities: exposed, CapabilityOverride: owned,
-			ThinkMode:      m.ThinkMode,
-			RoutedUseCases: append([]string{}, routed[role]...),
-			Fallbacks:      fallbacks,
-			HasThinkTags:   m.ThinkTags != nil,
-			HasSlots:       m.Slots != 0,
-			Removable:      !referenced[role],
+			ThinkMode:            m.ThinkMode,
+			RoutedUseCases:       append([]string{}, routed[role]...),
+			Fallbacks:            fallbacks,
+			HasThinkTags:         m.ThinkTags != nil,
+			HasSlots:             m.Slots != 0,
+			HasPrice:             m.Price != nil,
+			HasQualityCtxCeiling: m.QualityCtxCeiling != 0,
+			Removable:            !referenced[role],
 		})
 	}
 
