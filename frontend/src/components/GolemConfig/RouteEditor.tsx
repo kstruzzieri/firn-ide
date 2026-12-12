@@ -61,6 +61,7 @@ import {
   changeStableID,
   exposureAfter,
   answersOf,
+  TYPE_DERIVED_CAPABILITIES,
   draftProbe,
   factsAfterDraft,
   keptForPick,
@@ -345,6 +346,27 @@ const declarationKey = (caps: readonly CapabilityName[]): string => `manual\u000
  * #459); anything else was declared by hand and reads back as a manual
  * declaration, because there is no other lossless way to restore it.
  */
+/**
+ * [#459] What a hand-declared model answers in the request. Asserted, the
+ * checked set is the user's statement over the full vocabulary (§4.4).
+ * Unasserted, it writes no list, so Apply reads what go-llm answers offline
+ * for a model it has no other answer for: the type's set on an openai-compat
+ * provider, nothing on any other.
+ */
+function manualFacts(
+  manual: ManualModel,
+  assertion: readonly CapabilityName[] | undefined,
+  apiFormat: string | undefined
+): CapabilityFacts {
+  if (assertion !== undefined)
+    return { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] };
+  const typed =
+    manual.type !== '' && apiFormat === 'openai-compat'
+      ? [...TYPE_DERIVED_CAPABILITIES[manual.type]]
+      : [];
+  return { caps: typed, knownCaps: [...typed] };
+}
+
 function seedFrom(
   staged: Change | undefined,
   current: ModelProjection | null,
@@ -671,11 +693,14 @@ export function RouteEditor({
 
   /**
    * [#459] What the route asserts, the only thing that writes a list: a hand
-   * declaration's set; else the selector authority's own assertion, left as
-   * it was (coalescing makes this change the group's, so it carries it); else
-   * the checklist when the user moved it away from what the model holds after
-   * the rest of the draft. Left at that, it asserts nothing, so the model's
-   * evidence keeps deciding, and unticking back withdraws an assertion.
+   * declaration's set when it states more or less than its declared type
+   * derives (ticks that equal the type add nothing a list would, and a list
+   * there would override every role on the model, #512); else the selector
+   * authority's own assertion, left as it was (coalescing makes this change
+   * the group's, so it carries it); else the checklist when the user moved it
+   * away from what the model holds after the rest of the draft. Left at that,
+   * it asserts nothing, so the model's evidence keeps deciding, and unticking
+   * back withdraws an assertion.
    */
   const untouchedExposure =
     defined === null
@@ -683,7 +708,9 @@ export function RouteEditor({
       : canonicalCaps(exposureAfter(base, withoutAssertions(others), defined));
   const assertion: CapabilityName[] | undefined =
     manual !== null
-      ? exposed
+      ? manual.type !== '' && sameCaps(exposed, TYPE_DERIVED_CAPABILITIES[manual.type])
+        ? undefined
+        : exposed
       : authority?.assertCapabilities !== undefined &&
           sameCaps(exposed, authority.assertCapabilities)
         ? [...authority.assertCapabilities]
@@ -716,7 +743,7 @@ export function RouteEditor({
         );
   const capabilityFacts: CapabilityFacts | null =
     manual !== null
-      ? { caps: canonicalCaps(manual.caps), knownCaps: [...CAPABILITY_NAMES] }
+      ? manualFacts(manual, assertion, providers.find((row) => row.name === provider)?.apiFormat)
       : defined === null || facts === null
         ? null
         : afterDraft !== null && afterDraft !== defined.capabilityFacts

@@ -355,15 +355,18 @@ type applyGatesCard struct {
 }
 
 type applyGatesCase struct {
-	Name                string         `json:"name"`
-	Base                string         `json:"base"`
-	UseCase             string         `json:"useCase"`
-	Card                applyGatesCard `json:"card"`
-	Touched             []string       `json:"touched"`
-	Asks                []string       `json:"asks"`
-	Refused             []string       `json:"refused"`
-	Picker              []string       `json:"picker"`
-	RefusedForEveryCard string         `json:"refusedForEveryCard"`
+	Name    string         `json:"name"`
+	Base    string         `json:"base"`
+	UseCase string         `json:"useCase"`
+	Card    applyGatesCard `json:"card"`
+	// Asserts (#459): whether the change carries the user's assertion, as the
+	// route editor decides it. Never inferred from the type.
+	Asserts             *bool    `json:"asserts"`
+	Touched             []string `json:"touched"`
+	Asks                []string `json:"asks"`
+	Refused             []string `json:"refused"`
+	Picker              []string `json:"picker"`
+	RefusedForEveryCard string   `json:"refusedForEveryCard"`
 	// Exposed (#512): use case → the capabilities its route runs with once
 	// the change is applied.
 	Exposed map[string][]string `json:"exposed"`
@@ -406,7 +409,8 @@ func (f applyGatesFixture) baseDocument(t *testing.T, name string) string {
 }
 
 // change is the route change the editor stages for the card: its exposure,
-// fully known, and the acknowledgement the case expects to be asked for.
+// fully known, the user's assertion exactly where the case says the editor
+// sends one (asserts), and the acknowledgement the case expects to be asked for.
 func (c applyGatesCase) change() Change {
 	exposed := canonicalCaps(c.Card.ExposedCaps...)
 	change := Change{
@@ -417,7 +421,9 @@ func (c applyGatesCase) change() Change {
 		},
 		ExposedCaps: exposed,
 	}
-	change = assertIfEdited(change)
+	if *c.Asserts {
+		change.AssertCapabilities = append([]string{}, exposed...)
+	}
 	if len(c.Asks) > 0 {
 		change = confirmUnknown(change, c.Asks...)
 	}
@@ -459,6 +465,9 @@ func TestApplyGatesFixture(t *testing.T) {
 	}
 
 	for _, tc := range fixture.Cases {
+		if tc.Asserts == nil {
+			t.Fatalf("case %q: asserts is required, never inferred from the type", tc.Name)
+		}
 		t.Run(tc.Name, func(t *testing.T) {
 			if tc.RefusedForEveryCard == "" && !slices.Equal(tc.Picker, tc.Refused) {
 				t.Fatalf("fixture: picker %v and refused %v disagree without refusedForEveryCard", tc.Picker, tc.Refused)

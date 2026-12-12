@@ -68,7 +68,7 @@ import {
   narrowingOf,
   touchedUseCasesOf,
 } from '../../types/golemConfig';
-import { listedFacts, assertIfEdited } from '../helpers/capabilityFacts';
+import { listedFacts, assertIfEdited, derivedFacts } from '../helpers/capabilityFacts';
 
 const corpusDir = path.resolve(
   __dirname,
@@ -1975,6 +1975,50 @@ describe('floors across a selector (wave 4c)', () => {
       join('analysis', false),
     ]);
     expect(exposureAfter(joinBase, draft.changes, spare)).toEqual(derived);
+  });
+
+  it("[#459] counts no saved answer once the draft moves the model's provider elsewhere", () => {
+    // hosted-model has no list: chat and stream come from its type, tool_call
+    // from a check golem saved at the current endpoint. A staged endpoint
+    // change keeps the type's answers; a staged format change keeps none.
+    const facts = derivedFacts(['chat', 'generate', 'stream']);
+    facts.evidence[4] = { capability: 'tool_call', state: 'yes', source: 'probe' };
+    facts.caps = ['chat', 'generate', 'stream', 'tool_call'];
+    facts.knownCaps = ['chat', 'generate', 'stream', 'tool_call'];
+    const row = modelRow({
+      role: 'agent-role',
+      modelName: 'hosted-model',
+      effectiveCapabilities: ['chat', 'generate', 'stream'],
+      capabilityFacts: facts,
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: ['agent'],
+    });
+    const moveBase: DraftBaseProjection = {
+      routes: [{ useCase: 'agent', role: 'agent-role' }],
+      models: [row],
+    };
+    expect(answersAfter(moveBase, [], row).caps).toContain('tool_call');
+    const elsewhere = answersAfter(
+      moveBase,
+      [{ kind: 'provider-update', name: 'hosted', endpoint: 'https://other.example.com/v1' }],
+      row
+    );
+    expect(elsewhere.caps).toEqual(['chat', 'generate', 'stream']);
+    expect(elsewhere.knownCaps).not.toContain('tool_call');
+    const reformatted = answersAfter(
+      moveBase,
+      [{ kind: 'provider-update', name: 'hosted', apiFormat: 'ollama' }],
+      row
+    );
+    expect(reformatted).toEqual({ caps: [], knownCaps: [] });
+    // Another provider's move changes nothing here.
+    expect(
+      answersAfter(
+        moveBase,
+        [{ kind: 'provider-update', name: 'local', endpoint: 'http://x:1' }],
+        row
+      )
+    ).toBe(row.capabilityFacts);
   });
 
   it('[#459] reads what the model answers without its list once the draft takes the list away', () => {

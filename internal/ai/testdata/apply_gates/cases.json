@@ -1,5 +1,5 @@
 {
-  "about": "#493 shared gate fixture. Each case stages one route change, as the route editor and the Golem model picker stage it, over a base document. apply_gates_test.go runs it through Apply (refuseIneligible and checkPreparedDocument) and the derived gates; frontend applyGates.test.ts runs it through touchedUseCasesOf, the confirmation set and the picker's verdict (governedUseCasesOf, floorShortfalls, golemModelVerdict) over projections.json, which the Go test writes. touched: the use cases the change touches. asks: the floorless ones the change must acknowledge, the ones it can narrow (#350). refused: the use cases Apply refuses, by name. picker: the use cases the picker's verdict names for the card; equal to refused unless refusedForEveryCard says the refusal is not the card's. exposed (#512), where given: the capabilities each named route runs with once the change is applied, as Apply writes them and as the routing row shows them.",
+  "about": "#493 shared gate fixture. Each case stages one route change, as the route editor and the Golem model picker stage it (asserts: whether it carries the user's assertion, as the editor decides it: an edit away from what the card's role holds, or a hand declaration beyond its type), over a base document. apply_gates_test.go runs it through Apply (refuseIneligible and checkPreparedDocument) and the derived gates; frontend applyGates.test.ts runs it through touchedUseCasesOf, the confirmation set and the picker's verdict (governedUseCasesOf, floorShortfalls, golemModelVerdict) over projections.json, which the Go test writes. touched: the use cases the change touches. asks: the floorless ones the change must acknowledge, the ones it can narrow (#350). refused: the use cases Apply refuses, by name. picker: the use cases the picker's verdict names for the card; equal to refused unless refusedForEveryCard says the refusal is not the card's. exposed (#512), where given: the capabilities each named route runs with once the change is applied, as Apply writes them and as the routing row shows them.",
   "bases": {
     "hybrid-cc": "golem_model_row/hybrid-cc.models.json",
     "chat-short": {
@@ -140,6 +140,7 @@
         "type": "moe",
         "exposedCaps": ["chat", "stream", "tool_call"]
       },
+      "asserts": false,
       "touched": ["agent"],
       "asks": [],
       "refused": [],
@@ -155,6 +156,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "stream", "tool_call"]
       },
+      "asserts": true,
       "touched": ["agent"],
       "asks": [],
       "refused": [],
@@ -170,6 +172,7 @@
         "type": "embedding",
         "exposedCaps": ["embed"]
       },
+      "asserts": false,
       "touched": ["analysis"],
       "asks": [],
       "refused": ["analysis"],
@@ -185,6 +188,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "generate", "stream"]
       },
+      "asserts": false,
       "touched": ["analysis"],
       "asks": [],
       "refused": [],
@@ -200,6 +204,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "generate", "stream"]
       },
+      "asserts": false,
       "touched": ["chat"],
       "asks": [],
       "refused": [],
@@ -215,6 +220,7 @@
         "type": "moe",
         "exposedCaps": ["chat", "stream", "tool_call"]
       },
+      "asserts": true,
       "touched": ["agent"],
       "asks": [],
       "refused": [],
@@ -230,6 +236,7 @@
         "type": "dense",
         "exposedCaps": ["chat"]
       },
+      "asserts": true,
       "touched": ["chat", "completion"],
       "asks": ["completion"],
       "refused": ["chat"],
@@ -245,6 +252,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "generate", "stream", "tool_call"]
       },
+      "asserts": true,
       "touched": ["chat", "completion"],
       "asks": [],
       "refused": [],
@@ -260,6 +268,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "stream", "tool_call"]
       },
+      "asserts": true,
       "touched": ["agent", "planning", "vision"],
       "asks": ["vision"],
       "refused": ["planning"],
@@ -281,6 +290,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "stream", "tool_call"]
       },
+      "asserts": true,
       "touched": ["agent", "planning"],
       "asks": [],
       "refused": ["planning"],
@@ -297,6 +307,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "generate", "stream"]
       },
+      "asserts": false,
       "touched": ["chat"],
       "asks": [],
       "refused": [],
@@ -317,6 +328,7 @@
         "type": "dense",
         "exposedCaps": ["chat", "stream"]
       },
+      "asserts": true,
       "touched": ["chat", "embedding"],
       "asks": [],
       "refused": ["embedding"],

@@ -44,6 +44,7 @@ import {
   type APIFormat,
   type CapabilityFacts,
   type CapabilityName,
+  type EvidenceSource,
   type ModelType,
   type ProviderProjection,
   type RouteProjection,
@@ -2039,14 +2040,39 @@ export const withoutAssertions = (changes: readonly Change[]): Change[] =>
   );
 
 /**
+ * [#459] Whether the draft moves `provider` to another endpoint or API
+ * format, and whether the format is among what moves. Saved answers belong to
+ * the endpoint and format they were checked at, so none carries over.
+ */
+const providerMove = (
+  changes: readonly Change[],
+  provider: string
+): { format: boolean } | undefined => {
+  const update = changes.find(
+    (change) =>
+      change.kind === 'provider-update' &&
+      change.name === provider &&
+      (change.endpoint !== undefined || change.apiFormat !== undefined)
+  );
+  return update?.kind === 'provider-update'
+    ? { format: update.apiFormat !== undefined }
+    : undefined;
+};
+
+/**
  * [#459] What `model` answers once the draft is applied, absent a list a
- * staged assertion writes: its projected evidence, except that when the
- * draft takes its selector's only explicit list away, what go-llm answers
- * without the list (`unlistedFacts`, which the backend explains with every
- * list on the selector removed). Its type tier is the union over the roles
- * on the selector now, the departing holder's type included; Apply reads the
- * finished document, where a departed role's type is gone and a joining
- * role's new type is there, so the two can differ when the types differ.
+ * staged assertion writes: its projected evidence, except
+ * - when the draft takes its selector's only explicit list away: what go-llm
+ *   answers without the list (`unlistedFacts`, which the backend explains with
+ *   every list on the selector removed). Its type tier is the union over the
+ *   roles on the selector now, the departing holder's type included; Apply
+ *   reads the finished document, where a departed role's type is gone and a
+ *   joining role's new type is there, so the two can differ when the types
+ *   differ.
+ * - when the draft moves its provider to another endpoint or API format: only
+ *   what does not depend on the endpoint counts, the list's answers and, while
+ *   the format stays, the type's; a saved answer belongs to the old endpoint.
+ *   Taken together with a list removal, nothing is known to be answered.
  */
 export const factsAfterDraft = (
   base: DraftBaseProjection,
@@ -2054,22 +2080,35 @@ export const factsAfterDraft = (
   model: ModelProjection
 ): CapabilityAnswers => {
   const selector = { provider: model.provider, model: model.modelName };
+  const moved = providerMove(changes, model.provider);
   const listed = base.models.some(
     (other) =>
       other.provider === selector.provider &&
       other.modelName === selector.model &&
       other.capabilityOverride !== undefined
   );
-  if (
+  const kept =
     !listed ||
     listHoldersAt(base, stagedRoutes(changes), selector, [], AFTER_EVERY_CHANGE).size > 0 ||
-    writesSelectorCaps(base, changes, selector)
-  ) {
-    return model.capabilityFacts;
+    writesSelectorCaps(base, changes, selector);
+  if (!kept) {
+    // The backend projects unlistedFacts for every role on a listed selector;
+    // a projection without it names no answer, so nothing is verified.
+    return moved !== undefined
+      ? { caps: [], knownCaps: [] }
+      : (model.unlistedFacts ?? { caps: [], knownCaps: [] });
   }
-  // The backend projects unlistedFacts for every role on a listed selector;
-  // a projection without it names no answer, so nothing is verified.
-  return model.unlistedFacts ?? { caps: [], knownCaps: [] };
+  if (moved === undefined) return model.capabilityFacts;
+  const sources: readonly EvidenceSource[] = moved.format ? ['explicit'] : ['explicit', 'type'];
+  const counted = model.capabilityFacts.evidence.filter(
+    (entry) => entry.unsaved !== true && sources.includes(entry.source)
+  );
+  return {
+    caps: counted.filter((entry) => entry.state === 'yes').map((entry) => entry.capability),
+    knownCaps: counted
+      .filter((entry) => entry.state === 'yes' || entry.state === 'no')
+      .map((entry) => entry.capability),
+  };
 };
 
 /**

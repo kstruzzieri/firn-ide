@@ -3175,6 +3175,28 @@ describe('RouteEditor', () => {
     expect(legend).toHaveClass('srOnly');
   });
 
+  it('[#459] asserts a hand declaration only for ticks beyond its declared type', async () => {
+    const { onStage } = renderRouting({ providers: [providerRow()] });
+    await openRoute('embedding', 'Assign');
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+    await declareModel('nomic-embed');
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'embedding');
+    // A tick the embedding type does not derive is the user's statement.
+    await userEvent.click(
+      within(
+        screen.getByRole('group', { name: 'Capabilities this model supports' })
+      ).getByLabelText('thinking')
+    );
+    await stage();
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(['embed', 'thinking']);
+    expect(sent.assertCapabilities).toEqual(['embed', 'thinking']);
+    expect(sent.capabilityFacts).toEqual({
+      caps: ['embed', 'thinking'],
+      knownCaps: [...CAPABILITY_NAMES],
+    });
+  });
+
   it('assigns a new role from complete manual facts and requires the type', async () => {
     const { onStage } = renderRouting({ providers: [providerRow(), providerRow({ name: 'lan' })] });
     await openRoute('embedding', 'Assign');
@@ -3199,12 +3221,11 @@ describe('RouteEditor', () => {
           kind: 'route',
           useCase: 'embedding',
           modelFacts: { provider: 'hosted', model: 'nomic-embed', type: 'embedding' },
-          // A manual declaration is authoritative: the checked set over the
-          // full vocabulary, with no unknown capability fact to confirm.
-          capabilityFacts: { caps: ['embed'], knownCaps: [...CAPABILITY_NAMES] },
+          // [#459] Ticks that equal what the embedding type derives assert
+          // nothing and write no list; the request carries what go-llm
+          // answers offline for it on an openai-compat provider: its type.
+          capabilityFacts: { caps: ['embed'], knownCaps: ['embed'] },
           exposedCaps: ['embed'],
-          // [#459] It is also the user's assertion: it writes the list.
-          assertCapabilities: ['embed'],
           thinkMode: '',
           confirmUnknown: false,
         },

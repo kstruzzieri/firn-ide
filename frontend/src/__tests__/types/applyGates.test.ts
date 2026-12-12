@@ -42,6 +42,8 @@ interface GateCase {
   base: string;
   useCase: string;
   card: { provider: string; model: string; type: ModelType; exposedCaps: CapabilityName[] };
+  /** [#459] Whether the change carries the user's assertion, as the editor decides it. */
+  asserts: boolean;
   touched: string[];
   asks: string[];
   refused: string[];
@@ -67,20 +69,19 @@ const derivedOf = (type: ModelType): CapabilityName[] =>
  * The change the editor stages for the card, before any acknowledgement, as
  * apply_gates_test.go stages it (#459): the card's projected evidence when the
  * base holds the model, else what its type gives offline (yes only, nothing
- * else known); an exposure other than the type's own set is the user's
- * assertion (assertIfEdited).
+ * else known); it carries the user's assertion exactly where the case says
+ * so (`asserts`), never inferred from the type.
  */
 const changeOf = (
-  { useCase, card, base: baseName }: GateCase,
+  { useCase, card, asserts, base: baseName }: GateCase,
   base: DraftBaseProjection
 ): RouteChange => {
+  if (typeof asserts !== 'boolean') throw new Error(`case for ${useCase}: asserts is required`);
   const exposedCaps = CAPABILITY_NAMES.filter((cap) => card.exposedCaps.includes(cap));
   const projected = base.models.find(
     (model) => model.provider === card.provider && model.modelName === card.model
   );
   const derived = derivedOf(card.type);
-  const edited =
-    exposedCaps.length !== derived.length || exposedCaps.some((cap) => !derived.includes(cap));
   return {
     kind: 'route',
     useCase,
@@ -96,7 +97,7 @@ const changeOf = (
             )?.apiFormat
           ),
     exposedCaps,
-    ...(edited ? { assertCapabilities: exposedCaps } : {}),
+    ...(asserts ? { assertCapabilities: exposedCaps } : {}),
     thinkMode: '',
     confirmUnknown: false,
   };

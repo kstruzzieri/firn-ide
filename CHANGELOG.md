@@ -62,8 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lacks it. A hosted model with no `capabilities` list now reads "Tool support
   not verified" instead of lacking tool calls. Choosing a model in the picker no
   longer writes a `capabilities` list to `models.json`; only a list you set by
-  hand in the exposure checklist does. Known limit: for an Ollama model with no
-  `capabilities` list, chat and streaming read "not verified" until its models
+  hand in the exposure checklist does, or ticks beyond its type on a model you
+  declare by hand. Known limit: for an Ollama model with no `capabilities` list,
+  picked or declared by hand, chat and streaming read "not verified" until its models
   are refreshed or it is checked, so Apply refuses a change that touches a chat,
   analysis or planning route on it; Golem chat itself is unaffected, since it
   already needs a list that includes tool calls. (#459)
