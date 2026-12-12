@@ -184,10 +184,7 @@ export function ProfileDetail({
   // Only detected profiles can move into Working Set. A saved profile may
   // already have an adoption flag from before it was pinned.
   const canToggleWorkingSet = profile.source === 'detected' || isAdopted;
-  // Pin clears detectedFrom. The detector and migrations preserve the ID prefix.
-  const canTogglePin =
-    profile.source === 'detected' ||
-    (profile.type === 'single' && profile.id.startsWith('detected-'));
+  const canTogglePin = profile.source === 'detected' || profile.canUnpin;
 
   const loopback = visualState === 'running' ? detectLoopbackUrl(runOutput?.entries) : null;
   const lastHistory = runHistory.length > 0 ? runHistory[runHistory.length - 1] : undefined;

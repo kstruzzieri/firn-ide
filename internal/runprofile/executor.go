@@ -36,9 +36,28 @@ const (
 
 const stopGracePeriod = 3 * time.Second
 
+// RunOwner keeps a run addressable by workspace if its profile is edited or
+// removed during execution. Only identity and display fields cross the bridge.
+type RunOwner struct {
+	WorkspaceID   string      `json:"workspaceId"`
+	WorkspaceName string      `json:"workspaceName"`
+	Name          string      `json:"name"`
+	Type          ProfileType `json:"type"`
+}
+
+func runOwner(profile RunProfile) RunOwner {
+	return RunOwner{
+		WorkspaceID:   profile.WorkspaceID,
+		WorkspaceName: profile.WorkspaceName,
+		Name:          profile.Name,
+		Type:          profile.Type,
+	}
+}
+
 // RunStatus is emitted to the frontend on every state transition.
 type RunStatus struct {
 	RunIdentity
+	Owner     RunOwner `json:"owner,omitzero"`
 	State     RunState `json:"state"`
 	ExitCode  int      `json:"exitCode"`
 	Pid       int      `json:"pid,omitempty"`
@@ -221,6 +240,7 @@ func (e *Executor) checkAdmissionLocked(epoch uint64) error {
 }
 
 type preparedProcess struct {
+	owner      RunOwner
 	cmd        *exec.Cmd
 	stdout     io.ReadCloser
 	stderr     io.ReadCloser
@@ -304,6 +324,7 @@ func (e *Executor) startReservedProcess(prepared *preparedProcess, reservation *
 		identity: identity,
 		status: RunStatus{
 			RunIdentity: identity,
+			Owner:       prepared.owner,
 			State:       RunStateRunning,
 			Pid:         prepared.cmd.Process.Pid,
 		},
@@ -357,6 +378,7 @@ func prepareProcess(profile RunProfile, workspaceRoot string) (*preparedProcess,
 		return nil, fmt.Errorf("creating stderr pipe: %w", err)
 	}
 	return &preparedProcess{
+		owner:      runOwner(profile),
 		cmd:        cmd,
 		stdout:     stdout,
 		stderr:     stderr,

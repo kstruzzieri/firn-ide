@@ -5,6 +5,7 @@ import {
   StopRunInstance as stopRunInstanceBinding,
   RestartRunInstance as restartRunInstanceBinding,
 } from '../wails/bindings';
+import type { RunOwner } from '../types/runOutput';
 import { isLiveRunState, representativeRunInstanceId, useIDEStore } from '../stores/ideStore';
 
 const msg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -79,37 +80,52 @@ export function stopRunInstance(runInstanceId: string, profileName: string): voi
 
 type RunStopState = Pick<
   ReturnType<typeof useIDEStore.getState>,
-  | 'runCompounds'
-  | 'stoppingProfileIds'
-  | 'runInstanceIdsByProfile'
-  | 'runOutputs'
-  | 'stoppingRunInstanceIds'
+  'runCompounds' | 'stoppingProfileIds' | 'runProfiles' | 'runOutputs' | 'stoppingRunInstanceIds'
 >;
 
-// Keep the workspace stop button available while any sibling can still be stopped.
-export function stoppableRuns(state: RunStopState, profileId: string) {
-  return {
-    compound:
-      state.runCompounds[profileId]?.state === 'running' &&
-      !state.stoppingProfileIds.includes(profileId),
-    instances: (state.runInstanceIdsByProfile[profileId] ?? []).filter(
-      (id) =>
-        isLiveRunState(state.runOutputs[id]?.state) && !state.stoppingRunInstanceIds.includes(id)
-    ),
+type StopTarget = { kind: 'instance' | 'compound'; id: string; name: string };
+
+// A profile can move or disappear while its runs are still live. Only consult
+// current definitions for events without launch metadata.
+export function stoppableRunsByWorkspace(state: RunStopState) {
+  const groups = new Map<string, { workspaceName: string; runs: StopTarget[] }>();
+  const add = (
+    owner: RunOwner | undefined,
+    profileId: string,
+    kind: StopTarget['kind'],
+    id: string
+  ) => {
+    const profile = owner ?? state.runProfiles.find((p) => p.id === profileId);
+    if (!profile) return;
+    const workspaceId = profile.workspaceId ?? '';
+    let group = groups.get(workspaceId);
+    if (!group) {
+      group = { workspaceName: profile.workspaceName || workspaceId, runs: [] };
+      groups.set(workspaceId, group);
+    }
+    group.runs.push({ kind, id, name: profile.name });
   };
+
+  for (const [id, run] of Object.entries(state.runOutputs)) {
+    if (isLiveRunState(run.state) && !state.stoppingRunInstanceIds.includes(id)) {
+      add(run.owner, run.profileId, 'instance', id);
+    }
+  }
+  for (const [id, run] of Object.entries(state.runCompounds)) {
+    if (run.state === 'running' && !state.stoppingProfileIds.includes(id)) {
+      add(run.owner, id, 'compound', id);
+    }
+  }
+  return groups;
 }
 
-// Snapshot the whole workspace, independent of the panel's filter and hidden rows.
-// Only a pipeline needs profile-level cancellation. For ordinary profiles that
-// operation would stop just the newest instance and leave its siblings running.
 export function stopWorkspaceProfiles(workspaceId: string): void {
   if (!runControlsEnabled()) return;
-  const state = useIDEStore.getState();
-  for (const { id, name, workspaceId: owner } of state.runProfiles) {
-    if ((owner ?? '') !== workspaceId) continue;
-    const { compound, instances } = stoppableRuns(state, id);
-    if (compound) stopProfile(id, name);
-    for (const runId of instances) stopRunInstance(runId, name);
+  const group = stoppableRunsByWorkspace(useIDEStore.getState()).get(workspaceId);
+  if (!group) return;
+  for (const { kind, id, name } of group.runs) {
+    if (kind === 'compound') stopProfile(id, name);
+    else stopRunInstance(id, name);
   }
 }
 

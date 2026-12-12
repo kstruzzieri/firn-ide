@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"firn/internal/filesystem"
 	"firn/internal/runprofile"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -103,5 +105,70 @@ func TestIssue397OrdinaryWriteFailureEmitsNoSnapshot(t *testing.T) {
 	}
 	if len(got.events) != 0 {
 		t.Fatalf("an ordinary failure must not emit, got %v", got.events)
+	}
+}
+
+// Do not deliver a watcher event between the edit and Unpin. The saved
+// profile is the only remaining definition during this window.
+func TestUnpinRechecksManifestBeforeWatcherRefresh(t *testing.T) {
+	root := t.TempDir()
+	manifest := filepath.Join(root, "package.json")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(manifest, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"scripts":{"dev":"vite"}}`)
+	app := NewApp()
+	var snapshot runprofile.RunProfilesSnapshot
+	app.emitFn = func(event string, data any) {
+		if event == "runprofiles:changed" {
+			snapshot = data.(runprofile.RunProfilesSnapshot)
+		}
+	}
+	if err := app.LoadRunProfiles(root); err != nil {
+		t.Fatal(err)
+	}
+	profiles := app.GetAllRunProfiles()
+	if len(profiles) != 1 {
+		t.Fatalf("unexpected profiles: %v", profiles)
+	}
+	p := profiles[0]
+	if err := app.PinRunProfile(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	p.Command = "npm run dev -- --port 8592"
+	if result, err := app.SaveRunProfile(p); err != nil || !result.Valid {
+		t.Fatalf("edit: %v, %v", result, err)
+	}
+	if !slices.Contains(snapshot.PinnedProfileIDs, p.ID) {
+		t.Fatal("missing Unpin for a valid pin")
+	}
+	path := filepath.Join(root, ".firn", "run-profiles.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, manifestText := range []string{`{"scripts":{}}`, `{"scripts":`} {
+		write(manifestText)
+		snapshot = runprofile.RunProfilesSnapshot{}
+		if err := app.UnpinRunProfile(p.ID); !errors.Is(err, runprofile.ErrUnpinUnavailable) {
+			t.Fatalf("unpin: %v", err)
+		}
+		if len(snapshot.PinnedProfileIDs) != 0 || len(snapshot.Profiles) != 1 || snapshot.Profiles[0].Command != p.Command {
+			t.Fatalf("want only the saved copy without Unpin, got %+v", snapshot)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("unpin changed the saved profile: %v", err)
+		}
+	}
+	write(`{"scripts":{"dev":"vite"}}`)
+	if err := app.UnpinRunProfile(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Profiles) != 1 || snapshot.Profiles[0].Source != runprofile.ProfileSourceDetected || len(snapshot.PinnedProfileIDs) != 0 {
+		t.Fatalf("expected detected profile after unpin, got %+v", snapshot)
 	}
 }

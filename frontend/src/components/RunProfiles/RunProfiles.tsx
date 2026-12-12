@@ -38,7 +38,7 @@ import {
   startProfile,
   stopProfile,
   restartProfile,
-  stoppableRuns,
+  stoppableRunsByWorkspace,
   stopWorkspaceProfiles,
 } from '../../utils/profileActions';
 import { accentVar } from '../../utils/accent';
@@ -89,16 +89,6 @@ export function RunProfiles() {
   const filterInputRef = useRef<HTMLInputElement>(null);
   const newProfileButton = useRef<HTMLButtonElement>(null);
   const formWasOpen = useRef(runProfileForm != null);
-
-  // Restore focus to New profile if closing the form leaves WebKit focus on <body>.
-  useEffect(() => {
-    const closed = formWasOpen.current && runProfileForm == null;
-    formWasOpen.current = runProfileForm != null;
-    const active = document.activeElement;
-    if (closed && (active == null || active === document.body)) {
-      newProfileButton.current?.focus();
-    }
-  }, [runProfileForm]);
 
   const currentRun = useCallback(
     (profileId: string) => {
@@ -299,7 +289,7 @@ export function RunProfiles() {
     if (!node || !id) return;
     rows.current.set(id, node);
     return () => {
-      if (document.activeElement === node) pendingRowFocus.current = id;
+      if (node.contains(document.activeElement)) pendingRowFocus.current = id;
       rows.current.delete(id);
     };
   }, []);
@@ -320,11 +310,16 @@ export function RunProfiles() {
   }, [navOrder, detailProfile, runProfileForm, focusRow]);
 
   useLayoutEffect(() => {
-    if (detailProfileId && !runProfileForm) {
-      panelBodyRef.current
-        ?.querySelector<HTMLElement>('[data-profile-detail]')
-        ?.focus({ preventScroll: true });
-    }
+    const closed = formWasOpen.current && runProfileForm == null;
+    formWasOpen.current = runProfileForm != null;
+    if (runProfileForm) return;
+    // Closing the form can leave WebKit focus on <body>. An asynchronous
+    // save may also finish after the user has moved to another panel.
+    const active = document.activeElement;
+    if (closed && active && active !== document.body) return;
+    const detail = panelBodyRef.current?.querySelector<HTMLElement>('[data-profile-detail]');
+    if (detail) detail.focus({ preventScroll: true });
+    else if (closed) newProfileButton.current?.focus();
   }, [detailProfileId, runProfileForm]);
 
   const handleBackFromDetail = () => {
@@ -407,6 +402,15 @@ export function RunProfiles() {
     if (!target.matches('[data-profile-row], [data-profile-detail]')) return;
     const id = detailProfile?.id ?? target.dataset.profileRow;
     const curIdx = navOrder.findIndex((p) => p.id === id);
+    // A rename can leave the inspected profile outside the filtered list.
+    if (e.key === 'Enter') {
+      const profile = detailProfile ?? navOrder[curIdx];
+      if (profile) {
+        e.preventDefault();
+        triggerPrimaryByKeyboard(profile);
+      }
+      return;
+    }
     if (curIdx < 0) return;
 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -422,9 +426,6 @@ export function RunProfiles() {
     } else if (e.key === 'ArrowRight' && !detailProfile) {
       e.preventDefault();
       setDetailProfileId(navOrder[curIdx].id);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      triggerPrimaryByKeyboard(navOrder[curIdx]);
     }
   };
 
@@ -437,23 +438,27 @@ export function RunProfiles() {
     [visibleProfiles, viewMode, activeWorkspaceId]
   );
 
-  const runningByWorkspace = useMemo(() => {
-    const counts = new Map<string, number>();
-    const state = {
-      runCompounds,
-      stoppingProfileIds: stoppingIds,
-      runInstanceIdsByProfile,
-      runOutputs,
-      stoppingRunInstanceIds: stoppingRunIds,
-    };
-    for (const profile of profiles) {
-      const { compound, instances } = stoppableRuns(state, profile.id);
-      if (!compound && !instances.length) continue;
-      const id = profile.workspaceId ?? '';
-      counts.set(id, (counts.get(id) ?? 0) + instances.length + Number(compound));
+  const runningByWorkspace = useMemo(
+    () =>
+      stoppableRunsByWorkspace({
+        runProfiles: profiles,
+        runCompounds,
+        stoppingProfileIds: stoppingIds,
+        runOutputs,
+        stoppingRunInstanceIds: stoppingRunIds,
+      }),
+    [profiles, runCompounds, stoppingIds, runOutputs, stoppingRunIds]
+  );
+
+  // Keep the stop control reachable even after the last row disappears.
+  const workspaceGroups = useMemo(() => {
+    const groups = [...grouped.workspaceGroups];
+    const shown = new Set(groups.map((group) => group.workspaceId));
+    for (const [workspaceId, { workspaceName }] of runningByWorkspace) {
+      if (!shown.has(workspaceId)) groups.push({ workspaceId, workspaceName, sections: [] });
     }
-    return counts;
-  }, [profiles, runCompounds, stoppingIds, runInstanceIdsByProfile, runOutputs, stoppingRunIds]);
+    return groups;
+  }, [grouped.workspaceGroups, runningByWorkspace]);
 
   const countRunning = (list: RunProfile[]): number =>
     list.filter((p) => currentVisualState(p.id) === 'running').length;
@@ -538,7 +543,7 @@ export function RunProfiles() {
   };
 
   const isViewEmpty =
-    viewMode === 'project' ? grouped.workspaceGroups.length === 0 : grouped.sections.length === 0;
+    viewMode === 'project' ? workspaceGroups.length === 0 : grouped.sections.length === 0;
   const showLoadNotice = !isLoading && loadWarnings.length > 0;
   const showListChrome = !runProfileForm && !detailProfile;
 
@@ -675,9 +680,9 @@ export function RunProfiles() {
               ) : isViewEmpty ? (
                 <RunProfilesEmpty hasFilter={normalizedFilter.length > 0} />
               ) : viewMode === 'project' ? (
-                grouped.workspaceGroups.map((wg) => {
+                workspaceGroups.map((wg) => {
                   const allItems = wg.sections.flatMap((s) => s.profiles);
-                  const live = runningByWorkspace.get(wg.workspaceId) ?? 0;
+                  const live = runningByWorkspace.get(wg.workspaceId)?.runs.length ?? 0;
                   const failed = countFailed(allItems);
                   const primary = wg.sections
                     .filter((s) => s.key !== 'detected')
@@ -712,7 +717,8 @@ export function RunProfiles() {
                         <button
                           type="button"
                           className={styles.wellCollapse}
-                          aria-expanded={!collapsed}
+                          disabled={!allItems.length}
+                          aria-expanded={allItems.length ? !collapsed : undefined}
                           onClick={() =>
                             setCollapsedWorkspaces((prev) => ({
                               ...prev,
@@ -722,9 +728,11 @@ export function RunProfiles() {
                         >
                           <span className={styles.wellBar} aria-hidden="true" />
                           <span className={styles.wellName}>{wg.workspaceName}</span>
-                          <span className={styles.wellChev} aria-hidden="true">
-                            <ChevronRightIcon />
-                          </span>
+                          {allItems.length > 0 && (
+                            <span className={styles.wellChev} aria-hidden="true">
+                              <ChevronRightIcon />
+                            </span>
+                          )}
                         </button>
 
                         <div className={styles.wellTail}>
@@ -735,17 +743,22 @@ export function RunProfiles() {
                           </span>
 
                           <span className={styles.wellHeadActs}>
-                            <button
-                              type="button"
-                              className={styles.wellAct}
-                              title={`New profile in ${wg.workspaceName}`}
-                              aria-label={`New profile in ${wg.workspaceName}`}
-                              onClick={() =>
-                                openRunProfileForm({ mode: 'create', workspaceId: wg.workspaceId })
-                              }
-                            >
-                              <PlusIcon aria-hidden="true" />
-                            </button>
+                            {allItems.length > 0 && (
+                              <button
+                                type="button"
+                                className={styles.wellAct}
+                                title={`New profile in ${wg.workspaceName}`}
+                                aria-label={`New profile in ${wg.workspaceName}`}
+                                onClick={() =>
+                                  openRunProfileForm({
+                                    mode: 'create',
+                                    workspaceId: wg.workspaceId,
+                                  })
+                                }
+                              >
+                                <PlusIcon aria-hidden="true" />
+                              </button>
+                            )}
                             {live > 0 && (
                               <button
                                 type="button"
@@ -761,7 +774,7 @@ export function RunProfiles() {
                         </div>
                       </div>
 
-                      {!collapsed && (
+                      {!collapsed && allItems.length > 0 && (
                         <div className={styles.wellBody}>
                           {primary.map((p) => renderRow(p))}
                           {primary.length === 0

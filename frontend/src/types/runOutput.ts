@@ -1,3 +1,5 @@
+import type { RunProfile } from './runProfile';
+
 /** Sentinel value for the "All Profiles" virtual tab in Timeline view */
 export const ALL_PROFILES_ID = '__all__';
 
@@ -56,8 +58,12 @@ export type VisualState = RunState | 'stopping';
 
 export type RunOutputViewMode = 'merged' | 'lanes' | 'diff' | 'timeline';
 
+/** Stable identity captured at launch, independent of profile refreshes. */
+export type RunOwner = Pick<RunProfile, 'workspaceId' | 'workspaceName' | 'name' | 'type'>;
+
 /** Payload of the run:status event (top-level runs and compound aggregates). */
 export interface RunStatusEvent {
+  owner?: RunOwner;
   runInstanceId: string;
   profileId: string;
   parentRunInstanceId?: string;
@@ -71,6 +77,7 @@ export interface RunStatusEvent {
 }
 
 export interface RunOutput {
+  owner?: RunOwner;
   profileId: string;
   runInstanceId: string;
   launchSeq?: number;
@@ -124,6 +131,7 @@ export interface CompoundStep {
 }
 
 export interface CompoundRun {
+  owner?: RunOwner;
   compoundId: string;
   runInstanceId: string;
   launchSeq?: number;

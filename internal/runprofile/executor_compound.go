@@ -183,6 +183,7 @@ func (e *Executor) StartCompoundAtEpoch(epoch uint64, workspaceRoot string, comp
 		cancel: cancel,
 		status: RunStatus{
 			RunIdentity: aggregateIdentity,
+			Owner:       runOwner(compound),
 			State:       RunStateRunning,
 		},
 		plan:    plan,

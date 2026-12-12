@@ -84,6 +84,18 @@ export async function askGolemAboutFailure(
 
   ide.revealCenterPanel('golem');
 
+  // Both identities still describe the previous workspace until the new status arrives.
+  if (
+    golem.bridgePhase !== 'ready' ||
+    golem.hydratedIdentity?.workspaceId !== ide.activeWorkspaceId
+  ) {
+    ide.showToast(
+      'Golem is not connected to the current workspace yet. Try again in a moment.',
+      'info'
+    );
+    return { status: 'unavailable' };
+  }
+
   const convId = golem.selectedConversationId;
   const conversation = convId && golem.conversations[convId];
   if (!conversation || !isBoundTo(golem.hydratedIdentity, conversation.identity)) {

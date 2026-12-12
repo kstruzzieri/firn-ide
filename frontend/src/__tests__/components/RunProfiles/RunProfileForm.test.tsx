@@ -1,4 +1,5 @@
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { RunProfileForm } from '../../../components/RunProfiles/RunProfileForm';
@@ -561,6 +562,54 @@ describe('Pipeline builder mode', () => {
     fireEvent.click(move);
     expect(screen.getByRole('button', { name: 'Move step 2 up' })).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
+
+  it('follows the moved command at both ends of a two-step pipeline', async () => {
+    const user = userEvent.setup();
+    const profile = { ...pipeline, steps: [detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const down = screen.getByRole('button', { name: 'Move step 1 down' });
+    const up = screen.getByRole('button', { name: 'Move step 1 up' });
+    down.focus();
+
+    await user.keyboard('{Enter}');
+    expect(up).toHaveAccessibleName('Move step 2 up');
+    expect(up).toHaveFocus();
+    expect(down).toBeDisabled();
+
+    await user.keyboard(' ');
+    expect(down).toHaveAccessibleName('Move step 1 down');
+    expect(down).toHaveFocus();
+    expect(up).toBeDisabled();
+  });
+
+  it('moves the same occurrence past an identical neighbor and on to the next command', async () => {
+    const user = userEvent.setup();
+    (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    const profile = { ...pipeline, steps: [detected.id, detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const down = screen.getByRole('button', { name: 'Move step 1 down' });
+    down.focus();
+
+    await user.keyboard('{Enter}');
+    expect(down).toHaveAccessibleName('Move step 2 down');
+    expect(down).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('button', { name: 'Move step 3 up' })).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(SaveRunProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ steps: [detected.id, rootDetected.id, detected.id] })
+    );
+  });
+
+  it('leaves focus outside the step controls after an unfocused move click', () => {
+    const profile = { ...pipeline, steps: [detected.id, rootDetected.id] };
+    render(<RunProfileForm state={{ mode: 'edit', profile }} />);
+    const name = screen.getByLabelText('Name');
+    name.focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Move step 1 down' }));
+    expect(name).toHaveFocus();
   });
 
   it.each([

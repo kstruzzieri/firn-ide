@@ -82,3 +82,56 @@ test('does not dispatch stops while changing workspaces', () => {
   expect(StopRunInstance).not.toHaveBeenCalled();
   expect(StopRunProfile).not.toHaveBeenCalled();
 });
+
+test('targets each instance by its launch workspace when a profile moves before status arrives', () => {
+  const store = useIDEStore.getState();
+  store.setRunProfilesSnapshot(
+    [{ id: 'dev', workspaceId: 'backend', name: 'Renamed', type: 'single', source: 'user' }],
+    {},
+    undefined,
+    undefined,
+    []
+  );
+  store.handleRunStatus({
+    profileId: 'dev',
+    runInstanceId: 'first',
+    launchSeq: 1,
+    state: 'running',
+    exitCode: 0,
+    stepIdx: 0,
+    owner: { workspaceId: 'web', name: 'Server', type: 'single' },
+  });
+  launch('dev', 'second', 2);
+  store.setRunProfilesSnapshot([], {}, undefined, undefined, []);
+
+  stopWorkspaceProfiles('web');
+  expect(jest.mocked(StopRunInstance).mock.calls).toEqual([['first']]);
+  stopWorkspaceProfiles('backend');
+  expect(jest.mocked(StopRunInstance).mock.calls).toEqual([['first'], ['second']]);
+});
+
+test('stops an already removed pipeline by profile even after a compound snapshot', () => {
+  const store = useIDEStore.getState();
+  store.setRunProfilesSnapshot([], {}, undefined, undefined, []);
+  store.handleRunStatus({
+    profileId: 'ci',
+    runInstanceId: 'aggregate',
+    launchSeq: 1,
+    state: 'running',
+    exitCode: 0,
+    stepIdx: 0,
+    owner: { workspaceId: 'web', name: 'CI', type: 'compound' },
+  });
+  store.handleCompoundRun({
+    compoundId: 'ci',
+    runInstanceId: 'aggregate',
+    name: 'CI',
+    state: 'running',
+    currentStep: 0,
+    steps: [],
+  });
+
+  stopWorkspaceProfiles('web');
+  expect(jest.mocked(StopRunProfile).mock.calls).toEqual([['ci']]);
+  expect(StopRunInstance).not.toHaveBeenCalled();
+});

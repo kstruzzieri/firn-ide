@@ -19,6 +19,7 @@ import type {
   OutputEntry,
   RunHistoryEntry,
   RunOutput,
+  RunOwner,
   RunState,
   RunStatusEvent,
   RunOutputViewMode,
@@ -511,11 +512,19 @@ function flushAssembler(key: string): OutputEntry[] {
   return flushed;
 }
 
-function getProfileWorkingDirSnapshot(
-  state: Pick<IDEState, 'runProfiles'>,
-  profileId: string
-): string | undefined {
-  return state.runProfiles.find((profile) => profile.id === profileId)?.workingDir;
+function runOwner(profile?: RunProfile): RunOwner | undefined {
+  if (!profile) return undefined;
+  const { workspaceId, workspaceName, name, type } = profile;
+  return { workspaceId, workspaceName, name, type };
+}
+
+export function isCompoundStatus(
+  state: Pick<IDEState, 'runProfiles' | 'compoundIdByRunInstance'>,
+  status: RunStatusEvent
+): boolean {
+  if (state.compoundIdByRunInstance[status.runInstanceId] != null) return true;
+  const owner = status.owner ?? state.runProfiles.find((p) => p.id === status.profileId);
+  return owner?.type === 'compound';
 }
 
 function createRunOutput(
@@ -523,14 +532,15 @@ function createRunOutput(
   runInstanceId: string,
   launchSeq: number,
   workspaceEpoch: number,
-  workingDir?: string
+  profile?: RunProfile
 ): RunOutput {
   return {
     profileId,
     runInstanceId,
     launchSeq,
     workspaceEpoch,
-    workingDir,
+    workingDir: profile?.workingDir,
+    owner: runOwner(profile),
     state: 'idle',
     exitCode: 0,
     entries: [],
@@ -1669,7 +1679,7 @@ export const useIDEStore = create<IDEStore>()(
         if (!existing) {
           set(
             (state) => {
-              const wd = getProfileWorkingDirSnapshot(state, chunk.profileId);
+              const profile = state.runProfiles.find((p) => p.id === chunk.profileId);
               const retained = retainRunOutput(
                 state,
                 createRunOutput(
@@ -1677,7 +1687,7 @@ export const useIDEStore = create<IDEStore>()(
                   chunk.runInstanceId,
                   launchSeq,
                   chunk.workspaceEpoch ?? state.workspaceEpoch,
-                  wd
+                  profile
                 )
               );
               return {
@@ -1728,10 +1738,7 @@ export const useIDEStore = create<IDEStore>()(
         const snapshot = get();
         if (!acceptsRunEvent(snapshot, status)) return;
         const launchSeq = eventLaunchSeq(snapshot, runInstanceId, status.launchSeq);
-        const isCompoundAggregate =
-          snapshot.runProfiles.some(
-            (profile) => profile.id === profileId && profile.type === 'compound'
-          ) || snapshot.compoundIdByRunInstance[runInstanceId] != null;
+        const isCompoundAggregate = isCompoundStatus(snapshot, status);
         const latestRunInstanceId = snapshot.latestRunInstanceIdByProfile[profileId];
         const latestRunStartedAt = snapshot.runStartTimestamps[profileId];
         const existingBefore = snapshot.runOutputs[runInstanceId];
@@ -1831,7 +1838,7 @@ export const useIDEStore = create<IDEStore>()(
 
         set(
           (state) => {
-            const runWorkingDir = getProfileWorkingDirSnapshot(state, profileId);
+            const profile = state.runProfiles.find((p) => p.id === profileId);
             const existing = state.runOutputs[runInstanceId];
             const updated: RunOutput | undefined = isCompoundAggregate
               ? undefined
@@ -1842,13 +1849,14 @@ export const useIDEStore = create<IDEStore>()(
                       runInstanceId,
                       launchSeq,
                       status.workspaceEpoch ?? state.workspaceEpoch,
-                      runWorkingDir
+                      profile
                     )),
+                  owner: status.owner ?? existing?.owner ?? runOwner(profile),
                   state: newState,
                   exitCode,
                   // An omitted launch directory is a snapshot of the repository root.
                   workingDir:
-                    newState === 'running' || !existing ? runWorkingDir : existing.workingDir,
+                    newState === 'running' || !existing ? profile?.workingDir : existing.workingDir,
                   ...cappedRunEntries(existing?.entries ?? [], flushedEntries, existing?.truncated),
                 };
 
@@ -1978,9 +1986,7 @@ export const useIDEStore = create<IDEStore>()(
               };
               const compound = state.runCompounds[profileId];
               if (newState === 'running' && compound?.runInstanceId !== runInstanceId) {
-                const profileName = state.runProfiles.find(
-                  (profile) => profile.id === profileId
-                )?.name;
+                const owner = status.owner ?? runOwner(profile);
                 const index = { ...compoundIdByRunInstance };
                 if (latestRunInstanceId) delete index[latestRunInstanceId];
                 index[runInstanceId] = profileId;
@@ -1992,7 +1998,8 @@ export const useIDEStore = create<IDEStore>()(
                     runInstanceId,
                     launchSeq,
                     workspaceEpoch: status.workspaceEpoch ?? state.workspaceEpoch,
-                    name: profileName ?? profileId,
+                    owner,
+                    name: owner?.name ?? profileId,
                     state: 'running',
                     exitCode,
                     currentStep: 0,
@@ -2354,6 +2361,7 @@ export const useIDEStore = create<IDEStore>()(
             }
 
             const newRun: CompoundRun = {
+              owner: existing?.owner,
               compoundId,
               runInstanceId,
               launchSeq: event.launchSeq ?? existing?.launchSeq,

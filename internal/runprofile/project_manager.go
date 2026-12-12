@@ -1,6 +1,7 @@
 package runprofile
 
 import (
+	"errors"
 	"firn/internal/filesystem"
 	"firn/internal/workspace"
 	"fmt"
@@ -219,7 +220,8 @@ func (m *ProjectRunProfileManager) GetAllProfiles() []RunProfile {
 
 	var merged []RunProfile
 	for _, relDir := range m.order {
-		merged = append(merged, m.combineUnitLocked(m.units[relDir])...)
+		profiles, _ := m.combineUnitLocked(m.units[relDir])
+		merged = append(merged, profiles...)
 	}
 	if merged == nil {
 		merged = []RunProfile{}
@@ -230,25 +232,30 @@ func (m *ProjectRunProfileManager) GetAllProfiles() []RunProfile {
 // combineUnitLocked replicates Manager merge semantics for one unit: saved
 // profiles first, then detected profiles whose ID is not shadowed by a saved
 // one. Saved profiles are owner-normalized in case of legacy gaps.
-func (m *ProjectRunProfileManager) combineUnitLocked(u *storeUnit) []RunProfile {
+// Only a saved profile hiding a matching detected profile is eligible for Unpin.
+func (m *ProjectRunProfileManager) combineUnitLocked(u *storeUnit) ([]RunProfile, []string) {
 	if u == nil {
-		return nil
+		return nil, nil
 	}
 	saved := u.store.GetAll()
-	savedIDs := map[string]bool{}
+	savedIDs := make(map[string]ProfileType, len(saved))
+	var pinned []string
 
 	out := make([]RunProfile, 0, len(saved)+len(u.detected))
 	for _, p := range saved {
-		savedIDs[p.ID] = true
+		savedIDs[p.ID] = p.Type
 		out = append(out, m.normalizeOwner(p, u))
 	}
 	for _, d := range u.detected {
-		if savedIDs[d.ID] {
+		if savedType, ok := savedIDs[d.ID]; ok {
+			if savedType == d.Type {
+				pinned = append(pinned, d.ID)
+			}
 			continue
 		}
 		out = append(out, d)
 	}
-	return out
+	return out, pinned
 }
 
 // normalizeOwner fills missing ownership on a saved profile from its unit owner.
@@ -357,7 +364,8 @@ func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile) (*storeUn
 
 	// Live runs and retained output are keyed by profile ID. Changing its type
 	// would route controls for an existing run to the wrong execution state.
-	for _, current := range m.combineUnitLocked(unit) {
+	profiles, _ := m.combineUnitLocked(unit)
+	for _, current := range profiles {
 		if current.ID == p.ID && current.Type != p.Type {
 			return nil, owner, ValidationResult{Errors: []ValidationError{
 				{Field: "type", Message: "Create a new profile to use a different profile type."},
@@ -417,6 +425,9 @@ func (m *ProjectRunProfileManager) PinProfile(id string) error {
 	return fmt.Errorf("detected profile not found: %s", id)
 }
 
+// ErrUnpinUnavailable signals that re-detection found no replacement for the saved profile.
+var ErrUnpinUnavailable = errors.New("no matching detected profile is available")
+
 // UnpinProfile removes a saved (pinned) profile so the detected twin resurfaces.
 func (m *ProjectRunProfileManager) UnpinProfile(id string) error {
 	m.mu.Lock()
@@ -425,13 +436,12 @@ func (m *ProjectRunProfileManager) UnpinProfile(id string) error {
 	if unit == nil {
 		return fmt.Errorf("profile not found: %s", id)
 	}
-	// A pin can outlive its script or be converted into a pipeline. Only
-	// remove a saved profile if its detected counterpart will resurface.
-	twin := slices.IndexFunc(unit.detected, func(p RunProfile) bool { return p.ID == id })
-	if twin < 0 || !slices.ContainsFunc(unit.store.GetAll(), func(p RunProfile) bool {
-		return p.ID == id && p.Type == unit.detected[twin].Type
-	}) {
-		return fmt.Errorf("cannot unpin %q: only saved copies of detected profiles can be unpinned", id)
+	// A manifest edit can precede its debounced watcher event. Check the owning
+	// workspace on disk under the lock, even when the menu still shows Unpin.
+	unit.detected = unit.detector.DetectAll()
+	_, pinned := m.combineUnitLocked(unit)
+	if !slices.Contains(pinned, id) {
+		return fmt.Errorf("cannot unpin %q: %w", id, ErrUnpinUnavailable)
 	}
 	if err := unit.store.Delete(id); err != nil {
 		return fmt.Errorf("unpin profile %s: %w", id, err)
@@ -541,9 +551,11 @@ func (m *ProjectRunProfileManager) HandleFileChange(path string) bool {
 // profile ID. It is the single hydration contract for initial load and the
 // runprofiles:changed event.
 type RunProfilesSnapshot struct {
-	Profiles       []RunProfile              `json:"profiles"`
-	ProfileState   map[string]ProfileUIState `json:"profileState"`
-	WorkspaceEpoch uint64                    `json:"workspaceEpoch"`
+	// PinnedProfileIDs is derived from detection and never persisted.
+	PinnedProfileIDs []string                  `json:"pinnedProfileIds,omitempty"`
+	Profiles         []RunProfile              `json:"profiles"`
+	ProfileState     map[string]ProfileUIState `json:"profileState"`
+	WorkspaceEpoch   uint64                    `json:"workspaceEpoch"`
 	// LoadWarnings are the store-related issues that Reload can clear: those from
 	// the last Load (a profiles file that could not be read, a migration that
 	// could not be written back, a run-recency sidecar problem, a failed prune),
@@ -561,10 +573,13 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var merged []RunProfile
+	var pinned []string
 	state := map[string]ProfileUIState{}
 	for _, relDir := range m.order {
 		u := m.units[relDir]
-		merged = append(merged, m.combineUnitLocked(u)...)
+		profiles, ids := m.combineUnitLocked(u)
+		merged = append(merged, profiles...)
+		pinned = append(pinned, ids...)
 		if u == nil {
 			continue
 		}
@@ -575,7 +590,10 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	if merged == nil {
 		merged = []RunProfile{}
 	}
-	return RunProfilesSnapshot{Profiles: merged, ProfileState: state, LoadWarnings: m.storeWarningsLocked()}
+	return RunProfilesSnapshot{
+		Profiles: merged, ProfileState: state, PinnedProfileIDs: pinned,
+		LoadWarnings: m.storeWarningsLocked(),
+	}
 }
 
 // AdoptProfile marks a profile (by ID) as adopted into the owning workspace's working set.

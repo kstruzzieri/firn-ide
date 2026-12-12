@@ -6,6 +6,7 @@ import {
 } from '../../../components/RunProfiles/ProfileDetail';
 import { useIDEStore } from '../../../stores/ideStore';
 import { useGolemStore } from '../../../stores/golemStore';
+import { normalizeSnapshot } from '../../../hooks/useRunProfiles';
 import { useDraftStore } from '../../../golem/draftStore';
 import type { RunProfile } from '../../../types/runProfile';
 import { ALL_PROFILES_ID, type RunOutput } from '../../../types/runOutput';
@@ -86,6 +87,7 @@ describe('ProfileDetail', () => {
     useDraftStore.getState().installAll({});
     useIDEStore.setState({
       ...useIDEStore.getInitialState(),
+      activeWorkspaceId: 'ws-go',
       runInstanceIdsByProfile: { 'p-go': ['r1', 'r2'] },
       runOutputViewMode: 'merged',
       activeRunOutputId: null,
@@ -112,11 +114,12 @@ describe('ProfileDetail', () => {
         stateRevision: 1,
         handoff: 0,
       },
+      bridgePhase: 'ready',
       selectedConversationId: 'ws.c1',
-      hydratedIdentity: { repoEpoch: 1, workspaceId: 'ws', conversationId: 'ws' },
+      hydratedIdentity: { repoEpoch: 1, workspaceId: 'ws-go', conversationId: 'ws' },
       conversations: {
         'ws.c1': {
-          identity: { repoEpoch: 1, workspaceId: 'ws', conversationId: 'ws.c1' },
+          identity: { repoEpoch: 1, workspaceId: 'ws-go', conversationId: 'ws.c1' },
         } as never,
       },
     });
@@ -255,11 +258,21 @@ describe('ProfileDetail', () => {
     open();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Pin profile' }));
     expect(PinRunProfile).toHaveBeenCalledWith(profile.id);
-    rerender(<ProfileDetail {...detailProps({ profile: { ...profile, source: 'user' } })} />);
+    const saved = { ...profile, source: 'user' };
+    const refresh = (pinnedProfileIds: string[]) => {
+      const [updated] = normalizeSnapshot({ profiles: [saved], pinnedProfileIds }).profiles;
+      rerender(<ProfileDetail {...detailProps({ profile: updated })} />);
+    };
+    refresh([profile.id]);
     open();
     expect(screen.queryByRole('menuitem', { name: /Working Set/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin profile' }));
     expect(UnpinRunProfile).toHaveBeenCalledWith(profile.id);
+
+    // The saved ID keeps its detected- prefix if the script disappears.
+    refresh([]);
+    open();
+    expect(screen.queryByRole('menuitem', { name: 'Unpin profile' })).not.toBeInTheDocument();
   });
 
   it('lets a saved profile clear a previous adoption without offering adoption again', () => {

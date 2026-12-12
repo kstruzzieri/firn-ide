@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { AppendRunHistoryRecord, ClearAllRunHistory } from '../wails/bindings';
 import { runhistory } from '../wails/bindings';
 import { EventsOn } from '../wails/runtime';
-import { mergeRunHistoryArchiveMaps, useIDEStore } from '../stores/ideStore';
+import { isCompoundStatus, mergeRunHistoryArchiveMaps, useIDEStore } from '../stores/ideStore';
 import type {
   CompoundRunEvent,
   CompoundStep,
@@ -314,10 +314,7 @@ export function useRunOutputListener(): void {
         before.runStartTimestamps[status.runInstanceId] ??
         before.runStartTimestamps[status.profileId];
       const completedAt = status.timestamp ?? Date.now();
-      const isCompoundAggregate =
-        before.runProfiles.some(
-          (profile) => profile.id === status.profileId && profile.type === 'compound'
-        ) || before.compoundIdByRunInstance[status.runInstanceId] != null;
+      const isCompoundAggregate = isCompoundStatus(before, status);
 
       before.handleRunStatus(status);
       const after = useIDEStore.getState();
