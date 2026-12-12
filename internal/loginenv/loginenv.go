@@ -177,8 +177,12 @@ func start(parent context.Context, goos string, environ []string, setenv func(ke
 // opened with; other shells are untested.
 func resolve(ctx context.Context, shell string, environ []string) ([]string, error) {
 	marker := "FIRNENV" + rand.Text()
+	// Debug hooks run before each command, including env. A hook that
+	// prints KEY=value would swallow the first variable as a continuation
+	// of that value. Clear the hook in this disposable shell only.
 	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c",
-		"command printf "+marker+"; command env -0 && command printf "+marker)
+		`if [ -n "${ZSH_VERSION-}${BASH_VERSION-}" ]; then builtin trap - DEBUG; fi; `+
+			"command printf "+marker+"; command env -0 && command printf "+marker)
 	cmd.Env = environ
 	out := &cappedBuffer{max: maxOutput}
 	cmd.Stdout = out
@@ -187,6 +191,12 @@ func resolve(ctx context.Context, shell string, environ []string) ([]string, err
 	cmd.WaitDelay = 500 * time.Millisecond
 	detach(cmd)
 	runErr := cmd.Run()
+	// A logout hook can hang after both markers. Discard the capture on
+	// timeout or Stop, but still accept a complete one on exec.ErrWaitDelay
+	// when a background job merely kept the pipe open.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("resolving: %w", err)
+	}
 
 	body, ok := between(out.buf.Bytes(), []byte(marker))
 	if !ok {

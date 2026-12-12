@@ -96,10 +96,8 @@ type Manager struct {
 	// DidOpen and not mutated after; reads are unsynchronized on that basis.
 	provisioners map[string]provision.Provisioner
 
-	// provisionMu guards provisioning. It is intentionally separate from mu so
-	// an in-flight install never blocks document routing on the hot path.
-	provisionMu sync.Mutex
-	// provisioning tracks families with an install in flight (single-flight).
+	// provisioning tracks installs for this workspace lifetime only. mu
+	// protects admission and completion, never the install itself.
 	provisioning map[string]bool
 
 	// queuedDocs tracks, by URI, documents the caller has open that no server
@@ -240,6 +238,7 @@ func (m *Manager) SetWorkspaceRoot(root string) {
 	defer m.mu.Unlock()
 	m.workspaceRoot = cleaned
 	m.stopped = false
+	clear(m.provisioning)
 	// Refresh the lifetime context: a workspace switch cancels installs scoped
 	// to the previous root and gives the new root a live context to provision
 	// under (also revives the manager after a ShutdownAll teardown).
@@ -265,12 +264,8 @@ func cleanWorkspaceRoot(root string) string {
 // (relative slash keys, "." for the folder); it is decoded against the same
 // cleaned root SetWorkspaceRoot stores, and replaces the whole override map.
 // The overrides land first so nothing can resolve an interpreter against the
-// new root before its choices exist. No restart: ShutdownAll ran first. A
-// DidOpen that arrives before the root is published is not refused up front:
-// DidOpen never checks stopped, so it can resolve, spawn and initialize a
-// server, and only the admission check after Initialize turns it away (while
-// the manager is stopped or the file is outside the published root). An empty
-// root clears every override and ignores saved.
+// new root before its choices exist. No restart: ShutdownAll ran first.
+// An empty root clears every override and ignores saved.
 func (m *Manager) ActivateWorkspace(root string, saved map[string]string) {
 	cleaned := cleanWorkspaceRoot(root)
 	var abs map[string]string
@@ -314,6 +309,9 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
 
+	// Bind the open to this workspace before resolving the project root.
+	// Server lookup can wait several seconds for the login shell (#562).
+	lifetime := m.workspaceContext()
 	workspace, err := m.projectRootForPath(family, path)
 	if err != nil {
 		if errors.Is(err, errNoWorkspaceRoot) {
@@ -329,9 +327,13 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 	for attempt := 1; ; attempt++ {
 		// ensureServer returns a nil entry with its error, and a nil entry
 		// with no error while a managed install is in flight.
-		entry, err := m.ensureServer(ctx, family, workspace)
+		entry, err := m.ensureServer(ctx, lifetime, family, workspace)
 
 		m.mu.Lock()
+		if lifetime.Err() != nil {
+			m.mu.Unlock()
+			return nil // never queue an old document in the new workspace
+		}
 		current := m.servers[key]
 		if current == nil {
 			if err != nil && attempt == 1 && !m.replayPendingLocked(uri) {
@@ -713,8 +715,9 @@ func (m *Manager) ShutdownAll(timeout time.Duration) {
 
 // --- internal ---
 
-// ensureServer returns an existing server or starts a new one for the given family/workspace.
-func (m *Manager) ensureServer(ctx context.Context, family, workspace string) (*serverEntry, error) {
+// ensureServer starts a missing server for the caller (ctx). A managed
+// install outlives that call but belongs to the same workspace (lifetime).
+func (m *Manager) ensureServer(ctx, lifetime context.Context, family, workspace string) (*serverEntry, error) {
 	key := serverKey{family: family, workspace: workspace}
 
 	m.mu.Lock()
@@ -724,15 +727,17 @@ func (m *Manager) ensureServer(ctx context.Context, family, workspace string) (*
 	}
 	m.mu.Unlock()
 
-	// Resolve server config
 	config, err := m.registry.ServerConfigFor(family, workspace)
+	if canceled := lifetime.Err(); canceled != nil {
+		return nil, canceled
+	}
 	if err != nil {
 		// A managed provisioner can serve this family: kick off an async install
 		// rather than hard-failing the file open. The server starts once the
 		// cache is populated (see restartFamily).
 		var miss *ServerMissError
 		if errors.As(err, &miss) && miss.Provisionable && m.provisioners[family] != nil {
-			m.beginProvision(family, workspace)
+			m.beginProvision(lifetime, family, workspace)
 			return nil, nil
 		}
 		gen := m.nextStatusGen(key)
@@ -743,17 +748,15 @@ func (m *Manager) ensureServer(ctx context.Context, family, workspace string) (*
 	return m.startServer(ctx, key, config)
 }
 
-// provisionCtx returns the manager's lifetime context, falling back to a
-// background context when the manager was built via a struct literal (some
-// tests) rather than NewManager. The install goroutine derives cancellation
-// from this so workspace teardown (ShutdownAll) stops in-flight installs.
-//
-// m.ctx is rewritten under m.mu by SetWorkspaceRoot, so the read is locked.
-// Both call sites evaluate this as a plain argument before any further lock is
-// taken, so there is no nested-lock path.
-func (m *Manager) provisionCtx() context.Context {
+// workspaceContext is canceled on shutdown or a workspace switch. Managers
+// built by test literals may not have a lifetime context.
+func (m *Manager) workspaceContext() context.Context {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.workspaceContextLocked()
+}
+
+func (m *Manager) workspaceContextLocked() context.Context {
 	if m.ctx != nil {
 		return m.ctx
 	}
@@ -763,39 +766,46 @@ func (m *Manager) provisionCtx() context.Context {
 // beginProvision installs a family's managed server in the background, emitting
 // status transitions. Single-flight per family: a second open of the same
 // family while an install is in flight is a no-op.
-func (m *Manager) beginProvision(family, projectRoot string) {
+func (m *Manager) beginProvision(ctx context.Context, family, projectRoot string) {
 	prov := m.provisioners[family]
 	if prov == nil {
 		return
 	}
 
-	m.provisionMu.Lock()
+	m.mu.Lock()
+	if ctx.Err() != nil || m.stopped || m.provisioning[family] {
+		m.mu.Unlock()
+		return
+	}
 	if m.provisioning == nil {
 		m.provisioning = map[string]bool{}
 	}
-	if m.provisioning[family] {
-		m.provisionMu.Unlock()
-		return
-	}
 	m.provisioning[family] = true
-	m.provisionMu.Unlock()
+	gen := m.nextStatusGenLocked(serverKey{family: family, workspace: projectRoot})
+	m.mu.Unlock()
 
-	gen := m.nextStatusGen(serverKey{family: family, workspace: projectRoot})
 	m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", 0)
 
 	go func() {
-		res := prov.Install(m.provisionCtx(), func(p provision.Progress) {
-			m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", p.Pct)
+		res := prov.Install(ctx, func(p provision.Progress) {
+			if ctx.Err() == nil {
+				m.emitProvisionStatus(family, projectRoot, gen, "provisioning", "", "", p.Pct)
+			}
 		})
 
-		m.provisionMu.Lock()
-		m.provisioning[family] = false
-		m.provisionMu.Unlock()
+		m.mu.Lock()
+		if ctx.Err() != nil {
+			// A replacement workspace may already own this family's install.
+			m.mu.Unlock()
+			return
+		}
+		delete(m.provisioning, family)
+		m.mu.Unlock()
 
 		switch res.State {
 		case provision.StateAvailable:
 			// Cache is populated — re-run the normal start path.
-			m.restartFamily(family, projectRoot)
+			m.restartFamily(ctx, family, projectRoot)
 		case provision.StateOffline:
 			m.emitProvisionStatus(family, projectRoot, gen, "offline", "retry", "download_offline", 0)
 		case provision.StateChecksumFailed:
@@ -817,10 +827,11 @@ func (m *Manager) RetryProvision(family, projectRoot string) error {
 	if _, ok := m.provisioners[family]; !ok {
 		return fmt.Errorf("no managed provisioner for %q", family)
 	}
+	lifetime := m.workspaceContext()
 	if projectRoot == "" {
 		projectRoot = m.WorkspaceRoot()
 	}
-	m.beginProvision(family, projectRoot)
+	m.beginProvision(lifetime, family, projectRoot)
 	return nil
 }
 
@@ -828,8 +839,8 @@ func (m *Manager) RetryProvision(family, projectRoot string) error {
 // provision. It reuses ensureServer so the server is launched and a ready
 // status emitted exactly as a first open would. Errors are logged; the start
 // path already emits an error status on failure.
-func (m *Manager) restartFamily(family, projectRoot string) {
-	entry, err := m.ensureServer(m.provisionCtx(), family, projectRoot)
+func (m *Manager) restartFamily(ctx context.Context, family, projectRoot string) {
+	entry, err := m.ensureServer(ctx, ctx, family, projectRoot)
 	if err != nil {
 		log.Printf("lsp: post-provision start failed family=%s root=%q: %v", family, projectRoot, err)
 		return
@@ -868,6 +879,7 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	entry.stopping = true
 	delete(m.servers, key)
 	gen := m.nextStatusGenLocked(key)
+	lifetime := m.workspaceContextLocked()
 	m.mu.Unlock()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
@@ -878,7 +890,7 @@ func (m *Manager) restartRunningFamily(family, projectRoot string) {
 	// restart, and unless another open brings a server up first, this start
 	// is what replays it, or reports its start error after the old server's
 	// stopped status.
-	m.restartFamily(family, projectRoot)
+	m.restartFamily(lifetime, family, projectRoot)
 }
 
 // overrideForRoot is the lookup wired into envConfigProvider.SetInterpreterOverrideFunc.

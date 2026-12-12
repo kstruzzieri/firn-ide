@@ -2,6 +2,7 @@ package loginenv
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,23 @@ wait`)
 	}
 }
 
+func TestResolveDiscardsCaptureWhenLogoutTimesOut(t *testing.T) {
+	// A login shell can finish env -0 and then hang in a logout hook.
+	shell := fakeShell(t, `eval "$cmd"
+touch "$HOME/captured"
+sleep 30`)
+	environ := baseEnviron(t)
+	home, _ := lookupIn(environ, "HOME")
+
+	env, err := resolveWithin(t, time.Second, shell, environ)
+	if _, statErr := os.Stat(filepath.Join(home, "captured")); statErr != nil {
+		t.Fatalf("shell did not reach logout: %v", statErr)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || env != nil {
+		t.Fatalf("resolve after logout timeout = %q, %v, want no environment and deadline exceeded", env, err)
+	}
+}
+
 func TestResolveFailsWhenTheShellPrintsWithoutEnd(t *testing.T) {
 	// Five megabytes of greeting stands in for a startup file that never
 	// stops printing; Firn must not hold all of it.
@@ -212,6 +230,34 @@ func TestResolveWithZshReadsItsLoginAndInteractiveFiles(t *testing.T) {
 		if v, _ := lookupIn(env, key); v != "yes" {
 			t.Errorf("%s = %q, want yes", key, v)
 		}
+	}
+}
+
+func TestResolveIgnoresAssignmentPrintedByDebugHook(t *testing.T) {
+	for _, tt := range []struct{ shell, file, hook string }{
+		{"zsh", ".zshrc", `TRAPDEBUG() { print "SHELL=$SHELL"; }`},
+		{"bash", ".bash_profile", `set -T
+trap 'echo "SHELL=$SHELL"' DEBUG`},
+	} {
+		t.Run(tt.shell, func(t *testing.T) {
+			shell := realShell(t, tt.shell)
+			environ := baseEnviron(t)
+			home, _ := lookupIn(environ, "HOME")
+			writeFile(t, filepath.Join(home, tt.file), "export FROM_RC=yes\n"+tt.hook+"\n")
+			// A debug line between the opening marker and the first variable
+			// looks like a valid multiline SHELL value and swallows that variable.
+			environ = append([]string{"TMPDIR=" + home}, environ...)
+			environ = append(environ, "SHELL="+shell)
+			env, err := resolveWithin(t, 5*time.Second, shell, environ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]string{"SHELL": shell, "TMPDIR": home, "FROM_RC": "yes"} {
+				if got, _ := lookupIn(env, key); got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+		})
 	}
 }
 
