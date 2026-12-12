@@ -51,27 +51,30 @@ type applyGates struct {
 	// nil judges from the config, catalog and type alone.
 	explain evidenceExplainer
 	// keepsList is the dry run's decision, per removed role, whether its
-	// redundant list must stay (sameSurvivorVerdicts). The gated run reuses
-	// it, so an answer golem saves between the two store reads cannot make
-	// them shape the document differently.
+	// redundant list must stay (sameSurvivorVerdicts). The gated run decides
+	// again and refuses with a conflict when the two differ, so an answer
+	// golem saves between the two store reads never shapes a document the
+	// gates did not derive.
 	keepsList map[string]bool
 }
 
-// keepListDecision says whether removed role's redundant list stays: the dry
-// run's decision where it made one (and this is the gated run), else decide's,
-// which the dry run records for the gated run. Nil gates decide alone.
-func (g *applyGates) keepListDecision(role string, decide func() bool) bool {
+// keepListDecision says whether removed role's redundant list stays, as
+// decide reads the evidence now. The dry run records its decision; the gated
+// run decides again and reports drifted when an answer golem saved between
+// the two runs changed it, since the gated run's scope was derived from the
+// dry run's document. Nil gates decide alone.
+func (g *applyGates) keepListDecision(role string, decide func() bool) (keep, drifted bool) {
+	keep = decide()
 	if g == nil {
-		return decide()
+		return keep, false
 	}
-	if keep, ok := g.keepsList[role]; ok && !g.dry {
-		return keep
+	if dryKeep, decided := g.keepsList[role]; decided && !g.dry {
+		return keep, dryKeep != keep
 	}
-	keep := decide()
 	if g.keepsList != nil {
 		g.keepsList[role] = keep
 	}
-	return keep
+	return keep, false
 }
 
 // evidence is the capability evidence for cfg, every model.
@@ -135,9 +138,10 @@ func (g *applyGates) floors() map[string]provider.Capability {
 
 // deriveApplyGates runs the staged changes ungated on a scratch copy of the
 // source document and compares every default before and after. Gates only
-// refuse, with one exception the dry run settles: whether a removed role's
-// redundant list stays (keepsList), which the gated run reuses. So the gated
-// run that follows writes the same document the scratch one did, or refuses.
+// refuse, with one exception both runs decide from the evidence: whether a
+// removed role's redundant list stays (keepsList), where the gated run
+// refuses if its decision differs. So the gated run that follows writes the
+// same document the scratch one did, or refuses.
 func deriveApplyGates(ctx context.Context, req SettingsApplyRequest, active, doc *config.Document, consumed map[string]bool, store storeDecision, explain evidenceExplainer) (*applyGates, *SettingsApplyResult) {
 	scratch, result := scratchSourceDocument(ctx, req, active)
 	if result != nil {

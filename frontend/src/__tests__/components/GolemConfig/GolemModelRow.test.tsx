@@ -217,7 +217,8 @@ describe('the picker', () => {
       items
         .find((item) => item.querySelector('[data-model-name]')?.textContent === name)
         ?.querySelector('[data-reason]')?.textContent;
-    expect(reasonOf('qwen3-embedding:8b')).toBe("Embedding model: can't chat");
+    // [#459] Its type answers embed only; nothing has said no to chat.
+    expect(reasonOf('qwen3-embedding:8b')).toBe('Embedding model: chat not verified');
     for (const name of [
       'deepseek/deepseek-v4-pro',
       'deepseek/deepseek-v4-flash',

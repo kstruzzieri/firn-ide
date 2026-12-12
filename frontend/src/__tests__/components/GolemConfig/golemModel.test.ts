@@ -67,6 +67,23 @@ describe('golemModelVerdict', () => {
     });
   });
 
+  it("[#459] says an embedding model's chat is not verified, not that it cannot chat, when nothing answered", () => {
+    const embedding = model({
+      type: 'embedding',
+      capabilityFacts: { caps: [], knownCaps: [], evidence: [] },
+      exposedCapabilities: ['embed'],
+    });
+    const short = (['chat', 'stream', 'tool_call'] as const).map((cap) => ({
+      cap,
+      useCases: ['agent'],
+      unverified: true as const,
+    }));
+    expect(golemModelVerdict(embedding, short)).toEqual({
+      eligible: false,
+      reason: 'Embedding model: chat not verified',
+    });
+  });
+
   it('names every other missing capability in canonical order', () => {
     expect(
       golemModelVerdict(model(), [

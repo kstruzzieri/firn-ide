@@ -2569,6 +2569,57 @@ describe('RouteEditor', () => {
     ]);
   });
 
+  it('[#459] reseeds the checklist when the pick moves between two cards of one model', async () => {
+    // y-model has a dense role and an embedding role, neither with a list:
+    // each card seeds what its own role holds. Moving from the dense card to
+    // the embedding card without touching the checklist asserts nothing.
+    const onY = (role: string, type: 'dense' | 'embedding', caps: CapabilityName[]) =>
+      model({
+        role,
+        modelName: 'y-model',
+        type,
+        effectiveCapabilities: caps,
+        capabilityFacts: derivedFacts(caps),
+        exposedCapabilities: caps,
+        routedUseCases: [],
+        removable: true,
+      });
+    const { onStage } = renderRouting({
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'summarize-role' },
+      ],
+      models: [
+        model(),
+        model({ role: 'summarize-role', modelName: 'gpt-5', routedUseCases: ['summarize'] }),
+        onY('y-dense', 'dense', ['chat', 'generate', 'stream']),
+        onY('y-embed', 'embedding', ['embed']),
+      ],
+    });
+    await openRoute('summarize');
+    const cardOfType = (type: string) => {
+      const card = within(screen.getByRole('listbox', { name: /Models/ }))
+        .getAllByRole('option')
+        .find(
+          (option) =>
+            within(option).queryByText('y-model') !== null &&
+            within(option).queryByText(new RegExp(`^${type}$`, 'i')) !== null
+        );
+      if (card === undefined) throw new Error(`no y-model card of type ${type}`);
+      return card;
+    };
+    await userEvent.click(cardOfType('DENSE'));
+    await userEvent.click(cardOfType('EMBEDDING'));
+    expect(screen.getByLabelText(/^embed/)).toBeChecked();
+    expect(screen.getByLabelText(/^chat/)).not.toBeChecked();
+    await userEvent.click(screen.getByLabelText('Apply anyway'));
+    await stage();
+    const sent = onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.modelFacts.type).toBe('embedding');
+    expect(sent.exposedCaps).toEqual(['embed']);
+    expect(sent.assertCapabilities).toBeUndefined();
+  });
+
   it('requires the unknown-requirement acknowledgement and sets confirmUnknown', async () => {
     const { onStage } = renderRouting({
       routes: [

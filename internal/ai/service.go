@@ -2259,12 +2259,17 @@ func storeOpAccounts(ops []storeOp) []string {
 }
 
 // applyDoneStoreOpsToCache records the store operations that succeeded, with
-// no extra store read.
-func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
+// no extra store read. It returns each stored key with its write's ticket.
+func (s *Service) applyDoneStoreOpsToCache(done []storeOp) transientKeys {
+	var stored transientKeys
 	for _, op := range done {
 		switch op.Kind {
 		case storeOpSet, storeOpMigrate:
-			s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
+			ticket := s.creds.put(op.Account, credEntry{State: credFound, Key: op.Secret})
+			if stored == nil {
+				stored = transientKeys{}
+			}
+			stored[op.Account] = foundRead{key: op.Secret, read: ticket}
 		case storeOpDelete:
 			s.creds.put(op.Account, credEntry{State: credNotFound})
 		}
@@ -2272,6 +2277,7 @@ func (s *Service) applyDoneStoreOpsToCache(done []storeOp) {
 	if len(done) > 0 {
 		s.creds.setStoreState(storeAvailable)
 	}
+	return stored
 }
 
 // errUnknownStoreOp refuses a storeOp built without a kind: it fails like a
@@ -2616,7 +2622,7 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 	res.CredentialOutcome = credOutcome
 	if res.Status == "applied" {
 		sn := s.snapshotOrBuild()
-		s.applyDoneStoreOpsToCache(doneOps)
+		stored := s.applyDoneStoreOpsToCache(doneOps)
 		doneAccounts := make(map[string]bool, len(doneOps))
 		for _, op := range doneOps {
 			doneAccounts[op.Account] = true
@@ -2637,14 +2643,12 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 			found = s.refreshCredentials(storeCtx, unsettled, false, ticket)
 		}
 		// The keys this Apply stored stand for their accounts in its own
-		// projection while the cache holds them as found (#459).
-		for _, op := range doneOps {
-			if op.Kind == storeOpSet || op.Kind == storeOpMigrate {
-				if found == nil {
-					found = transientKeys{}
-				}
-				found[op.Account] = foundRead{key: op.Secret}
+		// projection while the cache still holds this very write (#459).
+		for account, key := range stored {
+			if found == nil {
+				found = transientKeys{}
 			}
+			found[account] = key
 		}
 
 		s.bindingGate.RLock()
@@ -2881,6 +2885,14 @@ func (s *Service) ConfirmDestinationGrants(token string) (DestinationGrantsResul
 		!constantTimeEqual(loaded.Revision, record.revision) {
 		return DestinationGrantsResult{Status: "conflict"}, nil
 	}
+	// Reachability reads the evidence as it is now (#459, design §2.2): an
+	// answer golem saved since the challenge can change which destinations
+	// Golem would send to, with models.json untouched.
+	explain := s.explainer(loaded.Origin == originWorkingDirectory)
+	fresh := newRemoteDestinations(nil, reachableDestinations(loaded.Config, explain.explain(loaded.Config, nil, forGate)), s.consent)
+	if staleGrants(record.grants, fresh, s.consent) {
+		return DestinationGrantsResult{Status: "conflict"}, nil
+	}
 	if err := s.grantSettingsDestinations(record.grants, &after); err != nil {
 		return DestinationGrantsResult{Status: "uncertain"}, nil
 	}
@@ -2891,6 +2903,28 @@ func (s *Service) ConfirmDestinationGrants(token string) (DestinationGrantsResul
 		after = append(after, EventGolemStatusChanged)
 	}
 	return DestinationGrantsResult{Status: "granted"}, nil
+}
+
+// staleGrants reports whether a challenge's grants no longer match what the
+// evidence gives now: a destination it never asked about needs consent, or
+// one it asked about is neither needed nor already granted.
+func staleGrants(asked, fresh []ReachableDestination, consent *ConsentStore) bool {
+	want := make(map[string]bool, len(asked))
+	for _, d := range asked {
+		want[d.Destination.Digest] = true
+	}
+	for _, d := range fresh {
+		if !want[d.Destination.Digest] {
+			return true
+		}
+		delete(want, d.Destination.Digest)
+	}
+	for digest := range want {
+		if !consent.Has(digest) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close shuts the service down. The first call marks `closing` under

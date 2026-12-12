@@ -516,8 +516,12 @@ export function RouteEditor({
         preselect ?? current,
         models,
         selectorAuthority(preselect ?? current, draft.changes),
-        // A preselected model is one the route would join: the group's exposure.
-        preselect === undefined ? ownHeld : undefined
+        // [#459] What the model holds on the draft the pick joins, as a pick in
+        // the picker seeds it: a preselected model (Assign) included, so a
+        // departed owner's list is never asserted by an untouched Done.
+        preselect === undefined
+          ? ownHeld
+          : canonicalCaps(exposureAfter(base, keptFor(preselect), preselect))
       ),
     // Derived once, at mount: the row remounts when the document moves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -610,7 +614,9 @@ export function RouteEditor({
   const factsKey =
     manual !== null
       ? declarationKey(manual.caps)
-      : `defined\u0000${provider}\u0000${defined?.modelName ?? ''}`;
+      : // [#459] The card's type too: two cards of one model differ by type,
+        // and each seeds what its own role holds.
+        `defined\u0000${provider}\u0000${defined?.modelName ?? ''}\u0000${defined?.type ?? ''}`;
   const [seenKey, setSeenKey] = useState(factsKey);
   /**
    * [#311] What the selected model ARRIVED with — the exposure the checklist

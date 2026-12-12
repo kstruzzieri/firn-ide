@@ -52,10 +52,19 @@ export function golemModelVerdict(
   short: readonly FloorShortfall[]
 ): GolemModelVerdict {
   if (short.length === 0) return { eligible: true };
-  // The card's own type says why chat is short; when chat is not short (a
-  // dense role on the same model answers it), the reason is what is.
-  if (model.type === 'embedding' && short.some((shortfall) => shortfall.cap === 'chat'))
-    return { eligible: false, reason: "Embedding model: can't chat" };
+  // The card's own type says why chat is short, in the words its answer
+  // earns: "can't" only for a source's no, "not verified" when nothing has
+  // answered (the type answers only what it can do). When chat is not short
+  // (a dense role on the same model answers it), the reason is what is.
+  const chat = short.find((shortfall) => shortfall.cap === 'chat');
+  if (model.type === 'embedding' && chat !== undefined)
+    return {
+      eligible: false,
+      reason:
+        chat.unverified === true
+          ? 'Embedding model: chat not verified'
+          : "Embedding model: can't chat",
+    };
   const byCap = new Map(short.map((shortfall) => [shortfall.cap, shortfall]));
   const reason = CAPABILITY_NAMES.flatMap((cap) => {
     const shortfall = byCap.get(cap);

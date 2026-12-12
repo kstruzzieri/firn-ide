@@ -185,8 +185,9 @@ func (c *credentialCache) settleWindow(accounts, unchanged []string) {
 }
 
 // put records an entry Apply settled, keeping its key only when account is
-// the agent's, ahead of every refresh still in flight.
-func (c *credentialCache) put(account string, e credEntry) {
+// the agent's, ahead of every refresh still in flight. It returns the write's
+// ticket: for a found key, what stillFound needs to hold it to this write.
+func (c *credentialCache) put(account string, e credEntry) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.written[account] = c.tick()
@@ -195,6 +196,7 @@ func (c *credentialCache) put(account string, e credEntry) {
 		c.foundAt[account] = c.written[account]
 	}
 	c.store(account, e)
+	return c.written[account]
 }
 
 // publish records the answer a refresh begun at batch read at read, unless a
@@ -641,14 +643,14 @@ type foundRead struct {
 type transientKeys map[string]foundRead
 
 // stillFound reports whether account's entry is still the found answer read
-// at read (any found answer, for read 0), outside an Apply window: what a
-// transient key needs to stand for the account's current key. Anything else
-// (a newer read, a lock, a deletion, a window) leaves the key uncertain.
+// or written at ticket read, outside an Apply window: what a transient key
+// needs to stand for the account's current key. Anything else (a newer read
+// or write, a lock, a deletion, a window, no ticket) leaves it uncertain.
 func (c *credentialCache) stillFound(account string, read uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.entries[account].State == credFound && !c.inWindow[account] &&
-		(read == 0 || c.foundAt[account] == read)
+	return read != 0 && c.entries[account].State == credFound && !c.inWindow[account] &&
+		c.foundAt[account] == read
 }
 
 // A confirmed collection or item lock revokes cached keys. A failed probe,

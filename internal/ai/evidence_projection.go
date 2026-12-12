@@ -257,8 +257,10 @@ func projectListing(l configview.ListingExplanation, key string) *ProviderListin
 }
 
 // listedModelName reports whether a listed name reads as a model identifier
-// rather than a file path: no leading "/" or "~", no backslash, no drive
-// letter, no "." or ".." segment.
+// rather than a file path (no leading "/" or "~", no backslash, no drive
+// letter, no "." or ".." segment) and does not echo the key it was listed
+// under, whatever the key's length: a provider that echoes a key must never
+// carry it to the page. The listing's total still counts a dropped name.
 func listedModelName(name, key string) bool {
 	switch {
 	case !validRequestIdentifier(name),
@@ -266,7 +268,7 @@ func listedModelName(name, key string) bool {
 		strings.HasPrefix(name, "/"), strings.HasPrefix(name, "~"),
 		strings.Contains(name, `\`),
 		len(name) >= 2 && name[1] == ':' && unicode.IsLetter(rune(name[0])),
-		len(key) >= 8 && strings.Contains(name, key):
+		key != "" && strings.Contains(name, key):
 		return false
 	}
 	for _, seg := range strings.Split(name, "/") {

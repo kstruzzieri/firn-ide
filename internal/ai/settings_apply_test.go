@@ -3421,10 +3421,11 @@ func TestApplySettingsRemovingTheLastRedundantOwnerDropsItsListFirst(t *testing.
 	}
 }
 
-func TestRemovalGuardGatedRunReusesTheDryRunsDecision(t *testing.T) {
+func TestRemovalGuardRefusesWhenTheEvidenceDriftsBetweenRuns(t *testing.T) {
 	// The dry and gated runs read the store separately. An answer golem saves
-	// in between must not make them decide old-m's redundant list
-	// differently (#459): the gated run reuses the dry run's decision.
+	// in between can change whether old-m's redundant list may go; the gated
+	// run's scope came from the dry run's document, so it refuses with a
+	// conflict instead of writing what the gates never saw (#459).
 	parse := func() *config.Document {
 		t.Helper()
 		doc, err := config.ParseDocument([]byte(orphanedMaskJSON), config.Origin{Source: config.OriginProgrammatic}, config.DocumentOptions{})
@@ -3454,21 +3455,23 @@ func TestRemovalGuardGatedRunReusesTheDryRunsDecision(t *testing.T) {
 	if kept, decided := dry.keepsList["old-m"]; !decided || kept {
 		t.Fatalf("dry decision = %v (decided %v), want drop", kept, decided)
 	}
-	gated := &applyGates{explain: keep, keepsList: dry.keepsList, confirmed: map[string]bool{}}
+	drifted := &applyGates{explain: keep, keepsList: dry.keepsList, confirmed: map[string]bool{}}
 	doc := parse()
-	if res := dropRedundantListBeforeRemoval(doc, "old-m", gated); res != nil {
-		t.Fatalf("gated run: %+v", res)
+	res := dropRedundantListBeforeRemoval(doc, "old-m", drifted)
+	if res == nil || res.Status != "conflict" || res.Conflict != "target" {
+		t.Fatalf("gated run after drift = %+v, want a target conflict", res)
 	}
-	if got := listOf(doc); len(got) != 0 {
-		t.Fatalf("gated run kept %v, which the dry run dropped", got)
+	if got := listOf(doc); len(got) == 0 {
+		t.Fatal("the gated run dropped the list though it refused")
 	}
-	// The control: read alone, the gated run's evidence keeps the list.
-	alone := parse()
-	if res := dropRedundantListBeforeRemoval(alone, "old-m", &applyGates{explain: keep, confirmed: map[string]bool{}}); res != nil {
-		t.Fatalf("control run: %+v", res)
+	// The same evidence in both runs decides the same: the list goes.
+	steady := &applyGates{explain: drop, keepsList: dry.keepsList, confirmed: map[string]bool{}}
+	same := parse()
+	if res := dropRedundantListBeforeRemoval(same, "old-m", steady); res != nil {
+		t.Fatalf("gated run without drift: %+v", res)
 	}
-	if got := listOf(alone); len(got) == 0 {
-		t.Fatal("control: the gated reading alone dropped the list; the test proves nothing")
+	if got := listOf(same); len(got) != 0 {
+		t.Fatalf("gated run without drift kept %v", got)
 	}
 }
 

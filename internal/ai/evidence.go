@@ -55,7 +55,7 @@ type evidenceStore struct {
 	root     string
 	store    *fingerprint.SharedStore
 	openedAt time.Time
-	warned   string // the last open warning logged, so a retry that falls back again stays quiet
+	warned   string // the last status opened, so a retry that falls back the same way stays quiet
 	closed   bool
 }
 
@@ -75,7 +75,7 @@ func (e *evidenceStore) rebind(root string) {
 		return
 	}
 	e.root = root
-	e.warned = "" // a new root's fallback is news even when worded the same
+	e.warned = "" // a new root's fallback is news even when it is the same
 	if err := e.closeLocked(); err != nil {
 		log.Printf("ai: capability store close on rebind: %v", err)
 	}
@@ -104,11 +104,12 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 			fn(nil, capabilityStoreDisabled)
 			return
 		}
-		if w := s.Warning(); w != "" && w != e.warned {
-			// Backend log only: the warning can name a path.
-			log.Printf("ai: capability store: %s", w)
+		// The status only: go-llm's warning names paths, which stay out of
+		// the host log (§5.4). Logged once per fallback, not per retry.
+		if st := string(s.Status()); st != capabilityStoreFile && st != e.warned {
+			log.Printf("ai: capability store is %s", st)
 		}
-		e.warned = s.Warning()
+		e.warned = string(s.Status())
 		e.store, e.openedAt = s, e.now()
 	}
 	status := string(e.store.Status())
@@ -287,9 +288,10 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 				return capabilityEvidence{}, cerr
 			}
 			if oerr != nil {
-				// Backend log only. The page reads the missing answers as not
-				// verified, which never lets a draft through that Apply refuses.
-				log.Printf("ai: capability evidence for %s/%s without its list: %v", sel.provider, sel.model, oerr)
+				// No cause: it can name an endpoint (§5.4). The page reads the
+				// missing answers as not verified, which never lets a draft
+				// through that Apply refuses.
+				log.Printf("ai: capability evidence for %s/%s without its list could not be explained", sel.provider, sel.model)
 			} else {
 				me.unlisted = true
 				me.unlistedYes, me.unlistedNo = countedMasks(open.Capabilities)

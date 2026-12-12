@@ -449,6 +449,13 @@ func TestListedModelNameKeepsNamespacedIDsAndRefusesPaths(t *testing.T) {
 			t.Errorf("listedModelName(%q) = %v, want %v", name, got, want)
 		}
 	}
+	// A short key is echoed as surely as a long one; no key filters nothing.
+	if listedModelName("acme-k3y-9x", "k3y-9x") {
+		t.Error("a six-byte key echoed in a listed name reached the page")
+	}
+	if !listedModelName("llama3:8b", "") {
+		t.Error("a listing with no key dropped an ordinary name")
+	}
 }
 
 func TestProjectListingCountsEveryModelAndBoundsTheList(t *testing.T) {
@@ -611,7 +618,10 @@ func TestEvidenceStoreLogsTheSameFallbackOnce(t *testing.T) {
 		es.read(context.Background(), func(fingerprint.EvidenceReader, string) {})
 		now = now.Add(storeRetryInterval)
 	}
-	if got := strings.Count(buf.String(), "ai: capability store:"); got != 1 {
-		t.Fatalf("warning logged %d times over three retries, want 1:\n%s", got, buf.String())
+	if got := strings.Count(buf.String(), "ai: capability store is"); got != 1 {
+		t.Fatalf("fallback logged %d times over three retries, want 1:\n%s", got, buf.String())
+	}
+	if strings.Contains(buf.String(), data) {
+		t.Fatalf("the host log names the data path:\n%s", buf.String())
 	}
 }

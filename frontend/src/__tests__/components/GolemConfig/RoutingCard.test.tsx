@@ -1247,6 +1247,66 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(optionNamed('agent')).toHaveTextContent('agent needs tool_call');
   });
 
+  it('[#459] asserts nothing for an untouched Assign onto a model whose list leaves', async () => {
+    // chat-role holds spare-m's only list and agent is staged away. Assigning
+    // analysis to spare-m opens its editor on what spare-m holds after the
+    // draft (what it derives), so Done stages no list: the departed owner's
+    // set is never asserted on the user's behalf. (agent leaves before the
+    // analysis join in stable-id order, so no lock.)
+    const p = { ...props(), routes: [{ useCase: 'agent', role: 'chat-role' }] };
+    const list: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+    const open = { caps: derived, knownCaps: derived };
+    const owner: ModelProjection = {
+      ...model,
+      modelName: 'spare-m',
+      effectiveCapabilities: list,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+      capabilityOverride: list,
+      routedUseCases: ['agent'],
+    };
+    const target: ModelProjection = {
+      ...spare,
+      effectiveCapabilities: derived,
+      capabilityFacts: listedFacts(list),
+      unlistedFacts: open,
+      exposedCapabilities: list,
+    };
+    const away: RouteChange = {
+      kind: 'route',
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'elsewhere', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream'],
+      thinkMode: '',
+      confirmUnknown: false,
+    };
+    const draft = stageChange(p.draft, away, new KeyVault(new Map()));
+    const models = [owner, target];
+    const projected = projectDraft({ routes: p.routes, models }, draft);
+    render(
+      <RoutingCard
+        {...p}
+        models={models}
+        draft={draft}
+        changes={projected.changes}
+        rows={projected.routeRows}
+        selectorUseCases={projected.selectorUseCases}
+        routeReach={projected.routeReach}
+        reachGroups={projected.reachGroups}
+      />
+    );
+    await userEvent.click(assign());
+    await userEvent.click(optionNamed('analysis'));
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(p.onStage).toHaveBeenCalledTimes(1);
+    const sent = p.onStage.mock.calls[0][0][0] as RouteChange;
+    expect(sent.exposedCaps).toEqual(derived);
+    expect(sent.assertCapabilities).toBeUndefined();
+  });
+
   // #348: the band's description joins it through `.subgroup + .empty`, an
   // adjacency the stylesheet cannot see. Anything rendered between the two
   // would leave the description outside the band, silently.

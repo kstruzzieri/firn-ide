@@ -1965,3 +1965,25 @@ func TestRetryReadsTheClickedProviderFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestStillFoundHoldsAKeyToItsOwnWrite(t *testing.T) {
+	// A transient key stands for its account only while the cache still holds
+	// the very read or write it came from (#459): ticket 0 matches nothing,
+	// and a newer found answer (a rotated key) ends it.
+	c := newCredentialCache()
+	ticket := c.put("acct", credEntry{State: credFound, Key: "sk-a"})
+	if !c.stillFound("acct", ticket) {
+		t.Fatal("a key does not hold to its own write")
+	}
+	if c.stillFound("acct", 0) {
+		t.Fatal("ticket 0 matched a found entry")
+	}
+	read := c.begin()
+	c.publish("acct", read, read, credEntry{State: credFound, Key: "sk-b"}, false)
+	if c.stillFound("acct", ticket) {
+		t.Fatal("the stored key still stands after a newer found answer")
+	}
+	if !c.stillFound("acct", read) {
+		t.Fatal("the newer answer does not hold to its own read")
+	}
+}

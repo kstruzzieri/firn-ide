@@ -582,3 +582,29 @@ func TestOllamaDigestAnswersCountBeforeAnyKeyLookup(t *testing.T) {
 		t.Fatalf("Status = %+v, %v; want available on Ollama's digest answers", st, err)
 	}
 }
+
+func TestConfirmDestinationGrantsRefusesAChallengeTheEvidenceOutdated(t *testing.T) {
+	// The agent's hosted model has no list: a saved tool_call yes makes it
+	// Golem's destination, so Prepare asks for consent. golem then saves a
+	// newer no, with models.json untouched: the destination is no longer one
+	// Golem sends to, and the challenge is stale (#459, design §2.2).
+	h := newApplyHarness(t, hostedDenseNoList)
+	store := sharedStoreOf(t)
+	ep := evidenceEndpoint(t, "https://api.example.test/v1", "openai-compat")
+	save := func(state fingerprint.CapProbeState, at time.Time) {
+		t.Helper()
+		if err := store.Log().AppendEvidence(context.Background(),
+			probeRows(t, ep, fingerprint.AdapterOpenAICompat, hostedSel.model, state, at)...); err != nil {
+			t.Fatalf("AppendEvidence: %v", err)
+		}
+	}
+	save(fingerprint.CapProbeYes, time.Now().Add(-time.Hour))
+	token := h.grantChallengeToken(t)
+	save(fingerprint.CapProbeNo, time.Now().Add(-time.Minute))
+	if res := h.confirmGrants(t, token); res.Status != "conflict" {
+		t.Fatalf("confirm after the evidence changed = %+v, want conflict", res)
+	}
+	if h.svc.consent.Has(destinationDigest("hosted", "https://api.example.test/v1")) {
+		t.Fatal("a stale challenge recorded a grant")
+	}
+}
