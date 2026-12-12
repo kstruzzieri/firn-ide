@@ -1067,9 +1067,10 @@ export class ModelFacts {
 /**
  * ModelProjection is one models-map entry. Role is the map key (a role name);
  * ModelName is the provider's model ID — different namespaces, both shown.
- * EffectiveCapabilities/CapabilityFacts.Caps are this model's own canonical
- * ResolvedCapabilities(); ExposedCapabilities is what a selector-sharing
- * mutation would actually apply (selectorCapabilityOverrides).
+ * EffectiveCapabilities is this model's own canonical ResolvedCapabilities();
+ * CapabilityFacts is go-llm's evidence for the model (#459);
+ * ExposedCapabilities is what a selector-sharing mutation would actually
+ * apply (selectorCapabilityOverrides).
  * CapabilityOverride is THIS role's own explicit Capabilities value, canonical,
  * absent for a role that derives its set from its type (#335). It is per role,
  * like ThinkMode, because ownership is what the editor's pre-check needs: a
@@ -1388,17 +1389,23 @@ export class ProviderDestination {
 
 /**
  * ProviderListing is the current key's listing for a provider: the listed
- * model names only, never an owner, never the endpoint's named models.
+ * model names only, never an owner, never the endpoint's named models. Total
+ * is how many models the listing holds; Models is at most maxListingModels of
+ * them, those that read as a model identifier, so a page can say how many it
+ * cannot show (#495 decides how).
  */
 export class ProviderListing {
     "listedAt"?: string;
     "models": string[];
-    "truncated"?: boolean;
+    "total": number;
 
     /** Creates a new ProviderListing instance. */
     constructor($$source: Partial<ProviderListing> = {}) {
         if (!("models" in $$source)) {
             this["models"] = [];
+        }
+        if (!("total" in $$source)) {
+            this["total"] = 0;
         }
 
         Object.assign(this, $$source);

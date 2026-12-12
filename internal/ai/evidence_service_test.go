@@ -272,8 +272,8 @@ func TestSettingsShowsAnAnswerGolemSavedWithoutACheck(t *testing.T) {
 		}
 		return st
 	}
-	if st := status(); st.Available {
-		t.Fatalf("Status = %+v, want unavailable while tool support is not verified", st)
+	if st := status(); st.Available || !strings.Contains(st.InitError, "not verified") {
+		t.Fatalf("Status = %+v, want unavailable, saying the model is not verified (never invalid)", st)
 	}
 	p, err := h.svc.Settings()
 	if err != nil {
@@ -541,5 +541,44 @@ func TestApplyResultUsesTheKeyItStored(t *testing.T) {
 	account, _ := credentialAccountForURL("cc", "https://api.cc.example/v1")
 	if e, _ := h.svc.creds.get(account); e.Key != "" {
 		t.Fatal("the cache kept the stored key's bytes")
+	}
+}
+
+// A local Ollama agent with no list reads its answers through the listing's
+// content digest. Firn explains it under the key a send would use (none, for
+// a local destination it has not looked a key up for), so Golem is available
+// from the first Status, before any Settings call (#459).
+func TestOllamaDigestAnswersCountBeforeAnyKeyLookup(t *testing.T) {
+	h := newApplyHarness(t, `{
+  "providers": {"local": {"base_url": "http://127.0.0.1:11434"}},
+  "models": {"agent-m": {"name": "acme-local:8b", "provider": "local", "type": "dense"}},
+  "defaults": {"agent": "agent-m"}
+}`)
+	store := sharedStoreOf(t)
+	ep := evidenceEndpoint(t, "http://127.0.0.1:11434", "")
+	const digest = "sha256:0123456789abcdef"
+	now := time.Now().Add(-time.Minute)
+	var facts []fingerprint.EvidenceRow
+	for _, capability := range []string{"chat", "stream", "tool_call"} {
+		facts = append(facts, fingerprint.EvidenceRow{
+			KeyVersion: fingerprint.EvidenceKeyVersion, Endpoint: ep, Adapter: fingerprint.AdapterOllama,
+			Model: "acme-local:8b", Digest: digest, Capability: capability,
+			Source: fingerprint.EvidenceSourceProvider, Kind: fingerprint.EvidenceKindAnswer,
+			State: fingerprint.CapProbeYes, Method: fingerprint.MethodOllamaShow, MethodVersion: 1, ObservedAt: now,
+		})
+	}
+	if err := store.Log().PublishListings(context.Background(), []fingerprint.ListingPublish{{
+		Endpoint: ep, Adapter: fingerprint.AdapterOllama, StartedAt: now,
+		Members: []fingerprint.ListingMember{{Model: "acme-local:8b", Digest: digest}}, Facts: facts,
+	}}); err != nil {
+		t.Fatalf("PublishListings: %v", err)
+	}
+	repoID, _, err := h.svc.BindRepository(newRepo(t))
+	if err != nil {
+		t.Fatalf("BindRepository: %v", err)
+	}
+	st, err := h.svc.Status(StatusRequest{RepoEpoch: repoID.RepoEpoch, WorkspaceID: "project"})
+	if err != nil || !st.Available {
+		t.Fatalf("Status = %+v, %v; want available on Ollama's digest answers", st, err)
 	}
 }

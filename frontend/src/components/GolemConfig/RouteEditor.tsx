@@ -118,6 +118,7 @@ const copy = (code: Parameters<typeof formatSettingsDiagnostic>[0]): string =>
 
 const MODEL_INVALID = copy('model_invalid');
 const INELIGIBLE = copy('eligibility_ineligible');
+const UNVERIFIED = copy('eligibility_unknown');
 /** [#506] The Context window field holds text that is no window. */
 const WINDOW_INVALID =
   'Enter the context window as a whole number of tokens, from 1 to 2,147,483,647, or leave it blank.';
@@ -335,9 +336,9 @@ const declarationKey = (caps: readonly CapabilityName[]): string => `manual\u000
 /**
  * Reopening shows what is waiting for Apply, not the applied document
  * underneath it. A staged change whose facts match a defined model reads back
- * as that model, carrying the declared capabilities as staged; anything else
- * was declared by hand and reads back as a manual declaration, because there
- * is no other lossless way to restore it.
+ * as that model, its exposure as staged (an assertion rides on the change,
+ * #459); anything else was declared by hand and reads back as a manual
+ * declaration, because there is no other lossless way to restore it.
  */
 function seedFrom(
   staged: Change | undefined,
@@ -352,14 +353,10 @@ function seedFrom(
   if (staged?.kind === 'route') {
     const facts = staged.modelFacts;
     const listed = models.find((model) => sameModelFacts(model, facts)) ?? null;
-    // The declared capabilities on a staged route are the SELECTOR's: coalescing
-    // writes the group's authority onto every change in it. Read them from the
-    // record, never from the card, so a reopen re-stages exactly what is staged
-    // (a declaration widened by hand, or a sibling's) and keeps the card's own
-    // facts — context window, parameters, dimensions — which a declaration
-    // rebuilt from the record alone would lose.
-    // [#459] The card is the projection's own: its evidence is live, and what
-    // the user declared by hand rides on the change as its assertion.
+    // [#459] The card is the projection's own: its evidence is live and its
+    // facts (context window, parameters, dimensions) are kept. What the user
+    // stated by hand rides on the change as its assertion, and the exposure
+    // reopens as staged.
     const defined = listed;
     return {
       provider: facts.provider,
@@ -676,6 +673,26 @@ export function RouteEditor({
     ackDrops,
   };
 
+  /**
+   * [#459] What the route asserts, the only thing that writes a list: a hand
+   * declaration's set; else the selector authority's own assertion, left as
+   * it was (coalescing makes this change the group's, so it carries it); else
+   * the checklist when the user moved it away from what the model holds after
+   * the rest of the draft. Left at that, it asserts nothing, so the model's
+   * evidence keeps deciding, and unticking back withdraws an assertion.
+   */
+  const untouchedExposure =
+    defined === null ? null : canonicalCaps(exposureAfter(base, others, defined));
+  const assertion: CapabilityName[] | undefined =
+    manual !== null
+      ? exposed
+      : authority?.assertCapabilities !== undefined &&
+          sameCaps(exposed, authority.assertCapabilities)
+        ? [...authority.assertCapabilities]
+        : untouchedExposure !== null && !sameCaps(exposed, untouchedExposure)
+          ? exposed
+          : undefined;
+
   const candidate: RouteChange | null =
     facts === null || capabilityFacts === null
       ? null
@@ -686,15 +703,7 @@ export function RouteEditor({
           capabilityFacts,
           // The checked set, nothing added: what the checklist shows is what is sent.
           exposedCaps: exposed,
-          // [#459] A declaration, or an exposure other than the model's own
-          // projected one (an edit here, or a selector's staged assertion it
-          // arrived with), is an assertion and writes a list. One equal to the
-          // model's own asserts nothing, so its evidence keeps deciding, and
-          // unticking back to it withdraws an assertion.
-          ...(manual !== null ||
-          (defined !== null && !sameCaps(exposed, defined.exposedCapabilities))
-            ? { assertCapabilities: exposed }
-            : {}),
+          ...(assertion === undefined ? {} : { assertCapabilities: assertion }),
           // The select's value while `thinking` is exposed; cleared once a
           // `thinking` the selected model arrived with is unticked; kept as
           // held behind a `thinking` nothing removed ([#311], the same rule
@@ -773,8 +782,10 @@ export function RouteEditor({
    * arrival, not the row role's own resolved set: a deriving role on an owned
    * selector arrives with the owner's folded set.
    */
-  const removed = short.filter(({ cap }) => arrivalExposed.includes(cap));
-  const undeclared = short.filter(({ cap }) => !arrivalExposed.includes(cap));
+  const removed = short.filter(({ cap }) => arrivalExposed.includes(cap) && !exposed.includes(cap));
+  /** [#459] What is short but was not unticked here: a definite no, or not verified. */
+  const lacking = short.filter((s) => !removed.includes(s) && s.unverified !== true);
+  const unverified = short.filter((s) => !removed.includes(s) && s.unverified === true);
   /**
    * [#307][#349] Who else this edit CHANGES on the chosen model, measured from
    * the rest of the draft (`editReachFor`): the reach the row markers and the
@@ -1306,7 +1317,9 @@ export function RouteEditor({
     }
     // The clause the backend would refuse with, before the round trip.
     if (short.length > 0) {
-      setRefusal(`${INELIGIBLE} ${shortfallLine(short)}.`);
+      // [#459] As the backend refuses: unknown unless some answer is a no.
+      const lead = short.every((s) => s.unverified === true) ? UNVERIFIED : INELIGIBLE;
+      setRefusal(`${lead} ${shortfallLine(short)}.`);
       return;
     }
     // [W5-1] go-llm reads an empty capability list as "clear it" and derives
@@ -1460,7 +1473,12 @@ export function RouteEditor({
                 legendVisible={manual !== null}
                 required={floor}
                 owners={floorOwners}
-                declared={capabilityFacts?.caps ?? []}
+                // [#459] What the model answers yes to, or arrived exposing
+                // untouched: only a tick beyond both is the user's assertion.
+                declared={canonicalCaps([
+                  ...(capabilityFacts?.caps ?? []),
+                  ...(untouchedExposure ?? []),
+                ])}
                 model={facts?.model ?? ''}
                 selected={exposed}
                 baseline={baseline.exposed}
@@ -1726,12 +1744,21 @@ export function RouteEditor({
               <strong>{facts.model}</strong>: {shortfallLine(removed)}.
             </p>
           )}
-          {undeclared.length > 0 && (
+          {lacking.length > 0 && (
             <p className={styles.disclosureText}>
-              <strong>{facts.model}</strong> does not declare{' '}
-              <strong>{undeclared.map(({ cap }) => cap).join(', ')}</strong>:{' '}
-              {shortfallLine(undeclared)}. Pick a model that does, or mark{' '}
-              {undeclared.length === 1 ? 'it' : 'them'} here to declare that it can.
+              <strong>{facts.model}</strong>{' '}
+              {manual !== null ? 'does not declare' : 'answers no for'}{' '}
+              <strong>{lacking.map(({ cap }) => cap).join(', ')}</strong>: {shortfallLine(lacking)}.
+              Pick a model that does, or mark {lacking.length === 1 ? 'it' : 'them'} here to{' '}
+              {manual !== null ? 'declare' : 'state'} that it can.
+            </p>
+          )}
+          {unverified.length > 0 && (
+            <p className={styles.disclosureText}>
+              <strong>{facts.model}</strong> is not verified for{' '}
+              <strong>{unverified.map(({ cap }) => cap).join(', ')}</strong>:{' '}
+              {shortfallLine(unverified)}. Pick a model that is, or mark{' '}
+              {unverified.length === 1 ? 'it' : 'them'} here to state that it can.
             </p>
           )}
         </div>

@@ -31,18 +31,18 @@ import {
 import {
   changeStableID,
   exposureAfter,
+  answersAfter,
   answersOf,
+  type CapabilityAnswers,
   floorShortfalls,
   governedUseCasesOf,
   leavingRoutes,
-  meetsUseCaseFloor,
   overridesSelector,
   probeRouteChange,
   sameModelFacts,
   shortfallLine,
   withReach,
   stagedRoutes,
-  USE_CASE_FLOORS,
   type Change,
   type Draft,
   type RouteChange,
@@ -86,6 +86,8 @@ interface RouteView {
   model: string;
   think: ThinkMode;
   caps: readonly CapabilityName[];
+  /** [#459] What the model answers once applied: the floor is judged on these. */
+  answers: CapabilityAnswers;
 }
 
 /** [W6] The status sub-line: why a reached row reads Modified / Affected. */
@@ -104,20 +106,22 @@ function routeStatus(
 ): { label: string; tone: StatusTone; detail?: string } {
   // §3.3: No model and Incompatible take precedence over Modified.
   if (view === null) return { label: 'No model', tone: 'dim' };
-  if (!meetsUseCaseFloor(useCase, view.caps)) {
+  const short = floorShortfalls(view.answers, [useCase]);
+  if (short.length > 0) {
     // #493: what is missing, as visible text. A row the draft changes is one
     // Apply refuses; one it leaves alone already falls short, and Apply no
-    // longer refuses an unrelated edit for it, so it only warns.
-    const missing = (USE_CASE_FLOORS.get(useCase) ?? []).filter((cap) => !view.caps.includes(cap));
+    // longer refuses an unrelated edit for it, so it only warns. [#459] A
+    // missing answer is not verified, never incompatible.
     const changes =
       sourceReplaced ||
       markers?.modified === true ||
       markers?.affected === true ||
       reach !== undefined;
+    const definite = short.some((shortfall) => shortfall.unverified !== true);
     return {
-      label: 'Incompatible',
+      label: definite ? 'Incompatible' : 'Not verified',
       tone: changes ? 'bad' : 'warn',
-      detail: `needs ${missing.join(', ')}`,
+      detail: `needs ${short.map(({ cap }) => cap).join(', ')}`,
     };
   }
   const detail = reach === undefined ? undefined : REACH_DETAIL[reach];
@@ -571,6 +575,7 @@ export function RoutingCard({
             model: staged.modelFacts.model,
             think: staged.thinkMode,
             caps: staged.exposedCaps,
+            answers: answersOf(staged),
           }
         : staged?.kind === 'route-unassign' || applied === null
           ? null
@@ -583,6 +588,7 @@ export function RoutingCard({
               // role on its own set. Never empty: the editor and both
               // request parsers refuse an empty exposure [W5-1].
               caps: exposureAfter(base, changes, applied),
+              answers: answersAfter(base, changes, applied),
             };
     const markers = rows.get(useCase);
     const reach = routeReach.get(useCase);

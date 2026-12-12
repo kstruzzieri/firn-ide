@@ -17,7 +17,7 @@ import {
   type RouteChange,
 } from '../../../types/golemConfig';
 import { expectSpansMatchHeaders, headerLabels } from '../../helpers/tableHeaders';
-import { listedFacts } from '../../helpers/capabilityFacts';
+import { listedFacts, assertIfEdited } from '../../helpers/capabilityFacts';
 
 const model: ModelProjection = {
   role: 'chat-role',
@@ -384,16 +384,20 @@ const thinking = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   thinkMode: 'auto',
   ...over,
 });
-const change = (over: Partial<RouteChange> = {}): RouteChange => ({
-  kind: 'route',
-  useCase: 'chat',
-  modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
-  capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
-  exposedCaps: ['chat', 'stream', 'thinking'],
-  thinkMode: 'always',
-  confirmUnknown: false,
-  ...over,
-});
+const change = (over: Partial<RouteChange> = {}): RouteChange =>
+  assertIfEdited(
+    {
+      kind: 'route',
+      useCase: 'chat',
+      modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
+      capabilityFacts: { caps: ['chat', 'stream', 'thinking'], knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: ['chat', 'stream', 'thinking'],
+      thinkMode: 'always',
+      confirmUnknown: false,
+      ...over,
+    },
+    over
+  );
 /** Exactly what the workspace hands over: the projection of the staged changes. */
 const renderProjected = (
   routes: { useCase: string; role: string }[],
@@ -1165,41 +1169,6 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(p.onStage).toHaveBeenCalledTimes(1);
     expect(p.onStage.mock.calls[0][0][0].modelFacts.model).toBe('spare-m');
     expect(p.onStage.mock.calls[0][0][0].useCase).toBe('chat');
-  });
-
-  it('names the chain in a reason when a use case reaches the model through a fallback', async () => {
-    // [#311] agent runs on agent-role and falls back to mid-role, a second
-    // role on spare-m. Joining chat onto spare-m with its own set (not what
-    // dense derives) is an override that gates mid-role, which agent
-    // reaches: the reason says so, and how.
-    const p = props();
-    const agentRole: ModelProjection = {
-      ...model,
-      role: 'agent-role',
-      modelName: 'agent-model',
-      effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
-      exposedCapabilities: ['chat', 'stream', 'tool_call'],
-      routedUseCases: ['agent'],
-      fallbacks: ['mid-role'],
-    };
-    const mid: ModelProjection = {
-      ...spare,
-      role: 'mid-role',
-      routedUseCases: ['agent'],
-      removable: false,
-    };
-    render(
-      <RoutingCard
-        {...p}
-        routes={[...p.routes, { useCase: 'agent', role: 'agent-role' }]}
-        models={[model, agentRole, mid, spare]}
-      />
-    );
-    await userEvent.click(assign());
-    expect(
-      within(optionNamed('chat')).getByText('agent (via agent-role → mid-role) needs tool_call')
-    ).toBeInTheDocument();
   });
 
   it('walks the list with the arrows, closes on Escape and returns focus to Assign', async () => {

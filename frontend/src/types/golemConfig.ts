@@ -119,8 +119,9 @@ export interface RouteChange {
   modelFacts: ModelFacts;
   /**
    * [#459] The model's counted evidence when the change was staged (or a
-   * manual declaration's own set). Display only: the backend reads its own
-   * evidence for every gate, never these.
+   * manual declaration's own set). Selector-scoped like the exposure (every
+   * staged route onto one model sends the same), but never read for a gate:
+   * the backend judges every floor on its own evidence.
    */
   capabilityFacts: CapabilityFacts;
   exposedCaps: CapabilityName[];
@@ -1558,6 +1559,8 @@ export interface ReachGroup {
   staged: { exposedCaps: CapabilityName[]; thinkMode: ThinkMode };
   /** [#459] What the selector will answer once applied (answersOf the authority). */
   answers: CapabilityAnswers;
+  /** [#459] The authority asserts its list: Apply writes it. */
+  asserts: boolean;
   /** Staging order. */
   edited: ReachEdit[];
   /** Edited use cases whose applied model is not this selector. Sorted. */
@@ -1844,7 +1847,11 @@ function selectorGroups(
         const current = currentOf(change);
         return (
           !(current !== undefined && sameModelFacts(current, change.modelFacts)) &&
-          assertsOverride(base, staged, { ...change, exposedCaps: authority.exposedCaps })
+          assertsOverride(base, staged, {
+            ...change,
+            exposedCaps: authority.exposedCaps,
+            assertCapabilities: authority.assertCapabilities,
+          })
         );
       })
       .map(changeStableID);
@@ -1926,11 +1933,11 @@ const listHoldersAt = (
     }
     if (fromSelector && current !== undefined && sameModelFacts(current, change.modelFacts))
       continue;
-    const derived = TYPE_DERIVED_CAPABILITIES[change.modelFacts.type];
+    // [#459] As the backend writes them: a list only for the change's own
+    // assertion, or when a retarget in place re-sends the selector's only one.
     const inPlace = fromSelector && !forked && role !== undefined;
     const asserts =
-      !sameCaps(exposure, derived) ||
-      [...holders.values()].some((caps) => !sameCaps(caps, derived)) ||
+      change.assertCapabilities !== undefined ||
       (inPlace && holders.size === 1 && holders.has(role));
     if (inPlace) {
       if (asserts) holders.set(role, exposure);
@@ -1943,24 +1950,20 @@ const listHoldersAt = (
 };
 
 /**
- * [#311] Whether a join's exposure becomes an explicit, selector-wide override
- * in the request — the backend's `assertedCapabilities`, mirrored: no when the
- * exposure is what the model type derives and every role holding a list on
- * the selector, as the backend meets them when this change runs
- * (`listHoldersAt`), holds that same derived list — what every earlier Firn
- * wrote on every move, which owns nothing the type does not resolve — unless
- * the change is a retarget in place (a type change on the same model) of the
- * selector's only list holder, which re-sends its list rather than let
- * SetRoleModel clear the selector's last one; yes otherwise. Only an asserted
- * override widens upstream's eligibility gate to the selector's other roles.
+ * [#311][#459] Whether a join writes an explicit, selector-wide list in the
+ * request, the backend's `assertedCapabilities` mirrored: yes for the user's
+ * assertion; else only for a retarget in place (a type change on the same
+ * model) of the selector's only list holder, which re-sends that list rather
+ * than let SetRoleModel clear it. An unasserted join writes nothing, so the
+ * model's evidence (an owner's list included) keeps answering. Only a written
+ * list widens upstream's eligibility gate to the selector's other roles.
  */
 const assertsOverride = (
   base: DraftBaseProjection,
   staged: ReadonlyMap<string, RouteChange>,
   change: RouteChange
 ): boolean => {
-  const derived = TYPE_DERIVED_CAPABILITIES[change.modelFacts.type];
-  if (!sameCaps(change.exposedCaps, derived)) return true;
+  if (change.assertCapabilities !== undefined) return true;
   const holders = listHoldersAt(
     base,
     staged,
@@ -1968,7 +1971,6 @@ const assertsOverride = (
     change.exposedCaps,
     changeStableID(change)
   );
-  if ([...holders.values()].some((caps) => !sameCaps(caps, derived))) return true;
   const ownRole = base.routes.find((route) => route.useCase === change.useCase)?.role;
   const current = ownRole === undefined ? undefined : base.models.find((m) => m.role === ownRole);
   const inPlace =
@@ -2008,8 +2010,29 @@ const writesSelectorCaps = (
       change.kind === 'route' &&
       change.modelFacts.provider === selector.provider &&
       change.modelFacts.model === selector.model &&
-      assertsOverride(base, staged, { ...change, exposedCaps: authority.exposedCaps })
+      assertsOverride(base, staged, {
+        ...change,
+        exposedCaps: authority.exposedCaps,
+        assertCapabilities: authority.assertCapabilities,
+      })
   );
+};
+
+/**
+ * [#459] What `role`'s model answers after the draft: the list a staged
+ * assertion writes on its selector (answering every capability), else the
+ * model's projected evidence.
+ */
+export const answersAfter = (
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  role: ModelProjection
+): CapabilityAnswers => {
+  const authority = selectorAuthority(role, changes);
+  return authority?.assertCapabilities !== undefined &&
+    writesSelectorCaps(base, changes, { provider: role.provider, model: role.modelName })
+    ? { caps: authority.assertCapabilities, knownCaps: CAPABILITY_NAMES }
+    : role.capabilityFacts;
 };
 
 /** What a role on a selector shows: its exposure and its Think mode. */
@@ -2535,6 +2558,7 @@ function reachGroupsOf(
         thinkMode: authority.thinkMode,
       },
       answers: answersOf(authority),
+      asserts: authority.assertCapabilities !== undefined,
       edited,
       joins,
       sameModel: sameModel.sort(compareString),
@@ -3010,11 +3034,6 @@ export const withReach = (
   });
 
 /**
- * What `caps` is missing against the floors of `useCases`, in canonical
- * capability order; the use cases keep the order they were given (the edited
- * one first, from `governedUseCasesOf`). Empty means the model can serve them all.
- */
-/**
  * [#459] What a route change's model will answer for each capability: the
  * user's assertion, which answers every capability, else the model's counted
  * evidence (an owner's list on the selector is in that evidence as explicit).
@@ -3028,13 +3047,6 @@ export const answersOf = (change: RouteChange): CapabilityAnswers =>
   change.assertCapabilities === undefined
     ? change.capabilityFacts
     : { caps: change.assertCapabilities, knownCaps: CAPABILITY_NAMES };
-
-/** go-llm's offline type floor (config's derived capabilities by type), openai-compat only. */
-const TYPE_FLOOR: Record<ModelType, readonly CapabilityName[]> = {
-  dense: ['chat', 'generate', 'stream'],
-  moe: ['chat', 'generate', 'stream'],
-  embedding: ['embed'],
-};
 
 /**
  * [#459] What a model will answer once a role of `type` joins its selector:
@@ -3055,7 +3067,7 @@ export function routeFactsOf(
     return facts;
   }
   const typed = new Set(
-    TYPE_FLOOR[type].filter((cap) => {
+    TYPE_DERIVED_CAPABILITIES[type].filter((cap) => {
       const entry = evidence.find((e) => e.capability === cap);
       return entry === undefined || entry.state === 'unknown' || entry.state === 'inconclusive';
     })
@@ -3075,9 +3087,11 @@ export const requestFactsOf = (
 });
 
 /**
- * Every floor capability `answers` does not say yes to, with the use cases
- * that need it. One no source answered is `unverified` — not verified, never a
- * no, and Apply refuses it all the same (#459).
+ * Every floor capability `answers` does not say yes to, in canonical order,
+ * with the use cases that need it in the order given (the edited one first,
+ * from `governedUseCasesOf`); empty means the model serves them all. One no
+ * source answered is `unverified` — not verified, never a no, and Apply
+ * refuses it all the same (#459).
  */
 export function floorShortfalls(
   answers: CapabilityAnswers,
@@ -3114,12 +3128,6 @@ export const shortfallLine = (short: readonly FloorShortfall[]): string =>
       return `${named.join(', ')} need${useCases.length === 1 ? 's' : ''} ${cap}`;
     })
     .join('; ');
-
-/** [#459] A shortfall line that says which answers are missing rather than no. */
-export const shortfallLineWithState = (short: readonly FloorShortfall[]): string => {
-  const line = shortfallLine(short);
-  return short.some((s) => s.unverified === true) ? `${line} (not verified)` : line;
-};
 
 /**
  * The request the draft currently means, validated by the same parser that

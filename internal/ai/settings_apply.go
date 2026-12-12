@@ -2074,11 +2074,14 @@ func noAccountRefusal(name string) *SettingsApplyResult {
 // selector-wide state and refuses to remove the last role supplying it
 // (selectorStateDrop) while siblings depend on it — siblings a Firn since
 // #311 joined with no list of their own, beside exactly such a redundant
-// one. Cleared under that condition, the list leaves every survivor
-// resolving the same set it did. A list a sibling of another type would
-// resolve differently without is left alone, and so is a role whose slots
-// value no sibling holds (the rewrite clears slots, and the removal guard
-// would otherwise lose that one too): go-llm's refusal stands for both.
+// one. A list a sibling of another type would resolve differently without is
+// left alone, and so is a role whose slots value no sibling holds (the rewrite
+// clears slots, and the removal guard would otherwise lose that one too):
+// go-llm's refusal stands for both. Since #459 a list also answers no for
+// every capability it leaves out, so it is cleared only when every in-scope
+// floor a survivor serves gets the same verdict from the evidence without it
+// (sameSurvivorVerdicts): a deliberate no is never traded for a catalog or
+// checked yes on a route that needs it.
 func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *applyGates) *SettingsApplyResult {
 	cfg := doc.Config()
 	m, ok := cfg.Models[role]
@@ -2113,7 +2116,10 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 	// The facts for upstream's gate are what the selector will answer once
 	// the list is gone: go-llm's evidence without it (#459).
 	unlisted := withoutLists(cfg, selector)
-	caps, known := gates.selectorMasks(unlisted, selector, m.Type)
+	if !sameSurvivorVerdicts(cfg, unlisted, role, selector, gates) {
+		return nil // the list answers differently from the evidence: go-llm's refusal stands
+	}
+	caps, known := gates.selectorMasks(unlisted, selector, m.Type, role)
 	if _, err := doc.SetRoleModel(role, config.ModelFacts{
 		Key:           provider.ModelKey{Provider: m.Provider, Model: m.Name},
 		Type:          m.Type,
@@ -2131,6 +2137,26 @@ func dropRedundantListBeforeRemoval(doc *config.Document, role string, gates *ap
 		return actionDiagnostics(err)
 	}
 	return nil
+}
+
+// sameSurvivorVerdicts reports whether every in-scope floored use case a role
+// left on selector serves gets the same verdict with role's list in withList
+// as with none in without (#459).
+func sameSurvivorVerdicts(withList, without *config.Config, role string, selector modelSelector, gates *applyGates) bool {
+	evWith, evWithout := gates.evidence(withList), gates.evidence(without)
+	routed, _ := roleUsage(withList)
+	for other, m := range withList.Models {
+		if other == role || (modelSelector{provider: m.Provider, model: m.Name}) != selector {
+			continue
+		}
+		for _, useCase := range routed[other] {
+			floor, ok := firnUseCaseFloors[useCase]
+			if ok && gates.inScope(useCase) && evWith.verdict(selector, floor) != evWithout.verdict(selector, floor) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // applyRoutePlans runs the role-level mutations, binding each role it creates
@@ -2191,7 +2217,7 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 	}
 	for _, plan := range overrides {
 		cfg := doc.Config()
-		caps, known := gates.selectorMasks(cfg, plan.selector, plan.change.ModelFacts.Type)
+		caps, known := gates.selectorMasks(cfg, plan.selector, plan.change.ModelFacts.Type, "")
 		// The user's assertion, else the list the selector already holds:
 		// RoleOverrides replaces the whole value, so nil would CLEAR an
 		// owner's list that a Think-only edit never touched, and a list here
@@ -2337,7 +2363,11 @@ func roleFacts(change Change) config.ModelFacts {
 // (#459). Upstream reads them only where no explicit list, sent or
 // inherited, answers instead.
 func roleOptions(cfg *config.Config, plan routePlan, gates *applyGates) (config.SetRoleModelOpts, error) {
-	caps, known := gates.selectorMasks(cfg, plan.selector, plan.change.ModelFacts.Type)
+	moved := ""
+	if plan.action == routeRetarget {
+		moved = plan.role
+	}
+	caps, known := gates.selectorMasks(cfg, plan.selector, plan.change.ModelFacts.Type, moved)
 	return config.SetRoleModelOpts{
 		Requirements: gates.floors(),
 		Caps:         caps,
@@ -2424,9 +2454,10 @@ func soleListHolder(cfg *config.Config, role string, selector modelSelector) boo
 // yet, so only an asserted override gates anything. Capabilities: the
 // asserted override with full knowledge; else an owner's override on the
 // selector (the role a retarget moves is not its own sibling); else the
-// change's own capability facts under their known mask. Use cases: every
-// default whose chain contains a gated role (roleUsage), as aggregateVerdict
-// walks them.
+// server's evidence for the selector (selectorMasks, #459), never the
+// request's facts. Use cases: every default whose chain contains a gated role
+// (roleUsage), as aggregateVerdict walks them. An unknown on a floored use
+// case refuses as unknown; only a floorless one can be confirmed.
 func refuseIneligible(cfg *config.Config, plan routePlan, asserted []string, caps, known provider.Capability, gates *applyGates) *SettingsApplyResult {
 	if gates.isDry() {
 		return nil

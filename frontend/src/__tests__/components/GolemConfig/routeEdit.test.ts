@@ -424,6 +424,7 @@ describe('card helpers', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
       capabilityFacts: { caps: GPT5, knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: GPT5,
+      assertCapabilities: GPT5, // [#459] an exposure the roles lack: the user's edit
       thinkMode: '',
       confirmUnknown: false,
     });

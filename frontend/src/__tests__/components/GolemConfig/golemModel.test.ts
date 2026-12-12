@@ -92,6 +92,7 @@ describe('golemSummary', () => {
 describe('capabilityAnswers', () => {
   it('[#459] says each answer and where it came from', () => {
     const facts = derivedFacts(['chat', 'generate', 'stream']);
+    facts.evidence[0] = { capability: 'chat', state: 'yes', source: 'type', method: 'type:dense' };
     facts.evidence[4] = {
       capability: 'tool_call',
       state: 'yes',

@@ -247,6 +247,7 @@ describe('RoutingCard rows', () => {
         modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
         capabilityFacts: other.capabilityFacts,
         exposedCaps: ['chat'],
+        assertCapabilities: ['chat'], // [#459] the narrowed checklist is asserted
         thinkMode: '',
         confirmUnknown: false,
       }),
@@ -2936,10 +2937,12 @@ describe('RouteEditor', () => {
         .focus()
     );
 
-    await userEvent.keyboard('{Home}'); // gpt-5 — the card agent already sits on
+    // [#459] Previewing gpt-5, the card agent sits on: a pick asserts no
+    // list, so only chat's floor applies and tool_call is not required.
+    await userEvent.keyboard('{Home}');
     expect(strip()).toHaveAttribute('data-state', 'previewing');
-    const shared = within(strip()).getByRole('group', { name: 'Required by chat and agent' });
-    expect(within(shared).getByRole('checkbox', { name: 'tool_call, required' })).toBeChecked();
+    const shared = within(strip()).getByRole('group', { name: 'Required by chat' });
+    expect(within(shared).queryByRole('checkbox', { name: 'tool_call, required' })).toBeNull();
 
     await userEvent.keyboard('{End}'); // gpt-5-lone — no siblings
     const lone = within(strip()).getByRole('group', { name: 'Required by chat' });
@@ -4303,6 +4306,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      // [#459] The join asserts its list, so Apply writes it on the selector.
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: true,
     };
@@ -4343,6 +4348,8 @@ describe('RouteEditor union floor (wave 4c)', () => {
       modelFacts: { provider: 'hosted', model: 'gpt-5-mini', type: 'dense' },
       capabilityFacts: { caps: ['chat', 'stream'], knownCaps: [...CAPABILITY_NAMES] },
       exposedCaps: ['chat', 'stream'],
+      // [#459] The join asserts its list, so Apply writes it on the selector.
+      assertCapabilities: ['chat', 'stream'],
       thinkMode: '',
       confirmUnknown: true,
     };
@@ -4504,8 +4511,9 @@ describe('RouteEditor union floor (wave 4c)', () => {
     }
   );
 
-  it('hides a card its own selector siblings refuse, and names the sibling', async () => {
-    // gpt-5-mid serves chat's floor, but agent is routed to it and needs tool_call.
+  it('[#459] offers a card whose selector siblings fall short: picking it asserts nothing', async () => {
+    // Picking gpt-5-mid for chat writes no list there, so agent (on the same
+    // model, short of tool_call) is not this change's to gate.
     const mid = model({ role: 'agent-role', modelName: 'gpt-5-mid', routedUseCases: ['agent'] });
     renderRouting({
       routes: [
@@ -4515,44 +4523,10 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [model(), mid, other],
     });
     await openRoute('chat');
-    // The band's own line names only what EVERY card serves…
     expect(screen.getByText('Model — every card below can serve chat')).toBeInTheDocument();
-    // …(cards are role-alpha within the provider: chat-role, then other-role)…
-    expect(names()).toEqual(['gpt-5-mini', 'gpt-5']);
-    // …and the card agent already uses says why it is out.
-    await userEvent.click(screen.getByRole('button', { name: /1 model is not eligible/ }));
-    expect(within(cardNamed('gpt-5-mid')).getByText('agent needs tool_call')).toBeInTheDocument();
+    expect(names().sort()).toEqual(['gpt-5', 'gpt-5-mid', 'gpt-5-mini']);
+    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
   });
-
-  it('names the chain on a card a sibling reaches through a fallback', async () => {
-    // [#311] agent runs on agent-role and falls back to mid-role. gpt-5-mid
-    // serves chat's floor, but a join exposing its set (not what dense
-    // derives) is an override that gates mid-role, which agent reaches: the
-    // card's verdict names agent and how it gets there.
-    const agentRole = model({
-      role: 'agent-role',
-      modelName: 'agent-model',
-      effectiveCapabilities: ['chat', 'stream', 'tool_call'],
-      capabilityFacts: listedFacts(['chat', 'stream', 'tool_call']),
-      exposedCapabilities: ['chat', 'stream', 'tool_call'],
-      routedUseCases: ['agent'],
-      fallbacks: ['mid-role'],
-    });
-    const mid = model({ role: 'mid-role', modelName: 'gpt-5-mid', routedUseCases: ['agent'] });
-    renderRouting({
-      routes: [
-        { useCase: 'chat', role: 'chat-role' },
-        { useCase: 'agent', role: 'agent-role' },
-      ],
-      models: [model(), agentRole, mid, other],
-    });
-    await openRoute('chat');
-    await userEvent.click(screen.getByRole('button', { name: /1 model is not eligible/ }));
-    expect(
-      within(cardNamed('gpt-5-mid')).getByText('agent (via agent-role → mid-role) needs tool_call')
-    ).toBeInTheDocument();
-  });
-
   it('names no chain for the edited use case itself when it would move onto its fallback model', async () => {
     // [#311] agent runs on front-role and falls back to pro-role on deepseek.
     // Promoting deepseek to agent's own model routes agent there directly,
@@ -4619,7 +4593,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     );
   });
 
-  it('locks a sibling floor in the exposure checklist once the card is chosen', async () => {
+  it('[#459] leaves a sibling floor free in the exposure checklist when the pick asserts nothing', async () => {
     const { onStage } = renderRouting({
       routes: [
         { useCase: 'chat', role: 'chat-role' },
@@ -4630,42 +4604,33 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await openRoute('chat');
     await pickModel('gpt-5');
 
+    // [#459] The pick asserts nothing, so agent's floor is not this change's:
+    // tool_call arrives checked and stays free, and Done sends no assertion.
     const caps = screen.getByRole('group', { name: 'Capabilities exposed to chat — from gpt-5' });
-    const toolCall = within(caps).getByRole('checkbox', { name: 'tool_call, required' });
+    const toolCall = within(caps).getByRole('checkbox', { name: /^tool_call/ });
     expect(toolCall).toBeChecked();
-    expect(toolCall).toBeDisabled();
-    expect(
-      within(caps).getByRole('group', { name: 'Required by chat and agent' })
-    ).toBeInTheDocument();
+    expect(toolCall).toBeEnabled();
+    expect(within(caps).getByRole('group', { name: 'Required by chat' })).toBeInTheDocument();
     await stage();
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual(['chat', 'stream', 'tool_call']);
+    expect(onStage.mock.calls[0][0][0].assertCapabilities).toBeUndefined();
   });
 
   it('footnotes an exposure the card does not list and describes the chip with it', async () => {
-    // A sandbox-like model: its card declares chat/generate/stream, but the
-    // applied exposure also carries tool_call — a hand-ticked assertion the
-    // card does not back. Sharing chat-role with agent puts tool_call on the
-    // floor too (from agent+chat), so the chip is required and asserted —
-    // footnoted, and still enabled.
+    // [#459] A tick beyond what the model answers yes to and what the route
+    // arrived exposing is the user's own assertion.
     const sandbox = model({
       modelName: 'sandbox',
       effectiveCapabilities: ['chat', 'generate', 'stream'],
       capabilityFacts: listedFacts(['chat', 'generate', 'stream']),
-      exposedCapabilities: ['chat', 'generate', 'stream', 'tool_call'],
-      routedUseCases: ['chat', 'agent'],
+      exposedCapabilities: ['chat', 'generate', 'stream'],
+      routedUseCases: ['chat'],
     });
-    renderRouting({
-      routes: [
-        { useCase: 'chat', role: 'chat-role' },
-        { useCase: 'agent', role: 'chat-role' },
-      ],
-      models: [sandbox],
-    });
+    renderRouting({ routes: [{ useCase: 'chat', role: 'chat-role' }], models: [sandbox] });
     await openRoute('chat');
 
     const caps = screen.getByRole('group', { name: 'Capabilities exposed to chat — from sandbox' });
-    // Exposed by hand, not by the card: checked, footnoted, and — the lock is
-    // the card's, not the tick's — still enabled, so the assertion can be undone.
+    await userEvent.click(within(caps).getByRole('checkbox', { name: /^tool_call/ }));
     const toolCall = within(caps).getByRole('checkbox', {
       name: "tool_call, not on the model's card",
     });
@@ -4677,7 +4642,6 @@ describe('RouteEditor union floor (wave 4c)', () => {
       "* Turned on by hand, not on sandbox's card: tool_call. Golem does not check; if the model cannot really do it, the routes that need it fail when they try."
     );
   });
-
   it('never asserts a floor cap the applied model lacks: it names the shortfall and refuses', async () => {
     // agent on gpt-5-mini (the Incompatible row): tool_call is required but NOT
     // declared, so nothing ticks it for the user. Ticking it is an explicit
@@ -4693,9 +4657,9 @@ describe('RouteEditor union floor (wave 4c)', () => {
     });
     expect(within(caps).getByLabelText('tool_call')).not.toBeChecked();
     expect(within(caps).getByLabelText('tool_call')).toBeEnabled();
-    const notice = screen.getByText(/does not declare/);
+    const notice = screen.getByText(/answers no for/);
     expect(notice).toHaveTextContent(
-      'gpt-5-mini does not declare tool_call: agent needs tool_call. Pick a model that does, or mark it here to declare that it can.'
+      'gpt-5-mini answers no for tool_call: agent needs tool_call. Pick a model that does, or mark it here to state that it can.'
     );
     expect(notice.closest('[data-tone]')).toHaveAttribute('data-tone', 'blocking');
     // Nothing differs from the row yet, so there is no Done to refuse: the
@@ -4704,7 +4668,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     expect(onStage).not.toHaveBeenCalled();
 
     await userEvent.click(within(caps).getByLabelText('tool_call'));
-    expect(screen.queryByText(/does not declare/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/answers no for/)).not.toBeInTheDocument();
     // Ticking it asserts it: the model still does not declare it, so the chip
     // is footnoted (not on the model's card) and stays enabled — an assertion
     // the user may take back; unticking it brings the refusal straight back.
@@ -4715,7 +4679,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     expect(toolCall).toBeEnabled();
     await userEvent.click(toolCall);
     expect(toolCall).not.toBeChecked();
-    expect(screen.getByText(/does not declare/)).toBeInTheDocument();
+    expect(screen.getByText(/answers no for/)).toBeInTheDocument();
     await userEvent.click(toolCall);
     await stage();
     expect(onStage.mock.calls[0][0][0].exposedCaps).toEqual(['chat', 'stream', 'tool_call']);

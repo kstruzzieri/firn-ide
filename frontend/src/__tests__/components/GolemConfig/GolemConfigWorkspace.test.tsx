@@ -18,6 +18,7 @@ import {
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
 } from '../../../wails/bindings';
+import { derivedFacts, listedFacts } from '../../helpers/capabilityFacts';
 
 const testRevision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -723,15 +724,40 @@ describe('GolemConfigWorkspace', () => {
     expect(within(row).getByText('No model')).toBeInTheDocument();
   });
 
-  it('marks a route whose exposed capabilities miss the use-case floor as Incompatible', async () => {
+  it('marks a route whose model answers no to a floor capability as Incompatible', async () => {
+    // [#459] The row reads the model's evidence: a list without tool_call is a no.
     resolve({
       ...readyProjection,
-      models: [model({ exposedCapabilities: ['chat', 'stream'] })],
+      models: [
+        model({
+          effectiveCapabilities: ['chat', 'stream'],
+          capabilityFacts: listedFacts(['chat', 'stream']),
+          exposedCapabilities: ['chat', 'stream'],
+        }),
+      ],
     });
     render(<GolemConfigWorkspace onClose={() => {}} />);
 
     const row = await screen.findByTestId('route-row-agent');
     expect(within(row).getByText('Incompatible')).toBeInTheDocument();
+  });
+
+  it('[#459] marks a route whose model has no answer for a floor capability as Not verified', async () => {
+    resolve({
+      ...readyProjection,
+      models: [
+        model({
+          effectiveCapabilities: ['chat', 'generate', 'stream'],
+          capabilityFacts: derivedFacts(['chat', 'generate', 'stream']),
+          exposedCapabilities: ['chat', 'generate', 'stream'],
+        }),
+      ],
+    });
+    render(<GolemConfigWorkspace onClose={() => {}} />);
+
+    const row = await screen.findByTestId('route-row-agent');
+    expect(within(row).getByText('Not verified')).toBeInTheDocument();
+    expect(within(row).queryByText('Incompatible')).not.toBeInTheDocument();
   });
 
   it('lists defined models that no use case routes to', async () => {

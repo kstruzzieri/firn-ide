@@ -154,7 +154,8 @@ function reachDeltaLine(group: ReachGroup): ReactNode {
     group.factsChanged.length > 0 ? `declares ${group.factsChanged.join(', ')}` : null,
   ].filter((part) => part !== null);
   if (parts.length > 0) return joinNodes(parts, ' · ');
-  return `re-asserts ${capsLine()}${thinkLine()}`;
+  // [#459] Only an assertion writes a list; a change with none keeps the set.
+  return `${group.asserts ? 're-asserts' : 'keeps'} ${capsLine()}${thinkLine()}`;
 }
 
 /** K: every route some group reaches, counted once. */

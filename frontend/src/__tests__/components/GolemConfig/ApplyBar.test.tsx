@@ -11,7 +11,7 @@ import {
   type DraftBaseProjection,
   type RouteChange,
 } from '../../../types/golemConfig';
-import { listedFacts } from '../../helpers/capabilityFacts';
+import { listedFacts, assertIfEdited } from '../../helpers/capabilityFacts';
 
 // ---------------------------------------------------------------------------
 // Wave 6: the bar groups route changes by the model they land on and says
@@ -64,16 +64,20 @@ const base: DraftBaseProjection = {
     modelRow({ role: 'coding-role', modelName: 'gpt-coder', routedUseCases: ['completion'] }),
   ],
 };
-const route = (over: Partial<RouteChange> = {}): RouteChange => ({
-  kind: 'route',
-  useCase: 'agent',
-  modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
-  capabilityFacts: { caps: GPT5, knownCaps: [...CAPABILITY_NAMES] },
-  exposedCaps: [...GPT5, 'generate'],
-  thinkMode: 'auto',
-  confirmUnknown: false,
-  ...over,
-});
+const route = (over: Partial<RouteChange> = {}): RouteChange =>
+  assertIfEdited(
+    {
+      kind: 'route',
+      useCase: 'agent',
+      modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+      capabilityFacts: { caps: GPT5, knownCaps: [...CAPABILITY_NAMES] },
+      exposedCaps: [...GPT5, 'generate'],
+      thinkMode: 'auto',
+      confirmUnknown: false,
+      ...over,
+    },
+    over
+  );
 const toGpt6 = (useCase: string): RouteChange =>
   route({
     useCase,

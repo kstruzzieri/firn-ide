@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kstruzzieri/go-llm/config"
 	"github.com/kstruzzieri/go-llm/configview"
@@ -34,24 +35,35 @@ const (
 const keyNotHeld = "${FIRN_KEY_NOT_HELD}"
 
 // evidenceStore is the Service's handle on go-llm's shared capability store
-// (fingerprint.OpenSharedStore, go-llm#734). Firn only reads it. The store is
-// opened on the first read, with the bound repository root so a data
-// directory inside the repository degrades to memory-only exactly as Golem
-// treats it, and reopened on the next read after the root changes.
+// (fingerprint.OpenSharedStore, go-llm#734). Firn writes no evidence to it in
+// #459; opening it does write, as golem's own open does: it creates the file
+// if absent, migrates it to the pinned go-llm's schema and prunes rows past
+// retention. It is opened on the first read, with the bound repository root
+// so a data directory inside the repository degrades to memory-only exactly
+// as Golem treats it, and reopened on the next read after the root changes.
+// A store that fell back to memory or opened disabled is tried again after
+// storeRetryInterval, so a transient failure (a busy migration) does not hide
+// saved answers for the rest of the session. #495 adds its publish here, under
+// mu, so reads and the publish share the one handle.
 //
-// ponytail: a root change reopens the store, which drops a memory-only store's
-// answers. Firn writes none in #459; #496 (checks) revisits this if it keeps
-// session answers there.
+// ponytail: a reopen drops a memory-only store's answers. Firn writes none in
+// #459; #496 (checks) revisits this if it keeps session answers there.
 type evidenceStore struct {
-	mu     sync.Mutex
-	getenv func(string) string
-	root   string
-	store  *fingerprint.SharedStore
-	closed bool
+	mu       sync.Mutex
+	getenv   func(string) string
+	now      func() time.Time
+	root     string
+	store    *fingerprint.SharedStore
+	openedAt time.Time
+	closed   bool
 }
 
+// storeRetryInterval is how long a memory-only or disabled store is kept
+// before the file is tried again.
+const storeRetryInterval = 30 * time.Second
+
 func newEvidenceStore(getenv func(string) string) *evidenceStore {
-	return &evidenceStore{getenv: getenv}
+	return &evidenceStore{getenv: getenv, now: time.Now}
 }
 
 // rebind records the repository root the next open validates against.
@@ -77,6 +89,11 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 		fn(nil, capabilityStoreDisabled)
 		return
 	}
+	if e.store != nil && e.store.Status() != fingerprint.StoreFile && e.now().Sub(e.openedAt) >= storeRetryInterval {
+		if err := e.closeLocked(); err != nil {
+			log.Printf("ai: capability store close before retry: %v", err)
+		}
+	}
 	if e.store == nil {
 		s, err := fingerprint.OpenSharedStore(ctx, e.getenv, e.root)
 		if err != nil {
@@ -89,7 +106,7 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 			// Backend log only: the warning can name a path.
 			log.Printf("ai: capability store: %s", w)
 		}
-		e.store = s
+		e.store, e.openedAt = s, e.now()
 	}
 	status := string(e.store.Status())
 	if r := e.store.Log(); r != nil {
@@ -282,11 +299,18 @@ const prospectiveRole = "\x00firn-prospective"
 // joining an embedding model's selector adds chat, generate and stream), and
 // an explicit list on the selector still answers for every capability. The
 // copy is only ever explained, never saved or sent with.
-func withSelector(cfg *config.Config, sel modelSelector, modelType string) *config.Config {
+//
+// role, when non-empty, is the role a retarget moves: it is the one that
+// joins, so it leaves its old model and type behind rather than adding its
+// new type beside its old one.
+func withSelector(cfg *config.Config, sel modelSelector, modelType, role string) *config.Config {
 	out := *cfg
 	out.Models = maps.Clone(cfg.Models)
 	if out.Models == nil {
 		out.Models = map[string]config.ModelConfig{}
+	}
+	if role != "" {
+		delete(out.Models, role)
 	}
 	out.Models[prospectiveRole] = config.ModelConfig{Name: sel.model, Provider: sel.provider, Type: modelType}
 	return &out

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -436,5 +437,53 @@ func TestEvidenceUnsavedAnswerOpensNoGate(t *testing.T) {
 	facts, _ := projectEvidence(ev.models[hostedSel])
 	if slices.Contains(facts.Caps, "tool_call") || !facts.Evidence[4].Unsaved {
 		t.Fatalf("projected facts = %+v, want tool_call shown as not saved and not counted", facts)
+	}
+}
+
+func TestProjectTimeDropsWhatRFC3339CannotWrite(t *testing.T) {
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Time{}, ""},
+		{time.Date(2026, 12, 12, 10, 0, 0, 0, time.FixedZone("x", 3600)), "2026-12-12T09:00:00Z"},
+		{time.Date(12026, 1, 1, 0, 0, 0, 0, time.UTC), ""},
+		{time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), ""},
+	} {
+		if got := projectTime(tc.at); got != tc.want {
+			t.Errorf("projectTime(%v) = %q, want %q", tc.at, got, tc.want)
+		}
+	}
+}
+
+// A store that fell back to memory is tried again, so a transient failure
+// does not hide saved answers for the rest of the session.
+func TestEvidenceStoreRetriesAFallbackStore(t *testing.T) {
+	data := t.TempDir()
+	blocker := filepath.Join(data, "golem")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	es := newEvidenceStore(evidenceEnv(data))
+	es.now = func() time.Time { return now }
+	t.Cleanup(func() { _ = es.close() })
+	status := func() string {
+		var got string
+		es.read(context.Background(), func(_ fingerprint.EvidenceReader, s string) { got = s })
+		return got
+	}
+	if got := status(); got == capabilityStoreFile {
+		t.Fatalf("status = %q with the data path blocked, want a fallback", got)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got == capabilityStoreFile {
+		t.Fatal("retried before the interval")
+	}
+	now = now.Add(storeRetryInterval)
+	if got := status(); got != capabilityStoreFile {
+		t.Fatalf("status after the interval = %q, want file", got)
 	}
 }

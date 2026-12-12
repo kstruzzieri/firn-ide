@@ -379,6 +379,128 @@ describe('parseSettingsProjection', () => {
       },
     ],
     [
+      'caps that count a yes whose save failed',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[4] = {
+          capability: 'tool_call',
+          state: 'yes',
+          source: 'probe',
+          unsaved: true,
+        };
+      },
+    ],
+    [
+      'an explicit false a producer omits',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          stale: false,
+        };
+      },
+    ],
+    [
+      'an evidence method nope',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          method: 'nope',
+        };
+      },
+    ],
+    [
+      'an evidence method catalog:',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          method: 'catalog:',
+        };
+      },
+    ],
+    [
+      'an evidence method type:',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          method: 'type:',
+        };
+      },
+    ],
+    [
+      'a flag status outside 400 and 422',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          flag: { cause: 'run_refused', status: 500 },
+        };
+      },
+    ],
+    [
+      'an other-adapter answer with a detail',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[0] = {
+          capability: 'chat',
+          state: 'yes',
+          source: 'explicit',
+          otherAdapter: { adapter: 'ollama', state: 'yes', detail: 'tool_called' },
+        };
+      },
+    ],
+    [
+      'a history with no provider',
+      (v: Record<string, unknown>) => {
+        const facts = (v.models as Record<string, unknown>[])[0].capabilityFacts as Record<
+          string,
+          unknown
+        >;
+        (facts.evidence as Record<string, unknown>[])[4] = {
+          capability: 'tool_call',
+          state: 'unknown',
+          source: 'history',
+          history: { provider: '', state: 'yes' },
+        };
+        facts.caps = ['chat', 'stream'];
+        facts.knownCaps = ['chat', 'generate', 'stream', 'embed', 'thinking', 'insert'];
+      },
+    ],
+    [
       'an access status outside 4xx',
       (v: Record<string, unknown>) => {
         (v.models as Record<string, unknown>[])[0].access = { state: 'refused', status: 500 };

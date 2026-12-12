@@ -141,11 +141,14 @@ func projectMethod(method string) string {
 	return detailOther
 }
 
+// projectTime is t as RFC 3339 in UTC, or absent: a zero time, or one outside
+// years 1-9999 (a sentinel a row might carry), which RFC 3339 cannot write in
+// four digits and the reader would refuse with the whole projection.
 func projectTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
+	if u := t.UTC(); !t.IsZero() && u.Year() >= 1 && u.Year() <= 9999 {
+		return u.Format(time.RFC3339)
 	}
-	return t.UTC().Format(time.RFC3339)
+	return ""
 }
 
 func projectAnswer(a *provider.CheckedAnswer) *EvidenceAnswer {

@@ -339,8 +339,9 @@ func (s *Service) snapshotOrBuild() *loadedSnapshot {
 }
 
 // buildSnapshotLocked loads the config once and derives projection + run
-// target from that single outcome. The expanded config is NOT retained
-// (minimal secret residency). Caller holds snapshotMu.
+// target from that single outcome. The loaded config is retained, backend
+// only, so capability evidence is explained on each read (#459): it holds env
+// and file keys only, never a keychain key. Caller holds snapshotMu.
 func (s *Service) buildSnapshotLocked() *loadedSnapshot {
 	loaded, err := s.loadConfig()
 	s.configEpoch++
@@ -975,13 +976,15 @@ func (s *Service) snapshotExplainer(sn *loadedSnapshot) evidenceExplainer {
 	return s.explainer(sn.loaded.Origin == originWorkingDirectory)
 }
 
-// evidenceKeyFor is the credential each provider of cfg is explained under:
-// the key as loaded (env or file); for a keychain provider, the key bytes the
-// cache holds (the agent's), else one this call read or wrote while the cache
-// still holds that answer (keys, #459), no key when the store holds none (what
-// a send would use), or keyNotHeld when the key is uncertain; a provider with
-// neither is keyless. Access rows and listings are therefore the current
-// key's only, and an uncertain key shows neither.
+// evidenceKeyFor is the credential each provider of cfg is explained under,
+// the one a send would use (#459): the key as loaded (env or file); for a
+// keychain provider, the key bytes the cache holds (the agent's), else one
+// this call read or wrote while the cache still holds that answer (keys), no
+// key when the store holds none, or, with nothing read yet or a locked store,
+// no key for a local destination (a local send goes keyless then) and
+// keyNotHeld for a remote one; a provider with neither is keyless. A wrong
+// account would read another key's listing, access and Ollama digests, so an
+// uncertain remote key shows none of them.
 func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool, keys transientKeys) func(string) string {
 	return func(name string) string {
 		pc := cfg.Providers[name]
@@ -1003,9 +1006,13 @@ func (s *Service) evidenceKeyFor(cfg *config.Config, workingDirectory bool, keys
 				if k, ok := keys[account]; ok && s.creds.stillFound(account, k.read) {
 					return k.key
 				}
+				return keyNotHeld // a key exists; Firn holds no bytes of it
 			case e.State == credNotFound || e.State == credUnavailable:
 				return ""
 			}
+		}
+		if _, local, err := NormalizeEndpoint(pc.BaseURL); err == nil && local {
+			return ""
 		}
 		return keyNotHeld
 	}
@@ -2705,7 +2712,9 @@ func (s *Service) publishSettingsWrite(prepared *preparedSettingsApply, mode app
 	s.snapshotMu.Unlock()
 	s.retireCachedRunners("settings-write")
 	*after = append(*after, EventGolemStatusChanged)
-	projection := s.liveProjection(sn, nil)
+	// Both callers replace this with the live projection once the write lock
+	// is released; reading the store here would hold the writer for it.
+	projection := sn.projection.clone()
 	return SettingsApplyResult{Status: "applied", Projection: &projection, Warning: warning}
 }
 

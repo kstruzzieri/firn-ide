@@ -236,9 +236,10 @@ type RouteProjection struct {
 
 // ModelProjection is one models-map entry. Role is the map key (a role name);
 // ModelName is the provider's model ID — different namespaces, both shown.
-// EffectiveCapabilities/CapabilityFacts.Caps are this model's own canonical
-// ResolvedCapabilities(); ExposedCapabilities is what a selector-sharing
-// mutation would actually apply (selectorCapabilityOverrides).
+// EffectiveCapabilities is this model's own canonical ResolvedCapabilities();
+// CapabilityFacts is go-llm's evidence for the model (#459);
+// ExposedCapabilities is what a selector-sharing mutation would actually
+// apply (selectorCapabilityOverrides).
 // CapabilityOverride is THIS role's own explicit Capabilities value, canonical,
 // absent for a role that derives its set from its type (#335). It is per role,
 // like ThinkMode, because ownership is what the editor's pre-check needs: a

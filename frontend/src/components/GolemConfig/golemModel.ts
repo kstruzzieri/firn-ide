@@ -52,7 +52,10 @@ export function golemModelVerdict(
   short: readonly FloorShortfall[]
 ): GolemModelVerdict {
   if (short.length === 0) return { eligible: true };
-  if (model.type === 'embedding') return { eligible: false, reason: "Embedding model: can't chat" };
+  // The card's own type says why chat is short; when chat is not short (a
+  // dense role on the same model answers it), the reason is what is.
+  if (model.type === 'embedding' && short.some((shortfall) => shortfall.cap === 'chat'))
+    return { eligible: false, reason: "Embedding model: can't chat" };
   const byCap = new Map(short.map((shortfall) => [shortfall.cap, shortfall]));
   const reason = CAPABILITY_NAMES.flatMap((cap) => {
     const shortfall = byCap.get(cap);
@@ -90,28 +93,46 @@ export interface CapabilityAnswer {
 }
 
 /** Where an answer came from, in words. */
-function sourceWords(entry: CapabilityEvidence, type: string): string {
+function sourceWords(entry: CapabilityEvidence): string {
   switch (entry.source) {
     case 'explicit':
       return entry.state === 'yes'
         ? 'listed in the configuration'
         : 'not listed in the configuration';
     case 'probe':
-      return 'checked with a test request';
+      return entry.method === 'chat-stream-tools' || entry.method === 'chat-stream'
+        ? 'checked with a streamed test request'
+        : 'checked with a test request';
     case 'observed':
       return 'seen in a run';
     case 'provider':
-      return 'reported by the provider';
+      return entry.method === 'ollama-show' ? 'reported by Ollama' : 'reported by the provider';
     case 'catalog':
       return 'in the model catalog';
-    case 'type':
-      return `assumed from type ${type}`;
+    case 'type': {
+      const types = entry.method?.startsWith('type:')
+        ? entry.method.slice(5).replace(/\+/g, ', ')
+        : '';
+      return types === '' ? 'assumed from the model type' : `assumed from type ${types}`;
+    }
     case 'history':
-      return 'not counted: checked earlier under another provider setting';
+      return entry.history === undefined
+        ? 'not counted: an earlier check'
+        : `not counted: checked earlier under provider ${entry.history.provider}`;
     default:
       return 'no source has answered';
   }
 }
+
+/** What an inconclusive check found, by its bounded detail code. */
+const INCONCLUSIVE: Partial<Record<NonNullable<CapabilityEvidence['detail']>, string>> = {
+  tool_ignored: 'test returned no tool call',
+  tool_not_called: 'test returned no tool call',
+  cut_off: 'test reply was cut off',
+  request_rejected: 'provider refused the test request',
+  check_failed: 'last check got no usable answer',
+  tool_call_invalid: 'test returned an unusable tool call',
+};
 
 /** An answer as a word: yes, no, not verified, or what an inconclusive check found. */
 function answerWords(entry: CapabilityEvidence): string {
@@ -122,15 +143,7 @@ function answerWords(entry: CapabilityEvidence): string {
     case 'no':
       return 'no';
     case 'inconclusive':
-      return entry.detail === 'cut_off'
-        ? 'test reply was cut off'
-        : entry.detail === 'request_rejected'
-          ? 'provider refused the test request'
-          : entry.detail === 'check_failed'
-            ? 'last check got no usable answer'
-            : entry.detail === 'tool_call_invalid'
-              ? 'test returned an unusable tool call'
-              : 'test returned no tool call';
+      return (entry.detail && INCONCLUSIVE[entry.detail]) ?? 'last check settled nothing';
     default:
       return 'not verified';
   }
@@ -145,7 +158,7 @@ export function capabilityAnswers(card: ModelProjection): CapabilityAnswer[] {
   return card.capabilityFacts.evidence.map((entry) => ({
     cap: entry.capability,
     answer: answerWords(entry),
-    source: sourceWords(entry, card.type),
+    source: sourceWords(entry),
   }));
 }
 

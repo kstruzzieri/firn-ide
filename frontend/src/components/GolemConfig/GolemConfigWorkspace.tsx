@@ -58,6 +58,7 @@ import {
   draftChangeCount,
   effectiveRoutes,
   isDraftDirty,
+  answersOf,
   meetsUseCaseFloor,
   parseCancelSettingsApplyResult,
   parseDestinationGrantsResult,
@@ -396,7 +397,7 @@ interface Prompt {
 function bootstrapComplete(changes: readonly Change[]): boolean {
   if (!changes.some((change) => change.kind === 'provider-add')) return false;
   const agent = changes.find((change) => change.kind === 'route' && change.useCase === 'agent');
-  return agent?.kind === 'route' && meetsUseCaseFloor('agent', agent.exposedCaps);
+  return agent?.kind === 'route' && meetsUseCaseFloor('agent', answersOf(agent).caps);
 }
 
 /**

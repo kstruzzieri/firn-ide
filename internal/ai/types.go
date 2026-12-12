@@ -173,6 +173,8 @@ func SanitizeError(err error) PublicError {
 		return PublicError{Code: "config_missing", Message: "Golem configuration was not found."}
 	case errors.Is(err, errWorkingDirectoryKeyReference):
 		return PublicError{Code: "config_key_reference_refused", Message: "Golem configuration in Firn's working directory cannot use ${NAME} API-key references. Set GO_LLM_CONFIG to its path to allow them."}
+	case errors.Is(err, errAgentCapsUnverified):
+		return PublicError{Code: "agent_unverified", Message: "Golem's model is not verified for chat, streaming and tool calls. Golem configuration shows which answer is missing."}
 	case errors.Is(err, ErrAgentConfigInvalid):
 		return PublicError{Code: "config_invalid", Message: "Golem configuration is invalid."}
 	case errors.Is(err, ErrAgentCredentialLocked):

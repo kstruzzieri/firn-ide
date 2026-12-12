@@ -389,16 +389,24 @@ func resolveAgentDestination(cfg *config.Config) (providerTarget, error) {
 	return resolveModelTarget(cfg, cfg.RoleConfig(role))
 }
 
-// errAgentCapsInsufficient is the agent floor's refusal.
+// errAgentCapsInsufficient is the agent floor's refusal for a definite no.
 var errAgentCapsInsufficient = fmt.Errorf("%w: agent model must support chat, stream, and tool_call", ErrAgentConfigInvalid)
+
+// errAgentCapsUnverified is the agent floor's refusal when an answer is
+// missing (#459): not a no, and the user is told so (SanitizeError).
+var errAgentCapsUnverified = fmt.Errorf("%w: agent model's chat, stream, or tool_call is not verified", ErrAgentConfigInvalid)
 
 // agentFloorError checks the agent floor against ev for target's model.
 func agentFloorError(ev capabilityEvidence, target providerTarget) error {
 	sel := modelSelector{provider: target.destination.Provider, model: target.destination.Model}
-	if ev.verdict(sel, requiredAgentCaps) != provider.CapEligible {
+	switch ev.verdict(sel, requiredAgentCaps) {
+	case provider.CapEligible:
+		return nil
+	case provider.CapIneligible:
 		return errAgentCapsInsufficient
+	default:
+		return errAgentCapsUnverified
 	}
-	return nil
 }
 
 // resolveModelTarget validates and resolves all metadata for one fixed model.

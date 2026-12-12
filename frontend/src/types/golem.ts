@@ -1140,7 +1140,7 @@ function isOptionalTrue(value: Record<string, unknown>, key: string): boolean {
 function isEvidenceMethod(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   if (isOneOf(value, EVIDENCE_PROBE_METHODS) || value === 'type' || value === 'other') return true;
-  const match = /^(catalog|type):(.+)$/.exec(value);
+  const match = /^(catalog|type):([\s\S]+)$/.exec(value);
   return match !== null && isIdentifier(match[2]);
 }
 

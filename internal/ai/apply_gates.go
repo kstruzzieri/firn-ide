@@ -61,16 +61,16 @@ func (g *applyGates) evidence(cfg *config.Config) capabilityEvidence {
 	return e.explain(cfg, nil, false)
 }
 
-// selectorMasks is the counted evidence for sel as it will stand once routed
-// in cfg: a model no role holds yet is explained as a role of modelType
-// holding no list (withSelector). Upstream's eligibility gate and Firn's own
-// read these, never the request's capability facts (#459).
-func (g *applyGates) selectorMasks(cfg *config.Config, sel modelSelector, modelType string) (yes, known provider.Capability) {
+// selectorMasks is the counted evidence for sel as it will stand once a role
+// of modelType holding no list is routed there in cfg (withSelector; role is
+// the role a retarget moves, else ""). Upstream's eligibility gate and Firn's
+// own read these, never the request's capability facts (#459).
+func (g *applyGates) selectorMasks(cfg *config.Config, sel modelSelector, modelType, role string) (yes, known provider.Capability) {
 	var e evidenceExplainer
 	if g != nil {
 		e = g.explain
 	}
-	return e.explain(withSelector(cfg, sel, modelType), &sel, false).masks(sel)
+	return e.explain(withSelector(cfg, sel, modelType, role), &sel, false).masks(sel)
 }
 
 func (g *applyGates) changedSet() map[string]bool {

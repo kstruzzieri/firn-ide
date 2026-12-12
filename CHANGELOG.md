@@ -52,6 +52,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Golem settings now say where each model's capability answers come from: your
+  `capabilities` list, a check the golem CLI saved, a run, what the provider
+  reports, go-llm's model catalog or the model type. Firn reads the same
+  capability store the golem CLI writes, so an answer golem saved counts in Firn
+  without a restart, and Firn itself never lists or checks a model. An answer
+  nobody has given reads "not verified", never "no", and Apply refuses a route
+  whose model is not verified for what that route needs, as it refuses one that
+  lacks it. A hosted model with no `capabilities` list now reads "Tool support
+  not verified" instead of lacking tool calls. Choosing a model in the picker no
+  longer writes a `capabilities` list to `models.json`; only a list you set by
+  hand in the exposure checklist does. Known limit: for an Ollama model with no
+  `capabilities` list, chat and streaming read "not verified" until its models
+  are refreshed or it is checked, so Apply refuses a change that touches a chat,
+  analysis or planning route on it; Golem chat itself is unaffected, since it
+  already needs a list that includes tool calls. (#459)
+
 - Golem runs on go-llm v0.8.0. Chat now states its read-only limit to the
   runtime, which refuses any tool other than its four file reads. When a
   model's reply holds only its reasoning and no answer, Golem asks once more
