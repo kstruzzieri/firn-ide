@@ -126,8 +126,8 @@ wait`)
 
 func TestResolveDiscardsCaptureWhenLogoutTimesOut(t *testing.T) {
 	// A login shell can finish env -0 and then hang in a logout hook.
-	shell := fakeShell(t, `eval "$cmd"
-touch "$HOME/captured"
+	shell := fakeShell(t, `eval "$cmd" || exit 1
+: > "$HOME/captured"
 sleep 30`)
 	environ := baseEnviron(t)
 	home, _ := lookupIn(environ, "HOME")
