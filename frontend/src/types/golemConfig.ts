@@ -256,6 +256,7 @@ export interface CancelSettingsApplyResult {
 
 /** A profile preview: the projection minus sourceOrigin and revision. */
 export interface ProfileDraftProjection {
+  capabilityStore?: SettingsProjection['capabilityStore'];
   state: Extract<SettingsState, 'ready' | 'limited'>;
   readOnly: boolean;
   editable: boolean;
@@ -929,6 +930,7 @@ export function parseProfileDraftProjection(value: unknown): ProfileDraftProject
       'state',
       'readOnly',
       'editable',
+      'capabilityStore',
       'routes',
       'models',
       'providers',
@@ -956,6 +958,9 @@ export function parseProfileDraftProjection(value: unknown): ProfileDraftProject
     return contractError();
   return {
     state,
+    ...(projection.capabilityStore !== undefined
+      ? { capabilityStore: projection.capabilityStore }
+      : {}),
     readOnly: projection.readOnly,
     editable: projection.editable,
     routes: projection.routes,
@@ -2044,7 +2049,7 @@ export const withoutAssertions = (changes: readonly Change[]): Change[] =>
  * format, and whether the format is among what moves. Saved answers belong to
  * the endpoint and format they were checked at, so none carries over.
  */
-const providerMove = (
+export const providerMove = (
   changes: readonly Change[],
   provider: string
 ): { format: boolean } | undefined => {
@@ -2057,6 +2062,53 @@ const providerMove = (
   return update?.kind === 'provider-update'
     ? { format: update.apiFormat !== undefined }
     : undefined;
+};
+
+/**
+ * [#459] Whether the draft changes or removes `provider`'s key or destination.
+ * Moving the unchanged key to the OS store (`provider-key-migrate`) keeps the
+ * same key and destination, so it does not invalidate current-key access.
+ */
+export const providerAccessChanged = (changes: readonly Change[], provider: string): boolean =>
+  changes.some((change) => {
+    switch (change.kind) {
+      case 'provider-add':
+      case 'provider-update':
+      case 'provider-remove':
+      case 'provider-key-set':
+      case 'provider-key-clear':
+        return change.name === provider;
+      default:
+        return false;
+    }
+  });
+
+/**
+ * [#459] Whether any staged change can alter what a model's saved capability
+ * evidence means once applied (moving/removing its provider, or editing a
+ * route targeting that selector).
+ */
+export const changesAffectModelEvidence = (
+  changes: readonly Change[],
+  provider?: string,
+  modelName?: string
+): boolean => {
+  if (provider === undefined) return changes.length > 0;
+  if (providerMove(changes, provider) !== undefined) return true;
+  return changes.some((change) => {
+    switch (change.kind) {
+      case 'provider-add':
+      case 'provider-remove':
+        return change.name === provider;
+      case 'route':
+        return (
+          change.modelFacts.provider === provider &&
+          (modelName === undefined || change.modelFacts.model === modelName)
+        );
+      default:
+        return false;
+    }
+  });
 };
 
 /** A selector's last written list can leave with a retargeted role. */

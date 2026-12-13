@@ -118,6 +118,7 @@ import {
   SOURCE_LOADING_ID,
   SOURCE_PICKER_ID,
 } from './SourcePicker';
+import { CapabilityContext } from './capabilityContext';
 import { GOLEM_CHANGE_ID, GOLEM_ROW_KEY, GolemModelCard } from './GolemModelCard';
 import { GOLEM_USE_CASE } from './golemModel';
 import { endpointScope } from '../../utils/golemConsentScope';
@@ -334,7 +335,14 @@ type Phase =
  */
 type Body = Pick<
   SettingsProjection,
-  'state' | 'readOnly' | 'editable' | 'routes' | 'models' | 'providers' | 'diagnostics'
+  | 'state'
+  | 'readOnly'
+  | 'editable'
+  | 'capabilityStore'
+  | 'routes'
+  | 'models'
+  | 'providers'
+  | 'diagnostics'
 >;
 
 /** A blank source is frontend builder state: no document exists yet (§3.3). */
@@ -1574,14 +1582,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * Opens the editor a change belongs to. Route and defined-model rows live
    * in Shared configuration, so it unfolds first (#490).
    */
-  const requestEditor = (changeId: string, query?: string): void => {
+  const requestEditor = useCallback((changeId: string, query?: string): void => {
     if (changeId.startsWith('route:') || changeId.startsWith('role:')) setSharedOpen(true);
     setFocusRequest((current) => ({
       changeId,
       nonce: (current?.nonce ?? 0) + 1,
       ...(query === undefined ? {} : { query }),
     }));
-  };
+  }, []);
 
   const cancelDestination = async () => {
     const { challenge, intent } = outcomeRef.current;
@@ -1847,6 +1855,17 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // blank source supplies its own: the draft is layered on THAT preview.
   const canEdit =
     body !== null && body.state === 'ready' && body.editable && !body.readOnly && !locked;
+
+  const capabilityContextValue = useMemo(
+    () => ({
+      store: body?.capabilityStore,
+      changes: projected.changes,
+      reviewAccess: canEdit
+        ? (provider: string) => requestEditor(`provider-key:${provider}`)
+        : undefined,
+    }),
+    [body?.capabilityStore, projected.changes, canEdit, requestEditor]
+  );
 
   /**
    * [#490] Editing the Golem model and the routes needs a writable document.
@@ -2622,7 +2641,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 ))}
               </section>
             ) : (
-              <>
+              <CapabilityContext.Provider value={capabilityContextValue}>
                 <GolemModelCard
                   // A document move re-derives the picker; a lock only hides
                   // it (it is unmounted while the surface is not editable).
@@ -2704,7 +2723,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                     unstagedEditors.has(GOLEM_ROW_KEY) ? SHARED_BLOCKED_BY_GOLEM : ''
                   }
                 />
-              </>
+              </CapabilityContext.Provider>
             )}
 
             {/*

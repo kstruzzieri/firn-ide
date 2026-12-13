@@ -1370,6 +1370,13 @@ func TestGolemWriteBoundaryPerTypeAllowlists(t *testing.T) {
 		t.Fatalf("walked only %d boundary fields; the walker broke and every check below is vacuous", len(found))
 	}
 
+	// RequestedTokens is a probe recipe's output limit. Pin both fields to
+	// integer counts before allowing their exact names below.
+	if reflect.TypeOf(ai.CapabilityEvidence{}.RequestedTokens).Kind() != reflect.Int ||
+		reflect.TypeOf(ai.EvidenceAnswer{}.RequestedTokens).Kind() != reflect.Int {
+		t.Fatal("only integer probe limits may cross as requestedTokens")
+	}
+
 	allowed := map[string]map[string]bool{
 		// No CONFIGURATION location crosses in either direction. The one
 		// exception is the repository root the user themselves opened, which
@@ -1391,10 +1398,15 @@ func TestGolemWriteBoundaryPerTypeAllowlists(t *testing.T) {
 			"ProviderProjection.KeyMigratable":    true,
 			"WorkspaceInfo.RepoKey":               true,
 		},
-		// Tokens live in the challenge the backend issues, the Confirm request
+		// Consent tokens live in the challenge the backend issues, the Confirm request
 		// that resends it, and nowhere else. Cancel takes its token as a bare
 		// string argument, pinned by the signature test above.
-		"token": {"ApplyChallenge.Token": true, "ConfirmSettingsApplyRequest.ChallengeToken": true},
+		"token": {
+			"ApplyChallenge.Token":                       true,
+			"ConfirmSettingsApplyRequest.ChallengeToken": true,
+			"CapabilityEvidence.RequestedTokens":         true,
+			"EvidenceAnswer.RequestedTokens":             true,
+		},
 		// Endpoints are projected deliberately (§5.4).
 		"endpoint": {
 			"Change.Endpoint":              true,

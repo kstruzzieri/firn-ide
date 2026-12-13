@@ -3552,6 +3552,12 @@ describe('#435 credential store wire contract and reducer', () => {
       ],
       diagnostics: [],
     };
+    expect(
+      parseProfileDraftProjection({ ...baseDraft, capabilityStore: 'memory-only' }).capabilityStore
+    ).toBe('memory-only');
+    expect(() =>
+      parseProfileDraftProjection({ ...baseDraft, capabilityStore: 'unknown' })
+    ).toThrow();
     expect(parseProfileDraftProjection(baseDraft).providers[0].credentialSource).toBe('none');
     expect(() =>
       parseProfileDraftProjection({

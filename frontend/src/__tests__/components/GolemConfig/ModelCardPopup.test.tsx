@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { derivedFacts } from '../../helpers/capabilityFacts';
+import { CapabilityContext } from '../../../components/GolemConfig/capabilityContext';
 import { ModelCardPopup, type CardInfo } from '../../../components/GolemConfig/ModelCardPopup';
 
 const info = (over: Partial<CardInfo> = {}): CardInfo => ({
@@ -7,6 +9,7 @@ const info = (over: Partial<CardInfo> = {}): CardInfo => ({
   type: 'Dense',
   facts: '31B parameters · 256,000-token context',
   abilities: 'chat stream',
+  evidence: derivedFacts(['chat', 'stream']).evidence,
   notes: [{ role: 'agent', description: 'Agent / tool-use.' }],
   usedBy: ['agent', 'chat'],
   ...over,
@@ -107,9 +110,12 @@ describe('ModelCardPopup', () => {
     renderPopup();
     const pop = screen.getByRole('tooltip');
     expect(pop).toHaveAttribute('id', 'band-card-pop');
-    expect(pop.textContent).toBe(
-      'gemma4:31btypeDensesize31B parameters · 256,000-token contextcan dochat streamnoteAgent / tool-use.used byagent, chat'
+    expect(pop).toHaveTextContent(
+      'gemma4:31btypeDensesize31B parameters · 256,000-token contextcan dochat stream'
     );
+    expect(pop).toHaveTextContent('Detailschat: yes, assumed from the model type');
+    expect(pop).toHaveTextContent('tool_call: Tool support not verified');
+    expect(pop).toHaveTextContent('noteAgent / tool-use.used byagent, chat');
   });
 
   it('names several notes by their roles and never prints an empty row', () => {
@@ -125,9 +131,8 @@ describe('ModelCardPopup', () => {
     });
     const pop = screen.getByRole('tooltip');
     // No size row at all for a model with no numbers — never a dash.
-    expect(pop.textContent).toBe(
-      'gemma4:31btypeDensecan dochat streamnotesagentAgent / tool-use.generalDense reasoning.used by—'
-    );
+    expect(pop).toHaveTextContent('gemma4:31btypeDensecan dochat streamDetails');
+    expect(pop).toHaveTextContent('notesagentAgent / tool-use.generalDense reasoning.used by—');
   });
 
   it('places itself under the anchor, clamped to the left gutter', () => {
@@ -149,9 +154,52 @@ describe('ModelCardPopup', () => {
     expect(screen.getByRole('tooltip').style.top).toBe('434px');
   });
 
+  it('keeps a long evidence list off its anchor when neither side fits', () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 360 });
+    renderPopup({ anchor: anchorAt(40, 120, 185) });
+    const pop = screen.getByRole('tooltip');
+    expect(pop.style.top).toBe('191px');
+    expect(pop.style.maxHeight).toBe('161px');
+  });
+
   it('never leaves the top of the viewport when neither side fits', () => {
     renderPopup({ anchor: anchorAt(40, 100, 760) });
     expect(screen.getByRole('tooltip').style.top).toBe('8px');
+  });
+
+  it('clamps inside the viewport instead of collapsing to zero height when both sides lack room', () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 200 });
+    renderPopup({ anchor: anchorAt(40, 10, 195) });
+    const pop = screen.getByRole('tooltip');
+    expect(pop.style.top).toBe('8px');
+    expect(pop.style.maxHeight).toBe('184px');
+  });
+
+  it('re-measures when CapabilityContext store status changes while open', () => {
+    const anchor = anchorAt(40, 640, 700);
+    const props = {
+      id: 'band-card-pop',
+      open: true,
+      anchor,
+      info: info({ provider: 'hosted' }),
+      layoutKey: 'k0',
+      onEnter: jest.fn(),
+      onLeave: jest.fn(),
+    };
+    const { rerender } = render(
+      <CapabilityContext.Provider value={{ store: 'file', changes: [] }}>
+        <ModelCardPopup {...props} />
+      </CapabilityContext.Provider>
+    );
+    expect(screen.getByRole('tooltip').style.top).toBe('434px');
+
+    mockRect(anchor, 40, 620, 680);
+    rerender(
+      <CapabilityContext.Provider value={{ store: 'disabled', changes: [] }}>
+        <ModelCardPopup {...props} />
+      </CapabilityContext.Provider>
+    );
+    expect(screen.getByRole('tooltip').style.top).toBe('414px');
   });
 
   it('re-places on a new layoutKey alone, with no scroll or resize event', () => {

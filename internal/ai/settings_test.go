@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kstruzzieri/go-llm/config"
+	"github.com/kstruzzieri/go-llm/fingerprint"
 	"github.com/kstruzzieri/go-llm/provider"
 )
 
@@ -1169,8 +1170,15 @@ func diagnosticBefore(left, right Diagnostic) bool {
 func validateSettingsProjection(p SettingsProjection) error {
 	states := map[string]bool{"missing": true, "invalid": true, "limited": true, "ready": true}
 	origins := map[string]bool{"none": true, "env": true, "working_directory": true, "user_config": true, "legacy": true}
-	if !states[p.State] || !origins[p.SourceOrigin] {
-		return fmt.Errorf("state/source %q/%q", p.State, p.SourceOrigin)
+	stores := map[string]bool{
+		"":                         true,
+		capabilityStoreFile:        true,
+		capabilityStoreMemoryOnly:  true,
+		capabilityStoreDisabled:    true,
+		capabilityStoreUnreadable:  true,
+	}
+	if !states[p.State] || !origins[p.SourceOrigin] || !stores[p.CapabilityStore] {
+		return fmt.Errorf("state/source/store %q/%q/%q", p.State, p.SourceOrigin, p.CapabilityStore)
 	}
 	loaded := p.State == "ready" || p.State == "limited"
 	if (loaded && !validRevision(p.Revision)) || (!loaded && p.Revision != "") {
@@ -2162,6 +2170,14 @@ func checkContractEvidence(f ModelCapabilityFacts) error {
 		if e.Capability != provider.CanonicalCapabilityNames[i] ||
 			!slices.Contains(factStates, e.State) || !slices.Contains(factSources, e.Source) {
 			return fmt.Errorf("evidence[%d] = %+v", i, e)
+		}
+		if e.RequestedTokens < 0 || (e.RequestedTokens > 0 && e.Detail != fingerprint.DetailCutOff) {
+			return fmt.Errorf("evidence[%d].requestedTokens = %d for detail %q", i, e.RequestedTokens, e.Detail)
+		}
+		for _, ans := range []*EvidenceAnswer{e.LastCheck, e.LastAttempt} {
+			if ans != nil && (ans.RequestedTokens < 0 || (ans.RequestedTokens > 0 && ans.Detail != fingerprint.DetailCutOff)) {
+				return fmt.Errorf("evidence[%d] answer requestedTokens = %d for detail %q", i, ans.RequestedTokens, ans.Detail)
+			}
 		}
 		if e.Unsaved {
 			continue

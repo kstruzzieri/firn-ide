@@ -14,14 +14,24 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ModelProjection, ProviderProjection, RouteProjection } from '../../types/golem';
-import { changeStableID, type Change, type Draft } from '../../types/golemConfig';
+import {
+  answersAfter,
+  floorShortfalls,
+  providerMove,
+  stagedAnswersOf,
+  changeStableID,
+  type Change,
+  type Draft,
+} from '../../types/golemConfig';
 import { Staged, Was } from './Cell';
-import { CLASSIFICATION_LABEL, GOLEM_USE_CASE } from './golemModel';
+import { AccessLine, FloorWarnings, CapabilityDetails } from './CapabilityDetails';
+import { CLASSIFICATION_LABEL, GOLEM_USE_CASE, golemModelVerdict } from './golemModel';
 import styles from './GolemConfig.module.css';
 import { RouteEditor } from './RouteEditor';
 
 export const GOLEM_CHANGE_ID = 'golem-model-change';
 export const GOLEM_PICKER_ID = 'golem-model-picker';
+const READONLY_DETAILS_ID = 'golem-model-details';
 const LOCK_ID = 'golem-model-locked';
 const EDITOR_ID = 'golem-model-editor';
 /** The picker's Apply gate key; never a route row's (`routeRowKey`). */
@@ -84,6 +94,7 @@ export function GolemModelCard({
    */
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
+  const [readOnlyDetailsOpen, setReadOnlyDetailsOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   /** Bumped to hand focus back to Change once the commit that closes the picker lands. */
   const [focusNonce, setFocusNonce] = useState(0);
@@ -119,6 +130,33 @@ export function GolemModelCard({
   // One object per document, as the routing card keeps it: the editor caches
   // its per-card verdicts on it.
   const base = useMemo(() => ({ routes: [...routes], models: [...models] }), [routes, models]);
+
+  // Re-read the exact selector even on a same-revision refresh. A new manual
+  // declaration has no access history in this projection.
+  const card =
+    stagedModel === null
+      ? applied
+      : models.find(
+          (model) =>
+            model.provider === stagedModel.provider && model.modelName === stagedModel.model
+        );
+  const answers =
+    staged?.kind === 'route'
+      ? stagedAnswersOf(base, changes, staged)
+      : applied && answersAfter(base, changes, applied);
+  const short = answers && floorShortfalls(answers, [GOLEM_USE_CASE]);
+  const target =
+    stagedModel !== null
+      ? {
+          modelName: stagedModel.model,
+          type: stagedModel.type,
+          capabilityFacts: card?.capabilityFacts,
+        }
+      : card;
+  const verdict =
+    target &&
+    short &&
+    golemModelVerdict(target, short, card ? !!providerMove(changes, card.provider) : false);
 
   const unavailable = !editable && lockReason !== '';
 
@@ -165,6 +203,46 @@ export function GolemModelCard({
         </button>
       </div>
       <p className={styles.golemLine}>Runs Golem chat and commit messages.</p>
+      {verdict && (
+        <p className={styles.golemLine}>
+          {card && <FloorWarnings model={card} />}
+          {verdict.eligible ? (
+            'Can run Golem'
+          ) : (
+            <>
+              {short?.some((item) => !item.unverified) && "Can't run Golem · "}
+              {verdict.reason}
+            </>
+          )}
+        </p>
+      )}
+      {card && <AccessLine model={card} />}
+      {unavailable && card && (
+        <div className={styles.golemLine}>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.small} ${styles.quiet}`}
+            aria-expanded={readOnlyDetailsOpen}
+            aria-controls={READONLY_DETAILS_ID}
+            onClick={() => setReadOnlyDetailsOpen((current) => !current)}
+          >
+            <span
+              className={styles.caret}
+              data-open={readOnlyDetailsOpen || undefined}
+              aria-hidden="true"
+            />
+            Details
+            <span className={styles.srOnly}>{` of ${card.modelName}`}</span>
+          </button>
+          <div id={READONLY_DETAILS_ID} hidden={!readOnlyDetailsOpen}>
+            <CapabilityDetails
+              evidence={card.capabilityFacts.evidence}
+              provider={card.provider}
+              modelName={card.modelName}
+            />
+          </div>
+        </div>
+      )}
       {unavailable && (
         <p id={LOCK_ID} className={styles.fieldHint}>
           {lockReason}

@@ -721,6 +721,7 @@ export type CapabilityStoreStatus = (typeof CAPABILITY_STORE_STATUSES)[number];
 
 /** A stored answer or attempt shown beside a fact's winner. */
 export interface EvidenceAnswer {
+  requestedTokens?: number;
   state: EvidenceAnswerState;
   method?: string;
   detail?: EvidenceDetail;
@@ -754,6 +755,7 @@ export interface EvidenceHistory {
 
 /** [#459] Where one capability's answer comes from. Times are RFC 3339, UTC. */
 export interface CapabilityEvidence {
+  requestedTokens?: number;
   capability: CapabilityName;
   state: EvidenceState;
   source: EvidenceSource;
@@ -1167,7 +1169,14 @@ function presentKeys<T>(value: Record<string, unknown>, keys: readonly string[])
   return out as T;
 }
 
-const ANSWER_KEYS = ['state', 'method', 'detail', 'at', 'unsaved'] as const;
+function validRequestedTokens(value: Record<string, unknown>): boolean {
+  return (
+    !hasPresentKey(value, 'requestedTokens') ||
+    (value.detail === 'cut_off' && isOptionalModelNumber(value.requestedTokens))
+  );
+}
+
+const ANSWER_KEYS = ['state', 'method', 'detail', 'at', 'unsaved', 'requestedTokens'] as const;
 
 function readEvidenceAnswer(value: unknown): EvidenceAnswer | null {
   if (!isRecord(value) || !hasOnlyKeys(value, ANSWER_KEYS)) return null;
@@ -1175,6 +1184,7 @@ function readEvidenceAnswer(value: unknown): EvidenceAnswer | null {
     !isOneOf(value.state, EVIDENCE_ANSWER_STATES) ||
     !isOptionalMethod(value) ||
     !isOptionalDetail(value) ||
+    !validRequestedTokens(value) ||
     !isOptionalTime(value, 'at') ||
     !isOptionalTrue(value, 'unsaved')
   )
@@ -1183,6 +1193,7 @@ function readEvidenceAnswer(value: unknown): EvidenceAnswer | null {
 }
 
 const EVIDENCE_KEYS = [
+  'requestedTokens',
   'capability',
   'state',
   'source',
@@ -1215,6 +1226,7 @@ function readEvidence(value: unknown, capability: CapabilityName): CapabilityEvi
     !isOneOf(value.source, EVIDENCE_SOURCES) ||
     !isOptionalMethod(value) ||
     !isOptionalDetail(value) ||
+    !validRequestedTokens(value) ||
     (hasPresentKey(value, 'identity') && !isOneOf(value.identity, EVIDENCE_IDENTITIES)) ||
     !['checkedAt', 'freshUntil', 'expiresAt'].every((key) => isOptionalTime(value, key)) ||
     !isOptionalTrue(value, 'stale') ||

@@ -18,31 +18,33 @@ import (
 // times are RFC 3339 in UTC, absent when unknown. It never carries a key, an
 // account, a path or a provider's own text.
 type CapabilityEvidence struct {
-	Capability   string                `json:"capability"`
-	State        string                `json:"state"`  // yes | no | inconclusive | unknown
-	Source       string                `json:"source"` // explicit | probe | observed | provider | catalog | type | history | none
-	Method       string                `json:"method,omitempty"`
-	Detail       string                `json:"detail,omitempty"`
-	Identity     string                `json:"identity,omitempty"` // content-digest | name-only
-	CheckedAt    string                `json:"checkedAt,omitempty"`
-	FreshUntil   string                `json:"freshUntil,omitempty"`
-	ExpiresAt    string                `json:"expiresAt,omitempty"`
-	Stale        bool                  `json:"stale,omitempty"`
-	Unsaved      bool                  `json:"unsaved,omitempty"`
-	LastCheck    *EvidenceAnswer       `json:"lastCheck,omitempty"`
-	LastAttempt  *EvidenceAnswer       `json:"lastAttempt,omitempty"`
-	Flag         *EvidenceFlag         `json:"flag,omitempty"`
-	OtherAdapter *EvidenceOtherAdapter `json:"otherAdapter,omitempty"`
-	History      *EvidenceHistory      `json:"history,omitempty"`
+	Capability      string                `json:"capability"`
+	State           string                `json:"state"`  // yes | no | inconclusive | unknown
+	Source          string                `json:"source"` // explicit | probe | observed | provider | catalog | type | history | none
+	Method          string                `json:"method,omitempty"`
+	Detail          string                `json:"detail,omitempty"`
+	Identity        string                `json:"identity,omitempty"` // content-digest | name-only
+	CheckedAt       string                `json:"checkedAt,omitempty"`
+	FreshUntil      string                `json:"freshUntil,omitempty"`
+	ExpiresAt       string                `json:"expiresAt,omitempty"`
+	Stale           bool                  `json:"stale,omitempty"`
+	Unsaved         bool                  `json:"unsaved,omitempty"`
+	LastCheck       *EvidenceAnswer       `json:"lastCheck,omitempty"`
+	LastAttempt     *EvidenceAnswer       `json:"lastAttempt,omitempty"`
+	Flag            *EvidenceFlag         `json:"flag,omitempty"`
+	OtherAdapter    *EvidenceOtherAdapter `json:"otherAdapter,omitempty"`
+	History         *EvidenceHistory      `json:"history,omitempty"`
+	RequestedTokens int                   `json:"requestedTokens,omitempty"`
 }
 
 // EvidenceAnswer is a stored answer or attempt shown beside a fact's winner.
 type EvidenceAnswer struct {
-	State   string `json:"state"` // yes | no | inconclusive
-	Method  string `json:"method,omitempty"`
-	Detail  string `json:"detail,omitempty"`
-	At      string `json:"at,omitempty"`
-	Unsaved bool   `json:"unsaved,omitempty"`
+	State           string `json:"state"` // yes | no | inconclusive
+	Method          string `json:"method,omitempty"`
+	Detail          string `json:"detail,omitempty"`
+	At              string `json:"at,omitempty"`
+	Unsaved         bool   `json:"unsaved,omitempty"`
+	RequestedTokens int    `json:"requestedTokens,omitempty"`
 }
 
 // EvidenceFlag is a problem seen with the capability in use. It never changes
@@ -151,12 +153,30 @@ func projectTime(t time.Time) string {
 	return ""
 }
 
+// A cut-off is a finish reason. Report the recipe's requested limit, never
+// a measured response length. go-llm retires rows when a recipe changes.
+func requestedTokens(method, detail string) int {
+	if detail != fingerprint.DetailCutOff {
+		return 0
+	}
+	projected := projectMethod(method)
+	if projected == "" {
+		return 0
+	}
+	recipe, ok := fingerprint.RecipeFor(projected)
+	if !ok {
+		return 0
+	}
+	return recipe.MaxOutputTokensPerRequest
+}
+
 func projectAnswer(a *provider.CheckedAnswer) *EvidenceAnswer {
 	if a == nil {
 		return nil
 	}
 	return &EvidenceAnswer{
-		State: closed(a.State, answerStates, "inconclusive"), Method: projectMethod(a.Method),
+		RequestedTokens: requestedTokens(a.Method, a.Detail),
+		State:           closed(a.State, answerStates, "inconclusive"), Method: projectMethod(a.Method),
 		Detail: closedOptional(a.Detail, evidenceCodes, detailOther), At: projectTime(a.At), Unsaved: a.Unsaved,
 	}
 }
@@ -166,19 +186,20 @@ func projectAnswer(a *provider.CheckedAnswer) *EvidenceAnswer {
 // later go-llm adds can never read as an answer Firn did not review.
 func projectFact(f provider.CapabilityFact) CapabilityEvidence {
 	out := CapabilityEvidence{
-		Capability:  f.Capability,
-		State:       closed(f.State, factStates, "unknown"),
-		Source:      closed(f.Source, factSources, "none"),
-		Method:      projectMethod(f.Method),
-		Detail:      closedOptional(f.Detail, evidenceCodes, detailOther),
-		Identity:    closedOptional(f.Identity, identities, ""),
-		CheckedAt:   projectTime(f.CheckedAt),
-		FreshUntil:  projectTime(f.FreshUntil),
-		ExpiresAt:   projectTime(f.ExpiresAt),
-		Stale:       f.Stale,
-		Unsaved:     f.Unsaved,
-		LastCheck:   projectAnswer(f.LastCheck),
-		LastAttempt: projectAnswer(f.LastAttempt),
+		RequestedTokens: requestedTokens(f.Method, f.Detail),
+		Capability:      f.Capability,
+		State:           closed(f.State, factStates, "unknown"),
+		Source:          closed(f.Source, factSources, "none"),
+		Method:          projectMethod(f.Method),
+		Detail:          closedOptional(f.Detail, evidenceCodes, detailOther),
+		Identity:        closedOptional(f.Identity, identities, ""),
+		CheckedAt:       projectTime(f.CheckedAt),
+		FreshUntil:      projectTime(f.FreshUntil),
+		ExpiresAt:       projectTime(f.ExpiresAt),
+		Stale:           f.Stale,
+		Unsaved:         f.Unsaved,
+		LastCheck:       projectAnswer(f.LastCheck),
+		LastAttempt:     projectAnswer(f.LastAttempt),
 	}
 	if f.Flag != nil {
 		status := 0

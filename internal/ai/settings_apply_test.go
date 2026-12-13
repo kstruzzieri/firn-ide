@@ -2310,6 +2310,9 @@ func TestLoadGolemProfileCurated(t *testing.T) {
 	if result.SourceRevision != want {
 		t.Fatalf("sourceRevision = %q, want the catalog digest %q", result.SourceRevision, want)
 	}
+	if result.Projection.CapabilityStore != capabilityStoreDisabled {
+		t.Fatalf("capabilityStore = %q, want disabled for a preview without a store", result.Projection.CapabilityStore)
+	}
 	if result.Projection.State != "ready" || result.Projection.ReadOnly || !result.Projection.Editable {
 		t.Fatalf("draft = %+v", *result.Projection)
 	}
