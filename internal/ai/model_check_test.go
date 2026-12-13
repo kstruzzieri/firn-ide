@@ -271,7 +271,7 @@ func TestSingleModelInconclusive(t *testing.T) {
 }
 
 func TestModelCheckRequestAndFailedPublication(t *testing.T) {
-	req := ModelCheckRequest{Provider: "local", Revision: stagedTargetRevision(t), Model: "acme/new-model", UseCase: useCaseAgent}
+	req := ModelCheckRequest{Provider: "local", Revision: stagedTargetRevisionOf([]byte(applyTargetConfigJSON)), Model: "acme/new-model", UseCase: useCaseAgent}
 	raw, err := json.Marshal(req)
 	var got ModelCheckRequest
 	if err != nil || json.Unmarshal(raw, &got) != nil || got != req {

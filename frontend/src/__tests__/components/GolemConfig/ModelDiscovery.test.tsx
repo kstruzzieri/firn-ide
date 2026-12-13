@@ -257,3 +257,35 @@ it.each([
   expect(await picker().findByText(hint)).toBeVisible();
   expect(api.RunGolemModelCheck).not.toHaveBeenCalled();
 });
+
+it('assigns model 501 as embedding in Shared configuration using the picker’s cached page', async () => {
+  const models = Array.from(
+    { length: 500 },
+    (_, i) => 'catalog/m' + String(i + 1).padStart(3, '0')
+  );
+  const embedding = 'org/embed501';
+  api.ReadGolemListingPage.mockResolvedValue({
+    status: 'ok',
+    models: [embedding],
+    choices: [{ model: embedding, capabilityFacts: derivedFacts(['embed'], 'probe') }],
+  });
+  await mount(projected({ models, total: 501, truncated: 0, next: 'last' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Change Golem model' }));
+  await userEvent.click(screen.getByRole('button', { name: /^Shared configuration/ }));
+  await userEvent.click(screen.getByRole('button', { name: 'Edit route embedding' }));
+  const editor = within(screen.getByRole('group', { name: 'Route embedding' }));
+  await userEvent.selectOptions(editor.getByLabelText('Provider'), 'commandcode');
+  fireEvent.change(editor.getByLabelText('Filter models'), { target: { value: embedding } });
+  await userEvent.click(await editor.findByRole('option', { name: /embed501/ }));
+  expect(editor.queryByLabelText('Type')).toBeNull();
+  await userEvent.click(editor.getByRole('button', { name: 'Done' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
+  await waitFor(() => expect(api.ApplyGolemSettings).toHaveBeenCalledTimes(1));
+  expect(api.ApplyGolemSettings.mock.calls[0][0].changes[0].modelFacts).toMatchObject({
+    provider: 'commandcode',
+    model: embedding,
+    type: 'embedding',
+  });
+  expect(api.ReadGolemListingPage).toHaveBeenCalledTimes(1);
+  expect(api.RunGolemModelCheck).not.toHaveBeenCalled();
+}, 15000);
