@@ -20,15 +20,23 @@ function snapshotDay(provider: ProviderProjection): string | undefined {
 }
 
 function previousList(provider: ProviderProjection): string {
-  if (!provider.listing) return 'No previous list for this key.';
+  if (!provider.listing)
+    return provider.credentialSource === 'none'
+      ? 'No previous list.'
+      : 'No previous list for this key.';
   const date = snapshotDay(provider);
   return date
     ? `Showing the list from ${date}.`
     : 'Showing the previous list. Listing date unavailable.';
 }
 
+// Local display state only. A masked observation says nothing about
+// whether this account ever listed models. A fresh projection replaces it.
+type DisplayProvider = ProviderProjection & { listingUnconfirmed?: boolean };
+
 /** Calendar text and accessibility text describe exactly the same observation. */
-export function listingSummary(provider: ProviderProjection): { text: string; today?: string } {
+export function listingSummary(provider: DisplayProvider): { text: string; today?: string } {
+  if (provider.listingUnconfirmed) return { text: 'Could not confirm the model list.' };
   const { listing, listingFailure, credentialSource } = provider;
   if (listingFailure === 'listing_unsupported') {
     const reason = LISTING_FAILURE_REASONS[listingFailure];
@@ -102,7 +110,9 @@ export function listingMessages(
       case 'skipped':
         return {
           provider,
-          text: `Skipped listing models from ${provider}. Refresh models to try again.`,
+          text:
+            `Skipped listing models from ${provider}.` +
+            (row?.listingState === 'ready' ? ' Refresh models to try again.' : ''),
         };
       case 'cancelled':
         return { provider, text: `Stopped listing models from ${provider}.` };
@@ -126,7 +136,7 @@ export function maskProviderEvidence(
     ...projection,
     providers: projection.providers.map((row) => {
       if (!affected.has(row.name)) return row;
-      const copy = { ...row };
+      const copy: DisplayProvider = { ...row, listingUnconfirmed: true };
       delete copy.listing;
       delete copy.listingFailure;
       return copy;

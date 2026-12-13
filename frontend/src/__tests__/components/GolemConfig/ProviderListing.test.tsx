@@ -268,6 +268,7 @@ it('does not take focus from a user who moved away while waiting for approval', 
 });
 
 it('restores the Providers heading if the trigger disappears', async () => {
+  jest.useFakeTimers();
   refresh
     .mockResolvedValueOnce(challenge())
     .mockResolvedValueOnce(completed({ listingState: 'no_list' }, 'skipped'));
@@ -275,6 +276,8 @@ it('restores the Providers heading if the trigger disappears', async () => {
   await click(button());
   await click(action(approve));
   expect(screen.getByRole('heading', { name: 'Providers' })).toHaveFocus();
+  advance(400);
+  expect(region().textContent).toBe('Skipped listing models from hosted.');
 });
 
 it('masks listing and failure as soon as the key is edited, restores them on Cancel and masks again on stage', async () => {
@@ -311,6 +314,16 @@ it('drops obsolete pending outcomes even when editing leaves the file revision u
   advance(1000);
   expect(region()).toBeEmptyDOMElement();
   expect(row().getByText('1 model listed on 2026-10-20')).toBeVisible();
+});
+
+it('keeps an inconclusive result distinct from an empty history if the recovery read fails', async () => {
+  refresh.mockRejectedValueOnce(new Error('private'));
+  (GetGolemSettings as jest.Mock).mockRejectedValueOnce(new Error('private'));
+  await mount({ listing });
+  await click(button());
+  expect(button()).toHaveAccessibleDescription(/Could not confirm the model list/);
+  expect(row().queryByText(/Not listed/)).toBeNull();
+  expect(button()).toHaveAttribute('aria-disabled', 'false');
 });
 
 it('ignores a lost reply and a late offline read superseded by a new Refresh on the same revision', async () => {
@@ -439,7 +452,7 @@ it('declares the destination, scope and cost at Apply and delivers opted-in outc
   for (const text of [
     'Configuration applied.',
     'Listed 1 model from commandcode.',
-    'Could not list models from ollama. The request timed out. No previous list for this key.',
+    'Could not list models from ollama. The request timed out. No previous list.',
   ]) {
     expect(region()).toBeEmptyDOMElement();
     advance(400);
