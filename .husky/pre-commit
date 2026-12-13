@@ -1,6 +1,6 @@
 # Refuse direct commits to protected long-lived branches.
 # All work must go through a feature branch (e.g., codex/milestone-N-<name>)
-# and reach develop via a PR. See .claude/tasks/lessons.md #12 for context.
+# and reach develop via a PR.
 branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
 case "$branch" in
   develop|main|master)
