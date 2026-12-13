@@ -1,0 +1,35 @@
+{
+  "verdict": "reject",
+  "document": "apply_result",
+  "value": {
+    "status": "applied",
+    "projection": {
+      "state": "ready",
+      "sourceOrigin": "user_config",
+      "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "readOnly": false,
+      "editable": true,
+      "routes": [],
+      "models": [],
+      "providers": [
+        {
+          "name": "hosted",
+          "endpoint": "https://api.example.com/v1",
+          "classification": "remote",
+          "apiFormat": "openai-compat",
+          "credentialState": "store_locked",
+          "credentialSource": "store",
+          "keyMigratable": false,
+          "listingState": "key_unavailable",
+          "listing": {
+            "listedAt": "2026-10-20T12:00:00Z",
+            "models": ["wire-model"],
+            "total": 1,
+            "truncated": 0
+          }
+        }
+      ],
+      "diagnostics": []
+    }
+  }
+}

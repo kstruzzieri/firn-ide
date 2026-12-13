@@ -93,6 +93,11 @@ it('only refreshes by explicit action, retaining the list and the focused button
   fireEvent.click(trigger);
   expect(button()).toHaveFocus();
   expect(button()).toHaveAttribute('aria-disabled', 'true');
+  expect(action('Close configuration')).toBeDisabled();
+  expect(action('Close configuration')).toHaveAttribute(
+    'title',
+    'Wait for the current operation to finish.'
+  );
   expect(button()).toHaveAccessibleDescription(
     /1 model listed on 2026-10-20.*One request. No tokens/
   );
@@ -102,6 +107,7 @@ it('only refreshes by explicit action, retaining the list and the focused button
   expect(refresh).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalledWith({ provider: 'hosted', revision });
   await act(async () => finish(completed()));
+  expect(action('Close configuration')).not.toBeDisabled();
   expect(button()).toBe(trigger);
   expect(trigger).toHaveFocus();
   expect(await screen.findByText('Listed 1 model from hosted.')).toBe(region().firstChild);
@@ -437,6 +443,11 @@ it('declares the destination, scope and cost at Apply and delivers opted-in outc
   await click(action('Apply'));
   expect(ApplyGolemSettings).toHaveBeenCalledTimes(1);
   const prompt = within(screen.getByTestId('golem-grant-alert'));
+  expect(
+    prompt.getByText(
+      'Approve this remote destination for Golem before Apply. Requested model lists are fetched after the configuration is saved. This is a settings approval, separate from run approval.'
+    )
+  ).toBeVisible();
   expect(prompt.getByText(hosted.endpoint)).toBeVisible();
   expect(prompt.getByText('List models')).toBeVisible();
   expect(prompt.getByText('One request. No tokens.')).toBeVisible();
@@ -674,4 +685,34 @@ it('drops a pending count when another refresh discovers that credential has cha
   await click(action('Refresh models for other'));
   advance(400);
   expect(region()).toHaveTextContent('Listed 1 model from other.');
+});
+
+it('uses plural wording when Apply requests approval for multiple remote listing destinations', async () => {
+  const multi = challenge();
+  multi.challenge.destinations = [
+    {
+      provider: 'commandcode',
+      model: '',
+      classification: 'remote',
+      endpoint: 'https://api.commandcode.ai/provider',
+      provenance: ['listing/openai-compat'],
+    },
+    {
+      provider: 'other',
+      model: '',
+      classification: 'remote',
+      endpoint: 'https://other.example.com/v1',
+      provenance: ['listing/openai-compat'],
+    },
+  ];
+  (ApplyGolemSettings as jest.Mock).mockResolvedValueOnce(multi);
+  await mount();
+  await stageAdd('commandcode');
+  await click(action('Apply'));
+  const prompt = within(screen.getByTestId('golem-grant-alert'));
+  expect(
+    prompt.getByText(
+      'Approve these 2 remote destinations for Golem before Apply. Requested model lists are fetched after the configuration is saved. This is a settings approval, separate from run approval.'
+    )
+  ).toBeVisible();
 });

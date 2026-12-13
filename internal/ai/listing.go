@@ -24,6 +24,9 @@ type ListingOutcome struct {
 }
 
 func skippedListings(targets []listingTarget) []ListingOutcome {
+	if len(targets) == 0 {
+		return nil
+	}
 	out := make([]ListingOutcome, len(targets))
 	for i, t := range targets {
 		out[i] = ListingOutcome{Provider: t.Destination.Provider, Outcome: "skipped"}
@@ -222,6 +225,28 @@ func reconcileListingOutcomes(results []ListingOutcome, p SettingsProjection) {
 	}
 }
 
+func prioritizedCredentialRows(rows []credentialRow, targets []listingTarget) []credentialRow {
+	if len(rows) <= 1 || len(targets) == 0 {
+		return rows
+	}
+	targetNames := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		targetNames[t.Destination.Provider] = struct{}{}
+	}
+	ordered := make([]credentialRow, 0, len(rows))
+	for _, row := range rows {
+		if _, ok := targetNames[row.Provider]; ok {
+			ordered = append(ordered, row)
+		}
+	}
+	for _, row := range rows {
+		if _, ok := targetNames[row.Provider]; !ok {
+			ordered = append(ordered, row)
+		}
+	}
+	return ordered
+}
+
 // runListings has a single deadline covering all rows and any final key
 // lookup. A superseded reply must not describe a different credential.
 func (s *Service) runListings(ctx context.Context, sn *loadedSnapshot, targets []listingTarget, stored transientKeys) ([]ListingOutcome, transientKeys) {
@@ -253,11 +278,11 @@ func (s *Service) runListings(ctx context.Context, sn *loadedSnapshot, targets [
 		attempts[i] = s.listOne(network, sn, t, current)
 		out[i].Outcome = attempts[i].outcome
 	}
-	// Compare private resolved bytes after a fresh read. Nothing from the
-	// old observation survives the call except the store's own scoped result.
+	// Compare private resolved bytes after a fresh read. Prioritize listed
+	// targets so slow unrelated store rows cannot starve target revalidation.
 	var fresh transientKeys
 	if ctx.Err() == nil && sn.loaded.Origin != originWorkingDirectory {
-		fresh = s.refreshCredentials(ctx, sn.credRows, false, s.creds.begin())
+		fresh = s.refreshCredentials(ctx, prioritizedCredentialRows(sn.credRows, targets), false, s.creds.begin())
 	}
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()

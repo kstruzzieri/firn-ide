@@ -2591,11 +2591,9 @@ func (s *Service) writeSettings(token string, req SettingsApplyRequest, mode app
 		}
 		s.bindingGate.RLock()
 		defer s.bindingGate.RUnlock()
-		if !s.isClosing() {
-			projection := s.credentialProjection(s.snapshotOrBuild(), keys)
-			reconcileListingOutcomes(res.ListingOutcomes, projection)
-			res.Projection = &projection
-		}
+		projection := s.credentialProjection(s.snapshotOrBuild(), keys)
+		reconcileListingOutcomes(res.ListingOutcomes, projection)
+		res.Projection = &projection
 		return res
 	}
 	if len(prepared.storeOps) == 0 {

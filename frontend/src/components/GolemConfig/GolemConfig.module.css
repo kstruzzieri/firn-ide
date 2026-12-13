@@ -3046,7 +3046,9 @@ select.input {
 }
 
 .cardGroup {
-  display: contents;
+  display: flex;
+  flex-direction: column;
+  gap: var(--body-gap);
 }
 
 .listing {

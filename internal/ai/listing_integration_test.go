@@ -27,6 +27,10 @@ func localListingService(t *testing.T, handler http.HandlerFunc) (*applyHarness,
 }
 
 func TestListingSessionFailuresKeepLastSnapshot(t *testing.T) {
+	const (
+		malformedJSON = 0
+		emptyList     = -1 // HTTP 200 with an empty model array
+	)
 	var code, calls atomic.Int32
 	h, req, _ := localListingService(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -34,11 +38,11 @@ func TestListingSessionFailuresKeepLastSnapshot(t *testing.T) {
 		switch n {
 		case 200:
 			_, _ = io.WriteString(w, `{"data":[{"id":"previous"}]}`)
-		case 204:
+		case emptyList:
 			_, _ = io.WriteString(w, `{"data":[]}`)
 		case 302:
 			http.Redirect(w, r, "/forbidden", http.StatusFound)
-		case 0:
+		case malformedJSON:
 			_, _ = io.WriteString(w, `{"error":"private reply"}`)
 		default:
 			http.Error(w, "private reply", n)
@@ -48,7 +52,7 @@ func TestListingSessionFailuresKeepLastSnapshot(t *testing.T) {
 		code   int
 		reason string
 	}{
-		{404, "listing_unsupported"}, {200, ""}, {405, "listing_unsupported"}, {429, "rate_limited"}, {401, "auth_failed"}, {403, "auth_failed"}, {400, "rejected"}, {500, "server_error"}, {0, "malformed_response"}, {204, ""}, {302, ""},
+		{404, "listing_unsupported"}, {200, ""}, {405, "listing_unsupported"}, {429, "rate_limited"}, {401, "auth_failed"}, {403, "auth_failed"}, {400, "rejected"}, {500, "server_error"}, {malformedJSON, "malformed_response"}, {emptyList, ""}, {302, ""},
 	} {
 		code.Store(int32(tc.code))
 		res := refreshRow(t, h, req, "completed")
@@ -69,10 +73,10 @@ func TestListingSessionFailuresKeepLastSnapshot(t *testing.T) {
 		if i == 0 && row.Listing != nil {
 			t.Fatal("invented snapshot")
 		}
-		if i > 0 && tc.code != 204 && (row.Listing == nil || row.Listing.ListedAt == "" || !slices.Equal(row.Listing.Models, []string{"previous"})) {
+		if i > 0 && tc.code != emptyList && (row.Listing == nil || row.Listing.ListedAt == "" || !slices.Equal(row.Listing.Models, []string{"previous"})) {
 			t.Fatal("lost previous listing")
 		}
-		if tc.code == 204 && (row.Listing == nil || row.Listing.Total != 0) {
+		if tc.code == emptyList && (row.Listing == nil || row.Listing.Total != 0) {
 			t.Fatal("zero models must replace the list")
 		}
 		p, err := h.svc.Settings()
@@ -427,5 +431,92 @@ func TestListingBatchRevalidatesEachStoreKeyAtDispatch(t *testing.T) {
 	r := h.confirm(t, h.challenge(t, req), req)
 	if r.Status != "applied" || len(r.ListingOutcomes) != 2 || r.ListingOutcomes[0] != (ListingOutcome{"alpha", "listed"}) || r.ListingOutcomes[1] != (ListingOutcome{"zulu", "skipped"}) || second.Load() != 0 {
 		t.Fatalf("a replaced key must never be sent: %v, calls=%d", r.ListingOutcomes, second.Load())
+	}
+}
+
+func TestListingCursorCrossProviderAndTransientKeyPreservation(t *testing.T) {
+	h, req, account := localListingService(t, func(w http.ResponseWriter, _ *http.Request) {
+		models := make([]map[string]string, 501)
+		for i := range models {
+			models[i] = map[string]string{"id": fmt.Sprintf("org/m-%03d", i)}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": models})
+	})
+	h.credStore.items[account] = ccKeyA
+	res := refreshRow(t, h, req, "completed")
+	cursor := listingRow(t, res.Projection, "unused").Listing.Next
+	if cursor == "" {
+		t.Fatal("expected continuation cursor")
+	}
+	// A mismatched provider request must return conflict without destroying unused's cursor.
+	wrong, err := h.svc.ReadListingPage(ListingPageRequest{Provider: "remote", Revision: req.Revision, Cursor: cursor})
+	if err != nil || wrong.Status != "conflict" {
+		t.Fatalf("wrong provider status = %q err = %v", wrong.Status, err)
+	}
+	// A transient unresolved key (such as keyNotHeld during a locked store read) must not prune cursors.
+	h.credStore.mu.Lock()
+	h.credStore.defaultGetErr = ErrCredentialStoreLocked
+	h.credStore.mu.Unlock()
+	if _, err := h.svc.Settings(); err != nil {
+		t.Fatal(err)
+	}
+	h.credStore.mu.Lock()
+	h.credStore.defaultGetErr = nil
+	h.credStore.mu.Unlock()
+	page, err := h.svc.ReadListingPage(ListingPageRequest{Provider: "unused", Revision: req.Revision, Cursor: cursor})
+	if err != nil || page.Status != "ok" || !slices.Equal(page.Models, []string{"org/m-500"}) {
+		t.Fatalf("cursor lost after cross-provider check or transient locked read: %+v err=%v", page, err)
+	}
+}
+
+func TestPrioritizedCredentialRowsPlacesTargetsFirst(t *testing.T) {
+	rows := []credentialRow{
+		{Provider: "alpha", Account: "a", StoreEligible: true},
+		{Provider: "bravo", Account: "b", StoreEligible: true},
+		{Provider: "zulu", Account: "z", StoreEligible: true},
+	}
+	targets := []listingTarget{{Destination: ProviderDestination{Provider: "zulu"}}}
+	ordered := prioritizedCredentialRows(rows, targets)
+	got := []string{ordered[0].Provider, ordered[1].Provider, ordered[2].Provider}
+	want := []string{"zulu", "alpha", "bravo"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ordered = %v, want %v", got, want)
+	}
+}
+
+func TestWriteSettingsClosingStillEnrichesProjectionAndReconcilesOutcomes(t *testing.T) {
+	h := newApplyHarness(t, applyTargetConfigJSON)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	stubListingHost(t, h, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		_, _ = io.WriteString(w, `{"data":[{"id":"closing-model"}]}`)
+	})
+	req := h.request(t, addListedProvider("fresh", listingEndpoint, "openai-compat"))
+	ch := h.challenge(t, req)
+	done := make(chan SettingsApplyResult, 1)
+	go func() {
+		done <- h.confirm(t, ch, req)
+	}()
+	<-started
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- h.svc.Close(t.Context())
+	}()
+	close(release)
+	res := <-done
+	if err := <-closeDone; err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "applied" || res.Projection == nil {
+		t.Fatalf("status=%q projection=%v", res.Status, res.Projection)
+	}
+	row := listingRow(t, res.Projection, "fresh")
+	if row.ListingState == "" {
+		t.Fatal("closing writeSettings returned un-enriched projection")
+	}
+	if len(res.ListingOutcomes) != 1 || res.ListingOutcomes[0].Outcome != "cancelled" {
+		t.Fatalf("outcomes = %v, want cancelled after Close", res.ListingOutcomes)
 	}
 }

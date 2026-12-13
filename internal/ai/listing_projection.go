@@ -110,7 +110,7 @@ func (s *listingSession) prune(providers map[string]config.ProviderConfig, now t
 	})
 	maps.DeleteFunc(s.cursors, func(_ string, c listingCursor) bool {
 		pc, ok := providers[c.provider]
-		return !ok || !now.Before(c.expires) || bindingForListing(c.provider, pc) != c.binding
+		return !ok || !now.Before(c.expires) || (!strings.Contains(pc.APIKey, "${") && bindingForListing(c.provider, pc) != c.binding)
 	})
 }
 
@@ -187,9 +187,12 @@ func (e *evidenceStore) listingPage(ctx context.Context, cfg config.Config, name
 			return
 		}
 		c, ok := e.listings.cursors[cursor]
+		if !ok || c.provider != name {
+			return
+		}
 		delete(e.listings.cursors, cursor)
 		pc, exists := cfg.Providers[name]
-		if !ok || c.provider != name || !exists || !e.now().Before(c.expires) || c.binding != bindingForListing(name, pc) {
+		if !exists || !e.now().Before(c.expires) || c.binding != bindingForListing(name, pc) {
 			return
 		}
 		exp, err := configview.ExplainListing(ctx, cfg, reader, name)

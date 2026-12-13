@@ -1408,15 +1408,16 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * column is repainted from the settings in effect — never the draft, and
    * only while they are still the revision on screen.
    */
-  const refreshCredentialColumns = async (
-    affected = new Set(
+  const affectedProviders = (): ReadonlySet<string> =>
+    new Set(
       draftRef.current.source.kind === 'applied'
         ? draftRef.current.changes.flatMap((change) =>
             change.kind.startsWith('provider-') && 'name' in change ? [change.name] : []
           )
         : projection?.providers.map(({ name }) => name)
-    )
-  ): Promise<void> => {
+    );
+
+  const refreshCredentialColumns = async (affected = affectedProviders()): Promise<void> => {
     const gen = generation.current;
     const epoch = ++credentialEpoch.current;
     clearQueue();
@@ -1553,11 +1554,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         if (token !== null) void CancelGolemSettingsApply(token).catch(() => undefined);
         // The recovery panel below carries the copy; a second notice saying the
         // same sentence would only make the surface louder, not clearer.
+        const affected = affectedProviders();
         settleRef.current({ kind: 'rejected' }, { unknown: true });
         setPreview(null);
         // A profile replacement can change every provider without a single
         // staged row. Re-read the active settings offline without replaying.
-        void refreshCredentialColumns();
+        void refreshCredentialColumns(affected);
       } finally {
         setApplyingListings(false);
         endOperation();
@@ -1961,11 +1963,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const locked =
     inFlight || sourceLoading || sending || recovery || outcome.busy || outcome.challenge !== null;
   // A listing prompt holds the controls inert without remounting open editors.
-  const listingPrompt = outcome.intent === 'listing';
+  const listingPrompt = outcome.challenge !== null && outcome.intent === 'listing';
   const listingPendingEdit =
-    listingPrompt &&
-    outcome.challenge !== null &&
-    pendingProviders.has(outcome.challenge.destinations[0].provider);
+    listingPrompt && pendingProviders.has(outcome.challenge!.destinations[0].provider);
   const cardLocked = locked && !listingPrompt;
   const sourceLocked =
     inFlight || sourceLoading || sending || recovery || outcome.busy || listingProvider !== null;
@@ -2324,7 +2324,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   : outcome.challenge.destinations.some((destination) =>
                         listingFormat(destination.provenance)
                       )
-                    ? 'Approve these remote destinations for Golem before Apply. Requested model lists are fetched after the configuration is saved.'
+                    ? `Approve ${
+                        outcome.challenge.destinations.length === 1
+                          ? 'this remote destination'
+                          : `these ${outcome.challenge.destinations.length} remote destinations`
+                      } for Golem before Apply. Requested model lists are fetched after the configuration is saved. This is a settings approval, separate from run approval.`
                     : outcome.intent === 'grant-only'
                       ? GRANT_PROMPT_EXPLAINER
                       : `${promptLead(outcome.intent, outcome.challenge.destinations.length)} ${GOLEM_ONLY_CHECKED} This is a settings approval, separate from run approval.`}
@@ -2534,10 +2538,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
               type="button"
               className={`${styles.button} ${styles.closeIcon}`}
               aria-label="Close configuration"
-              disabled={sending}
+              disabled={sending || listingProvider !== null}
               // [F4] An icon button that greys out with no explanation is a dead end;
               // name the cause the same way every other disabled action here does.
-              title={sending ? 'Wait for the current operation to finish.' : undefined}
+              title={
+                sending || listingProvider !== null
+                  ? 'Wait for the current operation to finish.'
+                  : undefined
+              }
               onClick={onClose}
             >
               <svg viewBox="0 0 12 12" aria-hidden="true">
