@@ -1,0 +1,87 @@
+{
+  "defaults": {
+    "chat": "general",
+    "completion": "coding",
+    "embedding": "embedding",
+    "agent": "fast"
+  },
+  "providers": {
+    "llamacpp": {
+      "base_url": "http://127.0.0.1:8090",
+      "api_format": "openai-compat"
+    }
+  },
+  "models": {
+    "general": {
+      "provider": "llamacpp",
+      "name": "gemma4:31b",
+      "type": "dense",
+      "fallbacks": [
+        "fast",
+        "lightweight"
+      ],
+      "description": "Gemma 4 31B dense - reasoning, analysis, multimodal; configurable thinking mode. Served on demand via llama-swap."
+    },
+    "agent": {
+      "provider": "llamacpp",
+      "name": "gemma4:31b",
+      "type": "dense",
+      "capabilities": [
+        "chat",
+        "stream",
+        "tool_call"
+      ],
+      "fallbacks": [
+        "fast",
+        "lightweight"
+      ],
+      "description": "Agent / tool-use - 86.4% tau2-bench, native function calling, 80.0% LiveCodeBench."
+    },
+    "judge": {
+      "provider": "llamacpp",
+      "name": "gemma4:31b",
+      "type": "dense",
+      "fallbacks": [
+        "fast",
+        "lightweight"
+      ],
+      "description": "Local LLM-as-judge for trace replay scoring; must not score itself in llm-bench."
+    },
+    "fast": {
+      "provider": "llamacpp",
+      "name": "qwen3.6:35b-a3b",
+      "type": "moe",
+      "capabilities": [
+        "chat",
+        "stream",
+        "tool_call"
+      ],
+      "fallbacks": [
+        "lightweight"
+      ],
+      "description": "Qwen 3.6 MoE - 73.4% SWE-bench, 3B active for fast inference, tool use."
+    },
+    "coding": {
+      "provider": "llamacpp",
+      "name": "qwen3-coder-next:latest",
+      "type": "moe",
+      "fallbacks": [
+        "fast",
+        "lightweight"
+      ],
+      "description": "Qwen3-Coder-Next MoE - 70.6% SWE-bench, dedicated agentic coding."
+    },
+    "lightweight": {
+      "provider": "llamacpp",
+      "name": "qwen3.5:9b-mtp",
+      "type": "dense",
+      "description": "Qwen3.5 9B MTP - lightweight FIM / inline completion, simple tasks."
+    },
+    "embedding": {
+      "provider": "llamacpp",
+      "name": "qwen3-embedding:8b",
+      "type": "embedding",
+      "description": "Qwen3 embedding - #1 MTEB multilingual, strong code retrieval. llama-swap entry must start llama-server with --embeddings."
+    }
+  }
+}
