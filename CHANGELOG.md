@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   If a request fails, the row shows the reason and keeps the last list for
   that key. Listing a model does not verify access or change your routes. (#495)
 
+- When a provider refuses a Golem request, the chat shows its name and the
+  status code. It suggests a possible cause for a missing model or a request
+  that offered tools. Open model settings shows the failed model's details.
+  On the turn you can retry, Try another model opens the picker. Choosing a
+  model leaves the message unsent until you press Retry. (#497)
+
 - Golem keeps more than one chat per workspace. A chat bar under the panel's
   header names the open chat and when it was last active, and its Chats button
   opens the workspace's chats, newest first, each named by its first question.

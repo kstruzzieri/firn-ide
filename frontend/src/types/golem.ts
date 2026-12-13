@@ -117,6 +117,20 @@ export interface TranscriptEntry {
   raw?: GolemEvent;
 }
 
+export interface ModelPickerIntent {
+  runId: string;
+  mode: 'settings' | 'try';
+}
+
+export interface ModelPickerRequest extends ModelPickerIntent {
+  destination?: Pick<ProviderDestination, 'provider' | 'model'>;
+}
+
+export interface RefusalFocus {
+  runId: string;
+  target: 'settings' | 'try' | 'retry';
+}
+
 export interface TurnDraft {
   message: string;
   contextRefs: string[];
@@ -209,19 +223,20 @@ export interface GolemStoreState {
   lastFailureConversationId: string | null;
   failureRevision: number;
   /**
-   * The one app-global configuration tab (#263 spec §3.1). Only its open/focus
-   * flags live here: the draft and any pending API-key value stay inside the
-   * mounted workspace root, so no key value can ever reach a store. Both
-   * initialize to false, and focus is meaningless while the tab is closed.
+   * The app-global configuration tab (#263) and an optional chat link (#497).
+   * The draft and any pending API-key value stay inside the mounted workspace.
+   * Focus is meaningful only while the tab is open.
    */
   configTabOpen: boolean;
   configTabFocused: boolean;
+  pickerRequest?: ModelPickerRequest;
   openConfigTab(): void;
   closeConfigTab(): void;
   setConfigTabFocused(focused: boolean): void;
   composerFocusRevision: number;
-  /** Arms the composer of the visible Golem host (replaces setPanelMode's bump). */
-  requestComposerFocus(): void;
+  /** A picker return targets the original refusal or Retry instead of the composer. */
+  refusalFocus?: RefusalFocus;
+  requestComposerFocus(refusalFocus?: RefusalFocus): void;
   /**
    * The undocked-window lifecycle (#271 spec §5), as Go last published it.
    *

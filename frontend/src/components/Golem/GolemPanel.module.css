@@ -1047,6 +1047,11 @@
   overflow-wrap: anywhere;
 }
 
+.refusalActions {
+  margin-top: 6px;
+}
+
+.refusalActions,
 .consentActions,
 .composerActions {
   display: flex;

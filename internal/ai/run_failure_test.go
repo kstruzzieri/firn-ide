@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -320,26 +321,39 @@ func TestGolemRuntimeProviderTimeoutFailsRun(t *testing.T) {
 }
 
 // go-llm v0.8.0 reports a provider's 4xx refusal, other than 401, 403 and 429,
-// as provider_rejected where v0.5.0 said internal. The user sees no change:
-// runFailureMessage picks its sentence from the error, not the code. A 429 is
-// still the provider being unavailable.
+// as provider_rejected. Inspect offers tools on this first model call.
 func TestGolemRunFailedCarriesProviderRejected(t *testing.T) {
 	for _, tc := range []struct {
 		status  int
 		code    string
 		message string
 	}{
-		{http.StatusBadRequest, "provider_rejected", "hosted refused the request for model big-coder (HTTP 400)."},
-		{http.StatusNotFound, "provider_rejected", "hosted refused the request for model big-coder (HTTP 404)."},
-		{http.StatusUnprocessableEntity, "provider_rejected", "hosted refused the request for model big-coder (HTTP 422)."},
+		{http.StatusBadRequest, "provider_rejected", "hosted refused the request (400). This model may not support tool calls."},
+		{http.StatusNotFound, "provider_rejected", "hosted refused the request (404). This model may not be on your plan, or is no longer served."},
+		{http.StatusUnprocessableEntity, "provider_rejected", "hosted refused the request (422). This model may not support tool calls."},
+		{http.StatusRequestEntityTooLarge, "provider_rejected", "hosted refused the request (413)."},
+		{http.StatusUnauthorized, "internal", "hosted needs an API key for model big-coder (HTTP 401)."},
+		{http.StatusForbidden, "internal", "hosted needs an API key for model big-coder (HTTP 403)."},
 		{http.StatusTooManyRequests, "provider_unavailable", "hosted is rate limiting requests for model big-coder (HTTP 429)."},
 	} {
 		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			tgt := testTarget("hosted", "big-coder")
-			perr := providerError(t, &tgt, tc.status, `{"error":{"message":"no"}}`)
-			backend := &scriptedProvider{name: "hosted", err: perr}
-			runner, err := newGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil,
-				NewMemorySessionStore(), backend, nil, golemTuning{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Tools []json.RawMessage `json:"tools"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Tools) == 0 {
+					t.Errorf("expected a chat request with tools, decode error = %v", err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"error":{"message":"no"}}`)
+			}))
+			t.Cleanup(srv.Close)
+			tgt.apiFormat = "openai-compat"
+			tgt.destination.Endpoint = srv.URL
+			runner, err := NewGolemRunner(context.Background(), canonicalTempDir(t), tgt, nil,
+				NewMemorySessionStore(), "")
 			if err != nil {
 				t.Fatalf("newGolemRunner: %v", err)
 			}
@@ -365,6 +379,102 @@ func TestGolemRunFailedCarriesProviderRejected(t *testing.T) {
 				t.Fatalf("run.failed message = %q, want %q", payload.Message, tc.message)
 			}
 		})
+	}
+}
+
+func TestProviderRefusalWithoutToolsIgnoresSecretPathAndSuggestedReason(t *testing.T) {
+	tgt := testTarget("hosted", "big-coder")
+	// providerError sends a real chat request without tools. Even a body that
+	// used to choose the length diagnosis cannot influence this sentence.
+	err := providerError(t, &tgt, http.StatusBadRequest,
+		`{"error":{"message":"context length exceeded: passphrase=fixture-secret /private/example"}}`)
+	if got, want := runFailureMessage(tgt, "provider_rejected", err), "hosted refused the request (400)."; got != want {
+		t.Fatalf("refusal = %q, want %q", got, want)
+	}
+}
+
+// The picker applies a route, then Retry resubmits the same draft under
+// a fresh run ID. Neither service startup nor Apply may contact the pick.
+func TestRefusedTurnUsesNewModelOnlyOnExplicitRetry(t *testing.T) {
+	var first, second atomic.Int32
+	server := func(model string, count *atomic.Int32, refuse bool) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			count.Add(1)
+			var req struct {
+				Model    string `json:"model"`
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != model ||
+				len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Content != "hello" {
+				t.Errorf("unexpected request to %s: %+v, %v", model, req, err)
+			}
+			if refuse {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"passphrase=fixture-secret /private/example"}}`)
+				return
+			}
+			streamOpenAIChat(w)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	h := newApplyHarness(t, fmt.Sprintf(`{
+		"providers": {"a":{"base_url":%q,"api_format":"openai-compat"},"b":{"base_url":%q,"api_format":"openai-compat"}},
+		"models": {
+			"first":{"name":"original","provider":"a","type":"dense","capabilities":["chat","stream","tool_call"]},
+			"second":{"name":"another","provider":"b","type":"dense","capabilities":["chat","stream","tool_call"]}
+		},
+		"defaults":{"agent":"first"}
+	}`, server("original", &first, true), server("another", &second, false)))
+	withRealRunner(h.svc)
+	repo, _, err := h.svc.BindRepository(newRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(want string) {
+		t.Helper()
+		id := runIdentityFor(repo, "project")
+		if _, err := h.svc.StartTurn(context.Background(), turnFor(id)); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitRelayedTerminal(t, h.rec, id.RunID); got != want {
+			t.Fatalf("terminal = %s, want %s", got, want)
+		}
+		drainRuns(t, h.svc)
+	}
+	send("run.failed")
+	events, err := json.Marshal(h.rec.relayed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(events, []byte("This model may not support tool calls.")) ||
+		bytes.Contains(events, []byte("fixture-secret")) || bytes.Contains(events, []byte("/private/example")) {
+		t.Fatalf("expected a fixed refusal with no secret or path: %s", events)
+	}
+	p, err := h.svc.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand := modelByRole(t, p, "second")
+	change := Change{
+		Kind: changeKindRoute, UseCase: useCaseAgent,
+		ModelFacts:      &ModelFacts{Provider: "b", Model: "another", Type: "dense"},
+		CapabilityFacts: &CapabilityFacts{Caps: cand.CapabilityFacts.Caps, KnownCaps: cand.CapabilityFacts.KnownCaps},
+		ExposedCaps:     cand.ExposedCapabilities,
+	}
+	result, err := h.svc.ApplySettings(h.request(t, change))
+	if err != nil || result.Status != "applied" {
+		t.Fatalf("Apply = %s, %v", result.Status, err)
+	}
+	if first.Load() != 1 || second.Load() != 0 {
+		t.Fatalf("before Retry: calls = %d, %d", first.Load(), second.Load())
+	}
+	send("run.finished")
+	if first.Load() != 1 || second.Load() != 1 {
+		t.Fatalf("after Retry: calls = %d, %d", first.Load(), second.Load())
 	}
 }
 

@@ -119,6 +119,11 @@ it('parses every action variant and rejects unknown or malformed ones', () => {
     text: 'hi',
   });
   expect(parseGolemViewAction({ type: 'openConfig' })).toEqual({ type: 'openConfig' });
+  const openPicker = { type: 'openConfig', picker: { runId: 'r1', mode: 'try' } };
+  expect(parseGolemViewAction(openPicker)).toEqual(openPicker);
+  expect(() =>
+    parseGolemViewAction({ ...openPicker, picker: { runId: 'r1', mode: 'retry' } })
+  ).toThrow(GolemContractError);
   expect(parseGolemViewAction({ type: 'newChat', conversationId: 'c1' })).toEqual({
     type: 'newChat',
     conversationId: 'c1',

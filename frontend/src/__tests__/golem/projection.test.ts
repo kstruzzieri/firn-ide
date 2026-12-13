@@ -83,6 +83,45 @@ it('projects store state without drafts or raw events', () => {
   expect(JSON.stringify(view)).not.toContain('secret typing');
 });
 
+it('relays only the refusal actions and return focus when a retry reuses the user entry', () => {
+  const c = seedRichConversation();
+  // Both attempts have settled. The shared fixture starts with a live
+  // approval, which would correctly suppress the model-switch action.
+  c.activeRunId = null;
+  c.pendingConsentTurn = null;
+  c.queuedTurns = [];
+  c.runs = { r1: { ...c.runs.r1, phase: 'failed' }, r2: { ...c.runs.r2, userEntryId: 'e1' } };
+  c.transcript[0].runId = 'r2';
+  c.lastFailedTurn = {
+    userEntryId: 'e1',
+    draft: { message: 'owner-only prompt', contextRefs: [] },
+  };
+  c.transcript = [
+    c.transcript[0],
+    ...['r1', 'r2'].map((runId) => ({
+      id: 'error-' + runId,
+      runId,
+      kind: 'error' as const,
+      text: 'refused',
+      raw: { ...c.rawEvents[0], runId, type: 'run.failed', payload: { code: 'provider_rejected' } },
+    })),
+  ];
+  useGolemStore.setState({
+    selectedConversationId: 'c1',
+    conversations: { c1: c },
+    refusalFocus: { runId: 'r2', target: 'retry' },
+  });
+  const wire = JSON.stringify(buildGolemView(useGolemStore.getState()));
+  const view = parseGolemView(JSON.parse(wire));
+  expect(view.conversations.c1.transcript.map((e) => e.refusal)).toEqual([
+    undefined,
+    'settings',
+    'retry',
+  ]);
+  expect(view.refusalFocus).toEqual({ runId: 'r2', target: 'retry' });
+  expect(wire).not.toMatch(/raw-event-body|owner-only prompt/);
+});
+
 /** Every optional and nullable branch the projection can emit, in one place. */
 function seedRichConversation(): ConversationView {
   const conversation: ConversationView = {

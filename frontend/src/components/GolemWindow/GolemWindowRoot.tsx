@@ -148,7 +148,7 @@ export function GolemWindowRoot() {
             className={barStyles.control}
             aria-label="Configuration"
             title="Configuration"
-            onClick={actions.openConfig}
+            onClick={() => actions.openConfig()}
           >
             <SettingsIcon aria-hidden="true" />
           </button>

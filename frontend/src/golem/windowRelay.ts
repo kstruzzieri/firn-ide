@@ -185,7 +185,7 @@ function execute(action: GolemViewAction): GolemActionResult | Promise<GolemActi
       return s.newChat(action.conversationId);
     case 'openConfig':
       // Go has already brought main forward for this intent; main owns the tab.
-      showGolemConfiguration();
+      showGolemConfiguration(action.picker);
       return { ok: true };
   }
 }
@@ -348,6 +348,7 @@ const projectionSlices = (): ProjectionSlices => {
     s.hydratedIdentity,
     s.selectedConversationId,
     s.composerFocusRevision,
+    s.refusalFocus,
     s.chatSurface,
     s.folderLabel,
     s.repoKey,

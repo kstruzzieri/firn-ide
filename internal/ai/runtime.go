@@ -388,6 +388,10 @@ func baseTransport() *http.Transport {
 	return &http.Transport{}
 }
 
+// A recovery call can omit tools even when the preceding call offered them.
+// Carry the fact on the failing request, never as state on the shared caller.
+var errToolsOffered = errors.New("model request offered tools")
+
 // fixedModelCaller sends every model call straight to the one consented
 // destination. There is no router and no fallback chain, so the route outcome
 // always names the fixed target.
@@ -434,8 +438,9 @@ func (c *fixedModelCaller) Chat(
 		// cancel the user never asked for.
 		err = providerTimeoutError{text: err.Error()}
 	}
-	// The concrete provider's error stays intact for host logging;
-	// runFailureMessage is the presentation boundary.
+	if err != nil && len(req.Tools) > 0 {
+		err = fmt.Errorf("%w: %w", errToolsOffered, err)
+	}
 	return agent.ModelResult{Response: final, RouteOutcome: outcome}, err
 }
 
