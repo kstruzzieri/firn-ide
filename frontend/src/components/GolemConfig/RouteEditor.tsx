@@ -51,6 +51,7 @@ import {
   THINK_MODES,
   type CapabilityFacts,
   type CapabilityName,
+  type ModelPickerRequest,
   type ModelProjection,
   type ProviderProjection,
   type ThinkMode,
@@ -302,7 +303,7 @@ export interface RouteEditorProps {
   rowKey: string;
   /** `keep` accepts retained changes in place, clearing their Needs review. */
   onStage: (changes: Change[], drop: string[], keep?: Change[]) => void;
-  onClose: () => void;
+  onClose: (reason?: 'staged') => void;
   onUnstagedChange: (rowKey: string, unstaged: boolean) => void;
   /**
    * #284: called exactly once per successful Done staging with the finished
@@ -329,6 +330,7 @@ export interface RouteEditorProps {
  * and `onStage` as the route editor; nothing here writes.
  */
 export interface GolemPicker {
+  request?: ModelPickerRequest;
   /**
    * True when nothing else is staged on the page: the action reads Use model,
    * and the owner applies the staged change at once. Otherwise it reads Done.
@@ -554,8 +556,15 @@ export function RouteEditor({
   const [provider, setProvider] = useState(seed.provider);
   /** #490: the picker's provider select is a list filter that starts on All providers. */
   const [listProvider, setListProvider] = useState('');
-  /** #490: Details, closed until the user opens it; open until the picker closes. */
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  // Until the user toggles Details, a settings link expands only the
+  // refused model. Its replacement may already be the current route.
+  const [detailsOverride, setDetailsOverride] = useState<boolean>();
+  const [seenRequest, setSeenRequest] = useState<ModelPickerRequest>();
+  if (golem?.request && golem.request !== seenRequest) {
+    setSeenRequest(golem.request);
+    setListProvider('');
+    setDetailsOverride(undefined);
+  }
   // A credential retry refreshes evidence without changing the document
   // revision. Keep the selection by role so the open editor and its baseline
   // both read the new answers without resetting any edits.
@@ -1339,6 +1348,12 @@ export function RouteEditor({
    */
   const golemStrip = (model: ModelProjection): ReactNode => {
     const card = cardRole(model);
+    const destination = golem?.request?.destination;
+    const detailsOpen =
+      detailsOverride ??
+      (golem?.request?.mode === 'settings' &&
+        destination?.provider === model.provider &&
+        destination.model === model.modelName);
     return (
       <>
         <p className={styles.detailCard} data-testid="golem-summary">
@@ -1354,7 +1369,7 @@ export function RouteEditor({
           className={`${styles.button} ${styles.small} ${styles.quiet}`}
           aria-expanded={detailsOpen}
           aria-controls={`${id}-details`}
-          onClick={() => setDetailsOpen((open) => !open)}
+          onClick={() => setDetailsOverride(!detailsOpen)}
         >
           <span className={styles.caret} data-open={detailsOpen || undefined} aria-hidden="true" />
           Details
@@ -1550,7 +1565,7 @@ export function RouteEditor({
       const { confirmDrops, ...answered } = retained;
       onStage([], [], [confirmDrops !== undefined && drops.length === 0 ? answered : retained]);
     }
-    onClose();
+    onClose('staged');
   };
 
   const capsLegend =
@@ -1596,7 +1611,7 @@ export function RouteEditor({
         golem={
           golem === undefined
             ? undefined
-            : { current, strip: golemStrip, onNotListed: golem.onNotListed }
+            : { current, strip: golemStrip, onNotListed: golem.onNotListed, request: golem.request }
         }
         exposure={
           golem !== undefined || (defined === null && manual === null) ? undefined : (
@@ -1980,7 +1995,11 @@ export function RouteEditor({
         {/* One element either way, so focus never falls to body when the
             footer flips under it: Cancel discards an edit, Close only collapses
             an editor that matches its row — nothing to stage, nothing to cancel. */}
-        <button type="button" className={`${styles.button} ${styles.quiet}`} onClick={onClose}>
+        <button
+          type="button"
+          className={`${styles.button} ${styles.quiet}`}
+          onClick={() => onClose()}
+        >
           {unstaged ? 'Cancel' : 'Close'}
         </button>
         {/* §4.3: optional use cases only. The agent route is Firn's own run

@@ -1381,6 +1381,24 @@ func TestCloseCompletionAndReopen(t *testing.T) {
 // Focus
 // ---------------------------------------------------------------------------
 
+func TestOpenConfigFocusOnlyForValidPickerActions(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		want    bool
+	}{
+		{`{"type":"openConfig","picker":{"runId":"r","mode":"settings"}}`, true},
+		{`{"type":"openConfig","picker":{"runId":"r","mode":"try"}}`, true},
+		{`{"type":"openConfig","picker":{"runId":"r","mode":"retry"}}`, false},
+		{`{"type":"openConfig","picker":{"runId":"","mode":"try"}}`, false},
+		{`{"type":"openConfig","picker":{"runId":"r","mode":"try","extra":true}}`, false},
+		{`{"type":"openConfig","extra":true}`, false},
+	} {
+		if got := golemActionIsOpenConfig(json.RawMessage(tc.payload)); got != tc.want {
+			t.Errorf("focus for %s = %t, want %t", tc.payload, got, tc.want)
+		}
+	}
+}
+
 func TestFocusMainWindow(t *testing.T) {
 	t.Run("minimised main restores before showing", func(t *testing.T) {
 		h := newGolemHarness(t)

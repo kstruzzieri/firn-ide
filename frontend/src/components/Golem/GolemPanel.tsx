@@ -14,7 +14,7 @@ import {
 import { useGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
 import type { GolemActionResult } from '../../types/golem';
-import { focusConfigTab } from '../../utils/editorSurface';
+import { showGolemConfiguration } from '../../utils/commands';
 import golemIcon from '../../assets/branding/golem-icon.svg';
 import { PlusIcon, SettingsIcon } from '../icons';
 import { PanelBarButton, PanelCommandBar } from '../layout/PanelCommandBar';
@@ -80,6 +80,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       hydratedIdentity: state.hydratedIdentity,
       selectedConversationId: state.selectedConversationId,
       composerFocusRevision: state.composerFocusRevision,
+      refusalFocus: state.refusalFocus,
       chatSurface: state.chatSurface,
       folderLabel: state.folderLabel,
       repoKey: state.repoKey,
@@ -130,7 +131,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       removeQueued: (id, queueId) =>
         reportRefusal(useGolemStore.getState().removeQueuedTurn(id, queueId)),
       select: (id) => reportRefusal(useGolemStore.getState().selectConversation(id)),
-      openConfig: focusConfigTab,
+      openConfig: showGolemConfiguration,
     }),
     []
   );
@@ -180,7 +181,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
           }
           controls={
             <>
-              <PanelBarButton label="Configuration" onClick={actions.openConfig}>
+              <PanelBarButton label="Configuration" onClick={() => actions.openConfig()}>
                 <SettingsIcon aria-hidden="true" />
               </PanelBarButton>
               {/* Same predicate as the `golem-undock` command, and the

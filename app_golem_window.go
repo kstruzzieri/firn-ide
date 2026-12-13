@@ -1197,19 +1197,20 @@ func boundedGolemReason(reason string) string {
 	return reason
 }
 
-// golemActionIsOpenConfig reports whether the payload is exactly
-// {"type":"openConfig"} — nothing else may move main's focus.
+// Only the configuration action, optionally targeting a refused turn,
+// may move main's focus. The owner resolves the run to its admitted model.
 func golemActionIsOpenConfig(payload json.RawMessage) bool {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &fields); err != nil || len(fields) != 1 {
-		return false
-	}
-	raw, ok := fields["type"]
-	if !ok {
-		return false
-	}
 	var kind string
-	return json.Unmarshal(raw, &kind) == nil && kind == "openConfig"
+	if json.Unmarshal(payload, &fields) != nil || json.Unmarshal(fields["type"], &kind) != nil || kind != "openConfig" {
+		return false
+	}
+	if len(fields) == 1 {
+		return true
+	}
+	var picker map[string]string
+	return len(fields) == 2 && json.Unmarshal(fields["picker"], &picker) == nil && len(picker) == 2 &&
+		picker["runId"] != "" && (picker["mode"] == "settings" || picker["mode"] == "try")
 }
 
 func (a *App) acceptGolemView(instance uint64, msg GolemWindowMessage) error {

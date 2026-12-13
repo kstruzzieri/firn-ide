@@ -27,7 +27,7 @@ import {
   turnReceipts,
   workspaceName,
 } from '../../golem/projection';
-import type { ProviderDestination, RunPhase } from '../../types/golem';
+import type { ModelPickerIntent, ProviderDestination, RunPhase } from '../../types/golem';
 import type {
   GolemView,
   ProjectedConversation,
@@ -364,8 +364,16 @@ const MarkdownMessage = memo(function MarkdownMessage({ text }: { text: string }
  */
 const TranscriptRow = memo(function TranscriptRow({
   live,
+  openConfig,
+  frozen,
+  writable,
   ...entry
-}: ProjectedTranscript & { live: boolean }) {
+}: ProjectedTranscript & {
+  live: boolean;
+  openConfig: GolemSurfaceActions['openConfig'];
+  frozen: boolean;
+  writable: boolean;
+}) {
   return (
     <div className={`${styles.entry} ${styles[entry.kind]}`}>
       {/* Provider/backend error copy need not say "error", so the glyph names it (#697). */}
@@ -382,6 +390,36 @@ const TranscriptRow = memo(function TranscriptRow({
         ) : (
           // Rendered as text, never as markup: user/error text is not markdown.
           <span className={styles.entryText}>{entry.text}</span>
+        )}
+        {entry.refusal && (
+          <div className={styles.refusalActions}>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              disabled={frozen}
+              data-run={entry.runId}
+              data-action="settings"
+              onClick={() => {
+                if (!frozen) openConfig({ runId: entry.runId, mode: 'settings' });
+              }}
+            >
+              Open model settings
+            </button>
+            {entry.refusal === 'retry' && (
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                disabled={frozen || !writable}
+                data-run={entry.runId}
+                data-action="try"
+                onClick={() => {
+                  if (!frozen && writable) openConfig({ runId: entry.runId, mode: 'try' });
+                }}
+              >
+                Try another model
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -682,7 +720,7 @@ export interface GolemSurfaceActions {
   removeQueued(conversationId: string, queueId: string): void;
   select(conversationId: string): void;
   newChat(conversationId: string): void;
-  openConfig(): void;
+  openConfig(picker?: ModelPickerIntent): void;
 }
 
 export interface GolemSurfaceProps {
@@ -733,6 +771,7 @@ export function GolemSurface({
   // same rule the run output follows: scrolling back through a conversation
   // must not be yanked away by the next delta.
   const pinnedRef = useRef(true);
+  const retryRef = useRef<HTMLButtonElement>(null);
   // Per-cluster collapse overrides, keyed by the cluster's stable id (its first
   // entry's id). Local, never in a store: a disclosure is view state. Absent
   // means "use the default", so a finished cluster collapses on its own once its
@@ -955,6 +994,24 @@ export function GolemSurface({
   useEffect(() => {
     if (!visible || frozen || composerPending) return;
     if (consumedFocusRevision.current === focusRevision) return;
+    const focus = view.refusalFocus;
+    if (focus) {
+      const buttons =
+        transcriptRef.current?.querySelectorAll<HTMLButtonElement>('button[data-run]') ?? [];
+      const source = Array.from(buttons).find(
+        (button) =>
+          button.dataset.run === focus.runId &&
+          button.dataset.action === (focus.target === 'retry' ? 'try' : focus.target)
+      );
+      const target = focus.target === 'retry' && source ? retryRef.current : source;
+      if (target && !target.disabled) {
+        target.focus();
+        if (document.activeElement === target) {
+          consumedFocusRevision.current = focusRevision;
+          return;
+        }
+      }
+    }
     const composer = composerRef.current;
     if (!composer) return;
     composer.focus();
@@ -990,7 +1047,7 @@ export function GolemSurface({
       // the user switches back to this workspace in the header.
       if (cause !== null) consumedFocusRevision.current = focusRevision;
     }
-  }, [focusRevision, visible, frozen, composerPending, composerLocked, cause]);
+  }, [focusRevision, visible, frozen, composerPending, composerLocked, cause, view.refusalFocus]);
 
   // A hidden pane cannot be measured or scrolled, so becoming visible re-pins
   // the transcript to the newest row and re-fits the composer — without focus.
@@ -1214,7 +1271,16 @@ export function GolemSurface({
           if (item.type === 'entry') {
             const live =
               item.entry.runId === activeRun?.identity.runId && isLivePhase(activeRun.phase);
-            return <TranscriptRow key={item.entry.id} {...item.entry} live={live} />;
+            return (
+              <TranscriptRow
+                key={item.entry.id}
+                {...item.entry}
+                live={live}
+                openConfig={actions.openConfig}
+                frozen={frozen}
+                writable={writable}
+              />
+            );
           }
           // A lone tool is a chip on its own, never wrapped in a "1 tool" cluster.
           if (item.entries.length === 1) {
@@ -1399,6 +1465,7 @@ export function GolemSurface({
           )}
           {conversation?.lastFailedTurn && (
             <button
+              ref={retryRef}
               type="button"
               className={styles.secondaryButton}
               disabled={frozen || !writable}

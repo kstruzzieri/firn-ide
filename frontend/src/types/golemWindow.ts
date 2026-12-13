@@ -11,8 +11,10 @@ import {
   type ConversationView,
   type GolemChatSurface,
   type GolemStoreState,
+  type ModelPickerIntent,
   type PendingConsentTurn,
   type QueuedTurn,
+  type RefusalFocus,
   type RunPhase,
   type RunView,
   type TranscriptEntry,
@@ -103,7 +105,9 @@ export type ProjectedRun = Pick<
   RunView,
   'identity' | 'phase' | 'lastSeq' | 'error' | 'destination'
 >;
-export type ProjectedTranscript = Omit<TranscriptEntry, 'raw'>;
+export type ProjectedTranscript = Omit<TranscriptEntry, 'raw'> & {
+  refusal?: 'settings' | 'retry';
+};
 export type ProjectedConversation = Pick<
   ConversationView,
   | 'identity'
@@ -133,6 +137,7 @@ export interface GolemView {
   selectedConversationId: string | null;
   conversations: Record<string, ProjectedConversation>;
   composerFocusRevision: number;
+  refusalFocus?: RefusalFocus;
   processedThrough: number; // highest settled satellite action id in this snapshot
   chatSurface: GolemChatSurface; // the app-wide Quiet or Ink choice (#684)
   folderLabel: string; // the open folder's name, '' while none is open (#684)
@@ -151,7 +156,7 @@ export type GolemViewAction =
   | { type: 'removeQueued'; conversationId: string; queueId: string }
   | { type: 'select'; conversationId: string }
   | { type: 'newChat'; conversationId: string }
-  | { type: 'openConfig' };
+  | { type: 'openConfig'; picker?: ModelPickerIntent };
 
 export interface GolemAck {
   id: number;
@@ -291,6 +296,11 @@ function parseTranscriptEntry(value: unknown): ProjectedTranscript {
     kind: value.kind,
     text: value.text,
   };
+  if (value.refusal !== undefined) {
+    if (value.kind !== 'error' || (value.refusal !== 'settings' && value.refusal !== 'retry'))
+      return fail();
+    entry.refusal = value.refusal;
+  }
   const toolCallId = readOptionalString(value.toolCallId);
   if (toolCallId !== undefined) entry.toolCallId = toolCallId;
   const toolName = readOptionalString(value.toolName);
@@ -398,6 +408,18 @@ export function parseGolemView(value: unknown): GolemView {
   if (!isGolemChatSurface(value.chatSurface) || !isString(value.folderLabel)) return fail();
   if (!isString(value.repoKey)) return fail();
   if (!isRecord(value.conversations)) return fail();
+  let refusalFocus: RefusalFocus | undefined;
+  if (value.refusalFocus !== undefined) {
+    const focus = value.refusalFocus;
+    if (
+      !isRecord(focus) ||
+      !isString(focus.runId) ||
+      !focus.runId ||
+      (focus.target !== 'settings' && focus.target !== 'try' && focus.target !== 'retry')
+    )
+      return fail();
+    refusalFocus = { runId: focus.runId, target: focus.target };
+  }
 
   const conversations: Record<string, ProjectedConversation> = Object.create(null) as Record<
     string,
@@ -413,6 +435,7 @@ export function parseGolemView(value: unknown): GolemView {
     selectedConversationId: readNullableString(value.selectedConversationId),
     conversations,
     composerFocusRevision: value.composerFocusRevision,
+    ...(refusalFocus && { refusalFocus }),
     processedThrough: value.processedThrough,
     chatSurface: value.chatSurface,
     folderLabel: value.folderLabel,
@@ -485,8 +508,18 @@ export function parseGolemViewAction(value: unknown): GolemViewAction {
       return isString(cid) && isString(value.queueId)
         ? { type: 'removeQueued', conversationId: cid, queueId: value.queueId }
         : fail();
-    case 'openConfig':
-      return { type: 'openConfig' };
+    case 'openConfig': {
+      const { picker } = value;
+      if (picker === undefined) return { type: 'openConfig' };
+      if (
+        !isRecord(picker) ||
+        !isString(picker.runId) ||
+        !picker.runId ||
+        (picker.mode !== 'settings' && picker.mode !== 'try')
+      )
+        return fail();
+      return { type: 'openConfig', picker: { runId: picker.runId, mode: picker.mode } };
+    }
     default:
       return fail();
   }

@@ -30,6 +30,7 @@ import { useContext, useEffect, useId, useRef, useState, type ReactNode } from '
 import {
   MODEL_TYPES,
   type CapabilityName,
+  type ModelPickerRequest,
   type ModelProjection,
   type ModelType,
   type ProviderProjection,
@@ -185,6 +186,7 @@ export interface ModelBandProps {
  * to Shared configuration where a hand declaration lives.
  */
 export interface GolemBand {
+  request?: ModelPickerRequest;
   /** The model Golem runs now, marked `current`. */
   current: ModelProjection | null;
   /** The strip's body for the card it reads out. */
@@ -195,14 +197,30 @@ export interface GolemBand {
 
 /** An unselectable model has no popup or preview. Give it a keyboard path
  * to the same saved answers without adding controls inside the listbox. */
-function BlockedDetails({ model }: { model: ModelProjection }) {
-  const [expanded, setExpanded] = useState(false);
+function BlockedDetails({
+  model,
+  request,
+}: {
+  model: ModelProjection;
+  request?: ModelPickerRequest;
+}) {
+  const [expanded, setExpanded] = useState(!!request);
+  const [seenRequest, setSeenRequest] = useState(request);
+  const button = useRef<HTMLButtonElement>(null);
+  if (request && request !== seenRequest) {
+    setSeenRequest(request);
+    setExpanded(true);
+  }
+  useEffect(() => {
+    if (request) button.current?.focus();
+  }, [request]);
   const panelId = useId();
   return (
     <>
       <button
         type="button"
         className={`${styles.button} ${styles.small} ${styles.quiet}`}
+        ref={button}
         aria-expanded={expanded}
         aria-controls={panelId}
         onClick={() => setExpanded((open) => !open)}
@@ -327,6 +345,30 @@ export function ModelBand({
     });
   const eligible = judged.filter((row) => row.verdict.eligible);
   const blocked = judged.filter((row) => !row.verdict.eligible);
+
+  // A chat link walks to the admitted model, even after the route has
+  // changed. Preview alone must never stage a change or discard an edit.
+  const request = golem?.request;
+  const target = request?.destination;
+  const matchesTarget = ({ model }: ModelRow) =>
+    !!target && model.provider === target.provider && model.modelName === target.model;
+  const blockedTarget =
+    request?.mode === 'settings' && target ? blocked.find(matchesTarget) : undefined;
+  const [seenRequest, setSeenRequest] = useState<ModelPickerRequest>();
+  if (request && request !== seenRequest) {
+    setSeenRequest(request);
+    setQuery('');
+    if (blockedTarget) setShowHidden(true);
+    const index = eligible.findIndex(matchesTarget);
+    setActive(Math.max(0, index));
+    setPreviewing(index >= 0);
+  }
+  const focusGrid = blockedTarget ? undefined : request;
+  useEffect(() => {
+    if (!focusGrid) return;
+    const option = gridRef.current?.querySelector<HTMLElement>('[data-active]');
+    (option ?? gridRef.current)?.focus();
+  }, [focusGrid]);
 
   const needle = query.trim().toLowerCase();
   const named = (row: ModelRow): boolean => row.model.modelName.toLowerCase().includes(needle);
@@ -676,8 +718,11 @@ export function ModelBand({
         (detail.description === undefined
           ? []
           : [{ role: detail.role, description: detail.description }])));
+  // A chat link can preview the failed route while Shared configuration
+  // holds a declaration. Keep that edit intact behind the preview.
+  const declaration = request && previewingOther ? null : manual;
   const detailState =
-    manual !== null
+    declaration !== null
       ? 'declaring'
       : detail === null
         ? 'empty'
@@ -804,6 +849,13 @@ export function ModelBand({
         if (event.key === 'Escape') closePopup();
       }}
     >
+      {request && (!target || !judged.some(matchesTarget)) && (
+        <p className={styles.fieldHint} role="status">
+          {target
+            ? `${target.model} via ${target.provider} is no longer in this model list.`
+            : 'The model for this failed run is unavailable.'}
+        </p>
+      )}
       <div className={styles.bandHead}>
         {golem === undefined ? (
           <>
@@ -869,6 +921,7 @@ export function ModelBand({
         ref={gridRef}
         id={gridId}
         role="listbox"
+        tabIndex={request && !stops ? -1 : undefined}
         aria-label={golem === undefined ? `Models for ${useCase}` : undefined}
         aria-labelledby={golem === undefined ? undefined : `${id}-can`}
         className={styles.modelGrid}
@@ -1210,27 +1263,27 @@ export function ModelBand({
         data-testid="model-detail"
         data-state={detailState}
       >
-        {manual !== null && golem !== undefined ? (
+        {declaration !== null && golem !== undefined ? (
           // [#490] A hand declaration staged in Shared configuration reads
           // back here, read-only: the picker offers models already in the file.
           <>
             <div className={styles.detailHead}>
-              <span className={styles.detailName}>{manual.model}</span>
+              <span className={styles.detailName}>{declaration.model}</span>
               <span className={styles.grow} />
               <span className={styles.detailOwner}>declared in Shared configuration</span>
             </div>
             <p className={styles.fieldHint}>
               Choose a model above, or change this one in Shared configuration.
             </p>
-            {declaredWindow(manual.contextWindow) === undefined && (
+            {declaredWindow(declaration.contextWindow) === undefined && (
               <p className={styles.fieldHint}>{WINDOW_UNSET}</p>
             )}
           </>
-        ) : manual !== null ? (
+        ) : declaration !== null ? (
           <>
             <div className={styles.detailHead}>
               <span className={styles.detailName}>
-                {`declare "${manual.model === '' ? '…' : manual.model}"`}
+                {`declare "${declaration.model === '' ? '…' : declaration.model}"`}
               </span>
               <span className={styles.grow} />
               <span className={styles.detailOwner}>
@@ -1358,7 +1411,12 @@ export function ModelBand({
                       <FloorWarnings model={row.model} />
                       {verdict.eligible ? '' : verdict.reason}
                     </span>
-                    {showHidden && <BlockedDetails model={row.model} />}
+                    {showHidden && (
+                      <BlockedDetails
+                        model={row.model}
+                        request={row === blockedTarget ? request : undefined}
+                      />
+                    )}
                   </div>
                 </li>
               );

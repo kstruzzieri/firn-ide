@@ -12,8 +12,13 @@
  * loads, and roles are managed under Shared configuration.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { ModelProjection, ProviderProjection, RouteProjection } from '../../types/golem';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type {
+  ModelPickerRequest,
+  ModelProjection,
+  ProviderProjection,
+  RouteProjection,
+} from '../../types/golem';
 import {
   answersAfter,
   floorShortfalls,
@@ -50,8 +55,10 @@ export interface GolemModelCardProps {
   lockReason: string;
   /** Whether the picker is open. The workspace owns it: it outlives a remount. */
   open: boolean;
+  request?: ModelPickerRequest;
   onToggle: () => void;
-  onClose: () => void;
+  /** Returns true when closing handed focus to another surface (e.g. Golem chat). */
+  onClose: (reason: 'cancel' | 'staged') => boolean;
   /** True when nothing else is staged on the page: the action reads Use model. */
   applies: boolean;
   /** True while a Use model write is pending or in flight: the picker shows its outcome. */
@@ -60,8 +67,8 @@ export interface GolemModelCardProps {
   outcome?: ReactNode;
   onStage: (changes: Change[], drop: string[], keep?: Change[]) => void;
   onUnstagedChange: (rowKey: string, unstaged: boolean) => void;
-  /** Apply the change Use model just staged. */
-  onUse: () => void;
+  /** Apply the change Use model just staged. Returns true while a chat request owns return focus. */
+  onUse: () => boolean;
   /** A name the picker does not list: open the agent route editor on it. */
   onNotListed: (name: string) => void;
   /** Why the picker may not stage now (Shared configuration holds unfinished input). */
@@ -77,6 +84,7 @@ export function GolemModelCard({
   editable,
   lockReason,
   open,
+  request,
   onToggle,
   onClose,
   applies,
@@ -159,6 +167,23 @@ export function GolemModelCard({
     golemModelVerdict(target, short, card ? !!providerMove(changes, card.provider) : false);
 
   const unavailable = !editable && lockReason !== '';
+  const detailsRef = useRef<HTMLButtonElement>(null);
+  const inspectReadOnly =
+    unavailable &&
+    request?.mode === 'settings' &&
+    !!card &&
+    request.destination?.provider === card.provider &&
+    request.destination.model === card.modelName;
+  const [seenReadOnly, setSeenReadOnly] = useState<ModelPickerRequest>();
+  if (inspectReadOnly && request !== seenReadOnly) {
+    setSeenReadOnly(request);
+    setReadOnlyDetailsOpen(true);
+  }
+  useEffect(() => {
+    if (!request || !unavailable) return;
+    if (inspectReadOnly) detailsRef.current?.focus();
+    else document.getElementById(GOLEM_CHANGE_ID)?.focus();
+  }, [request, unavailable, inspectReadOnly]);
 
   return (
     <section className={`${styles.card} ${styles.golemCard}`} aria-labelledby="golem-model-title">
@@ -222,6 +247,7 @@ export function GolemModelCard({
           <button
             type="button"
             className={`${styles.button} ${styles.small} ${styles.quiet}`}
+            ref={detailsRef}
             aria-expanded={readOnlyDetailsOpen}
             aria-controls={READONLY_DETAILS_ID}
             onClick={() => setReadOnlyDetailsOpen((current) => !current)}
@@ -271,22 +297,24 @@ export function GolemModelCard({
             draft={draft}
             staged={staged}
             rowKey={GOLEM_ROW_KEY}
-            golem={{ applies, onNotListed }}
+            golem={{ applies, onNotListed, request }}
             stageBlocked={stageBlocked}
             onStage={onStage}
             onUnstagedChange={onUnstagedChange}
-            onClose={() => {
+            onClose={(reason) => {
               setMounted(false);
-              onClose();
-              setFocusNonce((nonce) => nonce + 1);
+              if (!onClose(reason ?? 'cancel')) setFocusNonce((nonce) => nonce + 1);
             }}
             onStaged={(message) => {
               setMounted(false);
               setAnnouncement(message);
-              setFocusNonce((nonce) => nonce + 1);
-              // Use model applies at once; Done leaves it beside the rest.
-              if (applies) onUse();
-              else onClose();
+              // Done leaves the draft in configuration for the page's Apply.
+              if (applies) {
+                if (!onUse()) setFocusNonce((nonce) => nonce + 1);
+              } else {
+                onClose('staged');
+                setFocusNonce((nonce) => nonce + 1);
+              }
             }}
           />
         )}

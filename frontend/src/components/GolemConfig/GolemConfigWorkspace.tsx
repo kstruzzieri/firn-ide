@@ -26,6 +26,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useGolemStore } from '../../stores/golemStore';
+import { showGolem } from '../../utils/commands';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import {
   ApplyGolemSettings,
@@ -507,9 +509,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         conflictAnnouncement.text !== '') &&
       document.activeElement === document.body
     ) {
-      // [#490] Use model returns focus to Change after its card is replaced.
+      // [#490] Use model returns focus to Change after its card is replaced,
+      // unless applying already handed focus back to Golem chat (#497).
       if (applyOriginRef.current === 'golem') {
-        document.getElementById(GOLEM_CHANGE_ID)?.focus();
+        if (!returnedToChatRef.current) document.getElementById(GOLEM_CHANGE_ID)?.focus();
         return;
       }
       if (conflictAnnouncement.text !== '') {
@@ -552,7 +555,36 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * [#490] The Golem model picker and the Shared configuration fold. Page
    * state: both outlive the card remount every lock and reset causes.
    */
-  const [golemOpen, setGolemOpen] = useState(false);
+  const pickerRequest = useGolemStore((state) => state.pickerRequest);
+  const [seenPickerRequest, setSeenPickerRequest] = useState(pickerRequest);
+  const [golemOpen, setGolemOpen] = useState(!!pickerRequest);
+  if (pickerRequest !== seenPickerRequest) {
+    setSeenPickerRequest(pickerRequest);
+    if (pickerRequest) setGolemOpen(true);
+  }
+  // A challenge or conflict can remount the editor. Only the original
+  // open gets to move focus into the list, even if Apply needs a retry.
+  const [consumedRequest, setConsumedRequest] = useState<typeof pickerRequest>();
+  const returnedToChatRef = useRef(false);
+  const closePicker = (reason: 'applied' | 'cancel' | 'staged'): boolean => {
+    setGolemOpen(false);
+    const state = useGolemStore.getState();
+    if (!pickerRequest || state.pickerRequest !== pickerRequest) return false;
+    useGolemStore.setState({ pickerRequest: undefined });
+    if (reason === 'staged') return false;
+    const { runId, mode } = pickerRequest;
+    if (
+      state.selectedConversationId &&
+      state.conversations[state.selectedConversationId]?.runs[runId]
+    ) {
+      showGolem(undefined, {
+        runId,
+        target: reason === 'applied' && mode === 'try' ? 'retry' : mode,
+      });
+      return true;
+    }
+    return false;
+  };
   const [sharedOpen, setSharedOpen] = useState(false);
   /**
    * [#490] Which control started the write the outcome belongs to: the page's
@@ -1311,7 +1343,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const receive = (result: SettingsApplyResult): void => {
     switch (result.status) {
       case 'applied':
-        if (applyOriginRef.current === 'golem') setGolemOpen(false);
+        returnedToChatRef.current = applyOriginRef.current === 'golem' && closePicker('applied');
         settle(
           { kind: 'result', result },
           { notice: result.warning === undefined ? APPLIED : APPLIED_UNCERTAIN }
@@ -1440,7 +1472,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const apply = (origin: ApplyOrigin = 'page') => {
     if (body === null) return;
+    returnedToChatRef.current = false;
     setApplyOrigin(origin);
+    // A page write owns its own focus recovery, even if the picker is open.
+    if (origin === 'page' && pickerRequest) useGolemStore.setState({ pickerRequest: undefined });
     let request: SettingsApplyRequest;
     try {
       // #435: a literal goes only where its editor said it would when it was
@@ -2654,14 +2689,22 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   editable={canEdit}
                   lockReason={documentLocked ? GOLEM_READ_ONLY : ''}
                   open={golemOpen}
-                  onToggle={() => setGolemOpen((current) => !current)}
-                  onClose={() => setGolemOpen(false)}
+                  request={pickerRequest === consumedRequest ? undefined : pickerRequest}
+                  onToggle={() => {
+                    if (golemOpen) useGolemStore.setState({ pickerRequest: undefined });
+                    setGolemOpen(!golemOpen);
+                  }}
+                  onClose={closePicker}
                   applies={golemApplies}
                   applying={golemApplyPending || sending}
                   outcome={golemOutcome ? outcomeBlock : undefined}
                   onStage={stage}
                   onUnstagedChange={noteUnstaged}
-                  onUse={() => setGolemApplyPending(true)}
+                  onUse={() => {
+                    setConsumedRequest(pickerRequest);
+                    setGolemApplyPending(true);
+                    return !!pickerRequest;
+                  }}
                   onNotListed={(name) => requestEditor(`route:${GOLEM_USE_CASE}`, name)}
                   stageBlocked={
                     unstagedEditors.has(routeRowKey(GOLEM_USE_CASE)) ? GOLEM_BLOCKED_BY_SHARED : ''
