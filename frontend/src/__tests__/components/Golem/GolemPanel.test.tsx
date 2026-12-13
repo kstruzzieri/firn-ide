@@ -2014,9 +2014,19 @@ describe('GolemPanel cancel and retry', () => {
     const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
     await user.click(within(list).getByText(alternateModel));
     screen.getByRole('button', { name: 'Use model' }).focus();
-    await user.keyboard('{Enter}');
-    const retry = screen.getByRole('button', { name: 'Retry' });
-    await waitFor(() => expect(retry).toHaveFocus());
+    const focusedIds: string[] = [];
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && event.target.id) focusedIds.push(event.target.id);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    try {
+      await user.keyboard('{Enter}');
+      const retry = screen.getByRole('button', { name: 'Retry' });
+      await waitFor(() => expect(retry).toHaveFocus());
+    } finally {
+      document.removeEventListener('focusin', onFocusIn);
+    }
+    expect(focusedIds).not.toContain('golem-model-change');
     expect(mockApplyGolemSettings.mock.calls[0][0].changes).toEqual(
       JSON.parse(
         readFileSync(
@@ -2033,6 +2043,46 @@ describe('GolemPanel cancel and retry', () => {
       message: 'send this only on Retry',
       identity: runIdentity(RUN_B),
     });
+  });
+
+  it('returns focus to Try another model without bouncing to Change when closing after a conflict', async () => {
+    const user = await openRefusedTurn();
+    mockApplyGolemSettings.mockResolvedValueOnce({
+      status: 'conflict',
+      conflict: 'target',
+      consentOutcome: 'unchanged',
+    });
+    const opener = screen.getByRole('button', { name: 'Try another model' });
+    await user.click(opener);
+    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    await user.click(within(list).getByText(alternateModel));
+    await user.click(screen.getByRole('button', { name: 'Use model' }));
+    await user.click(await screen.findByRole('button', { name: 'Reload & review draft' }));
+    const picker = await screen.findByRole('group', { name: 'Choose the Golem model' });
+    const focusedIds: string[] = [];
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && event.target.id) focusedIds.push(event.target.id);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    try {
+      await user.click(within(picker).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(opener).toHaveFocus());
+    } finally {
+      document.removeEventListener('focusin', onFocusIn);
+    }
+    expect(focusedIds).not.toContain('golem-model-change');
+  });
+
+  it('returns focus to Change Golem model on Close when the refused run is no longer in the open chat', async () => {
+    const user = await openRefusedTurn();
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    const picker = await screen.findByRole('group', { name: 'Choose the Golem model' });
+    await user.click(screen.getByRole('button', { name: 'New chat' }));
+    await user.click(within(picker).getByRole('button', { name: 'Close' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Change Golem model' })).toHaveFocus()
+    );
+    expect(store().refusalFocus).toBeUndefined();
   });
 
   it('offers Retry as a real button for a failed turn it still holds the request for', async () => {

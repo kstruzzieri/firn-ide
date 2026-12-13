@@ -57,7 +57,8 @@ export interface GolemModelCardProps {
   open: boolean;
   request?: ModelPickerRequest;
   onToggle: () => void;
-  onClose: (reason: 'cancel' | 'staged') => void;
+  /** Returns true when closing handed focus to another surface (e.g. Golem chat). */
+  onClose: (reason: 'cancel' | 'staged') => boolean;
   /** True when nothing else is staged on the page: the action reads Use model. */
   applies: boolean;
   /** True while a Use model write is pending or in flight: the picker shows its outcome. */
@@ -66,8 +67,8 @@ export interface GolemModelCardProps {
   outcome?: ReactNode;
   onStage: (changes: Change[], drop: string[], keep?: Change[]) => void;
   onUnstagedChange: (rowKey: string, unstaged: boolean) => void;
-  /** Apply the change Use model just staged. */
-  onUse: () => void;
+  /** Apply the change Use model just staged. Returns true while a chat request owns return focus. */
+  onUse: () => boolean;
   /** A name the picker does not list: open the agent route editor on it. */
   onNotListed: (name: string) => void;
   /** Why the picker may not stage now (Shared configuration holds unfinished input). */
@@ -302,16 +303,18 @@ export function GolemModelCard({
             onUnstagedChange={onUnstagedChange}
             onClose={(reason) => {
               setMounted(false);
-              onClose(reason ?? 'cancel');
-              if (!request || reason === 'staged') setFocusNonce((nonce) => nonce + 1);
+              if (!onClose(reason ?? 'cancel')) setFocusNonce((nonce) => nonce + 1);
             }}
             onStaged={(message) => {
               setMounted(false);
               setAnnouncement(message);
               // Done leaves the draft in configuration for the page's Apply.
-              if (!request || !applies) setFocusNonce((nonce) => nonce + 1);
-              if (applies) onUse();
-              else onClose('staged');
+              if (applies) {
+                if (!onUse()) setFocusNonce((nonce) => nonce + 1);
+              } else {
+                onClose('staged');
+                setFocusNonce((nonce) => nonce + 1);
+              }
             }}
           />
         )}
