@@ -1306,6 +1306,14 @@ func validateSettingsProjection(p SettingsProjection) error {
 				return fmt.Errorf("provider[%d].listing: %w", i, err)
 			}
 		}
+		if named := projectedProvider.Named; named != nil {
+			if (projectedProvider.ListingState != "ready" && projectedProvider.ListingState != "no_list") || named.ListedAt != "" || len(named.Models) == 0 {
+				return fmt.Errorf("provider[%d] invalid named collection", i)
+			}
+			if err := validateProviderListing(named); err != nil {
+				return fmt.Errorf("provider[%d].named: %w", i, err)
+			}
+		}
 		if i > 0 && p.Providers[i-1].Name >= projectedProvider.Name {
 			return fmt.Errorf("providers are not unique canonical name order")
 		}
@@ -1612,9 +1620,11 @@ func projectionEntitiesStructuralCheck(root map[string]json.RawMessage, where st
 				return err
 			}
 		}
-		if _, ok := fields["listing"]; ok {
-			if err := providerListingStructuralCheck(fields, where); err != nil {
-				return err
+		for _, field := range []string{"listing", "named"} {
+			if _, ok := fields[field]; ok {
+				if err := providerListingStructuralCheck(fields, where, field); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1645,6 +1655,21 @@ func validateProviderListing(l *ProviderListing) error {
 		}
 		seen[name] = struct{}{}
 	}
+	if l.Choices != nil && len(l.Choices) != len(l.Models) {
+		return fmt.Errorf("wrong number of model explanations")
+	}
+	for i, choice := range l.Choices {
+		if choice.Model != l.Models[i] {
+			return fmt.Errorf("choices[%d] does not match model", i)
+		}
+		if err := checkContractEvidence(choice.CapabilityFacts); err != nil {
+			return fmt.Errorf("choices[%d]: %w", i, err)
+		}
+		if a := choice.Access; a != nil && (!slices.Contains(accessStates, a.State) ||
+			(a.Status != 0 && (a.Status < 400 || a.Status > 499)) || (a.At != "" && !contractEvidenceTime.MatchString(a.At))) {
+			return fmt.Errorf("choices[%d] invalid access", i)
+		}
+	}
 	if safe > maxListingModels {
 		if !validChallengeTokenShape(l.Next) {
 			return fmt.Errorf("missing or malformed next cursor %q", l.Next)
@@ -1671,12 +1696,12 @@ func contractNonNegativeIntField(object map[string]json.RawMessage, key, where s
 	return nil
 }
 
-func providerListingStructuralCheck(fields map[string]json.RawMessage, where string) error {
-	listing, err := contractObjectField(fields, "listing", where)
+func providerListingStructuralCheck(fields map[string]json.RawMessage, where, field string) error {
+	listing, err := contractObjectField(fields, field, where)
 	if err != nil {
 		return err
 	}
-	lWhere := where + ".listing"
+	lWhere := where + "." + field
 	for _, key := range []string{"listedAt", "next"} {
 		if err := nonEmptyOptionalString(listing, key, lWhere); err != nil {
 			return err
@@ -1690,6 +1715,36 @@ func providerListingStructuralCheck(fields map[string]json.RawMessage, where str
 		var name string
 		if err := json.Unmarshal(raw, &name); err != nil {
 			return fmt.Errorf("%s.models[%d] is not a string", lWhere, i)
+		}
+	}
+	if _, ok := listing["choices"]; ok {
+		choices, err := contractArrayField(listing, "choices", lWhere)
+		if err != nil {
+			return err
+		}
+		for i, raw := range choices {
+			path := fmt.Sprintf("%s.choices[%d]", lWhere, i)
+			fields, err := contractObject(raw, path)
+			if err != nil {
+				return err
+			}
+			if _, err = contractStringField(fields, "model", path); err != nil {
+				return err
+			}
+			facts, err := contractObjectField(fields, "capabilityFacts", path)
+			if err != nil {
+				return err
+			}
+			for _, key := range []string{"caps", "knownCaps", "evidence"} {
+				if _, err := contractArrayField(facts, key, path+".capabilityFacts"); err != nil {
+					return err
+				}
+			}
+			if _, ok := fields["access"]; ok {
+				if _, err := contractObjectField(fields, "access", path); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, key := range []string{"total", "truncated"} {

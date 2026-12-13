@@ -36,6 +36,8 @@ import {
   isIdentifier,
   isListingCursor,
   readListedModels,
+  readChoices,
+  type ModelChoice,
   isOneOf,
   isOptionalModelNumber,
   isRecord,
@@ -249,7 +251,7 @@ export type RefreshGolemProviderModelsResult =
   | { status: 'busy' | 'conflict' | 'unavailable' | 'uncertain' };
 
 export type ReadGolemListingPageResult =
-  | { status: 'ok'; models: string[]; next?: string }
+  | { status: 'ok'; models: string[]; choices?: ModelChoice[]; next?: string }
   | { status: 'conflict' | 'unavailable' };
 
 export type SettingsApplyResult =
@@ -869,12 +871,16 @@ export function parseReadGolemListingPageResult(value: unknown): ReadGolemListin
   const { status, next } = value;
   if ((status === 'conflict' || status === 'unavailable') && hasOnlyKeys(value, ['status']))
     return { status };
-  if (status !== 'ok' || !hasOnlyKeys(value, ['status', 'models', 'next'])) return contractError();
+  if (status !== 'ok' || !hasOnlyKeys(value, ['status', 'models', 'next', 'choices']))
+    return contractError();
   const models = readListedModels(value.models);
   if (!models?.length) return contractError();
-  if (next === undefined) return { status, models };
+  const choices = hasPresentKey(value, 'choices') ? readChoices(value.choices, models) : undefined;
+  if (choices === null) return contractError();
+  const page = { models, ...(choices ? { choices } : {}) };
+  if (next === undefined) return { status, ...page };
   if (models.length !== MAX_LISTING_MODELS || !isListingCursor(next)) return contractError();
-  return { status, models, next };
+  return { status, ...page, next };
 }
 
 function readDropSets(value: unknown): ChangeDropSet[] | null {

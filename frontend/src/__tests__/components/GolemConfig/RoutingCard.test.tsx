@@ -156,6 +156,44 @@ describe('route editor Done (firn-ide#284)', () => {
       .getAllByRole('status')
       .find((region) => !screen.getAllByRole('table').some((table) => table.contains(region)));
 
+  it.each(['explicit', 'provider'] as const)(
+    '[#323] explains the %s source on an incompatible route',
+    async (source) => {
+      const props = baseProps();
+      const facts = listedFacts(['chat', 'stream']);
+      facts.evidence[4] = {
+        capability: 'tool_call',
+        state: 'no',
+        source,
+        ...(source === 'provider' ? { method: 'ollama-show' } : {}),
+      };
+      render(
+        <RoutingCard
+          {...props}
+          routes={[{ useCase: 'agent', role: model.role }]}
+          models={[{ ...model, modelName: 'gemma4:31b', capabilityFacts: facts }]}
+        />
+      );
+      const status = within(screen.getByTestId('route-row-agent')).getByText('Incompatible');
+      expect(status).toHaveTextContent('needs tool_call');
+      await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
+      const editor = screen.getByRole('group', { name: 'Route agent' });
+      const summary = within(editor).getByTestId('route-summary');
+      expect(summary).toHaveTextContent('tool_call: no');
+      for (const explanation of [status, summary]) {
+        if (source === 'provider') {
+          expect(explanation).toHaveTextContent('reported by Ollama');
+          expect(explanation).not.toHaveTextContent('Add tool_call');
+        } else {
+          expect(explanation).toHaveTextContent('not listed in the configuration');
+          expect(explanation).toHaveTextContent(
+            'Add tool_call to capabilities if the model supports it'
+          );
+        }
+      }
+    }
+  );
+
   it('closes the editor, restores focus to Edit, and announces from a region that survives', async () => {
     const user = userEvent.setup();
     const props = baseProps();

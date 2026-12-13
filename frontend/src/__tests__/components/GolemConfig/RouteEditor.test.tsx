@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { RouteEditor, type RouteEditorProps } from '../../../components/GolemConfig/RouteEditor';
+import {
+  ModelDiscoveryContext,
+  type ModelDiscovery,
+} from '../../../components/GolemConfig/modelDiscovery';
 import { RoutingCard, type RoutingCardProps } from '../../../components/GolemConfig/RoutingCard';
 import { routeRowKey, routeUseCases } from '../../../components/GolemConfig/routingRows';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
@@ -156,7 +161,7 @@ it.each([true, false])(
     await openRoute('agent', 'Assign');
     await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
     if (!eligible) {
-      await userEvent.click(screen.getByRole('button', { name: /not eligible/ }));
+      await userEvent.click(screen.getByRole('button', { name: /cannot serve/ }));
     }
     const card = within(screen.getByRole('listbox', { name: 'Models for agent' }))
       .queryAllByRole('option')
@@ -174,7 +179,8 @@ it.each([true, false])(
       expect(card).toHaveAttribute('aria-disabled', 'true');
       expect(card).toHaveTextContent('agent needs tool_call');
       await userEvent.click(card);
-      expect(screen.queryByRole('checkbox', { name: /^tool_call/ })).not.toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: /^tool_call/ })).toBeDisabled();
+      expect(onStage).not.toHaveBeenCalled();
     }
   }
 );
@@ -1832,10 +1838,13 @@ describe('RouteEditor', () => {
       gpt5Owner({ role: 'chat-role', routedUseCases: ['chat'], unlistedFacts: open }),
       model({ role: 'plan-role', modelName: 'gpt-5-plan', routedUseCases: ['planning'] }),
     ];
-    const offersGpt5 = () =>
-      within(screen.getByRole('listbox', { name: /Models/ }))
-        .queryAllByRole('option')
-        .some((option) => within(option).queryByText('gpt-5') !== null);
+    const offersGpt5 = () => {
+      const available = within(screen.getByRole('listbox', { name: /Models/ })).queryByRole(
+        'group',
+        { name: 'Can serve planning' }
+      );
+      return available !== null && within(available).queryByText('gpt-5') !== null;
+    };
 
     const kept = renderRouting({ routes, models });
     await openRoute('planning');
@@ -1845,6 +1854,9 @@ describe('RouteEditor', () => {
     renderRouting({ routes, models, draft: draftWith(routedAway('chat')) });
     await openRoute('planning');
     expect(offersGpt5()).toBe(false);
+    expect(
+      within(screen.getByRole('group', { name: 'Not verified' })).getByText('gpt-5')
+    ).toBeVisible();
   });
 
   it("[#459] restores the route's own staged list when a pick returns to its staged model", async () => {
@@ -3659,7 +3671,7 @@ describe('RouteEditor', () => {
     await openRoute('analysis');
     expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
     await pickModel('gpt-5');
     await pickModel('deepseek');
     expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
@@ -3762,7 +3774,7 @@ describe('RouteEditor', () => {
     });
     await openRoute('analysis');
     expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Think mode')).toHaveValue('auto');
     await pickModel('gpt-5');
     // The keyboard preview of the applied card reads the same verdict: no
@@ -4525,9 +4537,9 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await openRoute('chat');
     expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toBeEmptyDOMElement();
-    expect(screen.getByText('Model — every card below can serve chat')).toBeInTheDocument();
+    expect(screen.getByText('Can serve chat')).toBeInTheDocument();
     expect(names().sort()).toEqual(['gpt-5', 'gpt-5-mini']);
-    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
 
     // Another card, then the assigned one again: nothing to stage.
     await pickModel('gpt-5');
@@ -4876,7 +4888,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
         ],
       });
       await openRoute('analysis');
-      expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
       await pickModel('mimo');
       expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
       expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
@@ -4898,9 +4910,9 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [model(), mid, other],
     });
     await openRoute('chat');
-    expect(screen.getByText('Model — every card below can serve chat')).toBeInTheDocument();
+    expect(screen.getByText('Can serve chat')).toBeInTheDocument();
     expect(names().sort()).toEqual(['gpt-5', 'gpt-5-mid', 'gpt-5-mini']);
-    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
   });
   it('names no chain for the edited use case itself when it would move onto its fallback model', async () => {
     // [#311] agent runs on front-role and falls back to pro-role on deepseek.
@@ -4921,7 +4933,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [model(), front, pro],
     });
     await openRoute('agent');
-    await userEvent.click(screen.getByRole('button', { name: /not eligible/ }));
+    await userEvent.click(screen.getByRole('button', { name: /cannot serve/ }));
     expect(within(cardNamed('deepseek')).getByText('agent needs tool_call')).toBeInTheDocument();
     expect(screen.queryByText(/\(via /)).not.toBeInTheDocument();
   });
@@ -5636,5 +5648,203 @@ describe('[#506] the Declare form context window', () => {
         'Context window not set. Golem chat on this model uses an 8,192-token input budget. To set it, add context_window to this model in the configuration file.'
       )
     ).toBeVisible();
+  });
+});
+
+describe('#496 shared model band', () => {
+  const editor = (picker: boolean) => {
+    const current = model({ ...other, routedUseCases: ['agent'] });
+    const chosen = model({
+      role: '',
+      modelName: 'org/ready',
+      routedUseCases: [],
+      capabilityFacts: derivedFacts(['chat', 'stream', 'tool_call'], 'probe'),
+    });
+    const unchecked = model({
+      ...chosen,
+      modelName: 'org/unchecked',
+      capabilityFacts: derivedFacts(['chat', 'stream']),
+    });
+    const onStage = jest.fn();
+    const onStaged = jest.fn();
+    const draft = cleanDraft(testRevision);
+    const props: RouteEditorProps = {
+      id: 'test-band',
+      rowKey: 'agent',
+      useCase: 'agent',
+      role: current.role,
+      current,
+      providers: [providerRow({ listingState: 'ready' })],
+      models: [current],
+      base: { routes: [{ useCase: 'agent', role: current.role }], models: [current] },
+      draft,
+      onStage,
+      onStaged,
+      onClose: jest.fn(),
+      onUnstagedChange: jest.fn(),
+      golem: picker ? { applies: true, onNotListed: jest.fn() } : undefined,
+    };
+    const addName = jest.fn().mockResolvedValue(true);
+    const discovery: ModelDiscovery = {
+      choices: [unchecked, chosen],
+      pending: new Set(),
+      busy: false,
+      loading: false,
+      epoch: 1,
+      addName,
+      plan: jest.fn().mockResolvedValue({
+        status: 'ready',
+        plan: {
+          host: 'api.example.com',
+          method: 'chat-stream-tools',
+          usualRequests: 1,
+          maxRequests: 2,
+          maxOutputTokensPerRequest: 2048,
+          modelLoads: 0,
+          store: 'file',
+          token: 'model-plan',
+        },
+      }),
+      run: jest.fn(),
+      cancel: jest.fn(),
+      announce: jest.fn(),
+    };
+    const view = (live: ModelDiscovery) => (
+      <ModelDiscoveryContext.Provider value={live}>
+        <RouteEditor {...props} />
+      </ModelDiscoveryContext.Provider>
+    );
+    const { rerender } = render(view(discovery));
+    return {
+      discovery,
+      addName,
+      onStage,
+      onStaged,
+      chosen,
+      unchecked,
+      update: (patch: Partial<ModelDiscovery>) => rerender(view({ ...discovery, ...patch })),
+    };
+  };
+
+  it.each([true, false])(
+    'keeps a choice by selector, applies its evidence and never invents an assertion (picker=%s)',
+    async (picker) => {
+      const { onStage, discovery } = editor(picker);
+      const grid = within(screen.getByRole('listbox'));
+      expect(grid.getByRole('group', { name: 'Not verified' })).toHaveTextContent('org/unchecked');
+      const can = grid.getByRole('group', { name: picker ? 'Can run Golem' : 'Can serve agent' });
+      expect(can).toHaveTextContent('org/ready');
+      const details = screen.getByRole('button', { name: 'Details of gpt-5' });
+      expect(details).toHaveAttribute('aria-expanded', 'false');
+      await userEvent.click(details);
+      await userEvent.click(grid.getByRole('option', { name: /org\/ready/ }));
+      expect(screen.getByRole('button', { name: 'Details of org/ready' })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      );
+      expect(screen.queryByLabelText('Type')).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: picker ? 'Use model' : 'Done' }));
+      const change = onStage.mock.calls[0][0][0];
+      expect(change.modelFacts).toEqual({ model: 'org/ready', provider: 'hosted', type: 'dense' });
+      expect(change.capabilityFacts.caps).toContain('tool_call');
+      expect(change.assertCapabilities).toBeUndefined();
+      expect(discovery.plan).not.toHaveBeenCalled();
+      expect(discovery.run).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([true, false])(
+    'adds an exact name only to the chosen provider and never stages on add (picker=%s)',
+    async (picker) => {
+      const { addName, onStage, discovery } = editor(picker);
+      if (picker) await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+      await userEvent.type(screen.getByLabelText('Filter models'), 'acme/new');
+      await userEvent.click(
+        screen.getByRole('option', { name: /Add "acme\/new" by its exact name/ })
+      );
+      expect(addName).toHaveBeenCalledWith('hosted', 'acme/new');
+      expect(onStage).not.toHaveBeenCalled();
+      expect(discovery.run).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText('Type')).toBeNull();
+    }
+  );
+
+  it.each([true, false])(
+    'returns to the chosen option on Escape and uses only its published answer (picker=%s)',
+    async (picker) => {
+      const { discovery, onStage, update, chosen, unchecked } = editor(picker);
+      const option = screen.getByRole('option', { name: /org\/unchecked/ });
+      await userEvent.click(option);
+      expect(await screen.findByRole('heading', { name: 'Check org/unchecked' })).toHaveFocus();
+      await userEvent.keyboard('{Escape}');
+      expect(option).toHaveFocus();
+      expect(discovery.run).not.toHaveBeenCalled();
+      (discovery.run as jest.Mock).mockResolvedValueOnce({
+        status: 'completed',
+        eligible: true,
+        detail: 'tool_called',
+      });
+      await userEvent.keyboard('{Enter}');
+      await userEvent.click(await screen.findByRole('button', { name: 'Check and use' }));
+      expect(discovery.run).toHaveBeenCalledTimes(1);
+      expect(onStage).not.toHaveBeenCalled();
+      update({ choices: [chosen, { ...unchecked, capabilityFacts: chosen.capabilityFacts }] });
+      await waitFor(() => expect(onStage).toHaveBeenCalledTimes(1));
+      const change = onStage.mock.calls[0][0][0];
+      expect(change.modelFacts.model).toBe('org/unchecked');
+      expect(change.capabilityFacts.caps).toContain('tool_call');
+      expect(change.assertCapabilities).toBeUndefined();
+    }
+  );
+
+  it('requires an explicit provider, validates exact names and reports a failed add', async () => {
+    const { addName, discovery } = editor(true);
+    const filter = screen.getByLabelText('Filter models');
+    await userEvent.type(filter, 'test/new');
+    await userEvent.click(screen.getByRole('option', { name: /Choose a provider first/ }));
+    expect(screen.getByLabelText('Provider')).toHaveFocus();
+    expect(addName).not.toHaveBeenCalled();
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+    await userEvent.clear(filter);
+    await userEvent.type(filter, '../bad');
+    expect(screen.queryByRole('option', { name: /by its exact name/ })).toBeNull();
+    expect(screen.getByText(/Enter a valid model name/)).toBeVisible();
+    await userEvent.clear(filter);
+    await userEvent.type(filter, 'test/new');
+    addName.mockResolvedValueOnce(false);
+    await userEvent.click(screen.getByRole('option', { name: /by its exact name/ }));
+    expect(await screen.findByText(/Could not add this model/)).toBeVisible();
+    expect(discovery.plan).not.toHaveBeenCalled();
+    expect(discovery.run).not.toHaveBeenCalled();
+  });
+
+  it('keeps the discovered selector pinned through a keyboard preview, then drops it after re-binding', async () => {
+    const { update, discovery } = editor(true);
+    const filter = screen.getByLabelText('Filter models');
+    await userEvent.type(filter, 'org/');
+    await userEvent.tab();
+    await userEvent.keyboard('{End}');
+    expect(screen.getByRole('option', { name: /org\/unchecked/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Details of org/unchecked' })).toBeVisible();
+    expect(discovery.plan).not.toHaveBeenCalled();
+    expect(discovery.run).not.toHaveBeenCalled();
+    await userEvent.keyboard('{Home}{Enter}');
+    expect(screen.getByRole('button', { name: 'Use model' })).toBeVisible();
+    expect(screen.getByRole('tooltip')).toBeVisible();
+    update({ epoch: 2 });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use model' })).toBeNull();
+    expect(filter).toHaveValue('');
+  });
+
+  it('clears stale options, filter and selection on a same-revision rotation', async () => {
+    const { update } = editor(true);
+    await userEvent.type(screen.getByLabelText('Filter models'), 'org/ready');
+    await userEvent.click(screen.getByRole('option', { name: /org\/ready/ }));
+    expect(screen.getByRole('button', { name: 'Use model' })).toBeVisible();
+    update({ epoch: 2, choices: [] });
+    expect(screen.getByLabelText('Filter models')).toHaveValue('');
+    expect(screen.queryByText(/org\/ready/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use model' })).toBeNull();
   });
 });

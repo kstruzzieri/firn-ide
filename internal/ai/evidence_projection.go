@@ -85,17 +85,16 @@ type ModelAccess struct {
 	Status int    `json:"status,omitempty"` // 400-499
 }
 
-// ProviderListing is the current key's listing for a provider: the listed
-// model names only, never an owner, never the endpoint's named models. Total
-// is how many models the listing holds; Models is at most maxListingModels of
-// them, those that read as a model identifier, so a page can say how many it
-// cannot show (#495 decides how).
+// ProviderListing is one bounded slice of a credential's listing or the
+// endpoint's named models. Names and explanations share the same order.
+// Only a provider listing has a listing date. Neither includes an owner.
 type ProviderListing struct {
-	ListedAt  string   `json:"listedAt,omitempty"`
-	Models    []string `json:"models"`
-	Total     int      `json:"total"`
-	Truncated int      `json:"truncated"` // withheld by validation, not paging
-	Next      string   `json:"next,omitempty"`
+	Choices   []ModelChoice `json:"choices,omitempty"`
+	ListedAt  string        `json:"listedAt,omitempty"`
+	Models    []string      `json:"models"`
+	Total     int           `json:"total"`
+	Truncated int           `json:"truncated"` // withheld by validation, not paging
+	Next      string        `json:"next,omitempty"`
 }
 
 // maxListingModels bounds a projected listing.
@@ -271,18 +270,34 @@ func projectListing(l configview.ListingExplanation, key string, secret func(str
 	if !l.HasListing {
 		return nil, [32]byte{}
 	}
-	out := &ProviderListing{ListedAt: projectTime(l.ListedAt), Models: []string{}, Total: len(l.Models)}
+	return projectNames(len(l.Models), func(i int) string { return l.Models[i].Model }, projectTime(l.ListedAt), key, secret, start)
+}
+
+func projectNamed(l configview.ListingExplanation, key string, secret func(string) bool, start int) (*ProviderListing, [32]byte) {
+	if len(l.Named) == 0 {
+		return nil, [32]byte{}
+	}
+	page, digest := projectNames(len(l.Named), func(i int) string { return l.Named[i] }, "", key, secret, start)
+	if len(page.Models) == 0 {
+		return nil, digest
+	}
+	return page, digest
+}
+
+func projectNames(total int, at func(int) string, date, key string, secret func(string) bool, start int) (*ProviderListing, [32]byte) {
+	out := &ProviderListing{ListedAt: date, Models: []string{}, Total: total}
 	var digest = sha256.New()
 	safe := 0
-	for _, m := range l.Models {
-		if !listedModelName(m.Model, key) || secret(m.Model) {
+	for i := range total {
+		model := at(i)
+		if !listedModelName(model, key) || secret(model) {
 			out.Truncated++
 			continue
 		}
 		if safe >= start && len(out.Models) < maxListingModels {
-			out.Models = append(out.Models, m.Model)
+			out.Models = append(out.Models, model)
 		}
-		_, _ = digest.Write([]byte(m.Model))
+		_, _ = digest.Write([]byte(model))
 		_, _ = digest.Write([]byte{0})
 		safe++
 	}

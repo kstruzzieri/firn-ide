@@ -65,7 +65,7 @@ import { AssignList, type AssignOption } from './AssignList';
 import { Cell, HeadRow, Staged, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
 import { RouteEditor } from './RouteEditor';
-import { GOLEM_USE_CASE } from './golemModel';
+import { GOLEM_USE_CASE, missingSource } from './golemModel';
 import { roleChain, routeRowKey, routeUseCases } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
 
@@ -116,6 +116,8 @@ function routeStatus(
   markers: RowMarkers | undefined,
   reach: RouteReach | undefined,
   sourceReplaced: boolean,
+  model: ModelProjection | undefined,
+  asserted: boolean,
   lostList?: LostListShortfall
 ): { label: string; tone: StatusTone; detail?: string } {
   // §3.3: No model and Incompatible take precedence over Modified.
@@ -142,10 +144,21 @@ function routeStatus(
       markers?.affected === true ||
       reach !== undefined;
     const subject = loss?.fallback === undefined ? '' : `fallback ${loss.fallback} `;
+    const sources = short.flatMap(({ cap, unverified }) => {
+      if (unverified) return [];
+      if (loss) return ['after removing the capability list'];
+      if (asserted) return ['omitted from the staged capabilities'];
+      const source = missingSource(
+        cap,
+        model?.capabilityFacts.evidence.find((entry) => entry.capability === cap)
+      );
+      return source ? [source] : [];
+    });
+    const reason = [...new Set(sources)].join(' · ');
     return {
       label: hasDefiniteNo(short) ? 'Incompatible' : 'Not verified',
       tone: changes ? 'bad' : 'warn',
-      detail: `${subject}needs ${short.map(({ cap }) => cap).join(', ')}`,
+      detail: `${subject}needs ${short.map(({ cap }) => cap).join(', ')}${reason ? ` · ${reason}` : ''}`,
     };
   }
   const detail = reach === undefined ? undefined : REACH_DETAIL[reach];
@@ -754,7 +767,22 @@ export function RoutingCard({
       }
       return unknown;
     };
-    const status = routeStatus(view, useCase, markers, reach?.reach, sourceReplaced, lostList());
+    const target =
+      staged?.kind === 'route'
+        ? models.find((model) => sameModelFacts(model, staged.modelFacts))
+        : (applied ?? undefined);
+    const asserted =
+      (staged?.kind === 'route' ? staged : governing?.change)?.assertCapabilities !== undefined;
+    const status = routeStatus(
+      view,
+      useCase,
+      markers,
+      reach?.reach,
+      sourceReplaced,
+      target,
+      asserted,
+      lostList()
+    );
     const row = (
       <div
         key={`row:${useCase}`}

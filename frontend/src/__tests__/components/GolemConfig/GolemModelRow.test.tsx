@@ -19,6 +19,7 @@ import { derivedFacts } from '../../helpers/capabilityFacts';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  PlanGolemModelCheck: jest.fn().mockResolvedValue({ status: 'unavailable' }),
   RefreshGolemProviderModels: jest.fn(),
   RetryGolemCredentials: jest.fn(),
   ApplyGolemSettings: jest.fn(),
@@ -49,6 +50,14 @@ interface Reload {
   projection: Record<string, unknown> & { revision: string };
 }
 const hybrid = (): Reload => readFixture<Reload>('hybrid-cc.reload.json');
+// A projection without live listing still supports declaration in Shared configuration.
+const withoutDiscovery = (): Reload => {
+  const reload = hybrid();
+  for (const provider of reload.projection.providers as Array<Record<string, unknown>>)
+    delete provider.listingState;
+  delete reload.projection.capabilityStore;
+  return reload;
+};
 const pinnedRequest = () => readFixture<{ changes: unknown[] }>('hybrid-cc.use-glm.request.json');
 
 /** Roles hybrid-cc authors whose names are not also use-case names. */
@@ -372,7 +381,7 @@ describe('#459 evidence in Golem Configuration', () => {
     }
   });
 
-  it('explains another adapter on a nonselectable model without counting it', async () => {
+  it('explains another adapter on an unverified model without counting it', async () => {
     const reload = hybrid();
     const model = (reload.projection.models as ModelProjection[]).find(
       (m) => m.modelName === 'xai/grok-4.6'
@@ -384,17 +393,18 @@ describe('#459 evidence in Golem Configuration', () => {
     };
     await mount(reload);
     const fold = await openPicker();
-    await userEvent.click(within(fold).getByRole('button', { name: '7 not verified' }));
-    const details = within(fold).getByRole('button', { name: /Details for xai\/grok/ });
+    const option = within(fold).getByRole('option', { name: /xai\/grok/ });
+    await userEvent.click(option);
+    const details = within(fold).getByRole('button', { name: /Details of xai\/grok/ });
     const panel = document.getElementById(details.getAttribute('aria-controls')!)!;
     expect(panel).not.toBeVisible();
     await userEvent.click(details);
     expect(panel).toBeVisible();
-    expect(details.closest('ul')).toHaveAttribute('role', 'list');
-    expect(details.closest('li')).toHaveTextContent(
+    expect(details.closest('[role=option]')).toBeNull();
+    expect(panel).toHaveTextContent(
       /Tool support not verified.*Not counted: yes, reported by Ollama's own API, not tested through this endpoint/
     );
-    expect(within(fold).queryByRole('option', { name: /xai\/grok/ })).toBeNull();
+    expect(option).toHaveAttribute('aria-selected', 'false');
   });
 
   it.each(['unreadable', 'disabled'])('explains a %s store inside Details only', async (status) => {
@@ -414,10 +424,10 @@ describe('#459 evidence in Golem Configuration', () => {
 });
 
 describe('the picker', () => {
-  it('lists every authored model once: who can run Golem first, the rest folded with a reason', async () => {
+  it('lists every authored model once: who can run Golem first, then unverified choices with their reasons', async () => {
     await mount();
     const fold = await openPicker();
-    const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
+    const can = within(fold).getByRole('group', { name: 'Can run Golem' });
     // [#459] go-llm's catalog says yes to tool calls for the two qwen3 models
     // with no list; an explicit list answers for the rest.
     expect(optionNames(can).sort()).toEqual(
@@ -441,22 +451,18 @@ describe('the picker', () => {
       within(within(fold).getByLabelText('Provider')).getByRole('option', { name: 'All providers' })
     ).toBeInTheDocument();
 
-    const toggle = within(fold).getByRole('button', { name: '7 not verified' });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    const cannot = document.getElementById(toggle.getAttribute('aria-controls')!)!;
-    expect(cannot).not.toBeVisible();
-    await userEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(document.activeElement).toBe(toggle);
-    expect(cannot).toBeVisible();
-    const items = within(cannot).getAllByRole('listitem');
+    const unverified = within(fold).getByRole('group', { name: 'Not verified' });
+    const items = within(unverified).getAllByRole('option');
+    for (const item of items) expect(item.querySelector('a,button,input,select')).toBeNull();
     expect(items).toHaveLength(7);
     const reasonOf = (name: string) =>
       items
         .find((item) => item.querySelector('[data-model-name]')?.textContent === name)
         ?.querySelector('[data-reason]')?.textContent;
     // [#459] Its type answers embed only; nothing has said no to chat.
-    expect(reasonOf('qwen3-embedding:8b')).toBe('Embedding model: chat not verified');
+    expect(reasonOf('qwen3-embedding:8b')).toBe(
+      'Embedding model: chat not verified · Check and use'
+    );
     for (const name of [
       'deepseek/deepseek-v4-pro',
       'deepseek/deepseek-v4-flash',
@@ -465,7 +471,7 @@ describe('the picker', () => {
       'gpt-5.6-luna',
       'xiaomi/mimo-v2.5-pro',
     ])
-      expect(reasonOf(name)).toBe('Tool support not verified');
+      expect(reasonOf(name)).toBe('Tool support not verified · Check and use');
 
     // 6 + 7: thirteen models, each once.
     const all = [
@@ -480,16 +486,18 @@ describe('the picker', () => {
     await mount();
     const fold = await openPicker();
     await userEvent.type(within(fold).getByLabelText('Filter models'), 'kimi');
-    expect(optionNames(within(fold).getByRole('listbox', { name: 'Can run Golem' }))).toEqual([
+    expect(optionNames(within(fold).getByRole('group', { name: 'Can run Golem' }))).toEqual([
       'moonshotai/Kimi-K2.7-Code',
     ]);
-    expect(within(fold).getByRole('button', { name: '1 not verified' })).toBeInTheDocument();
+    expect(optionNames(within(fold).getByRole('group', { name: 'Not verified' }))).toEqual([
+      'moonshotai/Kimi-K3',
+    ]);
   });
 
   it('files gemma4:31b by the card the staged change carries, and Details shows each card', async () => {
     await mount();
     const fold = await openPicker();
-    const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
+    const can = within(fold).getByRole('listbox', { name: 'Golem models' });
     // gemma4:31b backs three cards; one lists tool_call, and go-llm answers
     // for the whole model from that list (#459), so every card agrees.
     await userEvent.click(optionNamed(can, 'gemma4:31b'));
@@ -528,7 +536,7 @@ describe('the picker', () => {
     expect(table).not.toBeVisible();
 
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     const glmDetails = within(fold).getByRole('button', { name: 'Details of zai-org/GLM-5.2' });
     expect(glmDetails).toHaveAttribute('aria-expanded', 'false');
@@ -587,7 +595,7 @@ describe('the picker', () => {
     await mount();
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     const message = within(fold).getByTestId('golem-impact');
     expect(
@@ -617,7 +625,7 @@ describe('the picker', () => {
     await mount(reload);
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     expect(
       within(within(fold).getByTestId('golem-impact'))
@@ -663,7 +671,7 @@ describe('Use model', () => {
     await mount(reload);
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     (ApplyGolemSettings as jest.Mock).mockResolvedValue(consentRequired());
     // #493: the pick forks fast for agent; completion, which also reaches
@@ -698,7 +706,7 @@ describe('Use model', () => {
     await mount();
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     (ApplyGolemSettings as jest.Mock).mockResolvedValue({
       status: 'conflict',
@@ -742,7 +750,7 @@ describe('Use model', () => {
     await mount();
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     const region = screen.getByTestId('golem-conflict-alert');
     await userEvent.click(within(fold).getByRole('button', { name: 'Use model' }));
@@ -796,7 +804,7 @@ describe('Use model', () => {
     await mount();
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     (ApplyGolemSettings as jest.Mock).mockResolvedValue({
       status: 'diagnostics',
@@ -835,7 +843,7 @@ describe('Use model', () => {
 
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'zai-org/GLM-5.2')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'zai-org/GLM-5.2')
     );
     await tickApplyAnywayIfAsked(fold);
     expect(within(fold).queryByRole('button', { name: 'Use model' })).toBeNull();
@@ -857,7 +865,7 @@ describe('Codex round 1', () => {
     await userEvent.click(within(editor).getByRole('button', { name: 'Done' }));
 
     const fold = await openPicker();
-    const can = () => within(fold).getByRole('listbox', { name: 'Can run Golem' });
+    const can = () => within(fold).getByRole('listbox', { name: 'Golem models' });
     await userEvent.click(optionNamed(can(), 'zai-org/GLM-5.2'));
     expect(within(fold).queryByRole('button', { name: 'Use model' })).toBeNull();
     await userEvent.click(optionNamed(can(), 'qwen3.6:35b-a3b'));
@@ -866,7 +874,7 @@ describe('Codex round 1', () => {
   });
 
   it('keeps a hand declaration staged in Shared configuration out of the picker', async () => {
-    await mount();
+    await mount(withoutDiscovery());
     await userEvent.click(sharedToggle());
     await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
     const editor = screen.getByRole('group', { name: 'Route agent' });
@@ -901,7 +909,7 @@ describe('Codex round 1', () => {
   ])(
     '[#506] says a staged hand declaration with window %p has none set: %p',
     async (typed, unset) => {
-      await mount();
+      await mount(withoutDiscovery());
       await userEvent.click(sharedToggle());
       await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
       const editor = screen.getByRole('group', { name: 'Route agent' });
@@ -926,7 +934,7 @@ describe('Codex round 1', () => {
   );
 
   it('hands every pointer request to the agent route editor, open or not', async () => {
-    await mount();
+    await mount(withoutDiscovery());
     const fold = await openPicker();
     const filter = within(fold).getByLabelText('Filter models');
     await userEvent.type(filter, 'gpt-9');
@@ -957,7 +965,7 @@ describe('Codex round 1', () => {
     };
     await mount(reload);
     const fold = await openPicker();
-    const can = within(fold).getByRole('listbox', { name: 'Can run Golem' });
+    const can = within(fold).getByRole('listbox', { name: 'Golem models' });
     expect(optionNames(can).filter((name) => name === 'gemma4:31b')).toHaveLength(1);
     await userEvent.click(optionNamed(can, 'gemma4:31b'));
     await userEvent.click(within(fold).getByRole('button', { name: 'Details of gemma4:31b' }));
@@ -977,7 +985,7 @@ describe('Codex round 2: the picker and the agent route editor stay in step', ()
       await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
     return screen.getByRole('group', { name: 'Route agent' });
   };
-  const can = () => within(picker()).getByRole('listbox', { name: 'Can run Golem' });
+  const can = () => within(picker()).getByRole('listbox', { name: 'Golem models' });
 
   it('never sends a Shared configuration edit the user withdrew', async () => {
     await mount();
@@ -1062,7 +1070,7 @@ describe('Codex round 2: the picker and the agent route editor stay in step', ()
 });
 
 describe('Codex round 3', () => {
-  const can = () => within(picker()).getByRole('listbox', { name: 'Can run Golem' });
+  const can = () => within(picker()).getByRole('listbox', { name: 'Golem models' });
   const openAgentEditor = async () => {
     await userEvent.click(sharedToggle());
     await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
@@ -1073,8 +1081,8 @@ describe('Codex round 3', () => {
     await mount();
     const editor = await openAgentEditor();
     await userEvent.selectOptions(within(editor).getByLabelText('Provider'), 'commandcode');
-    await userEvent.type(within(editor).getByLabelText('Filter models'), 'gpt-9');
-    await userEvent.click(within(editor).getByRole('option', { name: /Declare "gpt-9"/ }));
+    const selected = optionNamed(within(editor).getByRole('listbox'), 'zai-org/GLM-5.2');
+    await userEvent.click(selected);
 
     await openPicker();
     await userEvent.click(optionNamed(can(), 'zai-org/GLM-5.2'));
@@ -1087,10 +1095,7 @@ describe('Codex round 3', () => {
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/staged change/)).toBeNull();
-    // The declaration is still there.
-    expect(
-      within(screen.getByRole('group', { name: 'Route agent' })).getByLabelText('Model name')
-    ).toHaveValue('gpt-9');
+    expect(selected).toHaveAttribute('aria-selected', 'true');
   });
 
   it('will not replace an unfinished picker choice from Shared configuration', async () => {
@@ -1169,9 +1174,7 @@ describe('Codex round 3', () => {
       await mount();
       const fold = await openPicker();
       expect(optionNames(can())).not.toContain('qwen3.6:35b-a3b');
-      await userEvent.click(
-        within(fold).getByRole('button', { name: "7 not verified · 1 can't run Golem" })
-      );
+      await userEvent.click(within(fold).getByRole('button', { name: "1 can't run Golem" }));
       expect(within(fold).getByText('Held back by the verdict')).toBeInTheDocument();
     } finally {
       verdict.mockRestore();
@@ -1180,7 +1183,7 @@ describe('Codex round 3', () => {
 });
 
 describe('Codex round 4: drop confirmation', () => {
-  const can = () => within(picker()).getByRole('listbox', { name: 'Can run Golem' });
+  const can = () => within(picker()).getByRole('listbox', { name: 'Golem models' });
   const dropsRequired = () =>
     (ApplyGolemSettings as jest.Mock).mockResolvedValue({
       status: 'drop_confirmation_required',
@@ -1217,8 +1220,8 @@ describe('Codex round 4: drop confirmation', () => {
     await userEvent.click(sharedToggle());
     await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
     const editor = screen.getByRole('group', { name: 'Route agent' });
-    await userEvent.type(within(editor).getByLabelText('Filter models'), 'gpt-9');
-    await userEvent.click(within(editor).getByRole('option', { name: /Declare "gpt-9"/ }));
+    const selected = optionNamed(within(editor).getByRole('listbox'), 'moonshotai/Kimi-K2.7-Code');
+    await userEvent.click(selected);
 
     const confirm = screen.getByRole('button', { name: 'Confirm and restage' });
     expect(confirm).toBeDisabled();
@@ -1226,9 +1229,7 @@ describe('Codex round 4: drop confirmation', () => {
       /unfinished changes to this route in Shared configuration/
     );
     await userEvent.click(confirm);
-    expect(
-      within(screen.getByRole('group', { name: 'Route agent' })).getByLabelText('Model name')
-    ).toHaveValue('gpt-9');
+    expect(selected).toHaveAttribute('aria-selected', 'true');
   });
 
   it('restages once nothing is unfinished', async () => {
@@ -1242,7 +1243,7 @@ describe('Codex round 4: drop confirmation', () => {
 
 describe('a model the picker does not list', () => {
   it('points to Shared configuration and opens the agent route editor on that name', async () => {
-    await mount();
+    await mount(withoutDiscovery());
     const fold = await openPicker();
     await userEvent.type(within(fold).getByLabelText('Filter models'), 'gpt-9');
     expect(within(fold).getByText(/Not listed\?/)).toBeInTheDocument();
@@ -1504,7 +1505,7 @@ describe('#435: the picker during a credential Retry', () => {
     expect(editor.getByRole('button', { name: 'Close' })).toBeInTheDocument();
     expect(editor.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
     const fold = await openPicker();
-    expect(optionNames(within(fold).getByRole('listbox', { name: 'Can run Golem' }))).toContain(
+    expect(optionNames(within(fold).getByRole('listbox', { name: 'Golem models' }))).toContain(
       'gpt-5.6-luna'
     );
   });
@@ -1526,7 +1527,7 @@ describe('#435: the picker during a credential Retry', () => {
     );
     const fold = await openPicker();
     await userEvent.click(
-      optionNamed(within(fold).getByRole('listbox', { name: 'Can run Golem' }), 'gemma4:31b')
+      optionNamed(within(fold).getByRole('listbox', { name: 'Golem models' }), 'gemma4:31b')
     );
     await tickApplyAnywayIfAsked(fold);
     expect(within(fold).queryByRole('button', { name: 'Use model' })).toBeNull();

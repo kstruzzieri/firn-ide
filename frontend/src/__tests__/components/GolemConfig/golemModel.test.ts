@@ -107,6 +107,47 @@ describe('golemModelVerdict', () => {
 });
 
 describe('golemSummary', () => {
+  it('groups the required answers and leads with actionable facts', () => {
+    const facts = derivedFacts(['chat', 'stream', 'tool_call']);
+    const at = new Date();
+    at.setDate(at.getDate() - 41);
+    facts.evidence[4] = {
+      capability: 'tool_call',
+      state: 'yes',
+      source: 'probe',
+      checkedAt: at.toISOString(),
+      stale: true,
+    };
+    expect(golemSummary(facts, facts.evidence)).toBe(
+      'tool_call: yes, checked 41 days ago, may have changed · Check again · chat, stream: yes'
+    );
+    expect(golemSummary(facts, facts.evidence, ['chat', 'stream'])).toBe('chat, stream: yes');
+    facts.evidence[4] = {
+      capability: 'tool_call',
+      state: 'yes',
+      source: 'probe',
+      flag: { cause: 'run_refused', status: 400, at: new Date(2026, 9, 29, 12).toISOString() },
+    };
+    expect(golemSummary(facts, facts.evidence)).toBe(
+      'tool_call: yes, but a run on 10-29 was refused (400) · chat, stream: yes'
+    );
+  });
+
+  it('names the source of a missing capability and gives a hint only for a configuration omission', () => {
+    const facts = listedFacts(['chat', 'stream']);
+    expect(golemSummary(facts, facts.evidence)).toMatch(
+      /tool_call: no, not listed in the configuration.*Add tool_call to capabilities if the model supports it/
+    );
+    facts.evidence[4] = {
+      capability: 'tool_call',
+      state: 'no',
+      source: 'provider',
+      method: 'ollama-show',
+    };
+    expect(golemSummary(facts, facts.evidence)).toBe(
+      'tool_call: no, reported by Ollama · chat, stream: yes'
+    );
+  });
   it('[#459] leads with what is not a plain yes, and never calls a missing answer no', () => {
     const facts = derivedFacts(['chat', 'stream']);
     expect(golemSummary(facts)).toBe('Tool support not verified · chat, stream: yes');
@@ -231,7 +272,7 @@ describe('the folds #490 hides with the hidden attribute', () => {
     path.resolve(__dirname, '../../../components/GolemConfig/GolemConfig.module.css'),
     'utf8'
   );
-  it.each(['.cardBody', '.golemPicker', '.cannotList', '.answers'])(
+  it.each(['.cardBody', '.golemPicker', '.modelGroup', '.answers'])(
     '%s[hidden] is display: none',
     (selector) => {
       expect(cssRule(css, `${selector}[hidden]`)).toMatch(/display:\s*none/);

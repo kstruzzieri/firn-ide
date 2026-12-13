@@ -26,9 +26,10 @@
  * requirements, so nothing below is authoritative.
  */
 
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   MODEL_TYPES,
+  readListedModels,
   type CapabilityName,
   type ModelPickerRequest,
   type ModelProjection,
@@ -37,8 +38,10 @@ import {
   type RouteProjection,
 } from '../../types/golem';
 import { providerMove, shortfallLine, type FloorShortfall } from '../../types/golemConfig';
+import { useModelDiscovery } from './modelDiscovery';
+import { ModelCheckPrompt } from './ModelCheckPrompt';
 import { CapabilityContext } from './capabilityContext';
-import { AccessLine, CapabilityDetails, FloorWarnings } from './CapabilityDetails';
+import { FloorWarnings } from './CapabilityDetails';
 import { AbilityChips } from './AbilityChips';
 import { GOLEM_FLOOR, golemModelVerdict, type GolemModelVerdict } from './golemModel';
 import styles from './GolemConfig.module.css';
@@ -168,6 +171,8 @@ export interface ModelBandProps {
   };
   onProviderChange: (provider: string) => void;
   onSelect: (model: ModelProjection) => void;
+  strip?: (model: ModelProjection) => ReactNode;
+  onChecked?: (model: ModelProjection) => void;
   /** `commitName` marks Declare or leaving the name field, never a keystroke. */
   onManual: (manual: ManualModel | null, commitName?: boolean) => void;
   /**
@@ -182,63 +187,14 @@ export interface ModelBandProps {
 
 /**
  * The Golem model picker's band (#490, design 5.1): every provider at once,
- * authored models only, grouped by whether they can run Golem, and a pointer
- * to Shared configuration where a hand declaration lives.
+ * grouped by whether each model can run Golem.
  */
 export interface GolemBand {
   request?: ModelPickerRequest;
   /** The model Golem runs now, marked `current`. */
   current: ModelProjection | null;
-  /** The strip's body for the card it reads out. */
-  strip: (model: ModelProjection) => ReactNode;
   /** A typed name nothing lists: open the agent route editor on it. */
   onNotListed: (name: string) => void;
-}
-
-/** An unselectable model has no popup or preview. Give it a keyboard path
- * to the same saved answers without adding controls inside the listbox. */
-function BlockedDetails({
-  model,
-  request,
-}: {
-  model: ModelProjection;
-  request?: ModelPickerRequest;
-}) {
-  const [expanded, setExpanded] = useState(!!request);
-  const [seenRequest, setSeenRequest] = useState(request);
-  const button = useRef<HTMLButtonElement>(null);
-  if (request && request !== seenRequest) {
-    setSeenRequest(request);
-    setExpanded(true);
-  }
-  useEffect(() => {
-    if (request) button.current?.focus();
-  }, [request]);
-  const panelId = useId();
-  return (
-    <>
-      <button
-        type="button"
-        className={`${styles.button} ${styles.small} ${styles.quiet}`}
-        ref={button}
-        aria-expanded={expanded}
-        aria-controls={panelId}
-        onClick={() => setExpanded((open) => !open)}
-      >
-        <span className={styles.caret} data-open={expanded || undefined} aria-hidden="true" />
-        Details
-        <span className={styles.srOnly}>{` for ${model.modelName} via ${model.provider}`}</span>
-      </button>
-      <div id={panelId} className={styles.blockedDetails} hidden={!expanded}>
-        <AccessLine model={model} />
-        <CapabilityDetails
-          evidence={model.capabilityFacts.evidence}
-          provider={model.provider}
-          modelName={model.modelName}
-        />
-      </div>
-    </>
-  );
 }
 
 export function ModelBand({
@@ -258,6 +214,8 @@ export function ModelBand({
   preview,
   onProviderChange,
   onSelect,
+  strip,
+  onChecked,
   onManual,
   queryRequest,
   golem,
@@ -270,6 +228,9 @@ export function ModelBand({
    * "is this the same card" question below.
    */
   const groupKey = golem === undefined ? rowKey : selectorKey;
+  // Discovery may refine the type on check. Authored cards must keep the
+  // route editor's full identity even when two cards share one selector.
+  const optionKey = (model: ModelProjection) => (model.role ? groupKey(model) : selectorKey(model));
   const same = (a: ModelProjection | null, b: ModelProjection): boolean =>
     a !== null && groupKey(a) === groupKey(b);
   /**
@@ -283,7 +244,25 @@ export function ModelBand({
     const timer = window.setTimeout(() => setCountLive(true), COUNT_ANNOUNCE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, []);
+  const discovery = useModelDiscovery();
+  const busy = discovery?.checking ?? false;
   const [active, setActive] = useState(0);
+  // An explicit choice stays pinned by selector while new evidence moves it
+  // between groups. Walking, by contrast, never plans or selects anything.
+  const [inspection, inspect] = useState<{ key: string; prompt: boolean }>();
+  const [seenEpoch, setSeenEpoch] = useState(discovery?.epoch);
+  const [seenProvider, setSeenProvider] = useState(provider);
+  const providerRef = useRef<HTMLSelectElement>(null);
+  const [returnTo, setReturnTo] = useState<string>();
+  const [addFailed, setAddFailed] = useState(false);
+  const addRequest = useRef<symbol>(undefined);
+  useEffect(
+    () => () => {
+      addRequest.current = undefined;
+    },
+    [provider, query, discovery?.epoch, golem?.request]
+  );
+
   const [showHidden, setShowHidden] = useState(false);
   /**
    * Detail-follows-focus: arrowing through the grid previews the focused card
@@ -291,9 +270,20 @@ export function ModelBand({
    * only place facts are shown, so the grid geometry never moves.
    */
   const [previewing, setPreviewing] = useState(false);
+  if (seenEpoch !== discovery?.epoch || provider !== seenProvider) {
+    if (seenEpoch !== discovery?.epoch) setQuery('');
+    setSeenProvider(provider);
+    setSeenEpoch(discovery?.epoch);
+    setActive(0);
+    setPreviewing(false);
+    inspect(undefined);
+    setReturnTo(undefined);
+    setAddFailed(false);
+  }
   // A later pointer request replaces the filter (render-phase adjustment).
   if (queryRequest !== undefined && queryRequest.nonce !== seenQuery) {
     setSeenQuery(queryRequest.nonce);
+    inspect(undefined);
     setQuery(queryRequest.query);
     setActive(0);
     setPreviewing(false);
@@ -305,7 +295,7 @@ export function ModelBand({
   // Otherwise a blur would retarget the button before its click runs.
   const leavePreview = (event: React.FocusEvent) => {
     const next = event.relatedTarget;
-    if (gridRef.current?.contains(next) || (golem && detailRef.current?.contains(next))) return;
+    if (busy || gridRef.current?.contains(next) || detailRef.current?.contains(next)) return;
     setPreviewing(false);
   };
   /** True only for the render that follows a keyboard move. */
@@ -339,12 +329,18 @@ export function ModelBand({
         golem === undefined
           ? short.length === 0
             ? { eligible: true }
-            : { eligible: false, reason: shortfallLine(short) }
+            : short.every((item) => item.unverified)
+              ? golemModelVerdict(row.model, short, moved)
+              : { eligible: false, reason: shortfallLine(short) }
           : golemModelVerdict(row.model, short, moved);
       return { ...row, short, verdict, moved };
     });
   const eligible = judged.filter((row) => row.verdict.eligible);
-  const blocked = judged.filter((row) => !row.verdict.eligible);
+  const unknown = (row: (typeof judged)[number]) =>
+    !row.verdict.eligible && row.short.length > 0 && row.short.every((item) => item.unverified);
+  const unverified = judged.filter(unknown);
+  const blocked = judged.filter((row) => !row.verdict.eligible && !unknown(row));
+  const canLabel = golem ? 'Can run Golem' : `Can serve ${useCase}`;
 
   // A chat link walks to the admitted model, even after the route has
   // changed. Preview alone must never stage a change or discard an edit.
@@ -357,13 +353,16 @@ export function ModelBand({
   const [seenRequest, setSeenRequest] = useState<ModelPickerRequest>();
   if (request && request !== seenRequest) {
     setSeenRequest(request);
+    inspect(undefined);
     setQuery('');
     if (blockedTarget) setShowHidden(true);
-    const index = eligible.findIndex(matchesTarget);
+    const index = [...eligible, ...unverified, ...(blockedTarget ? blocked : [])].findIndex(
+      matchesTarget
+    );
     setActive(Math.max(0, index));
     setPreviewing(index >= 0);
   }
-  const focusGrid = blockedTarget ? undefined : request;
+  const focusGrid = request;
   useEffect(() => {
     if (!focusGrid) return;
     const option = gridRef.current?.querySelector<HTMLElement>('[data-active]');
@@ -372,35 +371,40 @@ export function ModelBand({
 
   const needle = query.trim().toLowerCase();
   const named = (row: ModelRow): boolean => row.model.modelName.toLowerCase().includes(needle);
-  const matches = eligible.filter(named);
-  /** The picker filters its folded group too; a route editor lists its blocked cards whole. */
-  const shownBlocked = golem === undefined ? blocked : blocked.filter(named);
-  // Do not turn missing evidence into a definite no. A single known no
-  // still rules a model out, even if other needed answers are unknown.
-  const unverified = shownBlocked.filter(
-    (row) => row.short.length > 0 && row.short.every((item) => item.unverified)
-  ).length;
-  const cannot = shownBlocked.length - unverified;
-  const groupLabel = [
-    unverified && `${unverified} not verified`,
-    cannot && `${cannot} can't run Golem`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  const exact = (golem === undefined ? eligible : judged).some(
+  const available = eligible.filter(named);
+  const uncertain = unverified.filter(named);
+  const shownBlocked = blocked.filter(named);
+  const groupLabel = golem
+    ? `${shownBlocked.length} can't run Golem`
+    : `${shownBlocked.length} cannot serve ${useCase}`;
+  const matches = [...available, ...uncertain, ...(showHidden ? shownBlocked : [])];
+  const live =
+    !!discovery &&
+    providers.some(
+      (entry) => entry.listingState !== undefined && (!provider || entry.name === provider)
+    );
+  const exact = (live || golem ? judged : eligible).some(
     (row) => row.model.modelName.toLowerCase() === needle
   );
-  /**
-   * A typed name nothing matches pins the declare card as the grid's last
-   * stop; the picker offers no declaration and points to Shared configuration.
-   */
   const unlisted = needle !== '' && !exact;
-  const declaring = golem === undefined && unlisted;
-
-  // Navigable stops: the matching cards, then the declare card. Blocked cards
-  // are shown for their REASON, never chosen, so they stay out of the walk.
-  const stops = matches.length + (declaring ? 1 : 0);
-  const activeIndex = stops === 0 ? -1 : Math.min(active, stops - 1);
+  const invalidName = live && unlisted && readListedModels([query.trim()]) === null;
+  const addByName =
+    live && unlisted && !invalidName && !discovery?.loading && !discovery?.pending.has(provider);
+  const declaring = !live && golem === undefined && unlisted;
+  const addOption = declaring || addByName;
+  // A blocked card can be inspected but cannot be assigned.
+  const stops = matches.length + (addOption ? 1 : 0);
+  const inspectedIndex = inspection
+    ? matches.findIndex((row) => optionKey(row.model) === inspection.key)
+    : -1;
+  const activeIndex = inspectedIndex >= 0 ? inspectedIndex : Math.min(active, stops - 1);
+  const returnIndex = returnTo ? matches.findIndex((row) => optionKey(row.model) === returnTo) : -1;
+  useEffect(() => {
+    if (!returnTo) return;
+    const card = returnIndex < 0 ? null : document.getElementById(`${id}-card-${returnIndex}`);
+    (card ?? filterRef.current)?.focus();
+    setReturnTo(undefined);
+  }, [returnTo, returnIndex, id]);
 
   /**
    * How many cards sit on one grid row, measured from the laid-out cards —
@@ -409,14 +413,16 @@ export function ModelBand({
    * makes a row step equal a single card.
    */
   const columns = (): number => {
-    const cards = [...(gridRef.current?.children ?? [])].filter(
-      (card): card is HTMLElement =>
-        card instanceof HTMLElement && card.getAttribute('role') === 'option'
-    );
+    const cards = gridRef.current?.querySelectorAll<HTMLElement>('[role=option]') ?? [];
     if (cards.length < 2) return 1;
     const top = cards[0].offsetTop;
     let count = 1;
-    while (count < cards.length && cards[count].offsetTop === top) count += 1;
+    while (
+      count < cards.length &&
+      cards[count].offsetTop === top &&
+      cards[count].parentElement === cards[0].parentElement
+    )
+      count += 1;
     return count;
   };
 
@@ -522,8 +528,14 @@ export function ModelBand({
     clearTimeout(hold.current.closeTimer);
     setPopup({ key, anchor });
   };
-  const popupRow =
-    popup === null ? undefined : matches.find((row) => rowKey(row.model) === popup.key);
+  // The authored card survives a credential retry and reads the replacement
+  // evidence in place. A listing is scoped to that credential, even if the
+  // replacement listing happens to contain the same model name.
+  const cardKey = (row: ModelRow) =>
+    row.provenance === 'discovered'
+      ? String(discovery?.epoch) + '\u0000' + selectorKey(row.model)
+      : rowKey(row.model);
+  const popupRow = popup === null ? undefined : matches.find((row) => cardKey(row) === popup.key);
   const popupInfo = popupRow === undefined ? null : cardInfo(popupRow);
 
   /**
@@ -531,9 +543,9 @@ export function ModelBand({
    * filter both count, and React compares this by identity where the rebuilt
    * `matches` array would differ on every render.
    */
-  const shownKey = `${provider}\u0000${query}\u0000${matches.map((row) => rowKey(row.model)).join('\u0001')}`;
+  const shownKey = `${provider}\u0000${query}\u0000${matches.map(cardKey).join('\u0001')}`;
   useEffect(() => {
-    const shown = new Set(matches.map((row) => rowKey(row.model)));
+    const shown = new Set(matches.map(cardKey));
     dropHoldsNotIn(shown); // also cancels a PENDING open whose card just left
     if (popup !== null && !shown.has(popup.key)) closePopup();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- shownKey is derived FROM matches, and the popup only ever leaves with a card, so the string alone is the honest trigger
@@ -543,7 +555,7 @@ export function ModelBand({
   // commit. It cannot loop — the close renders once more with no popup.
   useEffect(() => {
     if (popup !== null && !popup.anchor.isConnected) {
-      dropHoldsNotIn(new Set(matches.map((row) => rowKey(row.model))));
+      dropHoldsNotIn(new Set(matches.map(cardKey)));
       closePopup();
     }
   });
@@ -587,17 +599,44 @@ export function ModelBand({
   );
 
   const choose = (model: ModelProjection) => {
+    inspect(undefined);
     setPreviewing(false);
     onSelect(model);
   };
 
   const chooseAt = (index: number) => {
+    if (busy) return;
     const row = matches[index];
     if (row !== undefined) {
-      choose(row.model);
+      if (row.verdict.eligible) choose(row.model);
+      else {
+        closePopup();
+        inspect({ key: optionKey(row.model), prompt: unknown(row) });
+        setPreviewing(false);
+      }
       return;
     }
     if (declaring) onManual({ model: query.trim(), type: '', caps: canonicalCaps(floor) }, true);
+    if (addByName && discovery) {
+      if (!provider) {
+        providerRef.current?.focus();
+        return;
+      }
+      const name = query.trim();
+      const request = Symbol();
+      addRequest.current = request;
+      setAddFailed(false);
+      void discovery.addName(provider, name).then((added) => {
+        if (addRequest.current !== request) return;
+        if (!added) {
+          setAddFailed(true);
+          return;
+        }
+        const key = selectorKey({ provider, modelName: name });
+        inspect({ key, prompt: true });
+        setReturnTo(key);
+      });
+    }
   };
 
   /** One edit of the hand-declared facts; null-safe because the fieldset only
@@ -607,6 +646,7 @@ export function ModelBand({
   };
 
   const moveTo = (index: number) => {
+    inspect(undefined);
     const next = Math.min(stops - 1, Math.max(0, index));
     // Armed only for a REAL move: a step past either end clamps to the same
     // index, the focus effect (keyed on activeIndex) never runs, and a flag
@@ -619,8 +659,10 @@ export function ModelBand({
   };
 
   const onGridKeyDown = (event: React.KeyboardEvent) => {
+    if (busy) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      inspect(undefined);
       setPreviewing(false);
       return;
     }
@@ -690,7 +732,11 @@ export function ModelBand({
   // a reopened route's selection carries the staged declaration, which the
   // list row does not (RouteEditor's `seedFrom`), and the head says "assigned".
   // The ROW, not just its model: the strip reads its roles and their notes.
-  const previewEntry = previewing ? matches[activeIndex] : undefined;
+  const previewEntry = inspection
+    ? judged.find((row) => optionKey(row.model) === inspection.key)
+    : previewing
+      ? matches[activeIndex]
+      : undefined;
   /** A walked card: its row, plus the floor IT would meet — asked once per render. */
   const previewed =
     previewEntry === undefined || same(selected, previewEntry.model)
@@ -720,7 +766,7 @@ export function ModelBand({
           : [{ role: detail.role, description: detail.description }])));
   // A chat link can preview the failed route while Shared configuration
   // holds a declaration. Keep that edit intact behind the preview.
-  const declaration = request && previewingOther ? null : manual;
+  const declaration = (request || inspection) && previewingOther ? null : manual;
   const detailState =
     declaration !== null
       ? 'declaring'
@@ -835,7 +881,10 @@ export function ModelBand({
       </fieldset>
     );
 
-  const filterLabel = floor.length === 0 ? 'filter: none' : `filter: ${floor.join(' · ')}`;
+  const filterLabel =
+    floor.length === 0
+      ? `${useCase} has no capability requirements`
+      : `${useCase} needs ${floor.join(' · ')}`;
 
   return (
     <div
@@ -846,7 +895,16 @@ export function ModelBand({
       // selects and the declare form, where closePopup() is a no-op. Focus
       // outside the band entirely is the document listener's case.
       onKeyDownCapture={(event) => {
-        if (event.key === 'Escape') closePopup();
+        if (event.key !== 'Escape') return;
+        closePopup();
+        const cancel = event.currentTarget.querySelector<HTMLButtonElement>(
+          '[data-model-check-cancel]'
+        );
+        if (cancel) {
+          event.preventDefault();
+          event.stopPropagation();
+          cancel.click();
+        }
       }}
     >
       {request && (!target || !judged.some(matchesTarget)) && (
@@ -857,20 +915,9 @@ export function ModelBand({
         </p>
       )}
       <div className={styles.bandHead}>
-        {golem === undefined ? (
-          <>
-            <span
-              className={styles.fieldLabel}
-            >{`Model — every card below can serve ${useCase}`}</span>
-            <span className={styles.bandFilter}>{filterLabel}</span>
-          </>
-        ) : (
-          <span className={styles.bandFilter}>{`Golem needs ${GOLEM_FLOOR.join(' · ')}`}</span>
-        )}
-        <span className={styles.grow} />
-        {/* SLICE D: the "Refresh list" affordance lands here, explicit-only
-            (RefreshInventory, contract b241d01). Nothing renders today. */}
-        <span className={styles.bandRefreshSlot} />
+        <span className={styles.bandFilter}>
+          {golem ? `Golem needs ${GOLEM_FLOOR.join(' · ')}` : filterLabel}
+        </span>
       </div>
 
       <div className={styles.bandRow}>
@@ -880,6 +927,8 @@ export function ModelBand({
         <select
           className={`${styles.input} ${styles.bandProvider}`}
           id={`${id}-provider`}
+          ref={providerRef}
+          disabled={busy}
           value={provider}
           onChange={(event) => onProviderChange(event.target.value)}
         >
@@ -897,14 +946,19 @@ export function ModelBand({
           ref={filterRef}
           className={styles.input}
           id={`${id}-filter`}
+          disabled={busy}
           {...IDENTIFIER_INPUT_PROPS}
           placeholder={
-            golem === undefined
-              ? 'Filter models — or type a new name to declare it'
-              : 'Filter models'
+            live
+              ? 'Filter models or add by exact name'
+              : golem === undefined
+                ? 'Filter models — or type a new name to declare it'
+                : 'Filter models'
           }
           value={query}
           onChange={(event) => {
+            inspect(undefined);
+            setAddFailed(false);
             setQuery(event.target.value);
             setActive(0);
             setPreviewing(false);
@@ -912,18 +966,12 @@ export function ModelBand({
         />
       </div>
 
-      {golem !== undefined && (
-        <span id={`${id}-can`} className={styles.bandGroup}>
-          Can run Golem
-        </span>
-      )}
       <div
         ref={gridRef}
         id={gridId}
         role="listbox"
         tabIndex={request && !stops ? -1 : undefined}
-        aria-label={golem === undefined ? `Models for ${useCase}` : undefined}
-        aria-labelledby={golem === undefined ? undefined : `${id}-can`}
+        aria-label={golem === undefined ? `Models for ${useCase}` : 'Golem models'}
         className={styles.modelGrid}
         onKeyDown={onGridKeyDown}
         // The grid is the bounded scroller: its scroll CLIPS the anchor instead
@@ -949,146 +997,200 @@ export function ModelBand({
         }}
         onBlur={leavePreview}
       >
-        {matches.map((row, index) => {
-          const chosen = same(selected, row.model);
-          const key = rowKey(row.model);
-          const facts = factsLine(row.model);
-          const abilities = abilitiesLine(row.model.capabilityFacts.caps);
-          const note = noteOf(row.descriptions);
-          return (
-            <div
-              key={key}
-              id={`${id}-card-${index}`}
-              role="option"
-              aria-selected={chosen}
-              aria-describedby={popup?.key === key ? `${id}-card-pop` : undefined}
-              tabIndex={index === activeIndex ? 0 : -1}
-              data-active={index === activeIndex || undefined}
-              data-provenance={row.provenance}
-              className={`${styles.modelCard} ${chosen ? styles.modelCardChosen : ''}`}
-              onClick={() => {
-                setActive(index);
-                choose(row.model);
-              }}
-              // A hover-open needs a real hover, which only a mouse or a pen
-              // has. A touch tap dispatches its COMPATIBILITY mouseenter after
-              // pointerdown (pointerenter > pointerdown > pointerleave >
-              // mouseenter > mousedown > focus), so a mouse-keyed hover would
-              // schedule an open the press cannot cancel and pin a popup over
-              // the strip the tap was aiming at. The LEAVE ignores touch for the
-              // mirror reason: on a hybrid device a finger's leave must not drop
-              // the hover or the pending open a mouse is holding.
-              onPointerEnter={(event) => {
-                if (event.pointerType === 'touch') return;
-                const anchor = event.currentTarget; // captured: React clears currentTarget after dispatch
-                hold.current.hoverKey = key;
-                if (popup?.key === key) {
-                  clearTimeout(hold.current.closeTimer); // re-entry: keep it
-                  return;
-                }
-                // A drag is not a hover: a selection drag crossing this card
-                // must not schedule its open, or lingering here past 160 ms
-                // would replace the popup the selection lives in. The hover
-                // hold above still tells the truth — a drag that releases
-                // back on the popup's own card keeps it — only the open is
-                // withheld; a release, leave and re-entry hovers as usual.
-                // `> 0`, not `!== 0`: jsdom's pointer events carry no
-                // `buttons` at all, and a missing value is no button.
-                if (event.buttons > 0) return;
-                cancelOpen();
-                hold.current.pendingKey = key;
-                hold.current.openTimer = window.setTimeout(() => {
-                  if (hold.current.pendingKey === key) open(key, anchor);
-                }, 160);
-              }}
-              onPointerLeave={(event) => {
-                if (event.pointerType === 'touch') return;
-                if (hold.current.hoverKey === key) hold.current.hoverKey = null;
-                if (hold.current.pendingKey === key) cancelOpen();
-                settle();
-              }}
-              onPointerDown={() => {
-                // A press is a choice, not a request to read: whatever the
-                // pointer started 160 ms ago on the way in is dropped, and the
-                // open popup (if any) is taken away by the document listener.
-                cancelOpen();
-              }}
-              onMouseDown={() => {
-                const h = hold.current;
-                h.pointerKey = key;
-                // A press on an ALREADY focused card fires no focus event to
-                // consume the flag, and a release off the card fires no mouseup
-                // ON it (a mouse has no implicit pointer capture), so the
-                // release is heard at the document. One shot, capture, and
-                // independent of whether any popup is open.
-                h.releaseListener?.(); // a press whose release never arrived
-                const onRelease = () => {
-                  h.releaseListener = null; // `once` already took it off
-                  if (h.pointerKey === key) h.pointerKey = null;
-                };
-                h.releaseListener = () => {
-                  document.removeEventListener('mouseup', onRelease, true);
-                  h.releaseListener = null;
-                };
-                document.addEventListener('mouseup', onRelease, { once: true, capture: true });
-              }}
-              onFocus={(event) => {
-                hold.current.focusKey = key;
-                const byPointer = hold.current.pointerKey === key;
-                hold.current.pointerKey = null;
-                if (!byPointer) open(key, event.currentTarget);
-              }}
-              onBlur={() => {
-                if (hold.current.focusKey === key) hold.current.focusKey = null;
-                settle();
-              }}
-            >
-              <span className={styles.modelCardTop}>
-                <span className={styles.modelName} data-model-name>
-                  {row.model.modelName}
-                </span>
-                {golem === undefined
-                  ? chosen && <span className={styles.modelCardMark}>assigned</span>
-                  : same(golem.current, row.model) && (
-                      <span className={styles.modelCardMark}>current</span>
-                    )}
-              </span>
-              {/* #490: the picker lists every provider, so each card names its own. */}
-              {golem !== undefined && (
-                <span className={styles.modelCardProvider}>{row.model.provider}</span>
-              )}
-              {/*
-               * Two or three lines, each ONE line: the numbers when there are
-               * any, the abilities otherwise, then the note — so a card never
-               * repeats its abilities and never grows under the cursor. The
-               * popup and the strip carry everything these ellipsise.
-               */}
-              <span className={styles.modelCardMeta}>
-                <span className={styles.factTag}>{row.model.type}</span>
-                {facts === '' ? (
-                  <span className={styles.modelCardAbilities}>{abilities}</span>
-                ) : (
-                  <span className={styles.modelCardFacts}>{facts}</span>
-                )}
-              </span>
-              {golem &&
-              !row.moved &&
-              row.model.capabilityFacts.evidence.some(
-                (e) => e.flag && GOLEM_FLOOR.includes(e.capability)
-              ) ? (
-                <span className={styles.modelCardNote}>
-                  <FloorWarnings compact model={row.model} />
-                </span>
-              ) : note !== undefined ? (
-                <span className={styles.modelCardNote}>{note}</span>
-              ) : (
-                facts !== '' && <span className={styles.modelCardAbilities}>{abilities}</span>
-              )}
-            </div>
-          );
-        })}
+        {[
+          { key: 'can', label: canLabel, entries: available, offset: 0 },
+          { key: 'unknown', label: 'Not verified', entries: uncertain, offset: available.length },
+          {
+            key: 'cannot',
+            label: groupLabel,
+            entries: shownBlocked,
+            offset: available.length + uncertain.length,
+          },
+        ].map(
+          ({ key: group, label, entries, offset }) =>
+            entries.length > 0 && (
+              <div
+                key={group}
+                role="group"
+                id={`${id}-${group}`}
+                aria-labelledby={`${id}-${group}-title`}
+                hidden={group === 'cannot' && !showHidden}
+                className={styles.modelGroup}
+              >
+                <h4 className={styles.bandGroup} id={`${id}-${group}-title`}>
+                  {label}
+                </h4>
+                {(group !== 'cannot' || showHidden) &&
+                  entries.map((row, position) => {
+                    const index = position + offset;
+                    const chosen = same(selected, row.model);
+                    const key = cardKey(row);
+                    const facts = factsLine(row.model);
+                    const abilities = abilitiesLine(row.model.capabilityFacts.caps);
+                    const note = noteOf(row.descriptions);
+                    return (
+                      <div
+                        key={key}
+                        id={`${id}-card-${index}`}
+                        role="option"
+                        aria-selected={chosen}
+                        aria-disabled={busy || group === 'cannot' || undefined}
+                        aria-describedby={popup?.key === key ? `${id}-card-pop` : undefined}
+                        tabIndex={index === activeIndex ? 0 : -1}
+                        data-active={index === activeIndex || undefined}
+                        data-provenance={row.provenance}
+                        className={`${styles.modelCard} ${chosen ? styles.modelCardChosen : ''} ${group === 'cannot' ? styles.modelCardBlocked : ''}`}
+                        onClick={() => {
+                          setActive(index);
+                          chooseAt(index);
+                        }}
+                        // A hover-open needs a real hover, which only a mouse or a pen
+                        // has. A touch tap dispatches its COMPATIBILITY mouseenter after
+                        // pointerdown (pointerenter > pointerdown > pointerleave >
+                        // mouseenter > mousedown > focus), so a mouse-keyed hover would
+                        // schedule an open the press cannot cancel and pin a popup over
+                        // the strip the tap was aiming at. The LEAVE ignores touch for the
+                        // mirror reason: on a hybrid device a finger's leave must not drop
+                        // the hover or the pending open a mouse is holding.
+                        onPointerEnter={(event) => {
+                          if (event.pointerType === 'touch') return;
+                          const anchor = event.currentTarget; // captured: React clears currentTarget after dispatch
+                          hold.current.hoverKey = key;
+                          if (popup?.key === key) {
+                            clearTimeout(hold.current.closeTimer); // re-entry: keep it
+                            return;
+                          }
+                          // A drag is not a hover: a selection drag crossing this card
+                          // must not schedule its open, or lingering here past 160 ms
+                          // would replace the popup the selection lives in. The hover
+                          // hold above still tells the truth — a drag that releases
+                          // back on the popup's own card keeps it — only the open is
+                          // withheld; a release, leave and re-entry hovers as usual.
+                          // `> 0`, not `!== 0`: jsdom's pointer events carry no
+                          // `buttons` at all, and a missing value is no button.
+                          if (event.buttons > 0) return;
+                          cancelOpen();
+                          hold.current.pendingKey = key;
+                          hold.current.openTimer = window.setTimeout(() => {
+                            if (hold.current.pendingKey === key) open(key, anchor);
+                          }, 160);
+                        }}
+                        onPointerLeave={(event) => {
+                          if (event.pointerType === 'touch') return;
+                          if (hold.current.hoverKey === key) hold.current.hoverKey = null;
+                          if (hold.current.pendingKey === key) cancelOpen();
+                          settle();
+                        }}
+                        onPointerDown={() => {
+                          // A press is a choice, not a request to read: whatever the
+                          // pointer started 160 ms ago on the way in is dropped, and the
+                          // open popup (if any) is taken away by the document listener.
+                          cancelOpen();
+                        }}
+                        onMouseDown={() => {
+                          const h = hold.current;
+                          h.pointerKey = key;
+                          // A press on an ALREADY focused card fires no focus event to
+                          // consume the flag, and a release off the card fires no mouseup
+                          // ON it (a mouse has no implicit pointer capture), so the
+                          // release is heard at the document. One shot, capture, and
+                          // independent of whether any popup is open.
+                          h.releaseListener?.(); // a press whose release never arrived
+                          const onRelease = () => {
+                            h.releaseListener = null; // `once` already took it off
+                            if (h.pointerKey === key) h.pointerKey = null;
+                          };
+                          h.releaseListener = () => {
+                            document.removeEventListener('mouseup', onRelease, true);
+                            h.releaseListener = null;
+                          };
+                          document.addEventListener('mouseup', onRelease, {
+                            once: true,
+                            capture: true,
+                          });
+                        }}
+                        onFocus={(event) => {
+                          hold.current.focusKey = key;
+                          const byPointer = hold.current.pointerKey === key;
+                          hold.current.pointerKey = null;
+                          if (!byPointer) open(key, event.currentTarget);
+                        }}
+                        onBlur={() => {
+                          if (hold.current.focusKey === key) hold.current.focusKey = null;
+                          settle();
+                        }}
+                      >
+                        <span className={styles.modelCardTop}>
+                          <span className={styles.modelName} data-model-name>
+                            {row.model.modelName}
+                          </span>
+                          {golem === undefined
+                            ? chosen && <span className={styles.modelCardMark}>assigned</span>
+                            : same(golem.current, row.model) && (
+                                <span className={styles.modelCardMark}>current</span>
+                              )}
+                        </span>
+                        {/* #490: the picker lists every provider, so each card names its own. */}
+                        {golem !== undefined && (
+                          <span className={styles.modelCardProvider}>{row.model.provider}</span>
+                        )}
+                        {/*
+                         * Two or three lines, each ONE line: the numbers when there are
+                         * any, the abilities otherwise, then the note — so a card never
+                         * repeats its abilities and never grows under the cursor. The
+                         * popup and the strip carry everything these ellipsise.
+                         */}
+                        {!row.verdict.eligible && (
+                          <span className={styles.cannotReason} data-reason>
+                            {row.verdict.reason}
+                            {group === 'unknown' && ' · Check and use'}
+                          </span>
+                        )}
+                        <span className={styles.modelCardMeta}>
+                          <span className={styles.factTag}>{row.model.type}</span>
+                          {facts === '' ? (
+                            <span className={styles.modelCardAbilities}>{abilities}</span>
+                          ) : (
+                            <span
+                              className={styles.modelCardFacts}
+                              title={group === 'cannot' ? contextTitle(row.model) : undefined}
+                            >
+                              {facts}
+                            </span>
+                          )}
+                        </span>
+                        {group === 'cannot' && !golem ? (
+                          <span className={styles.capChips}>
+                            {row.short.map(({ cap }) => (
+                              <span
+                                key={cap}
+                                className={`${styles.capChip} ${styles.capChipMissing}`}
+                              >{`✕ ${cap}`}</span>
+                            ))}
+                          </span>
+                        ) : golem &&
+                          !row.moved &&
+                          row.model.capabilityFacts.evidence.some(
+                            (e) => e.flag && GOLEM_FLOOR.includes(e.capability)
+                          ) ? (
+                          <span className={styles.modelCardNote}>
+                            <FloorWarnings compact model={row.model} />
+                          </span>
+                        ) : note !== undefined ? (
+                          <span className={styles.modelCardNote}>{note}</span>
+                        ) : (
+                          facts !== '' && (
+                            <span className={styles.modelCardAbilities}>{abilities}</span>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )
+        )}
 
-        {declaring && (
+        {addOption && (
           <div
             id={`${id}-card-${matches.length}`}
             role="option"
@@ -1096,48 +1198,24 @@ export function ModelBand({
             tabIndex={matches.length === activeIndex ? 0 : -1}
             data-active={matches.length === activeIndex || undefined}
             className={`${styles.modelCard} ${styles.modelCardDeclare}`}
+            aria-disabled={busy || undefined}
             onClick={() => {
               setActive(matches.length);
               chooseAt(matches.length);
             }}
           >
-            <span className={styles.modelName}>{`Declare "${query.trim()}"`}</span>
-            <span className={styles.modelCardFacts}>no exact match — opens the facts editor</span>
+            <span className={styles.modelName}>
+              {addByName ? `Add "${query.trim()}" by its exact name` : `Declare "${query.trim()}"`}
+            </span>
+            <span className={styles.modelCardFacts}>
+              {addByName
+                ? provider
+                  ? `on ${provider}`
+                  : 'Choose a provider first'
+                : 'no exact match — opens the facts editor'}
+            </span>
           </div>
         )}
-
-        {golem === undefined &&
-          showHidden &&
-          blocked.map((row) => (
-            <div
-              key={rowKey(row.model)}
-              role="option"
-              aria-selected={false}
-              aria-disabled="true"
-              data-provenance={row.provenance}
-              className={`${styles.modelCard} ${styles.modelCardBlocked}`}
-            >
-              <span className={styles.modelCardTop}>
-                <span className={styles.modelName} data-model-name>
-                  {row.model.modelName}
-                </span>
-                <span className={styles.modelCardFacts}>{shortfallLine(row.short)}</span>
-              </span>
-              <span className={styles.modelCardMeta}>
-                <span className={styles.factTag}>{row.model.type}</span>
-                <span className={styles.modelCardFacts} title={contextTitle(row.model)}>
-                  {factsLine(row.model)}
-                </span>
-              </span>
-              <span className={styles.capChips}>
-                {row.short.map(({ cap }) => (
-                  <span key={cap} className={`${styles.capChip} ${styles.capChipMissing}`}>
-                    {`✕ ${cap}`}
-                  </span>
-                ))}
-              </span>
-            </div>
-          ))}
       </div>
 
       {/*
@@ -1211,16 +1289,27 @@ export function ModelBand({
           : ''}
       </span>
 
-      {golem === undefined && matches.length === 0 && !declaring && (
+      {discovery?.loading && <p className={styles.fieldHint}>Reading saved models…</p>}
+      {invalidName && !matches.length && (
+        <p className={styles.fieldHint}>
+          Enter a valid model name, including its namespace if needed.
+        </p>
+      )}
+      {addFailed && (
+        <p className={styles.fieldCaution} role="alert">
+          Could not add this model. Check its name and provider, then try again.
+        </p>
+      )}
+      {live && !discovery?.loading && discovery?.pending.has(provider) && (
+        <p className={styles.fieldHint}>Apply or undo the provider change first.</p>
+      )}
+      {golem === undefined && matches.length === 0 && !addOption && !live && (
         <p className={styles.fieldHint}>
           No defined model meets this filter. Type a name above to declare one by hand.
         </p>
       )}
 
-      {/* #490: the picker offers models already in the file. A name it does not
-          list goes to Shared configuration, where the agent route editor can
-          declare it. #496 replaces this with Add by exact name. */}
-      {golem !== undefined && unlisted && (
+      {golem !== undefined && unlisted && !live && (
         <p className={styles.fieldHint} data-testid="golem-not-listed">
           {'Not listed? '}
           <button
@@ -1242,18 +1331,12 @@ export function ModelBand({
       <div
         className={`${styles.detail} ${detailState === 'empty' ? styles.detailEmpty : ''}`}
         ref={detailRef}
-        tabIndex={golem ? -1 : undefined}
-        onBlur={golem ? leavePreview : undefined}
+        tabIndex={-1}
+        onBlur={leavePreview}
         onMouseDownCapture={(event) => {
           // WebKit does not focus a clicked button by default, so blur can
           // have a null relatedTarget even on a press inside the strip.
-          if (
-            !golem ||
-            !previewingOther ||
-            event.button !== 0 ||
-            !(event.target instanceof Element)
-          )
-            return;
+          if (!previewingOther || event.button !== 0 || !(event.target instanceof Element)) return;
           const button = event.target.closest('button');
           if (button) {
             event.preventDefault();
@@ -1316,7 +1399,9 @@ export function ModelBand({
               <span className={styles.factTag}>{detail.type}</span>
               {/* ASSIGNED is the route's actual model; a preview says so instead. */}
               {previewingOther ? (
-                <span className={styles.detailHint}>press Enter to choose</span>
+                <span className={styles.detailHint}>
+                  {previewed.verdict.eligible ? 'press Enter to choose' : 'preview'}
+                </span>
               ) : golem === undefined ? (
                 <span className={styles.modelCardMark}>assigned</span>
               ) : (
@@ -1334,10 +1419,32 @@ export function ModelBand({
             </div>
 
             <div className={styles.detailBody}>
-              {golem !== undefined ? (
-                // #490: the summary and Details for whichever card the strip reads.
-                golem.strip(detail)
-              ) : previewed === undefined ? (
+              {strip?.(detail)}
+              {onChecked && (
+                <ModelCheckPrompt
+                  key={selectorKey(detail)}
+                  model={detail}
+                  useCase={useCase}
+                  apiFormat={providers.find((row) => row.name === detail.provider)?.apiFormat}
+                  eligible={shortfalls(detail).length === 0}
+                  prompt={
+                    inspection?.key === optionKey(detail) &&
+                    inspection.prompt &&
+                    shortfalls(detail).length > 0
+                  }
+                  onReturn={() => {
+                    const key = optionKey(detail);
+                    inspect({ key, prompt: false });
+                    setReturnTo(key);
+                  }}
+                  onUse={() => {
+                    inspect(undefined);
+                    setPreviewing(false);
+                    onChecked(detail);
+                  }}
+                />
+              )}
+              {golem !== undefined ? null : previewed === undefined ? (
                 /*
                  * Bound to the SELECTION (or the hand declaration), never to a
                  * preview: editing exposure you have not chosen would stage a
@@ -1384,60 +1491,20 @@ export function ModelBand({
         )}
       </div>
 
-      {/* #490: the picker's folded group, each model with its reason as text.
-          Not options: nothing here can be chosen, so they sit outside the listbox. */}
-      {golem !== undefined && shownBlocked.length > 0 && (
-        <>
-          <button
-            type="button"
-            className={styles.hiddenLine}
-            aria-expanded={showHidden}
-            aria-controls={`${id}-cannot`}
-            onClick={() => setShowHidden((current) => !current)}
-          >
-            {groupLabel}
-          </button>
-          <ul id={`${id}-cannot`} role="list" className={styles.cannotList} hidden={!showHidden}>
-            {shownBlocked.map((row) => {
-              const verdict = row.verdict;
-              return (
-                <li key={rowKey(row.model)}>
-                  <div className={styles.cannotItem}>
-                    <span className={styles.modelName} data-model-name>
-                      {row.model.modelName}
-                    </span>
-                    <span className={styles.modelCardProvider}>{row.model.provider}</span>
-                    <span className={styles.cannotReason} data-reason>
-                      <FloorWarnings model={row.model} />
-                      {verdict.eligible ? '' : verdict.reason}
-                    </span>
-                    {showHidden && (
-                      <BlockedDetails
-                        model={row.model}
-                        request={row === blockedTarget ? request : undefined}
-                      />
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
-
-      {golem === undefined && blocked.length > 0 && (
+      {shownBlocked.length > 0 && (
         <button
           type="button"
           className={styles.hiddenLine}
-          onClick={() => setShowHidden((current) => !current)}
+          aria-expanded={showHidden}
+          aria-controls={`${id}-cannot`}
+          disabled={busy}
+          onClick={() => {
+            if (showHidden && inspectedIndex >= available.length + uncertain.length)
+              inspect(undefined);
+            setShowHidden((visible) => !visible);
+          }}
         >
-          <span className={styles.hiddenCount}>
-            {`${blocked.length} model${blocked.length === 1 ? '' : 's'}`}
-          </span>
-          {` ${blocked.length === 1 ? 'is' : 'are'} not eligible — `}
-          <span className={styles.hiddenToggle}>
-            {`${showHidden ? 'hide' : 'show'} ${blocked.length === 1 ? 'it' : 'them'}`}
-          </span>
+          {groupLabel}
         </button>
       )}
     </div>

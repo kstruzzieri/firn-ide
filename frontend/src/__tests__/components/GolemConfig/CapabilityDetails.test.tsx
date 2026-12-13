@@ -80,7 +80,7 @@ it('names the requested output limit only when the recipe provides it', () => {
       method: 'chat-stream-tools',
       requestedTokens: 2048,
     })
-  ).toHaveTextContent('Test reply was cut off (2,048 tokens requested)');
+  ).toHaveTextContent('Test reply was cut off at 2,048 tokens · Choose another model');
 });
 
 it('does not imply a test request when Ollama omitted the capability', () => {

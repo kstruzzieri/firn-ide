@@ -1014,6 +1014,7 @@ export class ListingPageResult {
     "status": string;
     "models"?: string[];
     "next"?: string;
+    "choices"?: ModelChoice[];
 
     /** Creates a new ListingPageResult instance. */
     constructor($$source: Partial<ListingPageResult> = {}) {
@@ -1029,9 +1030,13 @@ export class ListingPageResult {
      */
     static createFrom($$source: any = {}): ListingPageResult {
         const $$createField1_0 = $$createType3;
+        const $$createField3_0 = $$createType29;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField1_0($$parsedSource["models"]);
+        }
+        if ("choices" in $$parsedSource) {
+            $$parsedSource["choices"] = $$createField3_0($$parsedSource["choices"]);
         }
         return new ListingPageResult($$parsedSource as Partial<ListingPageResult>);
     }
@@ -1104,7 +1109,7 @@ export class ModelCapabilityFacts {
     static createFrom($$source: any = {}): ModelCapabilityFacts {
         const $$createField0_0 = $$createType3;
         const $$createField1_0 = $$createType3;
-        const $$createField2_0 = $$createType29;
+        const $$createField2_0 = $$createType31;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("caps" in $$parsedSource) {
             $$parsedSource["caps"] = $$createField0_0($$parsedSource["caps"]);
@@ -1116,6 +1121,198 @@ export class ModelCapabilityFacts {
             $$parsedSource["evidence"] = $$createField2_0($$parsedSource["evidence"]);
         }
         return new ModelCapabilityFacts($$parsedSource as Partial<ModelCapabilityFacts>);
+    }
+}
+
+/**
+ * ModelCheckPlan is a display receipt. Only the process that planned a
+ * check has the original sealed inputs required to run it.
+ */
+export class ModelCheckPlan {
+    "token": string;
+    "host": string;
+    "method": string;
+    "usualRequests": number;
+    "maxRequests": number;
+    "maxOutputTokensPerRequest": number;
+    "modelLoads": number;
+    "billingPlan"?: string;
+    "store": string;
+
+    /** Creates a new ModelCheckPlan instance. */
+    constructor($$source: Partial<ModelCheckPlan> = {}) {
+        if (!("token" in $$source)) {
+            this["token"] = "";
+        }
+        if (!("host" in $$source)) {
+            this["host"] = "";
+        }
+        if (!("method" in $$source)) {
+            this["method"] = "";
+        }
+        if (!("usualRequests" in $$source)) {
+            this["usualRequests"] = 0;
+        }
+        if (!("maxRequests" in $$source)) {
+            this["maxRequests"] = 0;
+        }
+        if (!("maxOutputTokensPerRequest" in $$source)) {
+            this["maxOutputTokensPerRequest"] = 0;
+        }
+        if (!("modelLoads" in $$source)) {
+            this["modelLoads"] = 0;
+        }
+        if (!("store" in $$source)) {
+            this["store"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ModelCheckPlan instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ModelCheckPlan {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ModelCheckPlan($$parsedSource as Partial<ModelCheckPlan>);
+    }
+}
+
+export class ModelCheckPlanResult {
+    "status": string;
+    "plan"?: ModelCheckPlan | null;
+    "token"?: string;
+    "endpoint"?: string;
+
+    /** Creates a new ModelCheckPlanResult instance. */
+    constructor($$source: Partial<ModelCheckPlanResult> = {}) {
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ModelCheckPlanResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ModelCheckPlanResult {
+        const $$createField1_0 = $$createType33;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("plan" in $$parsedSource) {
+            $$parsedSource["plan"] = $$createField1_0($$parsedSource["plan"]);
+        }
+        return new ModelCheckPlanResult($$parsedSource as Partial<ModelCheckPlanResult>);
+    }
+}
+
+/**
+ * ModelCheckRequest names one applied selector. The page cannot supply a
+ * provider URL, credential, recipe, request budget or capability assertion.
+ */
+export class ModelCheckRequest {
+    "provider": string;
+    "revision": string;
+    "model": string;
+    "useCase": string;
+    "force": boolean;
+    "challengeToken"?: string;
+
+    /** Creates a new ModelCheckRequest instance. */
+    constructor($$source: Partial<ModelCheckRequest> = {}) {
+        if (!("provider" in $$source)) {
+            this["provider"] = "";
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = "";
+        }
+        if (!("model" in $$source)) {
+            this["model"] = "";
+        }
+        if (!("useCase" in $$source)) {
+            this["useCase"] = "";
+        }
+        if (!("force" in $$source)) {
+            this["force"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ModelCheckRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ModelCheckRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ModelCheckRequest($$parsedSource as Partial<ModelCheckRequest>);
+    }
+}
+
+export class ModelCheckRunResult {
+    "status": string;
+    "projection"?: SettingsProjection | null;
+    "eligible"?: boolean;
+    "code"?: string;
+    "detail"?: string;
+    "memoryOnly"?: boolean;
+
+    /** Creates a new ModelCheckRunResult instance. */
+    constructor($$source: Partial<ModelCheckRunResult> = {}) {
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ModelCheckRunResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ModelCheckRunResult {
+        const $$createField1_0 = $$createType35;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("projection" in $$parsedSource) {
+            $$parsedSource["projection"] = $$createField1_0($$parsedSource["projection"]);
+        }
+        return new ModelCheckRunResult($$parsedSource as Partial<ModelCheckRunResult>);
+    }
+}
+
+/**
+ * ModelChoice describes an exact selector. No role, type or capabilities
+ * declaration is inferred from its presence in a listing.
+ */
+export class ModelChoice {
+    "model": string;
+    "capabilityFacts": ModelCapabilityFacts;
+    "access"?: ModelAccess | null;
+
+    /** Creates a new ModelChoice instance. */
+    constructor($$source: Partial<ModelChoice> = {}) {
+        if (!("model" in $$source)) {
+            this["model"] = "";
+        }
+        if (!("capabilityFacts" in $$source)) {
+            this["capabilityFacts"] = (new ModelCapabilityFacts());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ModelChoice instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ModelChoice {
+        const $$createField1_0 = $$createType36;
+        const $$createField2_0 = $$createType38;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("capabilityFacts" in $$parsedSource) {
+            $$parsedSource["capabilityFacts"] = $$createField1_0($$parsedSource["capabilityFacts"]);
+        }
+        if ("access" in $$parsedSource) {
+            $$parsedSource["access"] = $$createField2_0($$parsedSource["access"]);
+        }
+        return new ModelChoice($$parsedSource as Partial<ModelChoice>);
     }
 }
 
@@ -1287,9 +1484,9 @@ export class ModelProjection {
      */
     static createFrom($$source: any = {}): ModelProjection {
         const $$createField8_0 = $$createType3;
-        const $$createField9_0 = $$createType30;
+        const $$createField9_0 = $$createType36;
         const $$createField10_0 = $$createType15;
-        const $$createField11_0 = $$createType32;
+        const $$createField11_0 = $$createType38;
         const $$createField12_0 = $$createType3;
         const $$createField13_0 = $$createType3;
         const $$createField15_0 = $$createType3;
@@ -1320,6 +1517,61 @@ export class ModelProjection {
             $$parsedSource["fallbacks"] = $$createField16_0($$parsedSource["fallbacks"]);
         }
         return new ModelProjection($$parsedSource as Partial<ModelProjection>);
+    }
+}
+
+export class NamedModelRequest {
+    "provider": string;
+    "revision": string;
+    "model": string;
+
+    /** Creates a new NamedModelRequest instance. */
+    constructor($$source: Partial<NamedModelRequest> = {}) {
+        if (!("provider" in $$source)) {
+            this["provider"] = "";
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = "";
+        }
+        if (!("model" in $$source)) {
+            this["model"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new NamedModelRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): NamedModelRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new NamedModelRequest($$parsedSource as Partial<NamedModelRequest>);
+    }
+}
+
+export class NamedModelResult {
+    "status": string;
+    "projection"?: SettingsProjection | null;
+
+    /** Creates a new NamedModelResult instance. */
+    constructor($$source: Partial<NamedModelResult> = {}) {
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new NamedModelResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): NamedModelResult {
+        const $$createField1_0 = $$createType35;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("projection" in $$parsedSource) {
+            $$parsedSource["projection"] = $$createField1_0($$parsedSource["projection"]);
+        }
+        return new NamedModelResult($$parsedSource as Partial<NamedModelResult>);
     }
 }
 
@@ -1393,10 +1645,10 @@ export class ProfileDraftProjection {
      * Creates a new ProfileDraftProjection instance from a string or object.
      */
     static createFrom($$source: any = {}): ProfileDraftProjection {
-        const $$createField3_0 = $$createType34;
-        const $$createField4_0 = $$createType36;
-        const $$createField5_0 = $$createType38;
-        const $$createField6_0 = $$createType40;
+        const $$createField3_0 = $$createType40;
+        const $$createField4_0 = $$createType42;
+        const $$createField5_0 = $$createType44;
+        const $$createField6_0 = $$createType46;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("routes" in $$parsedSource) {
             $$parsedSource["routes"] = $$createField3_0($$parsedSource["routes"]);
@@ -1493,13 +1745,12 @@ export class ProviderDestination {
 }
 
 /**
- * ProviderListing is the current key's listing for a provider: the listed
- * model names only, never an owner, never the endpoint's named models. Total
- * is how many models the listing holds; Models is at most maxListingModels of
- * them, those that read as a model identifier, so a page can say how many it
- * cannot show (#495 decides how).
+ * ProviderListing is one bounded slice of a credential's listing or the
+ * endpoint's named models. Names and explanations share the same order.
+ * Only a provider listing has a listing date. Neither includes an owner.
  */
 export class ProviderListing {
+    "choices"?: ModelChoice[];
     "listedAt"?: string;
     "models": string[];
     "total": number;
@@ -1529,10 +1780,14 @@ export class ProviderListing {
      * Creates a new ProviderListing instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderListing {
-        const $$createField1_0 = $$createType3;
+        const $$createField0_0 = $$createType29;
+        const $$createField2_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("choices" in $$parsedSource) {
+            $$parsedSource["choices"] = $$createField0_0($$parsedSource["choices"]);
+        }
         if ("models" in $$parsedSource) {
-            $$parsedSource["models"] = $$createField1_0($$parsedSource["models"]);
+            $$parsedSource["models"] = $$createField2_0($$parsedSource["models"]);
         }
         return new ProviderListing($$parsedSource as Partial<ProviderListing>);
     }
@@ -1571,6 +1826,7 @@ export class ProviderProjection {
      * absent when there is none, or Firn does not hold the key.
      */
     "listing"?: ProviderListing | null;
+    "named"?: ProviderListing | null;
     "listingState"?: string;
     "listingFailure"?: string;
 
@@ -1605,10 +1861,14 @@ export class ProviderProjection {
      * Creates a new ProviderProjection instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderProjection {
-        const $$createField7_0 = $$createType42;
+        const $$createField7_0 = $$createType48;
+        const $$createField8_0 = $$createType48;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("listing" in $$parsedSource) {
             $$parsedSource["listing"] = $$createField7_0($$parsedSource["listing"]);
+        }
+        if ("named" in $$parsedSource) {
+            $$parsedSource["named"] = $$createField8_0($$parsedSource["named"]);
         }
         return new ProviderProjection($$parsedSource as Partial<ProviderProjection>);
     }
@@ -1660,8 +1920,8 @@ export class RefreshProviderModelsResult {
      */
     static createFrom($$source: any = {}): RefreshProviderModelsResult {
         const $$createField1_0 = $$createType19;
-        const $$createField2_0 = $$createType44;
-        const $$createField3_0 = $$createType46;
+        const $$createField2_0 = $$createType35;
+        const $$createField3_0 = $$createType50;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("challenge" in $$parsedSource) {
             $$parsedSource["challenge"] = $$createField1_0($$parsedSource["challenge"]);
@@ -1832,9 +2092,9 @@ export class SettingsApplyRequest {
      * Creates a new SettingsApplyRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): SettingsApplyRequest {
-        const $$createField1_0 = $$createType47;
-        const $$createField2_0 = $$createType49;
-        const $$createField3_0 = $$createType50;
+        const $$createField1_0 = $$createType51;
+        const $$createField2_0 = $$createType53;
+        const $$createField3_0 = $$createType54;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("source" in $$parsedSource) {
             $$parsedSource["source"] = $$createField1_0($$parsedSource["source"]);
@@ -1877,11 +2137,11 @@ export class SettingsApplyResult {
      * Creates a new SettingsApplyResult instance from a string or object.
      */
     static createFrom($$source: any = {}): SettingsApplyResult {
-        const $$createField0_0 = $$createType46;
-        const $$createField2_0 = $$createType44;
+        const $$createField0_0 = $$createType50;
+        const $$createField2_0 = $$createType35;
         const $$createField4_0 = $$createType19;
-        const $$createField5_0 = $$createType52;
-        const $$createField9_0 = $$createType40;
+        const $$createField5_0 = $$createType56;
+        const $$createField9_0 = $$createType46;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("listingOutcomes" in $$parsedSource) {
             $$parsedSource["listingOutcomes"] = $$createField0_0($$parsedSource["listingOutcomes"]);
@@ -1970,11 +2230,11 @@ export class SettingsProjection {
      * Creates a new SettingsProjection instance from a string or object.
      */
     static createFrom($$source: any = {}): SettingsProjection {
-        const $$createField5_0 = $$createType54;
-        const $$createField7_0 = $$createType34;
-        const $$createField8_0 = $$createType36;
-        const $$createField9_0 = $$createType38;
-        const $$createField10_0 = $$createType40;
+        const $$createField5_0 = $$createType58;
+        const $$createField7_0 = $$createType40;
+        const $$createField8_0 = $$createType42;
+        const $$createField9_0 = $$createType44;
+        const $$createField10_0 = $$createType46;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("credentialStore" in $$parsedSource) {
             $$parsedSource["credentialStore"] = $$createField5_0($$parsedSource["credentialStore"]);
@@ -2020,7 +2280,7 @@ export class SettingsReloadResult {
      * Creates a new SettingsReloadResult instance from a string or object.
      */
     static createFrom($$source: any = {}): SettingsReloadResult {
-        const $$createField1_0 = $$createType43;
+        const $$createField1_0 = $$createType34;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("projection" in $$parsedSource) {
             $$parsedSource["projection"] = $$createField1_0($$parsedSource["projection"]);
@@ -2069,10 +2329,10 @@ export class Status {
      * Creates a new Status instance from a string or object.
      */
     static createFrom($$source: any = {}): Status {
-        const $$createField2_0 = $$createType55;
-        const $$createField3_0 = $$createType56;
-        const $$createField5_0 = $$createType58;
-        const $$createField6_0 = $$createType60;
+        const $$createField2_0 = $$createType59;
+        const $$createField3_0 = $$createType60;
+        const $$createField5_0 = $$createType62;
+        const $$createField6_0 = $$createType64;
         const $$createField7_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("identity" in $$parsedSource) {
@@ -2160,8 +2420,8 @@ export class TurnAdmission {
     static createFrom($$source: any = {}): TurnAdmission {
         const $$createField1_0 = $$createType0;
         const $$createField2_0 = $$createType17;
-        const $$createField3_0 = $$createType61;
-        const $$createField4_0 = $$createType58;
+        const $$createField3_0 = $$createType65;
+        const $$createField4_0 = $$createType62;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("identity" in $$parsedSource) {
             $$parsedSource["identity"] = $$createField1_0($$parsedSource["identity"]);
@@ -2250,37 +2510,41 @@ const $$createType24 = ProfileDraftProjection.createFrom;
 const $$createType25 = $Create.Nullable($$createType24);
 const $$createType26 = SavedProfile.createFrom;
 const $$createType27 = $Create.Nullable($$createType26);
-const $$createType28 = CapabilityEvidence.createFrom;
+const $$createType28 = ModelChoice.createFrom;
 const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = ModelCapabilityFacts.createFrom;
-const $$createType31 = ModelAccess.createFrom;
-const $$createType32 = $Create.Nullable($$createType31);
-const $$createType33 = RouteProjection.createFrom;
-const $$createType34 = $Create.Array($$createType33);
-const $$createType35 = ModelProjection.createFrom;
-const $$createType36 = $Create.Array($$createType35);
-const $$createType37 = ProviderProjection.createFrom;
-const $$createType38 = $Create.Array($$createType37);
-const $$createType39 = Diagnostic.createFrom;
+const $$createType30 = CapabilityEvidence.createFrom;
+const $$createType31 = $Create.Array($$createType30);
+const $$createType32 = ModelCheckPlan.createFrom;
+const $$createType33 = $Create.Nullable($$createType32);
+const $$createType34 = SettingsProjection.createFrom;
+const $$createType35 = $Create.Nullable($$createType34);
+const $$createType36 = ModelCapabilityFacts.createFrom;
+const $$createType37 = ModelAccess.createFrom;
+const $$createType38 = $Create.Nullable($$createType37);
+const $$createType39 = RouteProjection.createFrom;
 const $$createType40 = $Create.Array($$createType39);
-const $$createType41 = ProviderListing.createFrom;
-const $$createType42 = $Create.Nullable($$createType41);
-const $$createType43 = SettingsProjection.createFrom;
-const $$createType44 = $Create.Nullable($$createType43);
-const $$createType45 = ListingOutcome.createFrom;
+const $$createType41 = ModelProjection.createFrom;
+const $$createType42 = $Create.Array($$createType41);
+const $$createType43 = ProviderProjection.createFrom;
+const $$createType44 = $Create.Array($$createType43);
+const $$createType45 = Diagnostic.createFrom;
 const $$createType46 = $Create.Array($$createType45);
-const $$createType47 = ApplySource.createFrom;
-const $$createType48 = Change.createFrom;
-const $$createType49 = $Create.Array($$createType48);
-const $$createType50 = $Create.Map($Create.Any, $Create.Any);
-const $$createType51 = ChangeDropSet.createFrom;
-const $$createType52 = $Create.Array($$createType51);
-const $$createType53 = CredentialStoreProjection.createFrom;
-const $$createType54 = $Create.Nullable($$createType53);
-const $$createType55 = ConversationIdentity.createFrom;
-const $$createType56 = $Create.Nullable($$createType17);
-const $$createType57 = ConsentChallenge.createFrom;
+const $$createType47 = ProviderListing.createFrom;
+const $$createType48 = $Create.Nullable($$createType47);
+const $$createType49 = ListingOutcome.createFrom;
+const $$createType50 = $Create.Array($$createType49);
+const $$createType51 = ApplySource.createFrom;
+const $$createType52 = Change.createFrom;
+const $$createType53 = $Create.Array($$createType52);
+const $$createType54 = $Create.Map($Create.Any, $Create.Any);
+const $$createType55 = ChangeDropSet.createFrom;
+const $$createType56 = $Create.Array($$createType55);
+const $$createType57 = CredentialStoreProjection.createFrom;
 const $$createType58 = $Create.Nullable($$createType57);
-const $$createType59 = ActiveRunStatus.createFrom;
-const $$createType60 = $Create.Array($$createType59);
-const $$createType61 = ContextReceipt.createFrom;
+const $$createType59 = ConversationIdentity.createFrom;
+const $$createType60 = $Create.Nullable($$createType17);
+const $$createType61 = ConsentChallenge.createFrom;
+const $$createType62 = $Create.Nullable($$createType61);
+const $$createType63 = ActiveRunStatus.createFrom;
+const $$createType64 = $Create.Array($$createType63);
+const $$createType65 = ContextReceipt.createFrom;

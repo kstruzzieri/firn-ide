@@ -15,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kstruzzieri/go-llm/configio"
 	"github.com/kstruzzieri/go-llm/fingerprint"
-	"github.com/kstruzzieri/go-llm/provider"
 
 	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
 
@@ -51,6 +49,10 @@ func newStubLLM(t *testing.T) *stubLLM {
 		s.mu.Lock()
 		s.reqs = append(s.reqs, req)
 		s.mu.Unlock()
+		if r.URL.Path == "/v1/models" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"acme/stub-coder"}]}`)
+			return
+		}
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
@@ -127,63 +129,48 @@ func withRealRunner(svc *Service) {
 	}
 }
 
-// The #459 end to end: a model with no capabilities list is checked (go-llm's
-// RunCheck, standing in for golem or #496's Check and use), assigned to Golem
-// the way the picker stages it, applied, Firn restarts, and Golem chat runs a
-// tool call on it. Firn itself sends nothing but the chat: no listing and no
-// probe at startup, view, Apply, restart or routing.
+// A listing and a single approved check precede the normal Apply and chat.
+// None of the intervening offline operations may contact the provider.
 func TestEvidenceCheckAssignApplyRestartChat(t *testing.T) {
 	llm := newStubLLM(t)
 	body := fmt.Sprintf(`{
   "providers": {"stub": {"base_url": %q, "api_format": "openai-compat"}},
   "models": {
-    "agent-m": {"name": "agent-model", "provider": "stub", "type": "dense", "capabilities": ["chat", "stream", "tool_call"]},
-    "cand-m": {"name": "acme/stub-coder", "provider": "stub", "type": "dense"}
+    "agent-m": {"name": "agent-model", "provider": "stub", "type": "dense", "capabilities": ["chat", "stream", "tool_call"]}
   },
   "defaults": {"agent": "agent-m"}
 }`, llm.srv.URL)
 	h := newApplyHarness(t, body)
 	withRealRunner(h.svc)
 
-	// Before any check: the candidate's tool support is not verified.
 	p, err := h.svc.Settings()
-	if err != nil {
-		t.Fatalf("Settings: %v", err)
+	if err != nil || len(llm.requests()) != 0 {
+		t.Fatal("settings contacted provider or failed", err)
 	}
-	if e := evidenceOf(modelByRole(t, p, "cand-m"), "tool_call"); e.State != "unknown" {
-		t.Fatalf("tool_call before the check = %+v, want unknown", e)
+	listed := refreshRow(t, h, RefreshProviderModelsRequest{Provider: "stub", Revision: p.Revision}, "completed")
+	list := listingRow(t, listed.Projection, "stub").Listing
+	if list == nil || !slices.Equal(list.Models, []string{"acme/stub-coder"}) || len(list.Choices) != 1 || slices.Contains(list.Choices[0].CapabilityFacts.Caps, "tool_call") {
+		t.Fatal("expected one unverified discovery")
 	}
-
-	// The check, as golem or #496 runs it.
-	cfg := h.svc.snapshotOrBuild().loaded.Config
-	store := sharedStoreOf(t)
-	plan, err := configio.PlanCheck(context.Background(), "stub", []string{"acme/stub-coder"},
-		provider.CapChat|provider.CapStream|provider.CapToolCall, configio.CheckOptions{Config: cfg, Store: store.Log()})
-	if err != nil {
-		t.Fatalf("PlanCheck: %v", err)
+	req := ModelCheckRequest{Provider: "stub", Model: list.Models[0], Revision: p.Revision, UseCase: useCaseAgent}
+	planned, err := h.svc.PlanModelCheck(req)
+	if err != nil || planned.Status != "ready" || planned.Plan == nil || len(llm.requests()) != 1 {
+		t.Fatalf("offline plan = %+v, %v", planned, err)
 	}
-	if err := configio.RunCheck(context.Background(), plan, configio.RunOptions{Config: cfg, Store: store.Log()}); err != nil {
-		t.Fatalf("RunCheck: %v", err)
-	}
+	result, err := h.svc.RunModelCheck(planned.Plan.Token)
 	checks := len(llm.requests())
-	if checks == 0 || !llm.requests()[0].check {
-		t.Fatalf("check requests = %+v, want the check's own", llm.requests())
+	if err != nil || result.Status != "completed" || !result.Eligible || result.Projection == nil || checks != 2 || !llm.requests()[1].check {
+		t.Fatalf("check = %+v, %v, calls=%v", result, err, llm.requests())
 	}
-
-	// Assign, as the picker stages it: the type's exposure, nothing asserted.
-	p, err = h.svc.Settings()
-	if err != nil {
-		t.Fatalf("Settings: %v", err)
-	}
-	cand := modelByRole(t, p, "cand-m")
-	if e := evidenceOf(cand, "tool_call"); e.State != "yes" || e.Source != "probe" {
-		t.Fatalf("tool_call after the check = %+v, want a saved probe yes", e)
+	cand := listingRow(t, result.Projection, "stub").Listing.Choices[0]
+	if !slices.Contains(cand.CapabilityFacts.Caps, "tool_call") {
+		t.Fatal("saved tool support missing")
 	}
 	change := Change{
 		Kind: changeKindRoute, UseCase: useCaseAgent,
 		ModelFacts:      &ModelFacts{Provider: "stub", Model: "acme/stub-coder", Type: "dense"},
 		CapabilityFacts: &CapabilityFacts{Caps: cand.CapabilityFacts.Caps, KnownCaps: cand.CapabilityFacts.KnownCaps},
-		ExposedCaps:     cand.ExposedCapabilities,
+		ExposedCaps:     []string{"chat", "generate", "stream"},
 	}
 	res, err := h.svc.ApplySettings(h.request(t, change))
 	if err != nil || res.Status != "applied" {
@@ -460,13 +447,16 @@ func TestEvidenceProjectionCarriesNoSecretOrPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	home, _ := os.UserHomeDir()
-	for _, leak := range []string{literal, "sk-other-key", "other-keys-model", "acct-owner-xyz", "named-by-someone",
+	for _, leak := range []string{literal, "sk-other-key", "other-keys-model", "acct-owner-xyz",
 		".ssh", "~/secrets", "a/../b", os.Getenv("XDG_DATA_HOME"), home, h.path, "fingerprints.db"} {
 		if leak != "" && strings.Contains(string(raw), leak) {
 			t.Fatalf("projection carries %q: %s", leak, raw)
 		}
 	}
 	for _, pr := range p.Providers {
+		if pr.Name == "hosted" && (pr.Named == nil || !slices.Equal(pr.Named.Models, []string{"named-by-someone"})) {
+			t.Fatal("safe endpoint names must appear separately")
+		}
 		if pr.Name == "hosted" && (pr.Listing == nil || pr.Listing.Total != 5 || !slices.Equal(pr.Listing.Models, []string{"acme/uncatalogued-7b"})) {
 			t.Fatalf("hosted listing = %+v, want one model shown of five", pr.Listing)
 		}

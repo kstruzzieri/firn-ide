@@ -38,6 +38,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -101,11 +102,12 @@ import {
 import { listUseCases } from '../../utils/listUseCases';
 import { formatSettingsDiagnostic } from '../../utils/settingsDiagnostics';
 import { AbilityChips } from './AbilityChips';
-import { AccessLine, CapabilityDetails, FloorWarnings } from './CapabilityDetails';
+import { AccessLine, CapabilityDetails } from './CapabilityDetails';
 import { golemSummary } from './golemModel';
 import styles from './GolemConfig.module.css';
 import { ModelBand } from './ModelBand';
-import { canonicalCaps } from './modelRows';
+import { canonicalCaps, selectorKey } from './modelRows';
+import { useModelDiscovery } from './modelDiscovery';
 import {
   abilitiesLine,
   declaredWindow,
@@ -120,6 +122,10 @@ import {
   type ManualModel,
   type Seed,
 } from './routeEdit';
+
+// Select authored facts by role, and role-free choices by their exact selector.
+// A selector key includes a NUL separator which cannot occur in a role.
+const modelID = (model: ModelProjection) => model.role || selectorKey(model);
 
 /** The one copy vocabulary, shared with the diagnostics the backend returns. */
 const copy = (code: Parameters<typeof formatSettingsDiagnostic>[0]): string =>
@@ -480,7 +486,7 @@ export function RouteEditor({
   role,
   current,
   providers,
-  models,
+  models: authored,
   base,
   draft,
   staged,
@@ -494,6 +500,11 @@ export function RouteEditor({
   golem,
   stageBlocked = '',
 }: RouteEditorProps) {
+  const discovery = useModelDiscovery();
+  const models = useMemo(
+    () => (discovery?.choices.length ? [...authored, ...discovery.choices] : authored),
+    [authored, discovery?.choices]
+  );
   /** Siblings the backend forks away from, rather than changing under them. */
   const sharedRole = (current?.routedUseCases ?? []).filter((other) => other !== useCase);
   /**
@@ -568,10 +579,20 @@ export function RouteEditor({
   // A credential retry refreshes evidence without changing the document
   // revision. Keep the selection by role so the open editor and its baseline
   // both read the new answers without resetting any edits.
-  const [selectedRole, setSelectedRole] = useState(seed.defined?.role);
-  const liveModel = (role: string | undefined): ModelProjection | null =>
-    role === undefined ? null : (models.find((model) => model.role === role) ?? null);
-  const defined = liveModel(selectedRole);
+  const [selectedID, setSelectedID] = useState(seed.defined ? modelID(seed.defined) : undefined);
+  const liveModel = (identity: string | undefined): ModelProjection | null =>
+    identity === undefined ? null : (models.find((model) => modelID(model) === identity) ?? null);
+  const defined = liveModel(selectedID);
+  // Invalidate a disappearing selection immediately, even if its name later
+  // comes back on a different credential. Do not reset an authored edit.
+  const [seenEpoch, setSeenEpoch] = useState(discovery?.epoch);
+  const rebound = seenEpoch !== discovery?.epoch;
+  if (rebound) setSeenEpoch(discovery?.epoch);
+  if (selectedID !== undefined && (defined === null || (rebound && !defined.role))) {
+    const original = seed.defined?.role ? seed.defined : current;
+    setSelectedID(original && liveModel(original.role) ? original.role : undefined);
+    setProvider(original?.provider ?? '');
+  }
   const [manual, setManual] = useState<ManualModel | null>(seed.manual);
   const completedManualName = useRef(seed.manual?.model ?? null);
   const [exposed, setExposed] = useState<CapabilityName[]>(seed.exposed);
@@ -707,7 +728,10 @@ export function RouteEditor({
   const [heldBaseline, setBaseline] = useState(() =>
     heldSeed(staged, current, models, base, others)
   );
-  const baseline = { ...heldBaseline, defined: liveModel(heldBaseline.defined?.role) };
+  const baseline = {
+    ...heldBaseline,
+    defined: heldBaseline.defined ? liveModel(modelID(heldBaseline.defined)) : null,
+  };
   // [#459] An ordinary editor the user has not touched follows the draft as
   // well, the checklist, Think and what the row holds together: a later
   // staging elsewhere (an owner leaving with its list, a sibling's override)
@@ -1288,14 +1312,14 @@ export function RouteEditor({
   );
 
   /**
-   * [K6] One verdict per card, cached by role for the life of the draft: the
+   * [K6] One verdict per card, cached by card for the life of the draft: the
    * band re-renders on every keystroke in the declare form, and every verdict
    * projects the whole draft.
    */
   const shortfalls = useMemo(() => {
-    const cache = new Map<string, readonly FloorShortfall[]>();
+    const cache = new Map<ModelProjection, readonly FloorShortfall[]>();
     return (model: ModelProjection): readonly FloorShortfall[] => {
-      const cached = cache.get(model.role);
+      const cached = cache.get(model);
       if (cached !== undefined) return cached;
       const probe = cardProbe(model);
       const verdict = withReach(
@@ -1304,7 +1328,7 @@ export function RouteEditor({
         probe.modelFacts,
         [useCase, ...routedOnto(draft.changes, probe.modelFacts)]
       );
-      cache.set(model.role, verdict);
+      cache.set(model, verdict);
       return verdict;
     };
   }, [base, draft, useCase, governedBy, cardProbe]);
@@ -1313,11 +1337,11 @@ export function RouteEditor({
    * [rev 7] What a card WOULD expose, and the floor it would meet, for the
    * preview strip — per card, because a card's own selector siblings decide
    * its governed set; the candidate's `floor` is not the previewed card's.
-   * Cached by role like `shortfalls`.
+   * Cached by card like `shortfalls`.
    */
   const previewFor = useMemo(() => {
     const cache = new Map<
-      string,
+      ModelProjection,
       {
         required: CapabilityName[];
         owners: string[];
@@ -1326,7 +1350,7 @@ export function RouteEditor({
       }
     >();
     return (model: ModelProjection) => {
-      const cached = cache.get(model.role);
+      const cached = cache.get(model);
       if (cached !== undefined) return cached;
       const probe = cardProbe(model);
       const governedByCard = governedBy(probe);
@@ -1336,7 +1360,7 @@ export function RouteEditor({
         offered: canonicalCaps(probe.exposedCaps),
         answers: answersOf(probe),
       };
-      cache.set(model.role, verdict);
+      cache.set(model, verdict);
       return verdict;
     };
   }, [cardProbe, governedBy]);
@@ -1346,7 +1370,7 @@ export function RouteEditor({
    * would expose against Golem's floor, then Details: every capability, its
    * saved answer and source. The preview accounts for staged changes.
    */
-  const golemStrip = (model: ModelProjection): ReactNode => {
+  const modelStrip = (model: ModelProjection): ReactNode => {
     const card = cardRole(model);
     const destination = golem?.request?.destination;
     const detailsOpen =
@@ -1356,11 +1380,11 @@ export function RouteEditor({
         destination.model === model.modelName);
     return (
       <>
-        <p className={styles.detailCard} data-testid="golem-summary">
-          <FloorWarnings model={card} />
+        <p className={styles.detailCard} data-testid={golem ? 'golem-summary' : 'route-summary'}>
           {golemSummary(
             previewFor(card).answers,
-            providerMove(draft.changes, card.provider) ? [] : card.capabilityFacts.evidence
+            providerMove(draft.changes, card.provider) ? [] : card.capabilityFacts.evidence,
+            previewFor(card).required
           )}
         </p>
         <AccessLine model={card} />
@@ -1382,7 +1406,7 @@ export function RouteEditor({
             modelName={card.modelName}
           />
           {/* [#506] Plain text, read with Details: what a missing window costs chat. */}
-          {card.contextWindow === undefined && (
+          {golem && card.contextWindow === undefined && (
             <p className={styles.fieldHint}>{`${WINDOW_UNSET} ${WINDOW_IN_FILE}`}</p>
           )}
         </div>
@@ -1543,6 +1567,30 @@ export function RouteEditor({
     );
   };
 
+  const select = (model: ModelProjection) => {
+    if (golem !== undefined) setProvider(model.provider);
+    setSelectedID(modelID(cardRole(model)));
+    setManual(null);
+    completedManualName.current = null;
+    clearRefusal();
+  };
+
+  // Run the ordinary submit path once, after the checked card has seeded all
+  // the same state as a click. A missing acknowledgement stays in the editor.
+  const [checked, setChecked] = useState<{ identity: string; epoch: number | undefined }>();
+  const submitted = useRef<typeof checked>(undefined);
+  useLayoutEffect(() => {
+    if (!checked || submitted.current === checked) return;
+    submitted.current = checked;
+    if (
+      checked.epoch === discovery?.epoch &&
+      checked.identity === selectedID &&
+      defined &&
+      !discovery?.pending.has(defined.provider)
+    )
+      submit();
+  });
+
   const unassign = () => {
     onStage([{ kind: 'route-unassign', useCase }], []);
     onClose();
@@ -1611,7 +1659,7 @@ export function RouteEditor({
         golem={
           golem === undefined
             ? undefined
-            : { current, strip: golemStrip, onNotListed: golem.onNotListed, request: golem.request }
+            : { current, onNotListed: golem.onNotListed, request: golem.request }
         }
         exposure={
           golem !== undefined || (defined === null && manual === null) ? undefined : (
@@ -1696,18 +1744,18 @@ export function RouteEditor({
             return;
           }
           setProvider(next);
-          setSelectedRole(undefined);
+          setSelectedID(undefined);
           setManual(null);
           completedManualName.current = null;
           clearRefusal();
         }}
-        onSelect={(model) => {
-          // The picker lists every provider, so a card brings its own.
-          if (golem !== undefined) setProvider(model.provider);
-          setSelectedRole(cardRole(model).role);
-          setManual(null);
-          completedManualName.current = null;
-          clearRefusal();
+        strip={modelStrip}
+        onSelect={select}
+        onChecked={(model) => {
+          if (shortfalls(model).length > 0 || discovery?.pending.has(model.provider)) return;
+          const identity = modelID(cardRole(model));
+          select(model);
+          setChecked({ identity, epoch: discovery?.epoch });
         }}
         onManual={(next, commitName) => {
           const stagedSelector =
@@ -1735,7 +1783,7 @@ export function RouteEditor({
           } else {
             setManual(next);
           }
-          if (next !== null) setSelectedRole(undefined);
+          if (next !== null) setSelectedID(undefined);
           clearRefusal();
         }}
       />
@@ -1983,6 +2031,7 @@ export function RouteEditor({
           <button
             type="button"
             className={`${styles.button} ${styles.primary}`}
+            disabled={discovery?.checking}
             onClick={unstaged ? submit : keep}
             data-unstaged={unstaged || undefined}
             aria-describedby={unstaged ? `${id}-changes` : undefined}
@@ -1998,6 +2047,7 @@ export function RouteEditor({
         <button
           type="button"
           className={`${styles.button} ${styles.quiet}`}
+          disabled={discovery?.checking}
           onClick={() => onClose()}
         >
           {unstaged ? 'Cancel' : 'Close'}
@@ -2007,7 +2057,12 @@ export function RouteEditor({
         {/* v9 right-aligns the destructive action away from Done/Cancel. */}
         <span className={styles.grow} />
         {role !== null && useCase !== 'agent' && (
-          <button type="button" className={`${styles.button} ${styles.danger}`} onClick={unassign}>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.danger}`}
+            disabled={discovery?.checking}
+            onClick={unassign}
+          >
             Unassign
           </button>
         )}

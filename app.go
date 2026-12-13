@@ -737,6 +737,46 @@ func (a *App) RefreshGolemProviderModels(req ai.RefreshProviderModelsRequest) (a
 	return result, nil
 }
 
+func (a *App) AddGolemNamedModel(req ai.NamedModelRequest) (ai.NamedModelResult, error) {
+	if a.aiService == nil {
+		return ai.NamedModelResult{}, a.golemError(errGolemUnavailable)
+	}
+	result, err := a.aiService.AddNamedModel(req)
+	if err != nil {
+		return ai.NamedModelResult{}, a.golemError(err)
+	}
+	return result, nil
+}
+
+func (a *App) PlanGolemModelCheck(req ai.ModelCheckRequest) (ai.ModelCheckPlanResult, error) {
+	if a.aiService == nil {
+		return ai.ModelCheckPlanResult{}, a.golemError(errGolemUnavailable)
+	}
+	result, err := a.aiService.PlanModelCheck(req)
+	if err != nil {
+		return ai.ModelCheckPlanResult{}, a.golemError(err)
+	}
+	return result, nil
+}
+
+func (a *App) RunGolemModelCheck(req string) (ai.ModelCheckRunResult, error) {
+	if a.aiService == nil {
+		return ai.ModelCheckRunResult{}, a.golemError(errGolemUnavailable)
+	}
+	result, err := a.aiService.RunModelCheck(req)
+	if err != nil {
+		return ai.ModelCheckRunResult{}, a.golemError(err)
+	}
+	return result, nil
+}
+
+func (a *App) CancelGolemModelCheck(req string) (ai.CancelSettingsApplyResult, error) {
+	if a.aiService == nil {
+		return ai.CancelSettingsApplyResult{}, a.golemError(errGolemUnavailable)
+	}
+	return a.aiService.CancelModelCheck(req), nil
+}
+
 // ReadGolemListingPage continues an already saved list without contacting the provider.
 func (a *App) ReadGolemListingPage(req ai.ListingPageRequest) (ai.ListingPageResult, error) {
 	if a.aiService == nil {

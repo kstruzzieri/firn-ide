@@ -113,6 +113,8 @@ import {
 } from '../../utils/settingsDiagnostics';
 import { changedListingRows, listingMessages, maskProviderEvidence } from './listingResults';
 import { listingCost } from './providerPresets';
+import { ModelDiscoveryContext } from './modelDiscovery';
+import { useDiscoveryActions } from './useDiscoveryActions';
 import { useActionAnnouncements } from './useActionAnnouncements';
 import { ApplyBar, type EditorFocusRequest } from './ApplyBar';
 import { SaveProfileButton, type AcquireRevisionOutcome } from './SaveProfileButton';
@@ -600,6 +602,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false);
   /** True while an Apply/Confirm/Cancel owns the surface (§3.3). */
   const [sending, setSending] = useState(false);
+  const [checkingModel, setCheckingModel] = useState(false);
   const sendingRef = useRef(false);
   /**
    * #435: a credential Retry in flight. It holds `sendingRef` — one store
@@ -1968,7 +1971,13 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     listingPrompt && pendingProviders.has(outcome.challenge!.destinations[0].provider);
   const cardLocked = locked && !listingPrompt;
   const sourceLocked =
-    inFlight || sourceLoading || sending || recovery || outcome.busy || listingProvider !== null;
+    checkingModel ||
+    inFlight ||
+    sourceLoading ||
+    sending ||
+    recovery ||
+    outcome.busy ||
+    listingProvider !== null;
   /**
    * [#550] A load or write in flight. A button it holds is aria-disabled, its
    * press ignored, never natively disabled: WebKit moves keyboard focus to
@@ -1976,7 +1985,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * so every button that runs one of these would drop the user who pressed it.
    * Native `disabled` stays for what cannot be done at all.
    */
-  const busy = inFlight || sourceLoading || sending || retrying || listingProvider !== null;
+  const busy =
+    checkingModel || inFlight || sourceLoading || sending || retrying || listingProvider !== null;
 
   /**
    * A diagnostics or limited result drops the typed keys; when they were the
@@ -2096,6 +2106,37 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const canEdit =
     body !== null && body.state === 'ready' && body.editable && !body.readOnly && !cardLocked;
 
+  const discovery = useDiscoveryActions({
+    source: preview === null && draft.source.kind === 'applied' ? projection : null,
+    pending: pendingProviders,
+    open: golemOpen || sharedOpen,
+    busy: busy || locked,
+    checking: checkingModel,
+    begin: () => {
+      if (sendingRef.current) return false;
+      sendingRef.current = true;
+      credentialEpoch.current++;
+      setCheckingModel(true);
+      return true;
+    },
+    finish: () => {
+      sendingRef.current = false;
+      setCheckingModel(false);
+    },
+    register: registerWrite,
+    capture: () => {
+      const gen = generation.current,
+        epoch = credentialEpoch.current;
+      return () => generation.current === gen && credentialEpoch.current === epoch;
+    },
+    publish: (next) => setPhase({ kind: 'ready', projection: next, busyNotice: false }),
+    recover: (affected, message) => {
+      showGrantNotice(message);
+      return refreshCredentialColumns(affected);
+    },
+    notice: showGrantNotice,
+    announce: (provider, text) => enqueue([{ provider, text }]),
+  });
   const capabilityContextValue = useMemo(
     () => ({
       store: body?.capabilityStore,
@@ -2538,11 +2579,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
               type="button"
               className={`${styles.button} ${styles.closeIcon}`}
               aria-label="Close configuration"
-              disabled={sending || listingProvider !== null}
+              disabled={checkingModel || sending || listingProvider !== null}
               // [F4] An icon button that greys out with no explanation is a dead end;
               // name the cause the same way every other disabled action here does.
               title={
-                sending || listingProvider !== null
+                checkingModel || sending || listingProvider !== null
                   ? 'Wait for the current operation to finish.'
                   : undefined
               }
@@ -2917,105 +2958,109 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 ))}
               </section>
             ) : (
-              <ConfigurationCards value={capabilityContextValue} inert={listingPrompt}>
-                <GolemModelCard
-                  // A document move re-derives the picker; a lock only hides
-                  // it (it is unmounted while the surface is not editable).
-                  key={`golem-${draftEpoch}:${projection.revision ?? ''}`}
-                  routes={body.routes}
-                  models={body.models}
-                  providers={routableProviders}
-                  draft={draft}
-                  changes={projected.changes}
-                  editable={canEdit}
-                  lockReason={documentLocked ? GOLEM_READ_ONLY : ''}
-                  open={golemOpen}
-                  request={pickerRequest === consumedRequest ? undefined : pickerRequest}
-                  onToggle={() => {
-                    if (golemOpen) useGolemStore.setState({ pickerRequest: undefined });
-                    setGolemOpen(!golemOpen);
-                  }}
-                  onClose={closePicker}
-                  applies={golemApplies}
-                  applying={golemApplyPending || sending}
-                  outcome={golemOutcome ? outcomeBlock : undefined}
-                  onStage={stage}
-                  onUnstagedChange={noteUnstaged}
-                  onUse={() => {
-                    setConsumedRequest(pickerRequest);
-                    setGolemApplyPending(true);
-                    return !!pickerRequest;
-                  }}
-                  onNotListed={(name) => requestEditor(`route:${GOLEM_USE_CASE}`, name)}
-                  stageBlocked={
-                    unstagedEditors.has(routeRowKey(GOLEM_USE_CASE)) ? GOLEM_BLOCKED_BY_SHARED : ''
-                  }
-                />
-                <ProvidersCard
-                  // Remount when the surface locks and on every document the open
-                  // editors could be diffing against. An editor derives its fields
-                  // once but stages against the live projection, so keeping it
-                  // mounted across a reload could re-stage stale values.
-                  key={`providers-${draftEpoch}:${projection.revision ?? ''}:${cardLocked}`}
-                  providers={body.providers}
-                  unavailableKeyProviders={unavailableKeyProviders}
-                  usedProviders={usedProviders}
-                  usage={usage}
-                  changes={draft.changes}
-                  rows={projected.providerRows}
-                  diagnostics={diagnostics}
-                  stagedProviders={stagedProviders}
-                  vault={vault}
-                  editable={canEdit}
-                  sourceOrigin={projection.sourceOrigin}
-                  credentialStore={projection.credentialStore}
-                  onRefreshModels={
-                    preview === null && projection.revision !== undefined
-                      ? refreshModels
-                      : undefined
-                  }
-                  pendingProviders={pendingProviders}
-                  memoryOnly={projection.capabilityStore === 'memory-only'}
-                  listingProvider={listingProvider}
-                  onRetryCredentials={retryCredentials}
-                  busy={busy}
-                  // Retry's result takes the outcome's notice line, so it also waits
-                  // out a drop review or conflict panel, as Check destinations does.
-                  locked={locked || outcome.drops !== null || outcome.conflict !== null}
-                  focusRequest={focusRequest}
-                  onStage={stage}
-                  onUnstagedChange={noteUnstaged}
-                />
-                <RoutingCard
-                  // Same remount rule as the providers card: an open route editor
-                  // must not survive a lock or read stale values back as a choice.
-                  key={`routing-${draftEpoch}:${projection.revision ?? ''}:${cardLocked}`}
-                  routes={body.routes}
-                  models={body.models}
-                  providers={routableProviders}
-                  draft={draft}
-                  // The COALESCED changes, never `draft.changes`: a row and a
-                  // reopened editor must show the selector-wide truth Apply sends
-                  // (§3.3), which is rebuilt from each group's last authority.
-                  changes={projected.changes}
-                  rows={projected.routeRows}
-                  roleRows={projected.roleRows}
-                  selectorUseCases={projected.selectorUseCases}
-                  routeReach={projected.routeReach}
-                  reachGroups={projected.reachGroups}
-                  diagnostics={diagnostics}
-                  editable={canEdit}
-                  focusRequest={focusRequest}
-                  onStage={stage}
-                  onUnstagedChange={noteUnstaged}
-                  open={sharedOpen}
-                  onToggle={() => setSharedOpen((current) => !current)}
-                  lockReason={documentLocked ? SHARED_READ_ONLY : ''}
-                  agentStageBlocked={
-                    unstagedEditors.has(GOLEM_ROW_KEY) ? SHARED_BLOCKED_BY_GOLEM : ''
-                  }
-                />
-              </ConfigurationCards>
+              <ModelDiscoveryContext.Provider value={discovery}>
+                <ConfigurationCards value={capabilityContextValue} inert={listingPrompt}>
+                  <GolemModelCard
+                    // A document move re-derives the picker; a lock only hides
+                    // it (it is unmounted while the surface is not editable).
+                    key={`golem-${draftEpoch}:${projection.revision ?? ''}`}
+                    routes={body.routes}
+                    models={body.models}
+                    providers={routableProviders}
+                    draft={draft}
+                    changes={projected.changes}
+                    editable={canEdit}
+                    lockReason={documentLocked ? GOLEM_READ_ONLY : ''}
+                    open={golemOpen}
+                    request={pickerRequest === consumedRequest ? undefined : pickerRequest}
+                    onToggle={() => {
+                      if (golemOpen) useGolemStore.setState({ pickerRequest: undefined });
+                      setGolemOpen(!golemOpen);
+                    }}
+                    onClose={closePicker}
+                    applies={golemApplies}
+                    applying={golemApplyPending || sending}
+                    outcome={golemOutcome ? outcomeBlock : undefined}
+                    onStage={stage}
+                    onUnstagedChange={noteUnstaged}
+                    onUse={() => {
+                      setConsumedRequest(pickerRequest);
+                      setGolemApplyPending(true);
+                      return !!pickerRequest;
+                    }}
+                    onNotListed={(name) => requestEditor(`route:${GOLEM_USE_CASE}`, name)}
+                    stageBlocked={
+                      unstagedEditors.has(routeRowKey(GOLEM_USE_CASE))
+                        ? GOLEM_BLOCKED_BY_SHARED
+                        : ''
+                    }
+                  />
+                  <ProvidersCard
+                    // Remount when the surface locks and on every document the open
+                    // editors could be diffing against. An editor derives its fields
+                    // once but stages against the live projection, so keeping it
+                    // mounted across a reload could re-stage stale values.
+                    key={`providers-${draftEpoch}:${projection.revision ?? ''}:${cardLocked}`}
+                    providers={body.providers}
+                    unavailableKeyProviders={unavailableKeyProviders}
+                    usedProviders={usedProviders}
+                    usage={usage}
+                    changes={draft.changes}
+                    rows={projected.providerRows}
+                    diagnostics={diagnostics}
+                    stagedProviders={stagedProviders}
+                    vault={vault}
+                    editable={canEdit}
+                    sourceOrigin={projection.sourceOrigin}
+                    credentialStore={projection.credentialStore}
+                    onRefreshModels={
+                      preview === null && projection.revision !== undefined
+                        ? refreshModels
+                        : undefined
+                    }
+                    pendingProviders={pendingProviders}
+                    memoryOnly={projection.capabilityStore === 'memory-only'}
+                    listingProvider={listingProvider}
+                    onRetryCredentials={retryCredentials}
+                    busy={busy}
+                    // Retry's result takes the outcome's notice line, so it also waits
+                    // out a drop review or conflict panel, as Check destinations does.
+                    locked={locked || outcome.drops !== null || outcome.conflict !== null}
+                    focusRequest={focusRequest}
+                    onStage={stage}
+                    onUnstagedChange={noteUnstaged}
+                  />
+                  <RoutingCard
+                    // Same remount rule as the providers card: an open route editor
+                    // must not survive a lock or read stale values back as a choice.
+                    key={`routing-${draftEpoch}:${projection.revision ?? ''}:${cardLocked}`}
+                    routes={body.routes}
+                    models={body.models}
+                    providers={routableProviders}
+                    draft={draft}
+                    // The COALESCED changes, never `draft.changes`: a row and a
+                    // reopened editor must show the selector-wide truth Apply sends
+                    // (§3.3), which is rebuilt from each group's last authority.
+                    changes={projected.changes}
+                    rows={projected.routeRows}
+                    roleRows={projected.roleRows}
+                    selectorUseCases={projected.selectorUseCases}
+                    routeReach={projected.routeReach}
+                    reachGroups={projected.reachGroups}
+                    diagnostics={diagnostics}
+                    editable={canEdit}
+                    focusRequest={focusRequest}
+                    onStage={stage}
+                    onUnstagedChange={noteUnstaged}
+                    open={sharedOpen}
+                    onToggle={() => setSharedOpen((current) => !current)}
+                    lockReason={documentLocked ? SHARED_READ_ONLY : ''}
+                    agentStageBlocked={
+                      unstagedEditors.has(GOLEM_ROW_KEY) ? SHARED_BLOCKED_BY_GOLEM : ''
+                    }
+                  />
+                </ConfigurationCards>
+              </ModelDiscoveryContext.Provider>
             )}
 
             {/*
@@ -3036,7 +3081,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 busy={busy}
                 listing={applyingListings}
                 discardLocked={
-                  inFlight || sourceLoading || sending || recovery || listingProvider !== null
+                  checkingModel ||
+                  inFlight ||
+                  sourceLoading ||
+                  sending ||
+                  recovery ||
+                  listingProvider !== null
                 }
                 onApply={() => apply('page')}
                 onDiscard={() => void discard()}

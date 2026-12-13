@@ -172,10 +172,12 @@ type Service struct {
 	storeCancel context.CancelFunc
 	credStore   CredentialStore
 	creds       *credentialCache
-	// evidence is read offline and written only by explicit listing actions.
+	// Only explicit listing, naming and check actions write evidence.
 	evidence         *evidenceStore
 	listingTransport func() *http.Transport
-	listingCancel    context.CancelFunc // held under bindingGate during an explicit listing
+	listingCancel    context.CancelFunc // held under bindingGate during an explicit listing or check
+	checks           map[string]pendingCheck
+	checkToken       string
 
 	lifecycleMu   sync.Mutex
 	closing       bool

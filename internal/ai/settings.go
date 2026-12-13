@@ -323,29 +323,52 @@ func (p SettingsProjection) clone() SettingsProjection {
 		m.CapabilityOverride = slices.Clone(m.CapabilityOverride)
 		m.RoutedUseCases = slices.Clone(m.RoutedUseCases)
 		m.Fallbacks = slices.Clone(m.Fallbacks)
-		m.CapabilityFacts.Caps = slices.Clone(m.CapabilityFacts.Caps)
-		m.CapabilityFacts.KnownCaps = slices.Clone(m.CapabilityFacts.KnownCaps)
-		m.CapabilityFacts.Evidence = slices.Clone(m.CapabilityFacts.Evidence)
-		for j := range m.CapabilityFacts.Evidence {
-			m.CapabilityFacts.Evidence[j] = m.CapabilityFacts.Evidence[j].clone()
-		}
-		if m.Access != nil {
-			a := *m.Access
-			m.Access = &a
-		}
+		m.CapabilityFacts = m.CapabilityFacts.clone()
+		m.Access = m.Access.clone()
 		if m.UnlistedFacts != nil {
 			u := CapabilityFacts{Caps: slices.Clone(m.UnlistedFacts.Caps), KnownCaps: slices.Clone(m.UnlistedFacts.KnownCaps)}
 			m.UnlistedFacts = &u
 		}
 	}
 	for i := range out.Providers {
-		if l := out.Providers[i].Listing; l != nil {
-			c := *l
-			c.Models = slices.Clone(l.Models)
-			out.Providers[i].Listing = &c
-		}
+		row := &out.Providers[i]
+		row.Listing = row.Listing.clone()
+		row.Named = row.Named.clone()
 	}
 	return out
+}
+
+func (f ModelCapabilityFacts) clone() ModelCapabilityFacts {
+	f.Caps = slices.Clone(f.Caps)
+	f.KnownCaps = slices.Clone(f.KnownCaps)
+	f.Evidence = slices.Clone(f.Evidence)
+	for i := range f.Evidence {
+		f.Evidence[i] = f.Evidence[i].clone()
+	}
+	return f
+}
+
+func (a *ModelAccess) clone() *ModelAccess {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	return &c
+}
+
+func (l *ProviderListing) clone() *ProviderListing {
+	if l == nil {
+		return nil
+	}
+	c := *l
+	c.Models = slices.Clone(l.Models)
+	c.Choices = slices.Clone(l.Choices)
+	for i := range c.Choices {
+		m := &c.Choices[i]
+		m.CapabilityFacts = m.CapabilityFacts.clone()
+		m.Access = m.Access.clone()
+	}
+	return &c
 }
 
 // ProviderProjection is one provider. Endpoint is the NormalizeEndpoint
@@ -364,6 +387,7 @@ type ProviderProjection struct {
 	// Listing is the provider's model listing for its current key (#459);
 	// absent when there is none, or Firn does not hold the key.
 	Listing        *ProviderListing `json:"listing,omitempty"`
+	Named          *ProviderListing `json:"named,omitempty"`
 	ListingState   string           `json:"listingState,omitempty"`
 	ListingFailure string           `json:"listingFailure,omitempty"`
 }
@@ -770,11 +794,8 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capa
 		}
 		listing := ev.listings[name]
 		row.ListingState, row.ListingFailure = listing.state, listing.failure
-		if l := listing.snapshot; l != nil {
-			c := *l
-			c.Models = slices.Clone(l.Models)
-			row.Listing = &c
-		}
+		row.Listing = listing.snapshot.clone()
+		row.Named = listing.named.clone()
 		if !golemAddressable(name) {
 			// No store account: its key can never be stored or read there.
 			appendDiagnostic(Diagnostic{Code: codeProviderNameInvalid, SubjectKind: "provider", SubjectName: name})

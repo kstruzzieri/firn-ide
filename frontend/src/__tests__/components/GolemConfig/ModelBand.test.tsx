@@ -7,7 +7,7 @@ import { buildModelRows } from '../../../components/GolemConfig/modelRows';
 import { type CapabilityName, type ModelProjection } from '../../../types/golem';
 import { floorShortfalls } from '../../../types/golemConfig';
 import { expectIdentifierInput } from '../../helpers/identifierInput';
-import { listedFacts } from '../../helpers/capabilityFacts';
+import { derivedFacts, listedFacts } from '../../helpers/capabilityFacts';
 
 const model = (over: Partial<ModelProjection> = {}): ModelProjection => ({
   role: 'chat-role',
@@ -120,7 +120,7 @@ describe('ModelBand compact cards', () => {
 
   it('keeps the exact count on a blocked card, which has no popup to carry it', async () => {
     renderBand({ models: [model(), { ...embedModel, contextWindow: 262144 }] });
-    await userEvent.click(screen.getByRole('button', { name: /show it/ }));
+    await userEvent.click(screen.getByRole('button', { name: /1 cannot serve chat/ }));
     const blocked = cardNamed('nomic-embed');
     expect(within(blocked).getByText('256K ctx')).toHaveAttribute('title', '262,144 tokens');
   });
@@ -247,11 +247,36 @@ describe('ModelBand keyboard navigation', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Slice D seam (types only — no inventory call today)
+// Authored and discovered cards
 // ---------------------------------------------------------------------------
 
 describe('buildModelRows', () => {
-  it('scopes rows to the provider and marks every one authored today', () => {
+  it('merges each discovered selector once without inventing roles or replacing authored facts', () => {
+    const discovered = model({ role: '', modelName: 'org/new', routedUseCases: [] });
+    const rows = buildModelRows(
+      [
+        model({ role: '', type: 'embedding' }),
+        discovered,
+        discovered,
+        model({ role: 'one', type: 'moe' }),
+        model({ role: 'two', type: 'dense' }),
+        { ...discovered, provider: 'other' },
+      ],
+      'hosted'
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.find((row) => row.model === discovered)).toMatchObject({
+      provenance: 'discovered',
+      roles: [],
+      descriptions: [],
+    });
+    expect(rows.filter((row) => row.provenance === 'authored').map((row) => row.roles)).toEqual([
+      ['one'],
+      ['two'],
+    ]);
+  });
+
+  it('scopes rows to the provider and preserves authored roles', () => {
     const rows = buildModelRows([model(), agentModel, model({ provider: 'other' })], 'hosted');
 
     // Role-alpha within the provider: the shared display order.
@@ -304,11 +329,33 @@ describe('buildModelRows', () => {
 // ---------------------------------------------------------------------------
 
 describe('ModelBand floor filter', () => {
+  it('keeps unverified choices reachable without allowing an unchecked assignment', async () => {
+    const unknown = model({
+      role: '',
+      modelName: 'acme/unknown',
+      capabilityFacts: derivedFacts([]),
+    });
+    const { onSelect } = renderBand({ models: [agentModel, unknown, embedModel] });
+    const can = screen.getByRole('group', { name: 'Can serve chat' });
+    const unverified = screen.getByRole('group', { name: 'Not verified' });
+    const option = within(unverified).getByRole('option', { name: /acme\/unknown/ });
+    expect(option.querySelector('input,button,a,select')).toBeNull();
+    act(() => within(can).getByRole('option').focus());
+    await userEvent.keyboard('{ArrowRight}{Enter}');
+    expect(option).toHaveFocus();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByTestId('model-detail')).toHaveTextContent('acme/unknown');
+    await userEvent.click(screen.getByRole('button', { name: '1 cannot serve chat' }));
+    expect(
+      within(screen.getByRole('group', { name: '1 cannot serve chat' })).getByRole('option')
+    ).toHaveTextContent('nomic-embed');
+  });
+
   it('shows only models meeting the floor and names the filter', () => {
     renderBand();
 
-    expect(screen.getByText('filter: chat · stream')).toBeVisible();
-    expect(screen.getByText(/every card below can serve chat/)).toBeVisible();
+    expect(screen.getByText('chat needs chat · stream')).toBeVisible();
+    expect(screen.getByText('Can serve chat')).toBeVisible();
     expect(cards().map((card) => within(card).getByText(/gpt|nomic/).textContent)).toEqual([
       'gpt-5',
       'gpt-5-mini',
@@ -317,13 +364,13 @@ describe('ModelBand floor filter', () => {
 
   it('names the empty filter when the use case has no Firn floor', () => {
     renderBand({ floor: [] });
-    expect(screen.getByText('filter: none')).toBeVisible();
+    expect(screen.getByText('chat has no capability requirements')).toBeVisible();
   });
 
   it('reveals the hidden models with a reason chip per failing capability', async () => {
     renderBand();
-    const line = screen.getByRole('button', { name: /is not eligible/ });
-    expect(line).toHaveTextContent('1 model');
+    const line = screen.getByRole('button', { name: /1 cannot serve chat/ });
+    expect(line).toHaveTextContent('1 cannot serve chat');
 
     await userEvent.click(line);
     const blocked = cardNamed('nomic-embed');
@@ -332,10 +379,10 @@ describe('ModelBand floor filter', () => {
     expect(within(blocked).getByText('✕ stream')).toBeVisible();
     expect(within(blocked).getByText('chat needs chat; chat needs stream')).toBeVisible();
 
-    // One hidden model: the toggle agrees in number — "it", not "them".
-    await userEvent.click(screen.getByRole('button', { name: /hide it/ }));
+    // The toggle keeps its label across expansion.
+    await userEvent.click(screen.getByRole('button', { name: /1 cannot serve chat/ }));
     expect(cards().some((card) => within(card).queryByText('nomic-embed') !== null)).toBe(false);
-    expect(screen.getByRole('button', { name: /show it/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /1 cannot serve chat/ })).toBeInTheDocument();
   });
 
   it('hides a card that serves the edited use case but fails a sibling floor, naming the sibling', async () => {
@@ -346,13 +393,13 @@ describe('ModelBand floor filter', () => {
       required: ['chat', 'stream', 'tool_call'],
       shortfalls: (candidate) => floorShortfalls(candidate.capabilityFacts, ['chat', 'agent']),
     });
-    expect(screen.getByText('Model — every card below can serve chat')).toBeVisible();
-    expect(screen.getByText('filter: chat · stream · tool_call')).toBeVisible();
+    expect(screen.getByText('Can serve chat')).toBeVisible();
+    expect(screen.getByText('chat needs chat · stream · tool_call')).toBeVisible();
     expect(cards().map((card) => within(card).getByText(/gpt|nomic/).textContent)).toEqual([
       'gpt-5',
     ]);
 
-    await userEvent.click(screen.getByRole('button', { name: /2 models are not eligible/ }));
+    await userEvent.click(screen.getByRole('button', { name: /2 cannot serve chat/ }));
     const blocked = cardNamed('gpt-5-mini');
     expect(blocked).toHaveAttribute('aria-disabled', 'true');
     expect(within(blocked).getByText('agent needs tool_call')).toBeVisible();
@@ -367,11 +414,11 @@ describe('ModelBand floor filter', () => {
           ? [{ cap: 'tool_call', useCases: ['agent'] }]
           : floorShortfalls(candidate.capabilityFacts, ['chat']),
     });
-    expect(screen.getByText('Model — every card below can serve chat')).toBeVisible();
+    expect(screen.getByText('Can serve chat')).toBeVisible();
     expect(cards().map((card) => within(card).getByText(/gpt|nomic/).textContent)).toEqual([
       'gpt-5',
     ]);
-    await userEvent.click(screen.getByRole('button', { name: /show them/ }));
+    await userEvent.click(screen.getByRole('button', { name: /2 cannot serve chat/ }));
     expect(within(cardNamed('gpt-5-mini')).getByText('agent needs tool_call')).toBeVisible();
     expect(
       within(cardNamed('nomic-embed')).getByText('chat needs chat; chat needs stream')
@@ -508,7 +555,7 @@ describe('ModelBand declare path', () => {
     expect(within(required).getByRole('checkbox', { name: 'tool_call' })).toBeEnabled();
     expect(within(required).getByRole('checkbox', { name: 'chat, required' })).toBeChecked();
     expect(within(required).getByRole('checkbox', { name: 'chat, required' })).toBeDisabled();
-    expect(screen.getByText('filter: chat · stream')).toBeVisible();
+    expect(screen.getByText('chat needs chat · stream')).toBeVisible();
     // A fresh declaration still starts from the band floor alone.
     await userEvent.type(screen.getByLabelText('Filter models'), 'llama-4');
     await userEvent.click(screen.getByRole('option', { name: /Declare "llama-4"/ }));
@@ -1856,7 +1903,7 @@ describe('ModelBand card popup timing', () => {
       // Taken by the keyboard: a pointerdown would dismiss the popup, and this
       // pins the re-placement. Moving focus to the line only SCHEDULES the
       // 120 ms close, so the popup is still open at the assertion.
-      const line = screen.getByRole('button', { name: /show it/ });
+      const line = screen.getByRole('button', { name: /1 cannot serve chat/ });
       act(() => line.focus());
       await user.keyboard('{Enter}');
       const pop = screen.getByRole('tooltip');
