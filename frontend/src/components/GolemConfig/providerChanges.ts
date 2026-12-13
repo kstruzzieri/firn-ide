@@ -7,6 +7,7 @@ export interface ProviderFields {
   apiFormat: APIFormat;
   keyValue: string;
   clearKey: boolean;
+  listAfterApply?: boolean;
 }
 
 export interface StagedProviderChanges {
@@ -42,6 +43,7 @@ export function providerChanges(
       name,
       endpoint: fields.endpoint,
       apiFormat: fields.apiFormat,
+      ...(fields.listAfterApply ? { listAfterApply: true as const } : {}),
     });
   } else {
     const patch: { endpoint?: string; apiFormat?: APIFormat } = {};

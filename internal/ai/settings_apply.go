@@ -139,6 +139,7 @@ const (
 	applyModeExisting applyMode = iota
 	applyModeCreate
 	applyModeGrantOnly
+	applyModeListing
 )
 
 // ---------------------------------------------------------------------------
@@ -426,6 +427,7 @@ type Change struct {
 	Name            string           `json:"name,omitempty"`
 	Endpoint        *string          `json:"endpoint,omitempty"`
 	APIFormat       *string          `json:"apiFormat,omitempty"`
+	ListAfterApply  bool             `json:"listAfterApply,omitempty"`
 	DeleteStoredKey bool             `json:"deleteStoredKey,omitempty"`
 	ModelFacts      *ModelFacts      `json:"modelFacts,omitempty"`
 	CapabilityFacts *CapabilityFacts `json:"capabilityFacts,omitempty"`
@@ -462,10 +464,11 @@ func (c *Change) UnmarshalJSON(data []byte) error {
 		*c = Change{Kind: wire.Kind, UseCase: wire.UseCase}
 	case changeKindProviderAdd:
 		var wire struct {
-			Kind      string         `json:"kind"`
-			Name      string         `json:"name"`
-			Endpoint  optionalString `json:"endpoint"`
-			APIFormat optionalString `json:"apiFormat"`
+			Kind           string         `json:"kind"`
+			Name           string         `json:"name"`
+			Endpoint       optionalString `json:"endpoint"`
+			APIFormat      optionalString `json:"apiFormat"`
+			ListAfterApply optionalTrue   `json:"listAfterApply"`
 		}
 		if err := strictUnmarshal(data, &wire); err != nil {
 			return err
@@ -474,7 +477,7 @@ func (c *Change) UnmarshalJSON(data []byte) error {
 			return errApplyMissingField
 		}
 		*c = Change{Kind: wire.Kind, Name: wire.Name,
-			Endpoint: wire.Endpoint.pointer(), APIFormat: wire.APIFormat.pointer()}
+			Endpoint: wire.Endpoint.pointer(), APIFormat: wire.APIFormat.pointer(), ListAfterApply: wire.ListAfterApply.Value}
 	case changeKindProviderUpdate:
 		var wire struct {
 			Kind      string         `json:"kind"`
@@ -581,6 +584,7 @@ func (r *ConfirmSettingsApplyRequest) UnmarshalJSON(data []byte) error {
 
 // SettingsApplyResult is the closed apply/create/confirm outcome.
 type SettingsApplyResult struct {
+	ListingOutcomes   []ListingOutcome    `json:"listingOutcomes,omitempty"`
 	Status            string              `json:"status"`
 	Projection        *SettingsProjection `json:"projection,omitempty"`
 	Warning           string              `json:"warning,omitempty"`
@@ -605,7 +609,7 @@ type ApplyChallenge struct {
 // ApplyDestination is the bounded egress identity shown in the consent
 // prompt — never an API key, never a path. Classification is always "remote"
 // (local destinations never challenge). Provenance names the routing hops
-// that reach it; since #491 that is the Golem model's "agent" alone.
+// that reach it and any explicitly requested listing.
 type ApplyDestination struct {
 	Provider       string   `json:"provider"`
 	Model          string   `json:"model"`
@@ -1105,6 +1109,9 @@ func changeStableID(change Change) string {
 }
 
 func validateChange(change Change) error {
+	if change.ListAfterApply && (change.Kind != changeKindProviderAdd || change.APIFormat == nil) {
+		return errApplyInvalidField
+	}
 	if change.DeleteStoredKey && change.Kind != changeKindProviderRemove {
 		return errApplyInvalidField
 	}
@@ -1122,6 +1129,11 @@ func validateChange(change Change) error {
 		}
 		if change.APIFormat != nil && !applyAPIFormats[*change.APIFormat] {
 			return errApplyInvalidField
+		}
+		if change.ListAfterApply {
+			if _, ok := newListingTarget(change.Name, *change.Endpoint, *change.APIFormat); !ok {
+				return errApplyInvalidField
+			}
 		}
 	case changeKindProviderUpdate:
 		if !validRequestIdentifier(change.Name) {
@@ -1556,10 +1568,14 @@ func loadApplyTarget(mode applyMode, wantRevision *string, explainFor func(sourc
 		}
 		return settingsWriteTarget{}, nil, loaded, blockingDiagnostics(Diagnostic{Code: codeConfigInvalid})
 	}
-	projection := conflictProjection(loaded)
 	if wantRevision == nil || *wantRevision != loaded.Revision {
+		projection := conflictProjection(loaded)
 		return settingsWriteTarget{}, nil, loaded, conflictTarget(&projection)
 	}
+	// Test readiness without projecting a hypothetical account. A cancelled
+	// approval must not discard cursors from the still-current page.
+	ev := explainFor(loaded.Origin).explain(loaded.Config, nil, forProfile)
+	projection := buildSettingsProjection(loaded, nil, ev)
 	// Both write gates, recomputed on the document as it is right now: go-llm's
 	// own ReadOnly and Firn's identity-safety editable, which together are what
 	// "state is not ready" means. A cached snapshot is never consulted, so a UI
@@ -2747,7 +2763,7 @@ func destinationsOf(set []ReachableDestination) []ProviderDestination {
 // approving a destination is not approving a secret, and §5.4 forbids
 // retaining one — so a resend that rotates a key still matches the challenge
 // it answers.
-func canonicalApplyDigest(req SettingsApplyRequest, mode applyMode, targetDigest string, pre, post []ProviderDestination) string {
+func canonicalApplyDigest(req SettingsApplyRequest, mode applyMode, targetDigest string, pre, post []ProviderDestination, listings ...listingTarget) string {
 	changes := append([]Change(nil), req.Changes...)
 	slices.SortFunc(changes, func(a, b Change) int {
 		return strings.Compare(changeStableID(a), changeStableID(b))
@@ -2767,10 +2783,11 @@ func canonicalApplyDigest(req SettingsApplyRequest, mode applyMode, targetDigest
 		TargetDigest   string                `json:"targetDigest"`
 		Pre            []ProviderDestination `json:"pre"`
 		Post           []ProviderDestination `json:"post"`
+		Listings       []listingTarget       `json:"listings,omitempty"`
 	}{
 		Operation: int(mode), TargetRevision: derefString(req.TargetRevision), Source: req.Source,
 		Changes: changes, KeyNames: keyNames, KeyDestination: req.KeyDestination,
-		TargetDigest: targetDigest, Pre: pre, Post: post,
+		TargetDigest: targetDigest, Pre: pre, Post: post, Listings: listings,
 	})
 	if err != nil {
 		// Unreachable: every member above is a plain JSON value. Fail closed

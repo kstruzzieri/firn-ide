@@ -51,7 +51,7 @@ export function changeChipLabel(change: Change): string {
     case 'route-unassign':
       return `${change.useCase} · unassigned`;
     case 'provider-add':
-      return `${change.name} · new provider`;
+      return `${change.name} · new provider${change.listAfterApply ? ' · List models after Apply' : ''}`;
     case 'provider-update': {
       const fields = [
         change.endpoint !== undefined ? 'endpoint' : '',
@@ -198,6 +198,7 @@ export interface ApplyBarProps {
    * for it rather than natively disabled, so the focus a press put there stays.
    */
   busy?: boolean;
+  listing?: boolean;
   onApply: () => void;
   onDiscard: () => void;
   /** Opens and focuses the editor behind a change chip. */
@@ -214,6 +215,7 @@ export function ApplyBar({
   blocked,
   locked,
   busy = false,
+  listing = false,
   discardLocked,
   onApply,
   onDiscard,
@@ -339,6 +341,7 @@ export function ApplyBar({
       >
         Apply
       </button>
+      {listing && <p className={styles.draftBlocked}>Applying and requesting model lists…</p>}
       {blocked !== null && <p className={styles.draftBlocked}>{blocked}</p>}
     </div>
   );

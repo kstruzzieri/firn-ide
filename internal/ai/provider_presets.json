@@ -1,0 +1,119 @@
+[
+  {
+    "id": "commandcode",
+    "label": "Command Code",
+    "name": "commandcode",
+    "apiFormat": "openai-compat",
+    "endpoint": "https://api.commandcode.ai/provider",
+    "listing": "unknown",
+    "keyRequired": true,
+    "keyHint": "Command Code issues keys on its API keys page in Studio, commandcode.ai/settings/keys. Its Go plan has no API access."
+  },
+  {
+    "id": "opencode-go",
+    "label": "OpenCode Go",
+    "name": "opencode",
+    "apiFormat": "openai-compat",
+    "endpoint": "https://opencode.ai/zen/go",
+    "listing": "unknown",
+    "keyRequired": true,
+    "keyHint": "OpenCode issues keys in its console, opencode.ai/console, once you subscribe to Go."
+  },
+  {
+    "id": "openrouter",
+    "label": "OpenRouter",
+    "name": "openrouter",
+    "apiFormat": "openai-compat",
+    "endpoint": "https://openrouter.ai/api",
+    "listing": "catalog",
+    "keyRequired": true,
+    "keyHint": "OpenRouter issues keys at openrouter.ai/keys.",
+    "disabledReason": "not yet checked with Golem"
+  },
+  {
+    "id": "openai",
+    "label": "OpenAI",
+    "name": "openai",
+    "apiFormat": "openai-compat",
+    "endpoint": "https://api.openai.com",
+    "listing": "account",
+    "keyRequired": true,
+    "keyHint": "OpenAI issues keys at platform.openai.com/settings/organization/api-keys."
+  },
+  {
+    "id": "anthropic",
+    "label": "Anthropic",
+    "name": "anthropic",
+    "apiFormat": "openai-compat",
+    "endpoint": "https://api.anthropic.com",
+    "listing": "unknown",
+    "keyRequired": true,
+    "keyHint": "Anthropic issues keys in the Claude Console, platform.claude.com/settings/keys.",
+    "notes": [
+      "Uses Anthropic’s OpenAI compatibility layer, not its native API.",
+      "Needs a key scoped to a workspace: Golem cannot send the workspace header.",
+      "No prompt caching, and no thinking output."
+    ]
+  },
+  {
+    "id": "gemini",
+    "label": "Gemini",
+    "name": "gemini",
+    "apiFormat": null,
+    "endpoint": "",
+    "listing": "unknown",
+    "keyRequired": true,
+    "keyHint": "",
+    "disabledReason": "needs a Golem update"
+  },
+  {
+    "id": "llamacpp",
+    "label": "llama.cpp",
+    "name": "llamacpp",
+    "apiFormat": "openai-compat",
+    "endpoint": "http://127.0.0.1:9931",
+    "listing": "account",
+    "keyRequired": false,
+    "keyHint": ""
+  },
+  {
+    "id": "llama-swap",
+    "label": "llama-swap",
+    "name": "llama-swap",
+    "apiFormat": "openai-compat",
+    "endpoint": "http://127.0.0.1:8080",
+    "listing": "account",
+    "keyRequired": false,
+    "keyHint": ""
+  },
+  {
+    "id": "ollama",
+    "label": "Ollama",
+    "name": "ollama",
+    "apiFormat": "ollama",
+    "endpoint": "http://127.0.0.1:11434",
+    "listing": "account",
+    "keyRequired": false,
+    "keyHint": ""
+  },
+  {
+    "id": "lmstudio",
+    "label": "LM Studio",
+    "name": "lmstudio",
+    "apiFormat": "openai-compat",
+    "endpoint": "http://127.0.0.1:1234",
+    "listing": "account",
+    "keyRequired": false,
+    "keyHint": ""
+  },
+  {
+    "id": "custom",
+    "label": "Custom",
+    "name": "",
+    "apiFormat": null,
+    "endpoint": "",
+    "listing": "unknown",
+    "keyRequired": null,
+    "keyHint": ""
+  }
+]

@@ -32,6 +32,8 @@ import {
   parseCancelSettingsApplyResult,
   parseConfirmSettingsApplyRequest,
   parseDestinationGrantsResult,
+  parseRefreshGolemProviderModelsResult,
+  parseReadGolemListingPageResult,
   parseGolemProfileListResult,
   parseGolemProfileLoadResult,
   parseGolemProfileSaveResult,
@@ -3559,6 +3561,25 @@ describe('#435 credential store wire contract and reducer', () => {
       parseProfileDraftProjection({ ...baseDraft, capabilityStore: 'unknown' })
     ).toThrow();
     expect(parseProfileDraftProjection(baseDraft).providers[0].credentialSource).toBe('none');
+    for (const fields of [
+      { listingState: 'ready' },
+      { listingState: 'ready', listingFailure: 'timeout' },
+      { listingState: 'ready', listing: { total: 0, truncated: 0, models: [] } },
+    ])
+      expect(() =>
+        parseProfileDraftProjection({
+          ...baseDraft,
+          providers: [{ ...baseDraft.providers[0], ...fields }],
+        })
+      ).toThrow(GolemContractError);
+    const model = modelRow({ routedUseCases: [] });
+    expect(() => parseProfileDraftProjection({ ...baseDraft, models: [model] })).not.toThrow();
+    expect(() =>
+      parseProfileDraftProjection({
+        ...baseDraft,
+        models: [{ ...model, access: { state: 'refused', status: 403 } }],
+      })
+    ).toThrow(GolemContractError);
     expect(() =>
       parseProfileDraftProjection({
         ...baseDraft,
@@ -3907,5 +3928,114 @@ describe('#435 credential store wire contract and reducer', () => {
     // The record goes with the value: a later file-warned set of the same name stays file.
     vault.set('store-key', 'sk-store', false);
     expect(vault.literalDestinations().get('store-key')).toBe('file');
+  });
+});
+
+describe('model listing wire contract', () => {
+  const add = {
+    kind: 'provider-add',
+    name: 'hosted',
+    endpoint: 'https://example.test/base',
+    apiFormat: 'openai-compat',
+    listAfterApply: true,
+  };
+  const parse = (...changes: unknown[]) =>
+    parseSettingsApplyRequest({ ...minimalRequest(), changes }, 'apply');
+  const outcome = { provider: 'hosted', outcome: 'listed' };
+  const applied = {
+    ...(readFixture('accept-result-applied.json').value as Record<string, unknown>),
+    listingOutcomes: [outcome],
+  };
+  const completed = { ...applied, status: 'completed' };
+  const refresh = parseRefreshGolemProviderModelsResult;
+  const page = parseReadGolemListingPageResult;
+
+  it('accepts only an explicit, usable provider-add opt-in', () => {
+    expect(parse(add).changes).toEqual([add]);
+    expect(() => parse(add, add)).toThrow(GolemContractError);
+    for (const overrides of [
+      { listAfterApply: false },
+      { listAfterApply: null },
+      { listAfterApply: 'true' },
+      { apiFormat: undefined },
+      { kind: 'provider-update' },
+      { endpoint: 'not-a-url' },
+      { endpoint: 'https://user@example.test' },
+      { endpoint: 'https://example.test?key=a' },
+      { endpoint: 'file:///private/doc' },
+    ])
+      expect(() => parse({ ...add, ...overrides })).toThrow(GolemContractError);
+    expect(() =>
+      parse({ kind: 'provider-key-clear', name: 'hosted', listAfterApply: true })
+    ).toThrow(GolemContractError);
+  });
+
+  it('keeps closed outcomes only on publication and completed Refresh', () => {
+    expect(parseSettingsApplyResult(applied)).toMatchObject({ listingOutcomes: [outcome] });
+    expect(refresh(completed)).toMatchObject({ listingOutcomes: [outcome] });
+    for (const listingOutcomes of [
+      null,
+      [],
+      [outcome, outcome],
+      [{ ...outcome, outcome: 'error' }],
+      [{ ...outcome, extra: 'text' }],
+    ]) {
+      expect(() => parseSettingsApplyResult({ ...applied, listingOutcomes })).toThrow(
+        GolemContractError
+      );
+      expect(() => refresh({ ...completed, listingOutcomes })).toThrow(GolemContractError);
+    }
+    expect(() => parseSettingsApplyResult({ status: 'busy', listingOutcomes: [outcome] })).toThrow(
+      GolemContractError
+    );
+    expect(() =>
+      refresh({ ...completed, listingOutcomes: [outcome, { ...outcome, provider: 'other' }] })
+    ).toThrow(GolemContractError);
+    expect(() => refresh({ ...completed, projection: undefined })).toThrow(GolemContractError);
+    expect(() => refresh({ ...completed, listingOutcomes: undefined })).toThrow(GolemContractError);
+  });
+
+  it('requires one listing-only destination for Refresh consent', () => {
+    const target = destination({ model: '', provenance: ['listing/ollama'] });
+    const challenge = consentRequired(challengeOf(target));
+    expect(refresh(challenge)).toEqual(challenge);
+    for (const destinations of [
+      [destination()],
+      [target, target],
+      [{ ...target, model: 'wire' }],
+      [{ ...target, provenance: ['listing/unknown'] }],
+    ]) {
+      expect(() => refresh(consentRequired(challengeOf(...destinations)))).toThrow(
+        GolemContractError
+      );
+    }
+    for (const status of ['busy', 'conflict', 'uncertain', 'unavailable']) {
+      expect(refresh({ status })).toEqual({ status });
+      expect(() => refresh({ status, challenge: challengeOf(target) })).toThrow(GolemContractError);
+    }
+    expect(() => refresh({ status: 'unexpected' })).toThrow(GolemContractError);
+  });
+
+  it('bounds and validates offline pages using the same rules as the first page', () => {
+    const ok = { status: 'ok', models: ['model:tag', 'org/model'] };
+    expect(page(ok)).toEqual(ok);
+    const full = {
+      ...ok,
+      models: Array.from({ length: 500 }, (_, i) => 'model' + i),
+      next: 'opaque',
+    };
+    expect(page(full)).toEqual(full);
+    expect(page({ status: 'conflict' })).toEqual({ status: 'conflict' });
+    expect(page({ status: 'unavailable' })).toEqual({ status: 'unavailable' });
+    for (const bad of [
+      { ...ok, models: [] },
+      { ...ok, models: ['bad path'] },
+      { ...ok, next: 'wrong' },
+      { ...ok, status: 'conflict' },
+      { ...full, next: null },
+      { ...full, models: [...full.models, 'overflow'] },
+      { ...ok, owner: 'other' },
+    ])
+      expect(() => page(bad)).toThrow(GolemContractError);
   });
 });

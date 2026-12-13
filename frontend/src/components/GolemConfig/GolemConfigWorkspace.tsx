@@ -25,7 +25,15 @@
  * settings calls read one process-wide snapshot.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+} from 'react';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import {
   ApplyGolemSettings,
@@ -37,6 +45,7 @@ import {
   ListGolemProfiles,
   LoadGolemProfile,
   PrepareGolemDestinationGrants,
+  RefreshGolemProviderModels,
   ReloadGolemSettings,
   RetryGolemCredentials,
   SaveGolemProfileAs,
@@ -66,7 +75,9 @@ import {
   parseGolemProfileLoadResult,
   parseGolemProfileSaveResult,
   parseSaveGolemProfileAsRequest,
+  parseRefreshGolemProviderModelsResult,
   parseSettingsApplyResult,
+  providerAccessChanged,
   projectDraft,
   providerUsage,
   readActiveProfile,
@@ -98,6 +109,9 @@ import {
   formatSettingsDiagnostic,
   storeName,
 } from '../../utils/settingsDiagnostics';
+import { changedListingRows, listingMessages, maskProviderEvidence } from './listingResults';
+import { listingCost } from './providerPresets';
+import { useActionAnnouncements } from './useActionAnnouncements';
 import { ApplyBar, type EditorFocusRequest } from './ApplyBar';
 import { SaveProfileButton, type AcquireRevisionOutcome } from './SaveProfileButton';
 import { registerConfigCloseHandler, type ConfigCloseIntent } from './configCloseGuard';
@@ -126,6 +140,21 @@ import { PROVIDERS_HEADING_ID, ProvidersCard } from './ProvidersCard';
 import { RoutingCard } from './RoutingCard';
 import { routeRowKey, routingOwnsDiagnostic } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
+
+/** Keep editor instances alive while a standalone listing awaits approval. */
+function ConfigurationCards({
+  value,
+  children,
+  inert,
+}: ComponentProps<typeof CapabilityContext.Provider> & { inert: boolean }) {
+  return (
+    <CapabilityContext.Provider value={value}>
+      <div inert={inert} className={styles.cardGroup}>
+        {children}
+      </div>
+    </CapabilityContext.Provider>
+  );
+}
 
 const STATE_LABEL: Record<SettingsProjection['state'], string> = {
   ready: 'Ready',
@@ -260,6 +289,21 @@ const GRANT_GRANTED = 'Destinations approved. Your configuration was not changed
 const GRANT_UNCERTAIN =
   'Golem could not confirm whether the approval was saved. Try approving again.';
 const GRANT_CONFLICT = `This approval no longer matches: the configuration or a model capability answer changed, or it expired. Nothing was approved. Choose ${APPROVE_ACTION} again to review the current set.`;
+const LISTING_EXPIRED = 'The approval request expired. Choose Refresh models again.';
+const LISTING_NOTICE = {
+  busy: 'Golem is busy. Try again when idle.',
+  conflict: 'The provider or approval changed. Reload settings and try again.',
+  unavailable: 'Model listing is unavailable. Review the provider and its permissions.',
+  uncertain: 'Could not verify destination approval. No model list was requested.',
+};
+
+const listingFormat = (sources: readonly string[]) =>
+  sources.includes('listing/ollama')
+    ? 'ollama'
+    : sources.includes('listing/openai-compat')
+      ? 'openai-compat'
+      : undefined;
+
 const GRANT_EXPIRED = `The approval request expired. Nothing was approved. Choose ${APPROVE_ACTION} again.`;
 const GRANT_CANCELLED = 'The approval request was cancelled. Nothing was approved.';
 
@@ -434,8 +478,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const [sourceLoading, setSourceLoading] = useState(false);
   const generation = useRef(0);
   /**
-   * #435: bumped by every credential Retry. A column repaint started before
-   * one is dropped; `generation` is not reused, as a Retry must not cancel a load.
+   * A credential repaint, Retry or Refresh can replace evidence without
+   * changing the document revision. Only the latest such read can repaint.
    */
   const credentialEpoch = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -476,8 +520,25 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * (Busy, Retry, Busy, or a second Apply) clears the region and is published
    * again, and a notice that only stays on screen is never announced twice.
    */
-  const [announcement, setAnnouncement] = useState({ text: '' });
-  const liveAnnouncement = useLiveAnnouncement(announcement);
+  const [announcement, setAnnouncement] = useState<{ text: string; queued?: boolean }>({
+    text: '',
+  });
+  const projection = phase.kind === 'ready' ? phase.projection : null;
+  const pendingProviders = useMemo(
+    () =>
+      new Set(
+        (projection?.providers ?? [])
+          .filter(
+            ({ name }) => unstagedEditors.has(name) || providerAccessChanged(draft.changes, name)
+          )
+          .map(({ name }) => name)
+      ),
+    [projection, draft.changes, unstagedEditors]
+  );
+  const { liveAnnouncement, enqueue, clearQueue } = useActionAnnouncements(
+    announcement,
+    pendingProviders
+  );
   // A fresh outcome can repeat the same conflict; navigation must not repeat it.
   const conflictAnnouncement = useMemo(
     () => ({
@@ -544,6 +605,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * that was pressed, dropping its focus and any open editor's unstaged input.
    */
   const [retrying, setRetrying] = useState(false);
+  const [applyingListings, setApplyingListings] = useState(false);
+  const [listingProvider, setListingProvider] = useState<string | null>(null);
   /** An Apply result may have removed the focused Apply bar (see its effect below). */
   const [resultFocusPending, setResultFocusPending] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -640,12 +703,16 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const operationInvokerRef = useRef<Element | null>(null);
   const operationFromPromptRef = useRef(false);
   const grantAlertRef = useRef<HTMLDivElement>(null);
-  const beginOperation = (): boolean => {
+  const beginOperation = (listing?: string): boolean => {
     if (sendingRef.current) return false;
     sendingRef.current = true;
     operationInvokerRef.current = document.activeElement;
     operationFromPromptRef.current =
       grantAlertRef.current?.contains(document.activeElement) ?? false;
+    if (listing !== undefined) {
+      setListingProvider(listing);
+      return true;
+    }
     setSending(true);
     // [K5][N4] Every operation flips `locked`, which REMOUNTS both cards — and a
     // fresh card replays whatever `focusRequest` still stands, reopening an editor
@@ -663,6 +730,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const load = useCallback(async (): Promise<boolean> => {
     const gen = ++generation.current;
+    clearQueue();
     setSourceLoading(false);
     setFocusRequest(null);
     setInFlight(true);
@@ -684,7 +752,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     } finally {
       if (gen === generation.current) setInFlight(false);
     }
-  }, [announce]);
+  }, [announce, clearQueue]);
 
   /**
    * The result is a line beside the outcome notice: the announcement retires
@@ -707,12 +775,15 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       if (sendingRef.current) return;
       sendingRef.current = true;
       // A column repaint already on its way would land older than this answer.
-      credentialEpoch.current += 1;
+      const epoch = ++credentialEpoch.current;
+      const gen = generation.current;
+      clearQueue();
       setRetrying(true);
       try {
         // The provider asked about is read first: a prompt denied for another
         // one ends the retry before later rows are read.
         const next = parseSettingsProjection(await RetryGolemCredentials(provider));
+        if (gen !== generation.current || epoch !== credentialEpoch.current) return;
         setPhase((current) =>
           current.kind === 'ready'
             ? { ...current, projection: next }
@@ -724,13 +795,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
             : ''
         );
       } catch (err) {
-        showRetryNotice(boundedGolemMessage(err));
+        if (gen === generation.current && epoch === credentialEpoch.current)
+          showRetryNotice(boundedGolemMessage(err));
       } finally {
         sendingRef.current = false;
         setRetrying(false);
       }
     },
-    [showRetryNotice]
+    [showRetryNotice, clearQueue]
   );
 
   useEffect(() => {
@@ -824,9 +896,19 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       resetCards();
     }
     setOutcome({ ...NO_OUTCOME, ...next });
-    announce(next.notice ?? '');
-    // The grant-only flow never reaches settle, but its own leftover notice
-    // must not linger beside a settings-apply outcome that landed after it.
+    if (
+      event.kind === 'result' &&
+      event.result.status === 'applied' &&
+      event.result.listingOutcomes?.length
+    ) {
+      const text = next.notice ?? '';
+      setAnnouncement({ text, queued: true });
+      enqueue([
+        { text },
+        ...listingMessages(event.result.projection, event.result.listingOutcomes),
+      ]);
+    } else announce(next.notice ?? '');
+    // Retire notices from earlier standalone approvals and listing actions.
     setGrantNotice('');
   };
   const settleRef = useRef(settle);
@@ -842,7 +924,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // interaction with it is treated as a Cancel (spec D13, F17).
   useEffect(() => {
     const challenge = outcome.challenge;
-    if (challenge === null || sending || outcome.intent === 'grant-only') return;
+    if (challenge === null || sending || outcome.intent !== 'settings-apply') return;
     const expire = () => {
       if (sendingRef.current) return;
       settleRef.current({ kind: 'expired' }, { notice: CHALLENGE_EXPIRED });
@@ -945,7 +1027,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     const challenge = outcomeRef.current.challenge;
     const grantOnlyCancel =
       challenge !== null &&
-      outcomeRef.current.intent === 'grant-only' &&
+      outcomeRef.current.intent !== 'settings-apply' &&
       !isDraftDirty(draft) &&
       unstagedEditors.size === 0;
     const sourceOnly =
@@ -1062,6 +1144,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       setPreview(null);
     }
     const gen = ++generation.current;
+    clearQueue();
     setInFlight(false);
     setFocusRequest(null);
     setSourceLoading(true);
@@ -1115,6 +1198,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       return false;
     settle({ kind: 'discard' });
     setSourceError('');
+    clearQueue();
     setPreview(BLANK_PREVIEW);
     setDraft((current) => ({ ...current, source: { kind: 'blank' } }));
     return true;
@@ -1217,8 +1301,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // The write itself (§5.2)
   // -------------------------------------------------------------------------
 
-  const projection = phase.kind === 'ready' ? phase.projection : null;
-  const body: Body | null = preview ?? projection;
+  // Both pickers, Details and the provider table read this same filtered view.
+  const body: Body | null = useMemo(
+    () => preview ?? (projection && maskProviderEvidence(projection, pendingProviders)),
+    [preview, projection, pendingProviders]
+  );
   const store = projection?.credentialStore;
   const storedKeyNote =
     store === undefined || store.backend === 'none'
@@ -1289,9 +1376,24 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * column is repainted from the settings in effect — never the draft, and
    * only while they are still the revision on screen.
    */
-  const refreshCredentialColumns = async (): Promise<void> => {
+  const refreshCredentialColumns = async (
+    affected = new Set(
+      draftRef.current.source.kind === 'applied'
+        ? draftRef.current.changes.flatMap((change) =>
+            change.kind.startsWith('provider-') && 'name' in change ? [change.name] : []
+          )
+        : projection?.providers.map(({ name }) => name)
+    )
+  ): Promise<void> => {
     const gen = generation.current;
-    const epoch = credentialEpoch.current;
+    const epoch = ++credentialEpoch.current;
+    clearQueue();
+    // Even if this read is lost, an Undo must never restore an uncertain key's evidence.
+    setPhase((current) =>
+      current.kind === 'ready'
+        ? { ...current, projection: maskProviderEvidence(current.projection, affected) }
+        : current
+    );
     try {
       const next = parseSettingsProjection(await GetGolemSettings());
       // A reload or a later result owns the phase; a later Retry painted newer columns.
@@ -1407,6 +1509,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const send = (call: () => Promise<unknown>, token: string | null): void => {
     if (!beginOperation()) return;
+    setApplyingListings(
+      draftRef.current.changes.some((c) => c.kind === 'provider-add' && c.listAfterApply)
+    );
     const run = (async () => {
       try {
         receive(parseSettingsApplyResult(await call()));
@@ -1418,7 +1523,11 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         // same sentence would only make the surface louder, not clearer.
         settleRef.current({ kind: 'rejected' }, { unknown: true });
         setPreview(null);
+        // A profile replacement can change every provider without a single
+        // staged row. Re-read the active settings offline without replaying.
+        void refreshCredentialColumns();
       } finally {
+        setApplyingListings(false);
         endOperation();
       }
     })();
@@ -1480,6 +1589,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   /** A prompt the user left standing past its deadline. */
   const lapsed = (challenge: ApplyChallenge): boolean => challenge.expiresAt <= Date.now();
 
+  const closeListingPrompt = () =>
+    setOutcome((previous) => ({
+      ...previous,
+      challenge: null,
+      intent: 'settings-apply',
+      notice: previous.notice === CANCEL_FAILED ? '' : previous.notice,
+    }));
+
   /**
    * Revokes the token — it must not linger for its TTL (R3/I18) — and dismisses
    * the prompt. A cancellation that failed leaves the panel exactly where it is,
@@ -1487,7 +1604,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const dismissGrants = async (notice: string): Promise<void> => {
     if (!(await cancelChallenge())) return;
-    setOutcome(NO_OUTCOME);
+    if (outcomeRef.current.intent === 'listing') closeListingPrompt();
+    else setOutcome(NO_OUTCOME);
     showGrantNotice(notice);
   };
 
@@ -1529,9 +1647,75 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     sendGrants(() => PrepareGolemDestinationGrants(), null);
   };
 
+  // Refresh updates only the active evidence view. It never settles a draft,
+  // retargets a revision, or uses the settings write confirmation binding.
+  const refreshModels = (provider: string, challengeToken?: string): void => {
+    const revision = projection?.revision;
+    if (!revision || preview || pendingProviders.has(provider) || !beginOperation(provider)) return;
+    const gen = generation.current;
+    const epoch = ++credentialEpoch.current;
+    const current = () => generation.current === gen && credentialEpoch.current === epoch;
+    setApplyOrigin('page');
+    setGrantNotice('');
+    const run = (async () => {
+      try {
+        const result = parseRefreshGolemProviderModelsResult(
+          await RefreshGolemProviderModels({
+            provider,
+            revision,
+            ...(challengeToken === undefined ? {} : { challengeToken }),
+          })
+        );
+        if (!current()) return;
+        if (result.status === 'consent_required') {
+          if (result.challenge.destinations[0].provider !== provider) throw new Error();
+          setOutcome((previous) => ({
+            ...previous,
+            challenge: result.challenge,
+            intent: 'listing',
+          }));
+          return;
+        }
+        // Busy leaves the confirmation token usable.
+        if (result.status !== 'busy' && challengeToken !== undefined) closeListingPrompt();
+        if (result.status === 'completed') {
+          if (
+            result.projection.revision !== revision ||
+            result.listingOutcomes[0].provider !== provider
+          )
+            throw new Error();
+          setPhase({ kind: 'ready', projection: result.projection, busyNotice: false });
+          setAnnouncement({ text: '' });
+          enqueue(
+            listingMessages(result.projection, result.listingOutcomes),
+            changedListingRows(projection, result.projection, provider)
+          );
+          return;
+        }
+        showGrantNotice(LISTING_NOTICE[result.status]);
+      } catch {
+        if (!current()) return;
+        if (challengeToken !== undefined)
+          void CancelGolemSettingsApply(challengeToken).catch(() => undefined);
+        if (challengeToken !== undefined) closeListingPrompt();
+        showGrantNotice('Could not confirm the model list result. Reload settings to check it.');
+        void refreshCredentialColumns(new Set([provider]));
+      } finally {
+        sendingRef.current = false;
+        setListingProvider(null);
+      }
+    })();
+    registerWrite(run);
+  };
+
   const confirmDestination = () => {
     const challenge = outcome.challenge;
     if (challenge === null) return;
+    if (outcome.intent === 'listing') {
+      if (lapsed(challenge)) void dismissGrants(LISTING_EXPIRED);
+      else refreshModels(challenge.destinations[0].provider, challenge.token);
+      return;
+    }
     if (outcome.intent === 'grant-only') {
       if (lapsed(challenge)) void dismissGrants(GRANT_EXPIRED);
       else sendGrants(() => ConfirmGolemDestinationGrants(challenge.token), challenge.token);
@@ -1593,8 +1777,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
 
   const cancelDestination = async () => {
     const { challenge, intent } = outcomeRef.current;
-    if (challenge !== null && intent === 'grant-only') {
-      await dismissGrants(lapsed(challenge) ? GRANT_EXPIRED : GRANT_CANCELLED);
+    if (challenge !== null && intent !== 'settings-apply') {
+      const expired = intent === 'listing' ? LISTING_EXPIRED : GRANT_EXPIRED;
+      await dismissGrants(lapsed(challenge) ? expired : GRANT_CANCELLED);
       return;
     }
     if (await cancelChallenge()) settle({ kind: 'cancelled' }, { notice: CHALLENGE_CANCELLED });
@@ -1740,7 +1925,15 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const locked =
     inFlight || sourceLoading || sending || recovery || outcome.busy || outcome.challenge !== null;
-  const sourceLocked = inFlight || sourceLoading || sending || recovery || outcome.busy;
+  // A listing prompt holds the controls inert without remounting open editors.
+  const listingPrompt = outcome.intent === 'listing';
+  const listingPendingEdit =
+    listingPrompt &&
+    outcome.challenge !== null &&
+    pendingProviders.has(outcome.challenge.destinations[0].provider);
+  const cardLocked = locked && !listingPrompt;
+  const sourceLocked =
+    inFlight || sourceLoading || sending || recovery || outcome.busy || listingProvider !== null;
   /**
    * [#550] A load or write in flight. A button it holds is aria-disabled, its
    * press ignored, never natively disabled: WebKit moves keyboard focus to
@@ -1748,7 +1941,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * so every button that runs one of these would drop the user who pressed it.
    * Native `disabled` stays for what cannot be done at all.
    */
-  const busy = inFlight || sourceLoading || sending || retrying;
+  const busy = inFlight || sourceLoading || sending || retrying || listingProvider !== null;
 
   /**
    * A diagnostics or limited result drops the typed keys; when they were the
@@ -1773,6 +1966,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const promptHeadingRef = useRef<HTMLHeadingElement>(null);
   const promptInvokerRef = useRef<Element | null>(null);
+  const promptProvider = useRef<string | undefined>(undefined);
   const challengeOpenRef = useRef(false);
   useEffect(() => {
     const open = outcome.challenge !== null;
@@ -1783,10 +1977,21 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     if (open && !wasOpen) {
       const invoker = operationInvokerRef.current;
       promptInvokerRef.current = invoker;
+      promptProvider.current =
+        outcome.intent === 'listing' ? outcome.challenge?.destinations[0].provider : undefined;
       if (nowhere || active === invoker) promptHeadingRef.current?.focus();
     } else if (!open && wasOpen) {
       const invoker = promptInvokerRef.current;
       promptInvokerRef.current = null;
+      const provider = promptProvider.current;
+      promptProvider.current = undefined;
+      if (nowhere && operationFromPromptRef.current && provider !== undefined) {
+        const trigger = Array.from(
+          document.querySelectorAll<HTMLButtonElement>('button[data-refresh-provider]')
+        ).find((button) => button.dataset.refreshProvider === provider);
+        (trigger ?? document.getElementById(PROVIDERS_HEADING_ID) ?? headingRef.current)?.focus();
+        return;
+      }
       if (
         nowhere &&
         operationFromPromptRef.current &&
@@ -1796,7 +2001,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       )
         invoker.focus();
     }
-  }, [outcome.challenge]);
+  }, [outcome.challenge, outcome.intent]);
 
   /**
    * [C28] One source of truth for the Check-destinations button's `disabled`
@@ -1854,7 +2059,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // Editing needs a document that is both loaded and writable. A profile or
   // blank source supplies its own: the draft is layered on THAT preview.
   const canEdit =
-    body !== null && body.state === 'ready' && body.editable && !body.readOnly && !locked;
+    body !== null && body.state === 'ready' && body.editable && !body.readOnly && !cardLocked;
 
   const capabilityContextValue = useMemo(
     () => ({
@@ -1884,6 +2089,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    */
   const golemApplies =
     !retrying &&
+    listingProvider === null &&
+    !listingPrompt &&
     draft.source.kind === 'applied' &&
     draft.changes.length === 0 &&
     draft.needsReview.length === 0 &&
@@ -2066,47 +2273,71 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
             <div className={`${styles.panel} ${styles.grant}`}>
               <div className={styles.grantHead}>
                 <h3 ref={promptHeadingRef} tabIndex={-1} className={styles.grantTitle}>
-                  {outcome.intent === 'grant-only'
-                    ? 'Approve destinations'
-                    : 'Approve before writing'}
+                  {listingPrompt
+                    ? 'Approve model listing'
+                    : outcome.intent === 'grant-only'
+                      ? 'Approve destinations'
+                      : 'Approve before writing'}
                 </h3>
                 <span
                   className={styles.srOnly}
                 >{`Expires at ${new Date(outcome.challenge.expiresAt).toLocaleTimeString()}.`}</span>
               </div>
               <p className={styles.panelText}>
-                {outcome.intent === 'grant-only'
-                  ? GRANT_PROMPT_EXPLAINER
-                  : `${promptLead(outcome.intent, outcome.challenge.destinations.length)} ${GOLEM_ONLY_CHECKED} This is a settings approval, separate from run approval.`}
+                {listingPrompt
+                  ? 'Approve this remote destination for Golem to request its model list. Your configuration is unchanged.'
+                  : outcome.challenge.destinations.some((destination) =>
+                        listingFormat(destination.provenance)
+                      )
+                    ? 'Approve these remote destinations for Golem before Apply. Requested model lists are fetched after the configuration is saved.'
+                    : outcome.intent === 'grant-only'
+                      ? GRANT_PROMPT_EXPLAINER
+                      : `${promptLead(outcome.intent, outcome.challenge.destinations.length)} ${GOLEM_ONLY_CHECKED} This is a settings approval, separate from run approval.`}
               </p>
               {/* One row per destination in the digest order the backend sent:
             provider · model · endpoint · class, the class as the row's
             fourth cell rather than a repeated sentence, then the grant's real
             scope (#355): the whole endpoint, not the one model the row names.
-            Provenance is no longer shown: since #491 it is always "agent". [C1] It reads the
+            Listing provenance adds the request cost, including on merged rows. It reads the
             parsed `classification` rather than repeating the word: the
             parser refuses any other value (`readApplyDestination`), so the
             cell now says so by construction instead of by coincidence. */}
               <ul className={styles.grantList}>
-                {outcome.challenge.destinations.map((destination) => (
-                  // [C29] The shipped key, verbatim: NUL-separated, because spaces are legal in identifiers.
-                  <li
-                    key={`${destination.endpoint}\u0000${destination.provider}\u0000${destination.model}`}
-                  >
-                    <span className={styles.grantProvider}>{destination.provider}</span>
-                    <span className={styles.identifier}>
-                      {destination.model !== '' ? (
-                        destination.model
-                      ) : (
-                        <span className={styles.absent}>—</span>
+                {outcome.challenge.destinations.map((destination) => {
+                  const format = listingFormat(destination.provenance);
+                  return (
+                    // [C29] The shipped key, verbatim: NUL-separated, because spaces are legal in identifiers.
+                    <li
+                      key={`${destination.endpoint}\u0000${destination.provider}\u0000${destination.model}`}
+                    >
+                      <span className={styles.grantProvider}>{destination.provider}</span>
+                      <span className={styles.identifier}>
+                        {destination.model !== '' ? (
+                          destination.model
+                        ) : format ? (
+                          'List models'
+                        ) : (
+                          <span className={styles.absent}>—</span>
+                        )}
+                      </span>
+                      <span className={styles.grantEndpoint}>{destination.endpoint}</span>
+                      <span className={styles.grantClass}>{destination.classification}</span>
+                      <span className={styles.metaSub}>{endpointScope(destination.model)}</span>
+                      {format && (
+                        <span>
+                          {destination.model !== '' && 'List models. '}
+                          {listingCost(format)}
+                        </span>
                       )}
-                    </span>
-                    <span className={styles.grantEndpoint}>{destination.endpoint}</span>
-                    <span className={styles.grantClass}>{destination.classification}</span>
-                    <span className={styles.metaSub}>{endpointScope(destination.model)}</span>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
+              {listingPendingEdit && (
+                <p className={styles.panelText}>
+                  Cancel approval, then apply or undo the provider change first.
+                </p>
+              )}
               <div className={`${styles.panelActions} ${styles.grantActions}`}>
                 <button
                   type="button"
@@ -2114,17 +2345,19 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   aria-disabled={busy}
                   onClick={busy ? undefined : () => void cancelDestination()}
                 >
-                  {outcome.intent === 'grant-only' ? 'Cancel' : 'Cancel approval'}
+                  {outcome.intent !== 'settings-apply' ? 'Cancel' : 'Cancel approval'}
                 </button>
                 <button
                   type="button"
                   className={`${styles.button} ${styles.primary}`}
-                  aria-disabled={busy}
-                  onClick={busy ? undefined : confirmDestination}
+                  aria-disabled={busy || listingPendingEdit}
+                  onClick={busy || listingPendingEdit ? undefined : confirmDestination}
                 >
-                  {outcome.intent === 'grant-only'
-                    ? `Approve ${outcome.challenge.destinations.length} destination${outcome.challenge.destinations.length === 1 ? '' : 's'}`
-                    : 'Confirm destination'}
+                  {listingPrompt
+                    ? 'Approve for Golem and refresh models'
+                    : outcome.intent === 'grant-only'
+                      ? `Approve ${outcome.challenge.destinations.length} destination${outcome.challenge.destinations.length === 1 ? '' : 's'}`
+                      : 'Confirm destination'}
                 </button>
               </div>
             </div>
@@ -2641,7 +2874,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 ))}
               </section>
             ) : (
-              <CapabilityContext.Provider value={capabilityContextValue}>
+              <ConfigurationCards value={capabilityContextValue} inert={listingPrompt}>
                 <GolemModelCard
                   // A document move re-derives the picker; a lock only hides
                   // it (it is unmounted while the surface is not editable).
@@ -2672,7 +2905,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   // editors could be diffing against. An editor derives its fields
                   // once but stages against the live projection, so keeping it
                   // mounted across a reload could re-stage stale values.
-                  key={`providers-${draftEpoch}:${projection.revision ?? ''}:${locked}`}
+                  key={`providers-${draftEpoch}:${projection.revision ?? ''}:${cardLocked}`}
                   providers={body.providers}
                   unavailableKeyProviders={unavailableKeyProviders}
                   usedProviders={usedProviders}
@@ -2685,6 +2918,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   editable={canEdit}
                   sourceOrigin={projection.sourceOrigin}
                   credentialStore={projection.credentialStore}
+                  onRefreshModels={
+                    preview === null && projection.revision !== undefined
+                      ? refreshModels
+                      : undefined
+                  }
+                  pendingProviders={pendingProviders}
+                  memoryOnly={projection.capabilityStore === 'memory-only'}
+                  listingProvider={listingProvider}
                   onRetryCredentials={retryCredentials}
                   busy={busy}
                   // Retry's result takes the outcome's notice line, so it also waits
@@ -2697,7 +2938,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 <RoutingCard
                   // Same remount rule as the providers card: an open route editor
                   // must not survive a lock or read stale values back as a choice.
-                  key={`routing-${draftEpoch}:${projection.revision ?? ''}:${locked}`}
+                  key={`routing-${draftEpoch}:${projection.revision ?? ''}:${cardLocked}`}
                   routes={body.routes}
                   models={body.models}
                   providers={routableProviders}
@@ -2723,7 +2964,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                     unstagedEditors.has(GOLEM_ROW_KEY) ? SHARED_BLOCKED_BY_GOLEM : ''
                   }
                 />
-              </CapabilityContext.Provider>
+              </ConfigurationCards>
             )}
 
             {/*
@@ -2742,7 +2983,10 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 blocked={blocked}
                 locked={locked}
                 busy={busy}
-                discardLocked={inFlight || sourceLoading || sending || recovery}
+                listing={applyingListings}
+                discardLocked={
+                  inFlight || sourceLoading || sending || recovery || listingProvider !== null
+                }
                 onApply={() => apply('page')}
                 onDiscard={() => void discard()}
                 onOpenChange={(changeId) => requestEditor(changeId)}

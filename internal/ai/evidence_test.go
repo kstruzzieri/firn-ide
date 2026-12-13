@@ -536,11 +536,11 @@ func TestProjectListingCountsEveryModelAndBoundsTheList(t *testing.T) {
 		exp.Models = append(exp.Models, configview.ListedModel{Model: fmt.Sprintf("org/model-%03d", i)})
 	}
 	exp.Models = append(exp.Models, configview.ListedModel{Model: "/etc/passwd"})
-	got := projectListing(exp, "")
+	got, _ := projectListing(exp, "", func(string) bool { return false }, 0)
 	if got.Total != maxListingModels+4 || len(got.Models) != maxListingModels {
 		t.Fatalf("listing total=%d shown=%d, want %d and %d", got.Total, len(got.Models), maxListingModels+4, maxListingModels)
 	}
-	if projectListing(configview.ListingExplanation{}, "") != nil {
+	if l, _ := projectListing(configview.ListingExplanation{}, "", nil, 0); l != nil {
 		t.Fatal("no listing must project none")
 	}
 }

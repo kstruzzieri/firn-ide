@@ -33,6 +33,7 @@ import {
 import type { EditorFocusRequest } from './ApplyBar';
 import { Cell, HeadRow, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
+import { ProviderListing } from './ProviderListing';
 import { ProviderEditor } from './ProviderEditor';
 import { StatusText, type StatusTone } from './StatusText';
 
@@ -135,6 +136,10 @@ export interface ProvidersCardProps {
    * been handed back.
    */
   onRetryCredentials?: (provider: string) => Promise<void>;
+  onRefreshModels?: (name: string) => void;
+  listingProvider?: string | null;
+  pendingProviders?: ReadonlySet<string>;
+  memoryOnly?: boolean;
   /**
    * [#550] A load or write in flight (a Retry included). Retry is aria-disabled
    * and its press ignored, never natively disabled, so it keeps keyboard focus.
@@ -164,6 +169,10 @@ export function ProvidersCard({
   editable,
   sourceOrigin,
   credentialStore,
+  onRefreshModels,
+  listingProvider,
+  pendingProviders,
+  memoryOnly = false,
   onRetryCredentials,
   busy = false,
   locked = false,
@@ -465,6 +474,21 @@ export function ProvidersCard({
                     <small className={styles.usedBy}>
                       {usedBy.length > 0 ? `used by ${usedBy.join(', ')}` : 'not routed'}
                     </small>
+                    {applied === null
+                      ? stagedUpdate?.kind === 'provider-add' &&
+                        stagedUpdate.listAfterApply && (
+                          <small className={styles.usedBy}>List models after Apply</small>
+                        )
+                      : onRefreshModels && (
+                          <ProviderListing
+                            provider={provider}
+                            pending={pendingProviders?.has(provider.name) ?? false}
+                            memoryOnly={memoryOnly}
+                            busy={busy || locked}
+                            running={listingProvider === provider.name}
+                            onRefresh={onRefreshModels}
+                          />
+                        )}
                   </Cell>
                   <Cell label="Type" className={styles.metaCell}>
                     {/* [A2] A staged endpoint is classified by the backend on Apply, so

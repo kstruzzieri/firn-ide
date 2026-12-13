@@ -499,6 +499,12 @@ func TestRetryCredentialsPromptsForLockedRows(t *testing.T) {
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) > storeQuietTimeout {
 			sawPromptTimeout++
 		}
+		if account == acctC {
+			if !quietRead(ctx) {
+				t.Error("already resolved row prompted on retry")
+			}
+			return "sk-c", nil
+		}
 		if account == acctA {
 			return "sk-a", nil
 		}
@@ -519,8 +525,8 @@ func TestRetryCredentialsPromptsForLockedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RetryCredentials: %v", err)
 	}
-	if len(gotAccounts) != 2 || gotAccounts[0] != acctA || gotAccounts[1] != acctB {
-		t.Fatalf("prompted accounts = %v, want [%s %s]", gotAccounts, acctA, acctB)
+	if len(gotAccounts) != 3 || gotAccounts[0] != acctA || gotAccounts[1] != acctB || gotAccounts[2] != acctC {
+		t.Fatal("expected both locked rows first, then a quiet refresh of the remaining row")
 	}
 	if sawPromptTimeout != 2 {
 		t.Fatalf("sawPromptTimeout = %d, want 2", sawPromptTimeout)
@@ -1927,8 +1933,8 @@ func TestQuietRefreshMarksItsGetsQuiet(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(quiet) != 4 || !quiet[0] || !quiet[1] || !quiet[2] || quiet[3] {
-		t.Fatalf("quiet per Get = %v, want three quiet Settings reads, then one prompting retry", quiet)
+	if len(quiet) != 6 || !quiet[0] || !quiet[1] || !quiet[2] || quiet[3] || !quiet[4] || !quiet[5] {
+		t.Fatalf("quiet per Get = %v, want three quiet Settings reads, then one prompting retry and two quiet reads", quiet)
 	}
 }
 

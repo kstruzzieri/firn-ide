@@ -16,6 +16,7 @@
 import {
   CAPABILITY_NAMES,
   MAX_DIAGNOSTICS,
+  MAX_LISTING_MODELS,
   FORBIDDEN_IDENTIFIER_RUNES,
   MAX_ENDPOINT_BYTES,
   MAX_PROFILE_DESCRIPTION_BYTES,
@@ -33,6 +34,8 @@ import {
   isCanonicalCapabilities,
   isCleanIdentifier,
   isIdentifier,
+  isListingCursor,
+  readListedModels,
   isOneOf,
   isOptionalModelNumber,
   isRecord,
@@ -54,6 +57,7 @@ import {
   type SettingsState,
   type ThinkMode,
 } from './golem';
+import { listingEndpoint, listingKind } from './providerPresets';
 
 /** §5.6: key values (a literal or a `${NAME}` reference) are 1..4096 UTF-8 bytes. */
 export const MAX_KEY_VALUE_BYTES = 4096;
@@ -143,7 +147,13 @@ export type KeyDestination = 'store' | 'file';
 export type Change =
   | RouteChange
   | { kind: 'route-unassign'; useCase: string }
-  | { kind: 'provider-add'; name: string; endpoint: string; apiFormat?: APIFormat }
+  | {
+      kind: 'provider-add';
+      name: string;
+      endpoint: string;
+      apiFormat?: APIFormat;
+      listAfterApply?: true;
+    }
   | { kind: 'provider-update'; name: string; endpoint?: string; apiFormat?: APIFormat }
   | { kind: 'provider-remove'; name: string; deleteStoredKey?: true }
   | { kind: 'provider-key-set'; name: string }
@@ -191,9 +201,10 @@ export interface ApplyChallenge {
  * Which flow a consent prompt belongs to. `settings-apply` answers a pending
  * write and settles the draft; `grant-only` approves destinations for the
  * ACTIVE configuration and writes nothing, so it must never settle a draft or
- * clear the key vault (spec D13, F17).
+ * clear the key vault (spec D13, F17). A listing approves one destination
+ * and confirms only the pending Refresh.
  */
-export type ConsentPromptIntent = 'settings-apply' | 'grant-only';
+export type ConsentPromptIntent = 'settings-apply' | 'grant-only' | 'listing';
 
 /**
  * The closed grant-only outcome (spec D13). No projection, no diagnostics, no
@@ -225,11 +236,28 @@ export type ConsentOutcome = 'unchanged' | 'recorded' | 'uncertain';
 export type CredentialOutcome = 'unchanged' | 'applied' | 'partial' | 'uncertain';
 export type ApplyConflictKind = 'target' | 'profile_source' | 'challenge';
 
+const LISTING_OUTCOMES = ['listed', 'failed', 'unsupported', 'skipped', 'cancelled'] as const;
+
+export interface ListingOutcome {
+  provider: string;
+  outcome: (typeof LISTING_OUTCOMES)[number];
+}
+
+export type RefreshGolemProviderModelsResult =
+  | { status: 'consent_required'; challenge: ApplyChallenge }
+  | { status: 'completed'; projection: SettingsProjection; listingOutcomes: [ListingOutcome] }
+  | { status: 'busy' | 'conflict' | 'unavailable' | 'uncertain' };
+
+export type ReadGolemListingPageResult =
+  | { status: 'ok'; models: string[]; next?: string }
+  | { status: 'conflict' | 'unavailable' };
+
 export type SettingsApplyResult =
   | {
       status: 'applied';
       projection: SettingsProjection;
       warning?: 'durability_uncertain';
+      listingOutcomes?: ListingOutcome[];
       credentialOutcome?: CredentialOutcome;
     }
   | { status: 'consent_required'; challenge: ApplyChallenge }
@@ -530,14 +558,24 @@ function readChange(value: unknown): Change | null {
       if (!hasOnlyKeys(value, ['kind', 'useCase']) || !isIdentifier(value.useCase)) return null;
       return { kind: 'route-unassign', useCase: value.useCase };
     case 'provider-add': {
-      if (!hasOnlyKeys(value, ['kind', 'name', 'endpoint', 'apiFormat'])) return null;
+      if (!hasOnlyKeys(value, ['kind', 'name', 'endpoint', 'apiFormat', 'listAfterApply']))
+        return null;
       if (!isIdentifier(value.name) || !isEndpoint(value.endpoint)) return null;
       const apiFormat = readOptional(value, 'apiFormat', (entry) =>
         isOneOf(entry, API_FORMATS) ? entry : null
       );
       if (apiFormat === null) return null;
+      if (
+        hasPresentKey(value, 'listAfterApply') &&
+        (value.listAfterApply !== true ||
+          !apiFormat.present ||
+          !listingEndpoint(value.endpoint) ||
+          listingKind(value.endpoint, apiFormat.value) === 'none')
+      )
+        return null;
       return {
         kind: 'provider-add',
+        ...(value.listAfterApply === true ? { listAfterApply: true as const } : {}),
         name: value.name,
         endpoint: value.endpoint,
         ...(apiFormat.present ? { apiFormat: apiFormat.value } : {}),
@@ -724,7 +762,7 @@ export function parseConfirmSettingsApplyRequest(
 
 /** Which optional members each status owns; every other member must be absent. */
 const RESULT_MEMBERS: Record<string, readonly string[]> = {
-  applied: ['projection', 'warning', 'credentialOutcome'],
+  applied: ['projection', 'warning', 'credentialOutcome', 'listingOutcomes'],
   consent_required: ['challenge'],
   drop_confirmation_required: ['drops'],
   conflict: ['conflict', 'projection', 'consentOutcome', 'credentialOutcome'],
@@ -767,6 +805,76 @@ function readApplyChallenge(value: unknown): ApplyChallenge | null {
   );
   if (destinations === null || destinations.length === 0) return null;
   return { token: value.token, expiresAt: value.expiresAt as number, destinations };
+}
+
+function parseListingOutcomes(value: unknown): ListingOutcome[] {
+  const outcomes = readCappedArray(value, MAX_PROJECTION_ENTRIES, (row) => {
+    if (
+      !isRecord(row) ||
+      !hasOnlyKeys(row, ['provider', 'outcome']) ||
+      !isIdentifier(row.provider) ||
+      !isOneOf(row.outcome, LISTING_OUTCOMES)
+    )
+      return null;
+    return { provider: row.provider, outcome: row.outcome };
+  });
+  if (!outcomes?.length || new Set(outcomes.map((row) => row.provider)).size !== outcomes.length)
+    return contractError();
+  return outcomes;
+}
+
+export function parseRefreshGolemProviderModelsResult(
+  value: unknown
+): RefreshGolemProviderModelsResult {
+  if (!isRecord(value)) return contractError();
+  const { status } = value;
+  switch (status) {
+    case 'busy':
+    case 'conflict':
+    case 'unavailable':
+    case 'uncertain':
+      if (!hasOnlyKeys(value, ['status'])) return contractError();
+      return { status };
+    case 'consent_required': {
+      if (!hasOnlyKeys(value, ['status', 'challenge'])) return contractError();
+      const challenge = readApplyChallenge(value.challenge);
+      if (!challenge || challenge.destinations.length !== 1) return contractError();
+      const [destination] = challenge.destinations;
+      if (
+        destination.model !== '' ||
+        destination.provenance.length !== 1 ||
+        !isOneOf(destination.provenance[0], ['listing/openai-compat', 'listing/ollama']) ||
+        !listingEndpoint(destination.endpoint)
+      )
+        return contractError();
+      return { status, challenge };
+    }
+    case 'completed': {
+      if (!hasOnlyKeys(value, ['status', 'projection', 'listingOutcomes'])) return contractError();
+      const outcomes = parseListingOutcomes(value.listingOutcomes);
+      if (outcomes.length !== 1) return contractError();
+      return {
+        status,
+        projection: parseSettingsProjection(value.projection),
+        listingOutcomes: [outcomes[0]],
+      };
+    }
+    default:
+      return contractError();
+  }
+}
+
+export function parseReadGolemListingPageResult(value: unknown): ReadGolemListingPageResult {
+  if (!isRecord(value)) return contractError();
+  const { status, next } = value;
+  if ((status === 'conflict' || status === 'unavailable') && hasOnlyKeys(value, ['status']))
+    return { status };
+  if (status !== 'ok' || !hasOnlyKeys(value, ['status', 'models', 'next'])) return contractError();
+  const models = readListedModels(value.models);
+  if (!models?.length) return contractError();
+  if (next === undefined) return { status, models };
+  if (models.length !== MAX_LISTING_MODELS || !isListingCursor(next)) return contractError();
+  return { status, models, next };
 }
 
 function readDropSets(value: unknown): ChangeDropSet[] | null {
@@ -822,12 +930,16 @@ export function parseSettingsApplyResult(value: unknown): SettingsApplyResult {
       if (!hasPresentKey(value, 'projection')) return contractError();
       const projection = parseSettingsProjection(value.projection);
       const credentialOutcome = readOptionalCredentialOutcome(value);
+      const listingOutcomes = hasPresentKey(value, 'listingOutcomes')
+        ? parseListingOutcomes(value.listingOutcomes)
+        : undefined;
       const hasWarning = hasPresentKey(value, 'warning');
       if (hasWarning && value.warning !== 'durability_uncertain') return contractError();
       return {
         status: 'applied',
         projection,
         ...(hasWarning ? { warning: 'durability_uncertain' as const } : {}),
+        ...(listingOutcomes ? { listingOutcomes } : {}),
         ...(credentialOutcome !== undefined ? { credentialOutcome } : {}),
       };
     }
@@ -952,8 +1064,12 @@ export function parseProfileDraftProjection(value: unknown): ProfileDraftProject
       (provider) =>
         provider.credentialState !== 'none' ||
         provider.credentialSource !== 'none' ||
-        provider.keyMigratable
-    )
+        provider.keyMigratable ||
+        provider.listingState !== undefined ||
+        provider.listingFailure !== undefined ||
+        provider.listing !== undefined
+    ) ||
+    projection.models.some((model) => model.access !== undefined)
   )
     return contractError();
   return {

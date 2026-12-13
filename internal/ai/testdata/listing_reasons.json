@@ -1,0 +1,12 @@
+{
+  "listing_unsupported": "This provider does not list its models. Add one by its exact name.",
+  "auth_failed": "the provider refused access",
+  "rate_limited": "the provider is rate limiting requests",
+  "rejected": "the provider rejected the request",
+  "timeout": "the request timed out",
+  "unreachable": "the provider could not be reached",
+  "server_error": "the provider reported a server error",
+  "malformed_response": "the provider returned an unreadable list",
+  "save_failed": "the new list could not be saved",
+  "no_result": "no usable result"
+}

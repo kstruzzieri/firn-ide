@@ -801,7 +801,33 @@ export interface ProviderListing {
   listedAt?: string;
   models: string[];
   total: number;
+  /** Names withheld by validation, independent of paging. */
+  truncated: number;
+  next?: string;
 }
+
+const LISTING_STATES = [
+  'ready',
+  'no_list',
+  'key_unavailable',
+  'store_unavailable',
+  'invalid_target',
+] as const;
+export type ListingState = (typeof LISTING_STATES)[number];
+
+export const LISTING_FAILURE_REASONS = {
+  listing_unsupported: 'This provider does not list its models. Add one by its exact name.',
+  auth_failed: 'the provider refused access',
+  rate_limited: 'the provider is rate limiting requests',
+  rejected: 'the provider rejected the request',
+  timeout: 'the request timed out',
+  unreachable: 'the provider could not be reached',
+  server_error: 'the provider reported a server error',
+  malformed_response: 'the provider returned an unreadable list',
+  save_failed: 'the new list could not be saved',
+  no_result: 'no usable result',
+} as const;
+export type ListingFailure = keyof typeof LISTING_FAILURE_REASONS;
 
 export interface ModelProjection {
   role: string;
@@ -860,6 +886,8 @@ export interface ProviderProjection {
   keyMigratable: boolean;
   /** [#459] The current key's listing; absent when none or the key is not held. */
   listing?: ProviderListing;
+  listingState?: ListingState;
+  listingFailure?: ListingFailure;
 }
 
 export interface SettingsDiagnostic {
@@ -1355,25 +1383,53 @@ function readAccess(value: unknown): ModelAccess | null {
   return presentKeys<ModelAccess>(value, keys);
 }
 
+// Mirror unsafeListingID in internal/ai/evidence_projection.go.
+const UNSAFE_LISTING_ID =
+  /(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|AIza[0-9a-z_-]{20}|xox[baprs]-|AKIA[A-Z0-9]{16}|Bearer[:=]|(?:api[_-]?key|token|secret|password)=)|%(?:25|2e|2f|5c|00)|:\/\//iu;
+
+// The producer also checks names against secrets, which never reach the UI.
+// Keep names intact: a repaired name could refer to a different model.
+export function readListedModels(value: unknown): string[] | null {
+  const models = readCappedArray(value, MAX_LISTING_MODELS, (name) => {
+    if (
+      !isIdentifier(name) ||
+      /[\s\\\p{Cs}]|^~|^[a-zA-Z]:/u.test(name) ||
+      UNSAFE_LISTING_ID.test(name)
+    )
+      return null;
+    if (name.split('/').some((part) => !part || part === '.' || part === '..')) return null;
+    return name;
+  });
+  return models && new Set(models).size === models.length ? models : null;
+}
+
+export const isListingCursor = (value: unknown): value is string =>
+  isCleanIdentifier(value, 256) && value !== '';
+
 function readListing(value: unknown): ProviderListing | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['listedAt', 'models', 'total'])) return null;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['listedAt', 'models', 'total', 'truncated', 'next']))
+    return null;
   if (!isOptionalTime(value, 'listedAt')) return null;
-  const { total } = value;
-  const models = readCappedArray(value.models, MAX_LISTING_MODELS, (model) =>
-    isIdentifier(model) ? model : null
-  );
-  // Total counts every listed model; the list shows at most the bound of them.
+  const { total, truncated, next } = value;
+  const models = readListedModels(value.models);
   if (
     models === null ||
     typeof total !== 'number' ||
-    !Number.isInteger(total) ||
-    total < models.length
+    !Number.isSafeInteger(total) ||
+    typeof truncated !== 'number' ||
+    !Number.isSafeInteger(truncated) ||
+    truncated < 0 ||
+    models.length !== Math.min(total - truncated, MAX_LISTING_MODELS)
   )
+    return null;
+  if (total - truncated > MAX_LISTING_MODELS ? !isListingCursor(next) : next !== undefined)
     return null;
   return {
     ...(hasPresentKey(value, 'listedAt') ? { listedAt: value.listedAt as string } : {}),
     models,
     total,
+    truncated,
+    ...(typeof next === 'string' ? { next } : {}),
   };
 }
 
@@ -1557,7 +1613,18 @@ function readProvider(value: unknown): ProviderProjection | null {
       'credentialSource',
       'keyMigratable',
       'listing',
+      'listingState',
+      'listingFailure',
     ])
+  )
+    return null;
+  const { listingState, listingFailure } = value;
+  if (listingState !== undefined && !isOneOf(listingState, LISTING_STATES)) return null;
+  if (listingState !== 'ready' && (listingFailure !== undefined || hasPresentKey(value, 'listing')))
+    return null;
+  if (
+    listingFailure !== undefined &&
+    (typeof listingFailure !== 'string' || !Object.hasOwn(LISTING_FAILURE_REASONS, listingFailure))
   )
     return null;
   let listing: ProviderListing | undefined;
@@ -1599,6 +1666,8 @@ function readProvider(value: unknown): ProviderProjection | null {
     credentialSource,
     keyMigratable,
     ...(listing === undefined ? {} : { listing }),
+    ...(listingState === undefined ? {} : { listingState }),
+    ...(listingFailure === undefined ? {} : { listingFailure: listingFailure as ListingFailure }),
   };
 }
 

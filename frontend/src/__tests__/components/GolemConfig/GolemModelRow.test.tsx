@@ -18,6 +18,7 @@ import { derivedFacts } from '../../helpers/capabilityFacts';
 
 jest.mock('../../../wails/bindings', () => ({
   ReloadGolemSettings: jest.fn(),
+  RefreshGolemProviderModels: jest.fn(),
   RetryGolemCredentials: jest.fn(),
   ApplyGolemSettings: jest.fn(),
   CreateGolemSettings: jest.fn(),
@@ -34,6 +35,7 @@ import {
   ListGolemProfiles,
   PrepareGolemDestinationGrants,
   ReloadGolemSettings,
+  RefreshGolemProviderModels,
   RetryGolemCredentials,
 } from '../../../wails/bindings';
 
@@ -206,7 +208,7 @@ describe('#459 evidence in Golem Configuration', () => {
     expect(ApplyGolemSettings).not.toHaveBeenCalled();
   });
 
-  it('keeps AccessLine visible when migrating an unchanged key to Keychain and falls back when Clear key disables the input', async () => {
+  it('masks access and the listing during Clear key, then preserves both on an unchanged migration', async () => {
     const reload = hybrid();
     reload.projection.credentialStore = { backend: 'keychain', state: 'available' };
     current(reload).access = { state: 'refused', status: 403, at: '2026-10-25T16:00:00Z' };
@@ -214,19 +216,29 @@ describe('#459 evidence in Golem Configuration', () => {
       (entry) => entry.name === 'llamacpp'
     )!;
     provider.keyMigratable = true;
+    provider.listingState = 'ready';
+    provider.listing = {
+      total: 1,
+      models: ['org/one'],
+      truncated: 0,
+      listedAt: new Date(2026, 9, 20, 12).toISOString().replace('.000Z', 'Z'),
+    };
     provider.credentialSource = 'file';
     provider.credentialState = 'available';
     await mount(reload);
 
     await userEvent.click(screen.getByRole('button', { name: 'Edit provider llamacpp' }));
     await userEvent.click(screen.getByLabelText(/Clear/));
-    await userEvent.click(screen.getByRole('button', { name: /Review access/ }));
     expect(screen.getByLabelText('New API key')).toBeDisabled();
-    expect(screen.getByRole('group', { name: /llamacpp/ })).toHaveFocus();
+    expect(golemCard()).not.toHaveTextContent('Provider refused');
+    expect(screen.queryByRole('button', { name: /Review access/ })).toBeNull();
+    expect(screen.queryByText('1 model listed on 2026-10-20')).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(golemCard()).toHaveTextContent(/Provider refused.*403/);
 
     await userEvent.click(screen.getByRole('button', { name: /Move to Keychain/i }));
     expect(golemCard()).toHaveTextContent(/Provider refused.*403/);
+    expect(screen.getByText('1 model listed on 2026-10-20')).toBeVisible();
   });
 
   it('keeps the previewed card open when clicking non-button text inside the detail strip', async () => {
@@ -1360,6 +1372,73 @@ describe('#435: the picker during a credential Retry', () => {
     );
     return reload;
   }
+
+  it('rebuilds the row, open picker, popup and Details when the same revision returns a different key', async () => {
+    const before = lockedHybrid();
+    const after = hybrid();
+    const provider = (view: Reload) =>
+      (view.projection.providers as ProviderProjection[]).find((p) => p.name === 'llamacpp')!;
+    const selected = (view: Reload) =>
+      (view.projection.models as ModelProjection[]).find((model) => model.role === 'fast')!;
+    for (const view of [before, after]) {
+      Object.assign(provider(view), {
+        credentialState: 'available',
+        credentialSource: 'env',
+        listingState: 'ready',
+      });
+    }
+    provider(before).listing = {
+      models: ['only-before'],
+      total: 1,
+      truncated: 0,
+      listedAt: new Date(2026, 9, 20, 12).toISOString().replace('.000Z', 'Z'),
+    };
+    provider(before).listingFailure = 'timeout';
+    selected(before).access = { state: 'refused', status: 403 };
+    selected(before).capabilityFacts.evidence[4] = {
+      capability: 'tool_call',
+      state: 'yes',
+      source: 'probe',
+      method: 'chat-stream-tools',
+      checkedAt: '2026-10-20T16:00:00Z',
+    };
+    let finish!: (value: unknown) => void;
+    (RetryGolemCredentials as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    await mount(before);
+    expect(golemCard()).toHaveTextContent('Provider refused');
+    expect(screen.getByTestId('provider-row-llamacpp')).toHaveTextContent(
+      'Showing the list from 2026-10-20.'
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Retry stored key for provider commandcode' })
+    );
+    const fold = await openPicker();
+    const toggle = within(fold).getByRole('button', { name: /Details of qwen3.6/ });
+    await userEvent.click(toggle);
+    const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    const option = optionNamed(within(fold).getByRole('listbox'), selected(before).modelName);
+    act(() => option.focus());
+    expect(panel).toHaveTextContent('with a streamed test request');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('with a streamed test request');
+    await act(async () => finish(after.projection));
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(panel).not.toHaveTextContent('with a streamed test request');
+    expect(screen.getByRole('tooltip')).not.toHaveTextContent('with a streamed test request');
+    expect(golemCard()).not.toHaveTextContent('Provider refused');
+    expect(option).toHaveFocus();
+    expect(screen.getByTestId('provider-row-llamacpp')).toHaveTextContent(
+      'Not listed with this key yet'
+    );
+    expect(screen.getByTestId('provider-row-llamacpp')).not.toHaveTextContent(
+      'Showing the list from'
+    );
+    expect(RefreshGolemProviderModels).not.toHaveBeenCalled();
+    expect(ApplyGolemSettings).not.toHaveBeenCalled();
+  });
 
   it('[#459] refreshes an open editor and its baseline when Retry returns new evidence', async () => {
     const reload = lockedHybrid();

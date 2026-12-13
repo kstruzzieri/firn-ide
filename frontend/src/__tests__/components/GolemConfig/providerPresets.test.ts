@@ -1,5 +1,6 @@
 import {
   CUSTOM_PRESET_ID,
+  listingKind,
   PROVIDER_PRESETS,
   type ProviderPreset,
 } from '../../../components/GolemConfig/providerPresets';
@@ -12,6 +13,21 @@ import { API_FORMATS, isIdentifier } from '../../../types/golem';
 describe('provider preset coverage', () => {
   const enabled = PROVIDER_PRESETS.filter((preset) => preset.disabledReason === undefined);
   const hosted = enabled.filter((preset) => preset.id !== CUSTOM_PRESET_ID);
+
+  it('matches the canonical base and format, independent of name, with one rule per destination', () => {
+    const pairs = new Set<string>();
+    for (const preset of PROVIDER_PRESETS) {
+      if (!preset.apiFormat || !preset.endpoint) continue;
+      const key = `${preset.apiFormat} ${new URL(preset.endpoint).href}`;
+      expect(pairs.has(key)).toBe(false);
+      pairs.add(key);
+      expect(listingKind(preset.endpoint + '/', preset.apiFormat)).toBe(preset.listing);
+    }
+    expect(listingKind('https://OPENROUTER.ai:443/api/', 'openai-compat')).toBe('catalog');
+    expect(listingKind('https://openrouter.ai/api', 'ollama')).toBe('unknown');
+    expect(listingKind('https://openrouter.ai', 'openai-compat')).toBe('unknown');
+    expect(listingKind('https://openrouter.ai/api?some=query', 'openai-compat')).toBe('unknown');
+  });
 
   it('ends with exactly one Custom preset', () => {
     expect(PROVIDER_PRESETS.filter((preset) => preset.id === CUSTOM_PRESET_ID)).toHaveLength(1);

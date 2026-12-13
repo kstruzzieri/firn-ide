@@ -512,14 +512,23 @@ func (s *Service) credentialRowsLocked() ([]credentialRow, bool) {
 // answer, so neither that row nor any later one is published, and the summary
 // counts only what was answered. Must be called with NO Service lock held.
 //
-// It returns the key bytes it read, by account, each with the ticket of its
-// read: for the calling Settings or Reload's own projection only (#459), which
-// uses one only while the cache still holds that read as the account's found
-// answer (stillFound). The caller never keeps them.
-func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) (found transientKeys) {
+// Return the observations including definitive misses, with their tickets.
+// The caller rechecks each ticket before projection or explicit listing.
+func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, prompt bool, batch uint64) transientKeys {
+	prompts := 0
+	if prompt {
+		prompts = len(rows)
+	}
+	return s.refreshCredentialBatch(ctx, rows, prompts, batch)
+}
+
+// Only the prefix chosen for Retry may prompt. Read the remaining accounts
+// quietly in the same batch so a locked item still controls the summary.
+func (s *Service) refreshCredentialBatch(ctx context.Context, rows []credentialRow, prompts int, batch uint64) (found transientKeys) {
 	if ctx.Err() != nil {
 		return nil // ended before it began: no store call, nothing published
 	}
+	found = make(transientKeys)
 	summary := ""
 	var at uint64 // the ticket of the latest answer the summary counts
 	var itemLockedAt uint64
@@ -529,10 +538,10 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			summary, at = storeLocked, itemLockedAt
 		}
 		if summary != "" {
-			s.creds.publishStoreState(batch, at, summary, prompt)
+			s.creds.publishStoreState(batch, at, summary, prompts > 0)
 		}
 	}()
-	if !prompt {
+	if prompts == 0 {
 		at = s.creds.begin()
 		probeCtx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
 		summary = s.credStore.Probe(probeCtx)
@@ -551,6 +560,7 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			for _, row := range rows {
 				if row.StoreEligible {
 					s.creds.publish(row.Account, batch, at, credEntry{State: credUnavailable}, false)
+					found[row.Account] = foundRead{read: at}
 				}
 			}
 			return
@@ -561,11 +571,12 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 		}
 	}
 
-	timeout := storeQuietTimeout
-	if prompt {
-		timeout = storePromptTimeout
-	}
 	for i, row := range rows {
+		prompt := i < prompts
+		timeout := storeQuietTimeout
+		if prompt {
+			timeout = storePromptTimeout
+		}
 		if !row.StoreEligible {
 			continue
 		}
@@ -593,16 +604,15 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
 			s.creds.publish(row.Account, batch, read, credEntry{State: credFound, Key: val, prompted: prompt}, false)
-			if found == nil {
-				found = transientKeys{}
-			}
 			found[row.Account] = foundRead{key: val, read: read}
 		case errors.Is(err, ErrCredentialNotFound):
 			summary, at = storeAvailable, read
 			s.creds.reached(read, summary)
 			s.creds.publish(row.Account, batch, read, credEntry{State: credNotFound}, false)
+			found[row.Account] = foundRead{read: read}
 		case errors.Is(err, ErrCredentialStoreUnavailable):
 			s.creds.publish(row.Account, batch, read, credEntry{State: credUnavailable}, false)
+			found[row.Account] = foundRead{read: read}
 			if summary == "" {
 				summary, at = storeUnavailable, read
 			}
@@ -627,26 +637,34 @@ func (s *Service) refreshCredentials(ctx context.Context, rows []credentialRow, 
 	return found
 }
 
-// foundRead is one key a store read or write produced, for one call's
-// projection (#459). read is the nonzero ticket of that read or write.
-// The key remains usable only while stillFound recognizes that ticket.
+// foundRead is an observation for just this operation. An empty key stands
+// only for a confirmed miss or definitively absent credential backend.
 type foundRead struct {
 	key  string
 	read uint64
 }
 
-// transientKeys are the key bytes one Settings, Reload or Apply call read or
-// wrote, by account. They are used for that call's capability explanation
-// only, so the current key's access and listing show for a provider whose
-// key the cache keeps no bytes for; they are never cached, kept in a snapshot,
-// projected or logged.
+// transientKeys are scoped to one operation and its projection. Non-agent
+// bytes are never cached, kept in a snapshot, projected or logged.
 type transientKeys map[string]foundRead
 
-// stillFound is the keys whose ticket c still holds (credentialCache.stillFound).
+// current verifies positive and negative observations against the same
+// write windows. Missing, skipped and inconclusive reads have no ticket.
+func (r foundRead) current(c *credentialCache, account string) bool {
+	if r.key != "" {
+		return c.stillFound(account, r.read)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.entries[account].State
+	return r.read != 0 && !c.inWindow[account] && (state == credNotFound || state == credUnavailable) && c.written[account] == r.read
+}
+
+// stillFound retains the observations whose tickets the cache still holds.
 func (k transientKeys) stillFound(c *credentialCache) transientKeys {
 	var out transientKeys
 	for account, key := range k {
-		if c.stillFound(account, key.read) {
+		if key.current(c, account) {
 			if out == nil {
 				out = transientKeys{}
 			}

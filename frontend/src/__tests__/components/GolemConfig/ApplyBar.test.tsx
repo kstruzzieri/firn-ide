@@ -451,3 +451,34 @@ describe('changeChipLabel for provider key changes', () => {
     );
   });
 });
+
+it('keeps opted-in providers visible and names the wait when Apply requests lists', () => {
+  const add: Change = {
+    kind: 'provider-add',
+    name: 'hosted',
+    endpoint: 'https://example.test',
+    apiFormat: 'openai-compat',
+    listAfterApply: true,
+  };
+  render(
+    <ApplyBar
+      source={{ kind: 'applied' }}
+      changes={[add]}
+      reach={[]}
+      count={1}
+      blocked={null}
+      locked
+      discardLocked
+      busy
+      listing
+      onApply={jest.fn()}
+      onDiscard={jest.fn()}
+      onOpenChange={jest.fn()}
+      onOpenSource={jest.fn()}
+    />
+  );
+  expect(
+    screen.getByRole('button', { name: 'hosted · new provider · List models after Apply' })
+  ).toBeDisabled();
+  expect(screen.getByText('Applying and requesting model lists…')).toBeVisible();
+});

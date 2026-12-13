@@ -108,6 +108,8 @@ describe('adapter routing', () => {
     ['ListGolemProfiles', []],
     ['LoadGolemProfile', ['profile-id']],
     ['PrepareGolemDestinationGrants', []],
+    ['ReadGolemListingPage', [{ provider: 'hosted', revision: 'rev', cursor: 'opaque' }]],
+    ['RefreshGolemProviderModels', [{ provider: 'hosted', revision: 'rev' }]],
     ['ReloadGolemSettings', []],
     ['RetryGolemCredentials', ['llama-swap']],
     ['RunGolemTurn', [{ request: 'turn' }]],

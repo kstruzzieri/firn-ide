@@ -1,0 +1,214 @@
+package ai
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kstruzzieri/go-llm/config"
+	"github.com/kstruzzieri/go-llm/configview"
+	"github.com/kstruzzieri/go-llm/fingerprint"
+)
+
+type listingView struct {
+	state, failure string
+	snapshot       *ProviderListing
+}
+
+// ListingPageResult is an offline continuation. Only ok carries any names,
+// and only an incomplete page carries another single-use cursor.
+type ListingPageResult struct {
+	Status string   `json:"status"`
+	Models []string `json:"models,omitempty"`
+	Next   string   `json:"next,omitempty"`
+}
+
+// A binding is an equality check for session-only state. It is never sent
+// to the page, persisted, or used to address an account in go-llm.
+type listingBinding [sha256.Size]byte
+
+var listingSessionKey = sync.OnceValue(func() [32]byte {
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	return key
+})
+
+func bindingForListing(name string, pc config.ProviderConfig) listingBinding {
+	key := listingSessionKey()
+	mac := hmac.New(sha256.New, key[:])
+	endpoint, _, _ := NormalizeEndpoint(pc.BaseURL)
+	format := pc.APIFormat
+	if format == "" {
+		format = fingerprint.AdapterOllama
+	}
+	for _, part := range []string{name, endpoint, format, pc.APIKey} {
+		_, _ = mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(part))))
+		_, _ = mac.Write([]byte(part))
+	}
+	return listingBinding(mac.Sum(nil))
+}
+
+type listingCursor struct {
+	provider string
+	binding  listingBinding
+	listedAt time.Time
+	digest   [sha256.Size]byte
+	offset   int
+	expires  time.Time
+}
+
+type listingFailure struct {
+	binding    listingBinding
+	hasListing bool
+	listedAt   time.Time
+	code       string
+}
+
+// The session stores neither credentials nor model lists. e.mu guards
+// access, including the read that validates a continuation.
+type listingSession struct {
+	cursors  map[string]listingCursor
+	failures map[string]listingFailure
+}
+
+// A failed attempt applies only to the previously observed store winner.
+// A success or an intervening publication (including by a CLI) supersedes it.
+func (e *evidenceStore) recordListing(name string, pc config.ProviderConfig, before configview.ListingExplanation, failure string, source fingerprint.EvidenceWriter) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	w, ok := source.(*listingPublisher)
+	if !ok || !w.current(e) {
+		return
+	}
+	if failure == "" {
+		delete(e.listings.failures, name)
+		return
+	}
+	if failure != "save_failed" && !slices.Contains(listingReasons, failure) {
+		failure = "no_result"
+	}
+	if e.listings.failures == nil {
+		e.listings.failures = make(map[string]listingFailure)
+	}
+	e.listings.failures[name] = listingFailure{
+		binding: bindingForListing(name, pc), listedAt: before.ListedAt,
+		hasListing: before.HasListing, code: failure,
+	}
+}
+
+func (s *listingSession) prune(providers map[string]config.ProviderConfig, now time.Time) {
+	maps.DeleteFunc(s.failures, func(name string, f listingFailure) bool {
+		pc, ok := providers[name]
+		return !ok || (!strings.Contains(pc.APIKey, "${") && bindingForListing(name, pc) != f.binding)
+	})
+	maps.DeleteFunc(s.cursors, func(_ string, c listingCursor) bool {
+		pc, ok := providers[c.provider]
+		return !ok || !now.Before(c.expires) || bindingForListing(c.provider, pc) != c.binding
+	})
+}
+
+func (e *evidenceStore) readListing(ctx context.Context, cfg config.Config, name string, reader fingerprint.EvidenceReader, secret func(string) bool) (listingView, error) {
+	pc := cfg.Providers[name]
+	if listingKind(pc.BaseURL, pc.APIFormat) == "none" {
+		return listingView{state: "no_list"}, nil
+	}
+	if _, ok := listingTargetFor(&cfg, name); !ok {
+		return listingView{state: "invalid_target"}, nil
+	}
+	if strings.Contains(pc.APIKey, "${") {
+		return listingView{state: "key_unavailable"}, nil
+	}
+	if reader == nil {
+		return listingView{state: "store_unavailable"}, nil
+	}
+	exp, err := configview.ExplainListing(ctx, cfg, reader, name)
+	if err != nil {
+		return listingView{state: "store_unavailable"}, err
+	}
+	if exp.Unavailable != "" {
+		return listingView{state: "key_unavailable"}, nil
+	}
+	l, digest := projectListing(exp, pc.APIKey, secret, 0)
+	view := listingView{state: "ready", snapshot: l}
+	if e != nil {
+		c := listingCursor{provider: name, binding: bindingForListing(name, pc), listedAt: exp.ListedAt, digest: digest}
+		if f, ok := e.listings.failures[name]; ok {
+			if f.binding == c.binding && f.hasListing == exp.HasListing && f.listedAt.Equal(exp.ListedAt) {
+				view.failure = f.code
+			} else {
+				delete(e.listings.failures, name)
+			}
+		}
+		if l != nil {
+			e.nextPage(l, c)
+		}
+	}
+	return view, nil
+}
+
+const maxListingCursors = 2 * maxProjectionEntries
+
+func (e *evidenceStore) nextPage(l *ProviderListing, c listingCursor) {
+	c.offset += len(l.Models)
+	if c.offset >= l.Total-l.Truncated {
+		return
+	}
+	cursors := e.listings.cursors
+	if cursors == nil {
+		cursors = make(map[string]listingCursor)
+		e.listings.cursors = cursors
+	}
+	if len(cursors) >= maxListingCursors {
+		var oldest string
+		for id, other := range cursors {
+			if oldest == "" || other.expires.Before(cursors[oldest].expires) {
+				oldest = id
+			}
+		}
+		delete(cursors, oldest)
+	}
+	c.expires = e.now().Add(10 * time.Minute)
+	l.Next = newChallengeToken()
+	cursors[l.Next] = c
+}
+
+func (e *evidenceStore) listingPage(ctx context.Context, cfg config.Config, name, cursor string) (ListingPageResult, error) {
+	result := ListingPageResult{Status: "conflict"}
+	e.read(ctx, func(reader fingerprint.EvidenceReader, _ string) {
+		if reader == nil {
+			result.Status = "unavailable"
+			return
+		}
+		c, ok := e.listings.cursors[cursor]
+		delete(e.listings.cursors, cursor)
+		pc, exists := cfg.Providers[name]
+		if !ok || c.provider != name || !exists || !e.now().Before(c.expires) || c.binding != bindingForListing(name, pc) {
+			return
+		}
+		exp, err := configview.ExplainListing(ctx, cfg, reader, name)
+		if err != nil {
+			result.Status = "unavailable"
+			return
+		}
+		if !exp.HasListing || !exp.ListedAt.Equal(c.listedAt) {
+			return
+		}
+		l, digest := projectListing(exp, pc.APIKey, cfg.SecretMatcher(), c.offset)
+		if l == nil || len(l.Models) == 0 || digest != c.digest {
+			return
+		}
+		e.nextPage(l, c)
+		result = ListingPageResult{Status: "ok", Models: l.Models, Next: l.Next}
+	})
+	if err := ctx.Err(); err != nil {
+		return ListingPageResult{}, err
+	}
+	return result, nil
+}

@@ -893,6 +893,24 @@ export function ReadFile(path: string): $CancellablePromise<filesystem$0.FileCon
 }
 
 /**
+ * ReadGolemListingPage continues an already saved list without contacting the provider.
+ */
+export function ReadGolemListingPage(req: ai$0.ListingPageRequest): $CancellablePromise<ai$0.ListingPageResult> {
+    return $Call.ByID(3674315698, req).then(($result: any) => {
+        return $$createType50($result);
+    });
+}
+
+/**
+ * RefreshGolemProviderModels lists one applied provider, subject to approval.
+ */
+export function RefreshGolemProviderModels(req: ai$0.RefreshProviderModelsRequest): $CancellablePromise<ai$0.RefreshProviderModelsResult> {
+    return $Call.ByID(1923939659, req).then(($result: any) => {
+        return $$createType51($result);
+    });
+}
+
+/**
  * ReloadGolemSettings rebuilds the effective configuration snapshot under the
  * idle barrier. Busy=true reports a rejected reload with the unchanged
  * current projection.
@@ -900,7 +918,7 @@ export function ReadFile(path: string): $CancellablePromise<filesystem$0.FileCon
  */
 export function ReloadGolemSettings(): $CancellablePromise<ai$0.SettingsReloadResult> {
     return $Call.ByID(1366669581).then(($result: any) => {
-        return $$createType50($result);
+        return $$createType52($result);
     });
 }
 
@@ -978,7 +996,7 @@ export function RetryGolemCredentials(provider: string): $CancellablePromise<ai$
  */
 export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.TurnAdmission> {
     return $Call.ByID(2592072505, req).then(($result: any) => {
-        return $$createType51($result);
+        return $$createType53($result);
     });
 }
 
@@ -993,7 +1011,7 @@ export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.Tu
  */
 export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $CancellablePromise<ai$0.GolemProfileSaveResult> {
     return $Call.ByID(354391537, req).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType54($result);
     });
 }
 
@@ -1003,7 +1021,7 @@ export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $Cancel
  */
 export function SaveRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(2441820046, profile).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType55($result);
     });
 }
 
@@ -1025,7 +1043,7 @@ export function SaveWorkspaceState(state: workspace$0.State): $CancellablePromis
  */
 export function SearchWorkspace(request: search$0.SearchRequest): $CancellablePromise<search$0.SearchResponse> {
     return $Call.ByID(99753730, request).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType56($result);
     });
 }
 
@@ -1124,7 +1142,7 @@ export function UnpinRunProfile(id: string): $CancellablePromise<void> {
  */
 export function ValidateRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(162550721, profile).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType55($result);
     });
 }
 
@@ -1195,8 +1213,10 @@ const $$createType46 = filesystem$0.FileEntry.createFrom;
 const $$createType47 = $Create.Array($$createType46);
 const $$createType48 = filesystem$0.FileContent.createFrom;
 const $$createType49 = $Create.Nullable($$createType48);
-const $$createType50 = ai$0.SettingsReloadResult.createFrom;
-const $$createType51 = ai$0.TurnAdmission.createFrom;
-const $$createType52 = ai$0.GolemProfileSaveResult.createFrom;
-const $$createType53 = runprofile$0.ValidationResult.createFrom;
-const $$createType54 = search$0.SearchResponse.createFrom;
+const $$createType50 = ai$0.ListingPageResult.createFrom;
+const $$createType51 = ai$0.RefreshProviderModelsResult.createFrom;
+const $$createType52 = ai$0.SettingsReloadResult.createFrom;
+const $$createType53 = ai$0.TurnAdmission.createFrom;
+const $$createType54 = ai$0.GolemProfileSaveResult.createFrom;
+const $$createType55 = runprofile$0.ValidationResult.createFrom;
+const $$createType56 = search$0.SearchResponse.createFrom;

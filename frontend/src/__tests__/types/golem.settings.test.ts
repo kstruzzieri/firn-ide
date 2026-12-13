@@ -1,6 +1,9 @@
 import fs from 'fs';
 import path from 'path';
+import listingReasons from '../../../../internal/ai/testdata/listing_reasons.json';
 import {
+  LISTING_FAILURE_REASONS,
+  MAX_LISTING_MODELS,
   parseSettingsProjection,
   parseSettingsReloadResult,
   GolemContractError,
@@ -713,10 +716,12 @@ describe('parseSettingsProjection', () => {
       at: '2026-10-29T12:00:00Z',
       status: 403,
     };
+    (value.providers as Record<string, unknown>[])[0].listingState = 'ready';
     (value.providers as Record<string, unknown>[])[0].listing = {
       listedAt: '2026-12-01T09:30:00Z',
       models: ['zai-org/GLM-5.2'],
       total: 812,
+      truncated: 811,
     };
     (value.models as Record<string, unknown>[])[0].unlistedFacts = {
       caps: ['chat', 'stream'],
@@ -737,6 +742,7 @@ describe('parseSettingsProjection', () => {
       listedAt: '2026-12-01T09:30:00Z',
       models: ['zai-org/GLM-5.2'],
       total: 812,
+      truncated: 811,
     });
   });
 
@@ -830,5 +836,92 @@ describe('cross-language contract corpus', () => {
     } else {
       expect(() => parseSettingsProjection(entry.projection)).toThrow(GolemContractError);
     }
+  });
+});
+
+describe('readable listing evidence', () => {
+  const read = (fields: Record<string, unknown>) => {
+    const v = validProjection();
+    Object.assign((v.providers as Record<string, unknown>[])[0], fields);
+    return parseSettingsProjection(v).providers[0];
+  };
+  const empty = { total: 0, truncated: 0, models: [] };
+  const ready = { listingState: 'ready' };
+  const models = Array.from({ length: MAX_LISTING_MODELS }, (_, i) => 'org/name:' + i);
+
+  it('shares the closed failure vocabulary and copy with the producer', () => {
+    expect(LISTING_FAILURE_REASONS).toEqual(listingReasons);
+    for (const reason of Object.keys(listingReasons)) {
+      expect(read({ ...ready, listingFailure: reason }).listingFailure).toBe(reason);
+    }
+    for (const reason of [null, '', 'toString', 'remote error']) {
+      expect(() => read({ ...ready, listingFailure: reason })).toThrow(GolemContractError);
+    }
+  });
+
+  it('preserves absence, a committed empty list, omissions and offline continuation separately', () => {
+    expect(read(ready).listing).toBeUndefined();
+    expect(read({ ...ready, listing: empty }).listing).toEqual(empty);
+    const full = { total: 501, truncated: 1, models };
+    expect(read({ ...ready, listing: full }).listing).toEqual(full);
+    const more = { ...full, total: 502, next: 'opaque' };
+    expect(read({ ...ready, listing: more, listingFailure: 'timeout' }).listing).toEqual(more);
+    for (const listing of [
+      { ...full, next: 'wrong' },
+      { ...more, next: '' },
+      { ...more, next: 'a'.repeat(257) },
+      { ...more, next: undefined },
+      { ...empty, total: 1 },
+      { ...empty, truncated: -1 },
+      { ...empty, truncated: null },
+      { ...empty, total: 1.5 },
+      { ...empty, owner: 'unexpected' },
+      { ...empty, total: 2, models: ['dup', 'dup'] },
+    ])
+      expect(() => read({ ...ready, listing })).toThrow(GolemContractError);
+  });
+
+  it.each(['key_unavailable', 'store_unavailable', 'no_list', 'invalid_target'])(
+    'hides account fields for %s',
+    (listingState) => {
+      expect(read({ listingState }).listingState).toBe(listingState);
+      expect(() => read({ listingState, listing: empty })).toThrow(GolemContractError);
+      expect(() => read({ listingState, listingFailure: 'rejected' })).toThrow(GolemContractError);
+    }
+  );
+
+  it('refuses a missing or unrecognised state on a listing', () => {
+    for (const listingState of [undefined, null, 'unknown']) {
+      expect(() => read({ listingState, listing: empty })).toThrow(GolemContractError);
+    }
+  });
+
+  it.each([
+    '../private',
+    'a//b',
+    '/a',
+    'a/.',
+    '~/.config',
+    'C:/x',
+    'a\\b',
+    'https://x',
+    'a%2fb',
+    'a%5Cb',
+    'a%252fb',
+    'a/%2e%2e/b',
+    'a%00b',
+    'org/sk-example',
+    'org/token=echo',
+    'ghp_sample',
+    'github_pat_example',
+    'Bearer:example',
+    'new model',
+    'a\u200bb',
+    '\ud800',
+    'é'.repeat(129),
+  ])('rejects unsafe IDs intact (%p)', (model) => {
+    expect(() => read({ ...ready, listing: { total: 1, truncated: 0, models: [model] } })).toThrow(
+      GolemContractError
+    );
   });
 });

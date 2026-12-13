@@ -725,6 +725,30 @@ func (a *App) ReloadGolemSettings() (ai.SettingsReloadResult, error) {
 	return result, nil
 }
 
+// RefreshGolemProviderModels lists one applied provider, subject to approval.
+func (a *App) RefreshGolemProviderModels(req ai.RefreshProviderModelsRequest) (ai.RefreshProviderModelsResult, error) {
+	if a.aiService == nil {
+		return ai.RefreshProviderModelsResult{}, a.golemError(errGolemUnavailable)
+	}
+	result, err := a.aiService.RefreshProviderModels(req)
+	if err != nil {
+		return ai.RefreshProviderModelsResult{}, a.golemError(err)
+	}
+	return result, nil
+}
+
+// ReadGolemListingPage continues an already saved list without contacting the provider.
+func (a *App) ReadGolemListingPage(req ai.ListingPageRequest) (ai.ListingPageResult, error) {
+	if a.aiService == nil {
+		return ai.ListingPageResult{}, a.golemError(errGolemUnavailable)
+	}
+	result, err := a.aiService.ReadListingPage(req)
+	if err != nil {
+		return ai.ListingPageResult{}, a.golemError(err)
+	}
+	return result, nil
+}
+
 // RetryGolemCredentials prompts the OS credential store for any locked
 // provider entries without reloading models.json or swapping the snapshot,
 // reading provider (the row whose Retry was used) first.
