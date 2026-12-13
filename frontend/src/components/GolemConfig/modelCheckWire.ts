@@ -11,7 +11,7 @@ import {
   type SettingsProjection,
 } from '../../types/golem';
 import { listingEndpoint, PROVIDER_PRESETS } from '../../types/providerPresets';
-import type { CheckPlanResult, CheckRunResult } from './modelDiscovery';
+import type { CheckPlanResult, CheckRunResult, NamedFailure } from './modelDiscovery';
 
 const positive = (n: unknown): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
@@ -159,14 +159,14 @@ export function readCheckRun(value: unknown): CheckRunResult {
   return { status, projection, eligible, detail, memoryOnly };
 }
 
-export function readNamedResult(value: unknown): SettingsProjection | null {
+export function readNamedResult(value: unknown): SettingsProjection | NamedFailure {
   if (!isRecord(value)) return contractError();
   if (value.status === 'completed' && hasOnlyKeys(value, ['status', 'projection']))
     return parseSettingsProjection(value.projection);
   if (
     hasOnlyKeys(value, ['status']) &&
-    isOneOf(value.status, ['unavailable', 'invalid', 'conflict', 'busy', 'save_failed'])
+    isOneOf(value.status, ['unavailable', 'invalid', 'conflict', 'busy', 'save_failed'] as const)
   )
-    return null;
+    return value.status;
   return contractError();
 }

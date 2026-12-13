@@ -5684,7 +5684,7 @@ describe('#496 shared model band', () => {
       onUnstagedChange: jest.fn(),
       golem: picker ? { applies: true, onNotListed: jest.fn() } : undefined,
     };
-    const addName = jest.fn().mockResolvedValue(true);
+    const addName = jest.fn().mockResolvedValue('completed');
     const discovery: ModelDiscovery = {
       choices: [unchecked, chosen],
       pending: new Set(),
@@ -5797,6 +5797,15 @@ describe('#496 shared model band', () => {
     }
   );
 
+  it('folds case for search but permits an exact name with different case', async () => {
+    const { addName } = editor(true);
+    await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
+    await userEvent.type(screen.getByLabelText('Filter models'), 'Org/Ready');
+    expect(screen.getByRole('option', { name: /org\/ready/ })).toBeVisible();
+    await userEvent.click(screen.getByRole('option', { name: /by its exact name/ }));
+    expect(addName).toHaveBeenCalledWith('hosted', 'Org/Ready');
+  });
+
   it('requires an explicit provider, validates exact names and reports a failed add', async () => {
     const { addName, discovery } = editor(true);
     const filter = screen.getByLabelText('Filter models');
@@ -5811,7 +5820,7 @@ describe('#496 shared model band', () => {
     expect(screen.getByText(/Enter a valid model name/)).toBeVisible();
     await userEvent.clear(filter);
     await userEvent.type(filter, 'test/new');
-    addName.mockResolvedValueOnce(false);
+    addName.mockResolvedValueOnce('invalid');
     await userEvent.click(screen.getByRole('option', { name: /by its exact name/ }));
     expect(await screen.findByText(/Could not add this model/)).toBeVisible();
     expect(discovery.plan).not.toHaveBeenCalled();

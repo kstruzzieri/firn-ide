@@ -21,7 +21,7 @@ import {
   TYPE_DERIVED_CAPABILITIES,
 } from '../../types/golemConfig';
 import { readCheckPlan, readCheckRun, readNamedResult } from './modelCheckWire';
-import type { CheckRunResult, ModelDiscovery } from './modelDiscovery';
+import type { CheckRunResult, ModelDiscovery, NamedFailure, RetryCheck } from './modelDiscovery';
 import { maskProviderEvidence } from './listingResults';
 import { selectorKey } from './modelRows';
 
@@ -121,9 +121,9 @@ async function continuations(source: SettingsProjection) {
 }
 
 function cancel(token: string) {
-  void CancelGolemModelCheck(token)
-    .then(parseCancelSettingsApplyResult)
-    .catch(() => undefined);
+  return CancelGolemModelCheck(token)
+    .then((value) => parseCancelSettingsApplyResult(value).status === 'cancelled')
+    .catch(() => false);
 }
 
 export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
@@ -133,6 +133,7 @@ export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
     source: SettingsProjection | null;
     epoch: number;
     extra?: ModelProjection[];
+    retryCheck?: RetryCheck;
   }>({ source, epoch: 0 });
   if (view.source !== source) setView({ source, epoch: view.epoch + 1 });
   const [retry] = useState(() => new WeakSet<SettingsProjection>());
@@ -183,20 +184,34 @@ export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
   });
   const loading = !!source && more(source) && !view.extra;
   useEffect(() => {
-    if (!open || !source || !loading) return;
+    if (!open || !source || !loading || opts.busy) return;
     const ctrl = new AbortController();
     void readPages(source, ctrl.signal);
     return () => ctrl.abort();
-  }, [source, open, loading]);
+  }, [source, open, loading, opts.busy]);
   if (!source?.revision || source.readOnly || !source.editable || source.state !== 'ready')
     return null;
   const revision = source.revision;
 
-  const update = async (next: SettingsProjection, current: () => boolean) => {
+  const update = async (
+    next: SettingsProjection,
+    current: () => boolean,
+    reset?: RetryCheck | true
+  ) => {
     if (next.revision !== revision) throw new Error();
     const extra = more(next) ? await load(next) : [];
     if (!current()) return false;
-    setView({ source: next, extra, epoch: view.epoch });
+    // A stale plan can be the first sign of an OS key rotation. Retire
+    // both editors' state. Only the originating editor can ask again,
+    // and only for a selector still visible on the new binding.
+    const retryCheck =
+      reset &&
+      reset !== true &&
+      [...next.models, ...inline(next), ...extra].some((m) => selectorKey(m) === reset.selector)
+        ? reset
+        : undefined;
+    setView({ source: next, extra, epoch: view.epoch + (reset ? 1 : 0), retryCheck });
+    if (reset && !retryCheck) opts.notice('The model list changed. Select a model again.');
     opts.publish(next);
     return true;
   };
@@ -215,6 +230,7 @@ export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
     busy: opts.busy,
     checking: opts.checking,
     epoch: view.epoch,
+    retryCheck: view.retryCheck,
     announce: opts.announce,
     cancel,
     async plan(req) {
@@ -231,14 +247,15 @@ export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
         }
         if (result.status === 'fresh' || result.status === 'listing_required') {
           const next = parseSettingsProjection(await GetGolemSettings());
-          if (current()) await update(next, current);
+          if (current())
+            await update(next, current, result.status === 'listing_required' ? true : undefined);
         }
         return result;
       } catch {
         return { status: 'unavailable' };
       }
     },
-    run(token) {
+    run(token, retryCheck) {
       return write<CheckRunResult>(
         async (current) => {
           try {
@@ -248,7 +265,15 @@ export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
               if (!(await update(result.projection, current))) return { status: 'cancelled' };
             } else if (result.status === 'plan_stale' || result.status === 'cancelled') {
               const next = parseSettingsProjection(await GetGolemSettings());
-              if (!current() || !(await update(next, current))) return { status: 'cancelled' };
+              if (
+                !current() ||
+                !(await update(
+                  next,
+                  current,
+                  result.status === 'plan_stale' ? retryCheck : undefined
+                ))
+              )
+                return { status: 'cancelled' };
             }
             return result;
           } catch {
@@ -264,20 +289,21 @@ export function useDiscoveryActions(opts: Options): ModelDiscovery | null {
       );
     },
     addName(provider, model) {
-      if (pending.has(provider) || !readListedModels([model])) return Promise.resolve(false);
-      return write(async (current) => {
+      if (pending.has(provider) || !readListedModels([model])) return Promise.resolve('invalid');
+      return write<'completed' | NamedFailure>(async (current) => {
         try {
           const next = readNamedResult(await AddGolemNamedModel({ provider, model, revision }));
-          return !!next && current() && (await update(next, current));
+          if (typeof next === 'string') return next;
+          return current() && (await update(next, current)) ? 'completed' : 'conflict';
         } catch {
           if (current())
             await opts.recover(
               new Set([provider]),
               'Could not confirm the named model. Review the list before trying again.'
             );
-          return false;
+          return 'no_result';
         }
-      }, false);
+      }, 'busy');
     },
   };
 }

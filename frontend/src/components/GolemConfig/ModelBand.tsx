@@ -38,7 +38,7 @@ import {
   type RouteProjection,
 } from '../../types/golem';
 import { providerMove, shortfallLine, type FloorShortfall } from '../../types/golemConfig';
-import { useModelDiscovery } from './modelDiscovery';
+import { useModelDiscovery, type NamedFailure } from './modelDiscovery';
 import { ModelCheckPrompt } from './ModelCheckPrompt';
 import { CapabilityContext } from './capabilityContext';
 import { FloorWarnings } from './CapabilityDetails';
@@ -114,6 +114,15 @@ const contextTitle = (model: ModelProjection): string | undefined =>
   model.contextWindow === undefined
     ? undefined
     : `${model.contextWindow.toLocaleString('en-US')} tokens`;
+
+const nameError: Record<NamedFailure, string> = {
+  invalid: 'Could not add this model. Check its name and provider, then try again.',
+  busy: 'Wait for the current operation to finish, then add this model again.',
+  conflict: 'Settings changed. Reload settings before adding this model.',
+  save_failed: 'Could not save this model name. Check the capability store and try again.',
+  unavailable: 'Cannot add this model. Review the provider and capability store.',
+  no_result: 'Could not confirm the named model. Review the list before trying again.',
+};
 
 export interface ModelBandProps {
   /** DOM id root; the grid is `<id>-grid` and its cards `<id>-card-N`. */
@@ -249,12 +258,12 @@ export function ModelBand({
   const [active, setActive] = useState(0);
   // An explicit choice stays pinned by selector while new evidence moves it
   // between groups. Walking, by contrast, never plans or selects anything.
-  const [inspection, inspect] = useState<{ key: string; prompt: boolean }>();
+  const [inspection, inspect] = useState<{ key: string; prompt: boolean; retryForce?: boolean }>();
   const [seenEpoch, setSeenEpoch] = useState(discovery?.epoch);
   const [seenProvider, setSeenProvider] = useState(provider);
   const providerRef = useRef<HTMLSelectElement>(null);
   const [returnTo, setReturnTo] = useState<string>();
-  const [addFailed, setAddFailed] = useState(false);
+  const [addFailed, setAddFailed] = useState<NamedFailure>();
   const addRequest = useRef<symbol>(undefined);
   useEffect(
     () => () => {
@@ -276,9 +285,16 @@ export function ModelBand({
     setSeenEpoch(discovery?.epoch);
     setActive(0);
     setPreviewing(false);
-    inspect(undefined);
+    const retry = discovery?.retryCheck;
+    const match =
+      retry?.editor === id && seenEpoch !== discovery?.epoch
+        ? models.find((m) => selectorKey(m) === retry.selector)
+        : undefined;
+    inspect(
+      match && retry ? { key: optionKey(match), prompt: true, retryForce: retry.force } : undefined
+    );
     setReturnTo(undefined);
-    setAddFailed(false);
+    setAddFailed(undefined);
   }
   // A later pointer request replaces the filter (render-phase adjustment).
   if (queryRequest !== undefined && queryRequest.nonce !== seenQuery) {
@@ -383,8 +399,8 @@ export function ModelBand({
     providers.some(
       (entry) => entry.listingState !== undefined && (!provider || entry.name === provider)
     );
-  const exact = (live || golem ? judged : eligible).some(
-    (row) => row.model.modelName.toLowerCase() === needle
+  const exact = (live || golem ? judged : eligible).some((row) =>
+    live ? row.model.modelName === query.trim() : row.model.modelName.toLowerCase() === needle
   );
   const unlisted = needle !== '' && !exact;
   const invalidName = live && unlisted && readListedModels([query.trim()]) === null;
@@ -625,11 +641,11 @@ export function ModelBand({
       const name = query.trim();
       const request = Symbol();
       addRequest.current = request;
-      setAddFailed(false);
+      setAddFailed(undefined);
       void discovery.addName(provider, name).then((added) => {
         if (addRequest.current !== request) return;
-        if (!added) {
-          setAddFailed(true);
+        if (added !== 'completed') {
+          setAddFailed(added);
           return;
         }
         const key = selectorKey({ provider, modelName: name });
@@ -958,7 +974,7 @@ export function ModelBand({
           value={query}
           onChange={(event) => {
             inspect(undefined);
-            setAddFailed(false);
+            setAddFailed(undefined);
             setQuery(event.target.value);
             setActive(0);
             setPreviewing(false);
@@ -1297,7 +1313,7 @@ export function ModelBand({
       )}
       {addFailed && (
         <p className={styles.fieldCaution} role="alert">
-          Could not add this model. Check its name and provider, then try again.
+          {nameError[addFailed]}
         </p>
       )}
       {live && !discovery?.loading && discovery?.pending.has(provider) && (
@@ -1423,6 +1439,10 @@ export function ModelBand({
               {onChecked && (
                 <ModelCheckPrompt
                   key={selectorKey(detail)}
+                  editor={id}
+                  retryForce={
+                    inspection?.key === optionKey(detail) ? inspection.retryForce : undefined
+                  }
                   model={detail}
                   useCase={useCase}
                   apiFormat={providers.find((row) => row.name === detail.provider)?.apiFormat}
@@ -1430,7 +1450,7 @@ export function ModelBand({
                   prompt={
                     inspection?.key === optionKey(detail) &&
                     inspection.prompt &&
-                    shortfalls(detail).length > 0
+                    (inspection.retryForce !== undefined || shortfalls(detail).length > 0)
                   }
                   onReturn={() => {
                     const key = optionKey(detail);

@@ -193,3 +193,67 @@ it('rejects untrusted plan fields and contradictory result flags', () => {
     expect(() => readCheckRun({ ...result, projection })).toThrow();
   }
 });
+
+it.each([true, false])(
+  'retires a stale check and only replans a still-admitted model (present=%s)',
+  async (present) => {
+    api.RunGolemModelCheck.mockResolvedValue({ status: 'plan_stale' });
+    api.GetGolemSettings.mockResolvedValue(
+      present
+        ? settings()
+        : projected({
+            models: ['org/replacement'],
+            choices: [choice('org/replacement')],
+            total: 1,
+            truncated: 0,
+          })
+    );
+    await mount();
+    const filter = picker().getByLabelText('Filter models');
+    fireEvent.change(filter, { target: { value: 'org/new' } });
+    await userEvent.click(picker().getByRole('option', { name: /org\/new-coder/ }));
+    await userEvent.click(await picker().findByRole('button', { name: 'Check and use' }));
+    await waitFor(() => expect(filter).toHaveValue(''));
+    if (present) {
+      expect(await picker().findByRole('heading', { name: 'Check org/new-coder' })).toHaveFocus();
+    } else {
+      expect(picker().getByText('org/replacement')).toBeVisible();
+      expect(picker().queryByText(model)).toBeNull();
+    }
+    expect(api.PlanGolemModelCheck).toHaveBeenCalledTimes(present ? 2 : 1);
+    expect(api.RunGolemModelCheck).toHaveBeenCalledTimes(1);
+    expect(api.ApplyGolemSettings).not.toHaveBeenCalled();
+  }
+);
+
+it('shares an unfinished page through a check that returns busy', async () => {
+  const models = [model, ...Array.from({ length: 499 }, (_, i) => 'item-' + i)];
+  let finish!: (reply: unknown) => void;
+  (api.ReadGolemListingPage as jest.Mock).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  api.RunGolemModelCheck.mockResolvedValue({ status: 'busy' });
+  await mount(projected({ models, total: 501, truncated: 0, next: 'delayed' }));
+  const filter = picker().getByLabelText('Filter models');
+  fireEvent.change(filter, { target: { value: 'org/new' } });
+  await userEvent.click(picker().getByRole('option', { name: /org\/new-coder/ }));
+  await userEvent.click(await picker().findByRole('button', { name: 'Check and use' }));
+  await act(async () => finish({ status: 'ok', models: ['org/last'] }));
+  fireEvent.change(filter, { target: { value: 'org/last' } });
+  expect(await picker().findByText('org/last')).toBeVisible();
+  expect(api.ReadGolemListingPage).toHaveBeenCalledTimes(1);
+}, 15000);
+it.each([
+  ['save_failed', /could not save this model name/i],
+  ['conflict', /settings changed/i],
+])('gives recovery instructions when Add returns %s', async (status, hint) => {
+  api.AddGolemNamedModel.mockResolvedValue({ status });
+  await mount();
+  await userEvent.selectOptions(picker().getByLabelText('Provider'), provider);
+  fireEvent.change(picker().getByLabelText('Filter models'), { target: { value: 'org/another' } });
+  await userEvent.click(picker().getByRole('option', { name: /by its exact name/ }));
+  expect(await picker().findByText(hint)).toBeVisible();
+  expect(api.RunGolemModelCheck).not.toHaveBeenCalled();
+});

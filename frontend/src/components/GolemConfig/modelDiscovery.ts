@@ -43,14 +43,27 @@ export interface CheckRunResult {
   memoryOnly?: boolean;
   projection?: SettingsProjection;
 }
+export type NamedFailure =
+  | 'invalid'
+  | 'busy'
+  | 'save_failed'
+  | 'unavailable'
+  | 'conflict'
+  | 'no_result';
+export interface RetryCheck {
+  editor: string;
+  selector: string;
+  force: boolean;
+}
 export interface ModelDiscovery {
+  retryCheck?: RetryCheck;
   choices: readonly ModelProjection[];
   pending: ReadonlySet<string>;
   busy: boolean;
   checking?: boolean;
   loading: boolean;
   epoch: number;
-  addName: (provider: string, model: string) => Promise<boolean>;
+  addName: (provider: string, model: string) => Promise<'completed' | NamedFailure>;
   plan: (req: {
     provider: string;
     model: string;
@@ -58,8 +71,8 @@ export interface ModelDiscovery {
     force: boolean;
     challengeToken?: string;
   }) => Promise<CheckPlanResult>;
-  run: (token: string) => Promise<CheckRunResult>;
-  cancel: (token: string) => void;
+  run: (token: string, retryCheck: RetryCheck) => Promise<CheckRunResult>;
+  cancel: (token: string) => Promise<boolean>;
   announce: (provider: string, text: string) => void;
 }
 

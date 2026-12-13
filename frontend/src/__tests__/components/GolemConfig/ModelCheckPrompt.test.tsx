@@ -18,7 +18,7 @@ const mockDiscovery = {
   addName: jest.fn(),
   plan: jest.fn(),
   run: jest.fn(),
-  cancel: jest.fn(),
+  cancel: jest.fn().mockResolvedValue(true),
   announce: jest.fn(),
 };
 
@@ -57,6 +57,7 @@ function prompt(eligible = false, open = true) {
     <ModelDiscoveryContext.Provider value={{ ...mockDiscovery }}>
       <CapabilityContext.Provider value={{ changes: [], reviewAccess }}>
         <ModelCheckPrompt
+          editor="test"
           model={model}
           useCase="agent"
           eligible={eligible}
@@ -110,6 +111,7 @@ it.each([
   render(
     <ModelDiscoveryContext.Provider value={mockDiscovery}>
       <ModelCheckPrompt
+        editor="test"
         model={choice}
         useCase={useCase}
         apiFormat="openai-compat"
@@ -129,7 +131,10 @@ it('uses only after an eligible committed check and a new eligible projection', 
   mockDiscovery.run.mockResolvedValue({ status: 'completed', eligible: true });
   const view = render(prompt());
   await userEvent.click(await screen.findByRole('button', { name: 'Check and use' }));
-  expect(mockDiscovery.run).toHaveBeenCalledWith(plan.token);
+  expect(mockDiscovery.run).toHaveBeenCalledWith(
+    plan.token,
+    expect.objectContaining({ editor: 'test', force: false })
+  );
   expect(onUse).not.toHaveBeenCalled();
   view.rerender(prompt(true));
   expect(onUse).toHaveBeenCalledTimes(1);
@@ -164,28 +169,42 @@ it('separates destination approval from the one-model confirmation, and Cancel d
   expect(mockDiscovery.run).not.toHaveBeenCalled();
 });
 
-it('keeps focus on Stop as Escape leaves a running check alone, then never uses a result that raced Stop', async () => {
-  let finish!: (out: CheckRunResult) => void;
-  mockDiscovery.run.mockReturnValue(
-    new Promise<CheckRunResult>((resolve) => {
-      finish = resolve;
-    })
-  );
-  const view = render(prompt());
-  await userEvent.click(await screen.findByRole('button', { name: 'Check and use' }));
-  const stop = screen.getByRole('button', { name: 'Stop' });
-  expect(stop).toHaveFocus();
-  await userEvent.keyboard('{Escape}');
-  expect(mockDiscovery.cancel).not.toHaveBeenCalled();
-  await userEvent.click(stop);
-  fireEvent.click(stop);
-  expect(mockDiscovery.cancel).toHaveBeenCalledTimes(1);
-  expect(mockDiscovery.cancel).toHaveBeenCalledWith(plan.token);
-  await act(async () => finish({ status: 'completed', eligible: true }));
-  view.rerender(prompt(true));
-  expect(onUse).not.toHaveBeenCalled();
-  expect(mockDiscovery.announce).toHaveBeenCalledWith('custom', 'Check stopped.');
-});
+it.each([
+  [
+    { status: 'completed', eligible: true },
+    'The check finished before it could be stopped. The model was not changed.',
+  ],
+  [{ status: 'cancelled' }, 'Check stopped.'],
+  [
+    { status: 'unavailable' },
+    'Could not confirm the result. Review the saved answers before checking again.',
+  ],
+] as const)(
+  'leaves Stop focused on Escape and reports the actual result after Stop (%j)',
+  async (reply, message) => {
+    mockDiscovery.cancel.mockResolvedValue(true);
+    let finish!: (out: CheckRunResult) => void;
+    mockDiscovery.run.mockReturnValue(
+      new Promise<CheckRunResult>((resolve) => {
+        finish = resolve;
+      })
+    );
+    const view = render(prompt());
+    await userEvent.click(await screen.findByRole('button', { name: 'Check and use' }));
+    const stop = screen.getByRole('button', { name: 'Stop' });
+    expect(stop).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(mockDiscovery.cancel).not.toHaveBeenCalled();
+    await userEvent.click(stop);
+    fireEvent.click(stop);
+    expect(mockDiscovery.cancel).toHaveBeenCalledTimes(1);
+    expect(mockDiscovery.cancel).toHaveBeenCalledWith(plan.token);
+    await act(async () => finish(reply));
+    view.rerender(prompt(true));
+    expect(onUse).not.toHaveBeenCalled();
+    expect(mockDiscovery.announce).toHaveBeenCalledWith('custom', message);
+  }
+);
 
 it('replans stale consent once and asks again instead of replaying the request', async () => {
   mockDiscovery.run.mockResolvedValue({ status: 'plan_stale' });
@@ -356,4 +375,21 @@ it('does not move focus back into a prompt when another editor starts work', asy
     </>
   );
   expect(other).toHaveFocus();
+});
+
+it('keeps an unconfirmed Stop distinct from a cancelled run', async () => {
+  mockDiscovery.cancel.mockResolvedValueOnce(false);
+  let finish!: (out: CheckRunResult) => void;
+  mockDiscovery.run.mockReturnValue(
+    new Promise<CheckRunResult>((resolve) => {
+      finish = resolve;
+    })
+  );
+  render(prompt());
+  await userEvent.click(await screen.findByRole('button', { name: 'Check and use' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+  expect(await screen.findByText(/Could not confirm Stop/)).toBeVisible();
+  await act(async () => finish({ status: 'cancelled' }));
+  expect(screen.getByText('Check stopped.')).toBeVisible();
+  expect(onUse).not.toHaveBeenCalled();
 });

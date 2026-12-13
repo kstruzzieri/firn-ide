@@ -2,6 +2,7 @@ import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useStat
 import { EVIDENCE_DETAILS, type APIFormat, type ModelProjection } from '../../types/golem';
 import { USE_CASE_FLOORS } from '../../types/golemConfig';
 import { endpointScope } from '../../utils/golemConsentScope';
+import { selectorKey } from './modelRows';
 import { CapabilityContext } from './capabilityContext';
 import { checkAction, checkResult, UNSAVED } from './golemModel';
 import {
@@ -14,6 +15,8 @@ import {
 import styles from './GolemConfig.module.css';
 
 interface Props {
+  editor: string;
+  retryForce?: boolean;
   model: ModelProjection;
   useCase: string;
   apiFormat?: APIFormat;
@@ -28,7 +31,7 @@ type State =
   | { step: 'planning'; force: boolean; challengeToken?: string; replanned?: boolean }
   | { step: 'approve'; force: boolean; token: string; endpoint: string }
   | { step: 'confirm'; force: boolean; plan: ModelCheckPlan }
-  | { step: 'running'; stopping?: boolean }
+  | { step: 'running'; stopping?: boolean; unconfirmed?: boolean }
   | { step: 'result'; text: string; reviewAccess?: boolean; use?: boolean; blocked?: boolean };
 
 const planMessage: Record<
@@ -153,6 +156,8 @@ export function ModelCheckPrompt(props: Props) {
 }
 
 function Check({
+  editor,
+  retryForce,
   model,
   useCase,
   eligible,
@@ -164,7 +169,9 @@ function Check({
   const context = useContext(CapabilityContext);
   const { provider, modelName } = model;
   const [state, setState] = useState<State>(
-    prompt ? { step: 'planning', force: false } : { step: 'idle' }
+    prompt
+      ? { step: 'planning', force: retryForce ?? false, replanned: retryForce !== undefined }
+      : { step: 'idle' }
   );
   const [wasOpen, setWasOpen] = useState(prompt);
   if (wasOpen !== prompt) {
@@ -266,19 +273,24 @@ function Check({
     used.current = false;
     stopped.current = false;
     setState({ step: 'running' });
-    const reply = await discovery.run(plan.token).catch(() => ({ status: 'unavailable' }) as const);
+    const result: CheckRunResult = await discovery
+      .run(plan.token, { editor, selector: selectorKey(model), force })
+      .catch(() => ({ status: 'unavailable' }) as const);
     if (active.current !== plan.token) return;
     active.current = null;
     // A reply may cross Stop after the library committed its answer. Keep
     // that evidence in the page, but never assign a stopped choice.
-    const result: CheckRunResult = stopped.current ? { status: 'cancelled' } : reply;
-    if (result.status === 'plan_stale') {
+    if (!stopped.current && result.status === 'plan_stale') {
       setState({ step: 'planning', force, replanned: true });
       return;
     }
-    const text = resultMessage(result, plan, modelName, useCase);
+    const text =
+      stopped.current && result.status === 'completed'
+        ? 'The check finished before it could be stopped. The model was not changed.'
+        : resultMessage(result, plan, modelName, useCase);
     const reviewAccess = ['auth_failed', 'refused', 'model_refused'].includes(result.code ?? '');
     const use =
+      !stopped.current &&
       !force &&
       result.status === 'completed' &&
       result.eligible &&
@@ -343,7 +355,11 @@ function Check({
           if (e.key === 'Escape') e.stopPropagation();
         }}
       >
-        {state.stopping ? 'Stopping check…' : `Checking ${modelName}…`}{' '}
+        {state.unconfirmed
+          ? 'Could not confirm Stop. Waiting for the check result.'
+          : state.stopping
+            ? 'Stopping check…'
+            : `Checking ${modelName}…`}{' '}
         <button
           type="button"
           ref={action}
@@ -352,8 +368,17 @@ function Check({
           onClick={() => {
             if (state.stopping || !active.current) return;
             stopped.current = true;
-            discovery.cancel(active.current);
+            const token = active.current;
             setState({ step: 'running', stopping: true });
+            void discovery.cancel(token).then((confirmed) => {
+              if (!confirmed && active.current === token) {
+                setState({ step: 'running', stopping: true, unconfirmed: true });
+                discovery.announce(
+                  provider,
+                  'Could not confirm Stop. Waiting for the check result.'
+                );
+              }
+            });
           }}
         >
           Stop
