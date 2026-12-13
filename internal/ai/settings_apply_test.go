@@ -133,9 +133,10 @@ func validateSettingsApplyResult(r SettingsApplyResult) error {
 		"consentOutcome":    r.ConsentOutcome != "",
 		"credentialOutcome": r.CredentialOutcome != "",
 		"diagnostics":       r.Diagnostics != nil,
+		"listingOutcomes":   r.ListingOutcomes != nil,
 	}
 	allowed := map[string][]string{
-		"applied":                    {"projection", "warning", "credentialOutcome"},
+		"applied":                    {"projection", "warning", "credentialOutcome", "listingOutcomes"},
 		"consent_required":           {"challenge"},
 		"drop_confirmation_required": {"drops"},
 		"conflict":                   {"conflict", "projection", "consentOutcome", "credentialOutcome"},
@@ -171,6 +172,11 @@ func validateSettingsApplyResult(r SettingsApplyResult) error {
 		}
 		if r.Warning != "" && r.Warning != "durability_uncertain" {
 			return fmt.Errorf("warning %q", r.Warning)
+		}
+		if r.ListingOutcomes != nil {
+			if err := validateListingOutcomes(r.ListingOutcomes); err != nil {
+				return err
+			}
 		}
 		return validateSettingsProjection(*r.Projection)
 	case "consent_required":
@@ -224,8 +230,14 @@ func validateProfileDraftProjection(d ProfileDraftProjection) error {
 		return fmt.Errorf("draft state %q", d.State)
 	}
 	for i, p := range d.Providers {
-		if p.CredentialState != "none" || p.CredentialSource != "none" || p.KeyMigratable {
-			return fmt.Errorf("draft provider[%d] carries credential metadata (%q/%q/%v)", i, p.CredentialState, p.CredentialSource, p.KeyMigratable)
+		if p.CredentialState != "none" || p.CredentialSource != "none" || p.KeyMigratable ||
+			p.ListingState != "" || p.ListingFailure != "" || p.Listing != nil {
+			return fmt.Errorf("draft provider[%d] carries credential or listing metadata (%q/%q/%v/%q/%q)", i, p.CredentialState, p.CredentialSource, p.KeyMigratable, p.ListingState, p.ListingFailure)
+		}
+	}
+	for i, m := range d.Models {
+		if m.Access != nil {
+			return fmt.Errorf("draft model[%d] carries access evidence", i)
 		}
 	}
 	return validateSettingsProjection(SettingsProjection{
@@ -404,8 +416,54 @@ func applyResultStructuralCheck(raw json.RawMessage) error {
 			return err
 		}
 	}
+	if _, ok := root["listingOutcomes"]; ok {
+		if err := listingOutcomesStructuralCheck(root, "result"); err != nil {
+			return err
+		}
+	}
 	if _, ok := root["projection"]; ok {
 		return structuralCheck(root["projection"])
+	}
+	return nil
+}
+
+var validListingOutcomeValues = map[string]bool{
+	"listed": true, "unsupported": true, "failed": true, "skipped": true, "cancelled": true,
+}
+
+func validateListingOutcomes(outcomes []ListingOutcome) error {
+	if len(outcomes) == 0 || len(outcomes) > maxProjectionEntries {
+		return fmt.Errorf("listingOutcomes len = %d", len(outcomes))
+	}
+	seen := make(map[string]struct{}, len(outcomes))
+	for i, row := range outcomes {
+		if !contractIdentifier(row.Provider) || !validListingOutcomeValues[row.Outcome] {
+			return fmt.Errorf("listingOutcomes[%d] = %+v", i, row)
+		}
+		if _, dup := seen[row.Provider]; dup {
+			return fmt.Errorf("duplicate listingOutcomes provider %q", row.Provider)
+		}
+		seen[row.Provider] = struct{}{}
+	}
+	return nil
+}
+
+func listingOutcomesStructuralCheck(root map[string]json.RawMessage, where string) error {
+	items, err := contractArrayField(root, "listingOutcomes", where)
+	if err != nil {
+		return err
+	}
+	for i, raw := range items {
+		itemWhere := fmt.Sprintf("%s.listingOutcomes[%d]", where, i)
+		fields, err := contractObject(raw, itemWhere)
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"provider", "outcome"} {
+			if _, err := contractStringField(fields, key, itemWhere); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -707,6 +765,7 @@ func TestApplyCorpusCoversEveryVariant(t *testing.T) {
 	documents := map[string]int{}
 	kinds := map[string]int{}
 	statuses := map[string]int{}
+	listingOutcomeResults := 0
 	listStatuses := map[string]int{}
 	saveStatuses := map[string]int{}
 	saveConflicts := map[string]int{}
@@ -724,9 +783,10 @@ func TestApplyCorpusCoversEveryVariant(t *testing.T) {
 			continue
 		}
 		var probe struct {
-			Status   string `json:"status"`
-			Conflict string `json:"conflict"`
-			Changes  []struct {
+			Status          string            `json:"status"`
+			Conflict        string            `json:"conflict"`
+			ListingOutcomes []json.RawMessage `json:"listingOutcomes"`
+			Changes         []struct {
 				Kind string `json:"kind"`
 			} `json:"changes"`
 		}
@@ -734,6 +794,9 @@ func TestApplyCorpusCoversEveryVariant(t *testing.T) {
 			switch {
 			case fixture.Document == "apply_result" && probe.Status != "":
 				statuses[probe.Status]++
+				if len(probe.ListingOutcomes) > 0 {
+					listingOutcomeResults++
+				}
 			case fixture.Document == "profile_list_result" && probe.Status != "":
 				listStatuses[probe.Status]++
 			case fixture.Document == "profile_save_result" && probe.Status != "":
@@ -768,6 +831,9 @@ func TestApplyCorpusCoversEveryVariant(t *testing.T) {
 		if statuses[status] == 0 {
 			t.Fatalf("corpus accepts no %q result", status)
 		}
+	}
+	if listingOutcomeResults == 0 {
+		t.Fatalf("corpus accepts no applied result with listingOutcomes")
 	}
 	for _, status := range []string{"loaded", "limited", "diagnostics"} {
 		if listStatuses[status] == 0 {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1171,11 +1172,11 @@ func validateSettingsProjection(p SettingsProjection) error {
 	states := map[string]bool{"missing": true, "invalid": true, "limited": true, "ready": true}
 	origins := map[string]bool{"none": true, "env": true, "working_directory": true, "user_config": true, "legacy": true}
 	stores := map[string]bool{
-		"":                         true,
-		capabilityStoreFile:        true,
-		capabilityStoreMemoryOnly:  true,
-		capabilityStoreDisabled:    true,
-		capabilityStoreUnreadable:  true,
+		"":                        true,
+		capabilityStoreFile:       true,
+		capabilityStoreMemoryOnly: true,
+		capabilityStoreDisabled:   true,
+		capabilityStoreUnreadable: true,
 	}
 	if !states[p.State] || !origins[p.SourceOrigin] || !stores[p.CapabilityStore] {
 		return fmt.Errorf("state/source/store %q/%q/%q", p.State, p.SourceOrigin, p.CapabilityStore)
@@ -1274,6 +1275,10 @@ func validateSettingsProjection(p SettingsProjection) error {
 		"store_unchecked": true,
 	}
 	credentialSources := map[string]bool{"none": true, "store": true, "file": true, "env": true}
+	listingStates := map[string]bool{
+		"": true, "ready": true, "no_list": true, "invalid_target": true,
+		"key_unavailable": true, "store_unavailable": true,
+	}
 	for i, projectedProvider := range p.Providers {
 		if !contractIdentifier(projectedProvider.Name) ||
 			len(projectedProvider.Endpoint) > maxProjectionEndpointLen ||
@@ -1283,8 +1288,23 @@ func validateSettingsProjection(p SettingsProjection) error {
 			!classifications[projectedProvider.Classification] ||
 			!apiFormats[projectedProvider.APIFormat] ||
 			!credentials[projectedProvider.CredentialState] ||
-			!credentialSources[projectedProvider.CredentialSource] {
+			!credentialSources[projectedProvider.CredentialSource] ||
+			!listingStates[projectedProvider.ListingState] {
 			return fmt.Errorf("provider[%d] = %+v", i, projectedProvider)
+		}
+		if projectedProvider.ListingState != "ready" && (projectedProvider.ListingFailure != "" || projectedProvider.Listing != nil) {
+			return fmt.Errorf("provider[%d] carries listing metadata in state %q", i, projectedProvider.ListingState)
+		}
+		if projectedProvider.ListingFailure != "" &&
+			projectedProvider.ListingFailure != "save_failed" &&
+			projectedProvider.ListingFailure != "no_result" &&
+			!slices.Contains(listingReasons, projectedProvider.ListingFailure) {
+			return fmt.Errorf("provider[%d] listingFailure = %q", i, projectedProvider.ListingFailure)
+		}
+		if projectedProvider.Listing != nil {
+			if err := validateProviderListing(projectedProvider.Listing); err != nil {
+				return fmt.Errorf("provider[%d].listing: %w", i, err)
+			}
 		}
 		if i > 0 && p.Providers[i-1].Name >= projectedProvider.Name {
 			return fmt.Errorf("providers are not unique canonical name order")
@@ -1587,9 +1607,97 @@ func projectionEntitiesStructuralCheck(root map[string]json.RawMessage, where st
 		if err := contractBoolField(fields, "keyMigratable", where); err != nil {
 			return err
 		}
+		for _, key := range []string{"listingState", "listingFailure"} {
+			if err := nonEmptyOptionalString(fields, key, where); err != nil {
+				return err
+			}
+		}
+		if _, ok := fields["listing"]; ok {
+			if err := providerListingStructuralCheck(fields, where); err != nil {
+				return err
+			}
+		}
 	}
 
 	return diagnosticsStructuralCheck(root, where)
+}
+
+var contractEvidenceTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
+
+func validateProviderListing(l *ProviderListing) error {
+	if l.ListedAt != "" && !contractEvidenceTime.MatchString(l.ListedAt) {
+		return fmt.Errorf("listedAt %q", l.ListedAt)
+	}
+	if l.Total < 0 || l.Truncated < 0 || l.Truncated > l.Total {
+		return fmt.Errorf("counts total=%d truncated=%d", l.Total, l.Truncated)
+	}
+	safe := l.Total - l.Truncated
+	if len(l.Models) != min(safe, maxListingModels) {
+		return fmt.Errorf("models len=%d want %d", len(l.Models), min(safe, maxListingModels))
+	}
+	seen := make(map[string]struct{}, len(l.Models))
+	for i, name := range l.Models {
+		if !listedModelName(name, "") {
+			return fmt.Errorf("models[%d] = %q", i, name)
+		}
+		if _, dup := seen[name]; dup {
+			return fmt.Errorf("duplicate model %q", name)
+		}
+		seen[name] = struct{}{}
+	}
+	if safe > maxListingModels {
+		if !validChallengeTokenShape(l.Next) {
+			return fmt.Errorf("missing or malformed next cursor %q", l.Next)
+		}
+	} else if l.Next != "" {
+		return fmt.Errorf("unexpected next cursor %q", l.Next)
+	}
+	return nil
+}
+
+func contractNonNegativeIntField(object map[string]json.RawMessage, key, where string) error {
+	raw, err := contractField(object, key, where)
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (trimmed[0] < '0' || trimmed[0] > '9') {
+		return fmt.Errorf("%s.%s is not a non-negative integer", where, key)
+	}
+	var value int64
+	if err := json.Unmarshal(trimmed, &value); err != nil || value < 0 {
+		return fmt.Errorf("%s.%s is not a non-negative integer", where, key)
+	}
+	return nil
+}
+
+func providerListingStructuralCheck(fields map[string]json.RawMessage, where string) error {
+	listing, err := contractObjectField(fields, "listing", where)
+	if err != nil {
+		return err
+	}
+	lWhere := where + ".listing"
+	for _, key := range []string{"listedAt", "next"} {
+		if err := nonEmptyOptionalString(listing, key, lWhere); err != nil {
+			return err
+		}
+	}
+	models, err := contractArrayField(listing, "models", lWhere)
+	if err != nil {
+		return err
+	}
+	for i, raw := range models {
+		var name string
+		if err := json.Unmarshal(raw, &name); err != nil {
+			return fmt.Errorf("%s.models[%d] is not a string", lWhere, i)
+		}
+	}
+	for _, key := range []string{"total", "truncated"} {
+		if err := contractNonNegativeIntField(listing, key, lWhere); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // diagnosticsStructuralCheck walks a raw diagnostics array wherever one

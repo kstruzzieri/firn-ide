@@ -256,6 +256,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -458,6 +459,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -769,6 +771,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -1092,6 +1095,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -1413,6 +1417,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -1626,6 +1631,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -2992,6 +2998,7 @@
         "credentialState": "none",
         "endpoint": "https://api.commandcode.ai/provider",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "commandcode"
       },
       {
@@ -3001,6 +3008,7 @@
         "credentialState": "none",
         "endpoint": "http://127.0.0.1:8090",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "llamacpp"
       }
     ],
@@ -3242,6 +3250,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],
@@ -3517,6 +3526,7 @@
         "credentialState": "none",
         "endpoint": "http://localhost:11434",
         "keyMigratable": false,
+        "listingState": "ready",
         "name": "ollama"
       }
     ],

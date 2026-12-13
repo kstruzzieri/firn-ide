@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Golem settings can list models for the current provider key. Choose **List
+  models after Apply** when adding a provider, or **Refresh models** on its
+  saved row. Firn asks for approval before contacting a new remote destination.
+  If a request fails, the row shows the reason and keeps the last list for
+  that key. Listing a model does not verify access or change your routes. (#495)
+
 - When a provider refuses a Golem request, the chat shows its name and the
   status code. It suggests a possible cause for a missing model or a request
   that offered tools. Open model settings shows the failed model's details.
@@ -62,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `capabilities` list, a check the golem CLI saved, a run, what the provider
   reports, go-llm's model catalog or the model type. Firn reads the same
   capability store the golem CLI writes, so an answer golem saved counts in Firn
-  without a restart, and Firn itself never lists or checks a model. An answer
+  without a restart. Reading settings contacts no provider. An answer
   nobody has given reads "not verified", never "no", and Apply refuses a route
   whose model is not verified for what that route needs, as it refuses one that
   lacks it. A hosted model with no `capabilities` list now reads "Tool support

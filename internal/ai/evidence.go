@@ -35,28 +35,21 @@ const (
 const keyNotHeld = "${FIRN_KEY_NOT_HELD}"
 
 // evidenceStore is the Service's handle on go-llm's shared capability store
-// (fingerprint.OpenSharedStore, go-llm#734). Firn writes no evidence to it in
-// #459; opening it does write, as golem's own open does: it creates the file
-// if absent, migrates it to the pinned go-llm's schema and prunes rows past
-// retention. It is opened on the first read, with the bound repository root
-// so a data directory inside the repository degrades to memory-only exactly
-// as Golem treats it, and reopened on the next read after the root changes.
-// A store that fell back to memory or opened disabled is tried again after
-// storeRetryInterval, so a transient failure (a busy migration) does not hide
-// saved answers for the rest of the session. #495 adds its publish here, under
-// mu, so reads and the publish share the one handle.
-//
-// ponytail: a reopen drops a memory-only store's answers. Firn writes none in
-// #459; #496 (checks) revisits this if it keeps session answers there.
+// (fingerprint.OpenSharedStore). Reads and explicit listing publications borrow
+// one handle under mu. Opening validates the current root. A retry or rebind
+// may recover the file, but an equivalent fallback keeps the existing memory
+// store, which holds this session's only copy of its listings and evidence.
 type evidenceStore struct {
 	mu       sync.Mutex
 	getenv   func(string) string
 	now      func() time.Time
 	root     string
+	binding  uint64 // reject a publisher captured before a rebind, even back to the same root
 	store    *fingerprint.SharedStore
 	openedAt time.Time
 	warned   string // the last state logged, so a retry that falls back the same way stays quiet
 	closed   bool
+	listings listingSession // bounded and protected by mu
 }
 
 // storeRetryInterval is how long a memory-only or disabled store is kept
@@ -75,7 +68,12 @@ func (e *evidenceStore) rebind(root string) {
 		return
 	}
 	e.root = root
+	e.binding++
 	e.warned = "" // a new root's fallback is news even when it is the same
+	if e.store != nil && e.store.Status() == fingerprint.StoreMemoryOnly {
+		e.openedAt = time.Time{} // try the new root on the next read
+		return
+	}
 	if err := e.closeLocked(); err != nil {
 		log.Printf("ai: capability store close on rebind failed") // no cause: it can name a path (§5.4)
 	}
@@ -91,12 +89,7 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 		fn(nil, capabilityStoreDisabled)
 		return
 	}
-	if e.store != nil && e.store.Status() != fingerprint.StoreFile && e.now().Sub(e.openedAt) >= storeRetryInterval {
-		if err := e.closeLocked(); err != nil {
-			log.Printf("ai: capability store close before retry failed") // no cause (§5.4)
-		}
-	}
-	if e.store == nil {
+	if e.store == nil || (e.store.Status() != fingerprint.StoreFile && e.now().Sub(e.openedAt) >= storeRetryInterval) {
 		s, err := fingerprint.OpenSharedStore(ctx, e.getenv, e.root)
 		if err != nil {
 			// Misuse only (a nil ctx or getenv); never the normal fallback.
@@ -116,7 +109,18 @@ func (e *evidenceStore) read(ctx context.Context, fn func(fingerprint.EvidenceRe
 			log.Printf("ai: capability store is %s", st)
 		}
 		e.warned = st
-		e.store, e.openedAt = s, e.now()
+		e.openedAt = e.now()
+		if e.store != nil && e.store.Status() == fingerprint.StoreMemoryOnly && s.Status() != fingerprint.StoreFile {
+			// A disabled candidate (e.g. a cancelled open) is no improvement either.
+			if err := s.Close(); err != nil {
+				log.Printf("ai: closing candidate capability store failed")
+			}
+		} else {
+			if err := e.closeLocked(); err != nil {
+				log.Printf("ai: closing replaced capability store failed")
+			}
+			e.store = s
+		}
 	}
 	status := string(e.store.Status())
 	if r := e.store.Log(); r != nil {
@@ -139,6 +143,7 @@ func (e *evidenceStore) closeLocked() error {
 	}
 	err := e.store.Close()
 	e.store = nil
+	e.listings = listingSession{}
 	return err
 }
 
@@ -167,9 +172,8 @@ type modelEvidence struct {
 type capabilityEvidence struct {
 	status string
 	models map[modelSelector]modelEvidence
-	// listings holds each provider's current-key listing, already filtered
-	// for the boundary (projectListing); nil for a provider with none.
-	listings map[string]*ProviderListing
+	// listings carries only filtered identifiers and closed-vocabulary states.
+	listings map[string]listingView
 }
 
 // masks returns the counted yes mask and the known (yes or no) mask for a
@@ -232,7 +236,7 @@ const (
 // explainEvidence explains every model in cfg through go-llm's offline readers
 // (go-llm#736), and what purpose adds: for a page, each listed selector's
 // answers with its lists removed, and each provider's listing. It sends
-// nothing: each reader makes one store read and no other I/O.
+// nothing. Native capability reads also consult the private digest partition.
 //
 // keyFor selects the account whose listing and access may be shown. The
 // capability digest follows the credential the transport actually sends.
@@ -244,6 +248,14 @@ const (
 // only, when non-nil, limits the read to that one selector (a gate that needs
 // one model's answer reads one model).
 func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name string) string,
+	reader fingerprint.EvidenceReader, status string, purpose explainPurpose, only *modelSelector,
+) (capabilityEvidence, error) {
+	return (*evidenceStore)(nil).explainEvidence(ctx, cfg, keyFor, reader, status, purpose, only)
+}
+
+// explainEvidence runs inside read. Standalone callers pass a nil receiver
+// and have no session state.
+func (e *evidenceStore) explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name string) string,
 	reader fingerprint.EvidenceReader, status string, purpose explainPurpose, only *modelSelector,
 ) (capabilityEvidence, error) {
 	ev := capabilityEvidence{status: status, models: map[modelSelector]modelEvidence{}}
@@ -273,13 +285,17 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 		private.Providers[name] = pc
 		// buildProviderOn sends native Ollama requests anonymously, even
 		// on the LAN or with a key in Settings. Its model digest therefore
-		// comes from the anonymous listing before and after a key lookup.
+		// follows the latest anonymous observation, even after a key lookup.
 		if pc.APIFormat == "" || pc.APIFormat == fingerprint.AdapterOllama {
 			pc.APIKey = ""
 		}
 		caller.Providers[name] = pc
 	}
 	catalog := loadCatalog()
+	capabilityReader := reader
+	if reader != nil {
+		capabilityReader = &ollamaDigestReader{EvidenceReader: reader}
+	}
 	var listed map[modelSelector][]string
 	if purpose != forGate {
 		listed = selectorCapabilityOverrides(cfg)
@@ -292,7 +308,7 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 		key := provider.ModelKey{Provider: m.Provider, Model: m.Name}
 		// read is this model's reader: nil once the store has failed it, so
 		// the second read below does not try a store the first could not read.
-		read := reader
+		read := capabilityReader
 		explain := func(c config.Config) (configview.CapabilityExplanation, error) {
 			exp, err := configview.ExplainCapabilities(ctx, c, read, catalog, key)
 			if errors.Is(err, provider.ErrEvidenceUnreadable) {
@@ -332,6 +348,7 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 			// Only a page holding that key needs the separate access read.
 			me.access = nil
 			if purpose == forPage && accountKey != keyNotHeld && read != nil {
+				read = reader // account-specific access uses the unmodified reader
 				account, err := explain(private)
 				if cerr := ctx.Err(); cerr != nil {
 					return capabilityEvidence{}, cerr
@@ -346,19 +363,20 @@ func explainEvidence(ctx context.Context, cfg *config.Config, keyFor func(name s
 	if purpose != forPage {
 		return ev, nil
 	}
-	ev.listings = map[string]*ProviderListing{}
+	ev.listings = make(map[string]listingView, len(private.Providers))
+	if e != nil {
+		e.listings.prune(private.Providers, e.now())
+	}
+	secret := private.SecretMatcher()
 	for name := range private.Providers {
-		exp, err := configview.ExplainListing(ctx, private, reader, name)
-		if errors.Is(err, provider.ErrEvidenceUnreadable) {
-			ev.status = capabilityStoreUnreadable
-			continue
-		}
+		listing, err := e.readListing(ctx, private, name, reader, secret)
 		if cerr := ctx.Err(); cerr != nil {
 			return capabilityEvidence{}, cerr
 		}
-		if err == nil {
-			ev.listings[name] = projectListing(exp, private.Providers[name].APIKey)
+		if errors.Is(err, provider.ErrEvidenceUnreadable) {
+			ev.status = capabilityStoreUnreadable
 		}
+		ev.listings[name] = listing
 	}
 	return ev, nil
 }

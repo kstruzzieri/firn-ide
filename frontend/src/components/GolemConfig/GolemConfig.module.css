@@ -3045,6 +3045,27 @@ select.input {
   color: var(--status-warning);
 }
 
+.cardGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--body-gap);
+}
+
+.listing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-family: var(--font-ui);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.listing > .usedBy {
+  flex-basis: 100%;
+}
+
 .usedBy {
   display: block;
   font-family: var(--font-ui);

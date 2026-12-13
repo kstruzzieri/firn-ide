@@ -37,7 +37,15 @@ import {
 } from '../../types/golemConfig';
 import { formatSettingsDiagnostic, storeName } from '../../utils/settingsDiagnostics';
 import styles from './GolemConfig.module.css';
-import { CUSTOM_PRESET_ID, PROVIDER_PRESETS, keyLine, listingLine } from './providerPresets';
+import {
+  CUSTOM_PRESET_ID,
+  PROVIDER_PRESETS,
+  keyLine,
+  listingLine,
+  listingCost,
+  listingEndpoint,
+  matchingPreset,
+} from './providerPresets';
 import {
   providerChanges,
   type ProviderFields,
@@ -140,6 +148,7 @@ const sameFields = (a: ProviderFields, b: ProviderFields): boolean =>
   a.name === b.name &&
   a.endpoint === b.endpoint &&
   a.apiFormat === b.apiFormat &&
+  a.listAfterApply === b.listAfterApply &&
   a.keyValue === b.keyValue &&
   a.clearKey === b.clearKey;
 
@@ -227,6 +236,7 @@ export function ProviderEditor({
       'openai-compat',
     keyValue: '',
     clearKey: stagedKey?.kind === 'provider-key-clear',
+    listAfterApply: stagedAdd?.listAfterApply === true,
   });
 
   const [fields, setFields] = useState<ProviderFields>(initial);
@@ -299,7 +309,7 @@ export function ProviderEditor({
 
   /** A user edit makes the field theirs: its "from preset" mark goes. */
   const edit = (field: PresetField, next: Partial<ProviderFields>) => {
-    patch(next);
+    patch(field === 'name' ? next : { ...next, listAfterApply: false });
     setFromPreset((marks) => new Set([...marks].filter((mark) => mark !== field)));
   };
 
@@ -317,6 +327,7 @@ export function ProviderEditor({
     setPresetId(next.id);
     patch({
       name: next.name,
+      listAfterApply: false,
       endpoint: next.endpoint,
       ...(next.apiFormat === null ? {} : { apiFormat: next.apiFormat }),
       keyValue: '',
@@ -400,6 +411,19 @@ export function ProviderEditor({
    */
   const showDestination = keyInWorkingDirectory || !isEnvRef;
   const showStoreNote = !keyInWorkingDirectory && !isEnvRef && keyDestination === 'store';
+
+  // A preset is a convenience for filling the form. The action and its cost
+  // always follow the actual address and adapter, including on a staged add.
+  const target = adding ? listingEndpoint(fields.endpoint) : null;
+  const matched = target ? matchingPreset(fields.endpoint, fields.apiFormat) : undefined;
+  const listingHint = () => {
+    const cost = listingCost(fields.apiFormat);
+    if (!fields.listAfterApply || !target) return cost;
+    if (matched?.id === 'commandcode') {
+      return `${target.host} is remote. Apply asks for Golem approval if needed, then requests the model list once. No tokens.`;
+    }
+    return `${target.host} — ${cost} Remote destinations need approval for Golem.`;
+  };
 
   const submit = () => {
     // A name this editor already staged is not a collision with itself.
@@ -783,6 +807,26 @@ export function ProviderEditor({
             </span>
           )}
         </div>
+        {adding && matched?.listing !== 'none' && (
+          <div className={`${styles.field} ${styles.presetField}`}>
+            <label className={styles.checkbox}>
+              <input
+                className={styles.checkboxInput}
+                type="checkbox"
+                aria-describedby={`${id}-listing-hint`}
+                disabled={!target || endpointProblem(fields.endpoint) !== undefined}
+                checked={fields.listAfterApply === true}
+                onChange={(event) => patch({ listAfterApply: event.target.checked })}
+              />
+              <span className={styles.checkboxBox} aria-hidden="true" />
+              List models after Apply
+            </label>
+            <span className={styles.fieldHint} id={`${id}-listing-hint`}>
+              {listingHint()}
+              {matched?.listing === 'catalog' && ' Some models may be outside your plan.'}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Mounted with the editor, before any refusal: a region inserted

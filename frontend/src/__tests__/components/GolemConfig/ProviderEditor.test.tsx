@@ -12,7 +12,7 @@ import {
 } from '../../../components/GolemConfig/providerPresets';
 import * as RoutingCardModule from '../../../components/GolemConfig/RoutingCard';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
-import { KeyVault, type Change } from '../../../types/golemConfig';
+import { KeyVault, parseSettingsApplyRequest, type Change } from '../../../types/golemConfig';
 import type { ProviderProjection } from '../../../types/golem';
 import { expectIdentifierInput } from '../../helpers/identifierInput';
 
@@ -909,6 +909,136 @@ describe('Add provider presets (#322)', () => {
 
   const pick = async (editor: HTMLElement, id: string) =>
     await userEvent.selectOptions(within(editor).getByLabelText('Preset'), id);
+
+  const optIn = () => screen.getByRole('checkbox', { name: 'List models after Apply' });
+
+  it('counts requests and stages one explicit instruction only on the add', async () => {
+    const { editor, onStage } = await openAddForm();
+    await pick(editor, 'commandcode');
+    expect(optIn()).not.toBeChecked();
+    expect(optIn()).toHaveAccessibleDescription('One request. No tokens.');
+    await userEvent.type(within(editor).getByLabelText('New API key'), 'example-key');
+    expect(optIn()).not.toBeChecked();
+    await userEvent.click(optIn());
+    await userEvent.type(within(editor).getByLabelText('Provider name'), '-alias');
+    expect(optIn()).toBeChecked();
+    expect(optIn()).toHaveAccessibleDescription(
+      'api.commandcode.ai is remote. Apply asks for Golem approval if needed, then requests the model list once. No tokens.'
+    );
+    await stage();
+    expect(onStage).toHaveBeenCalledWith(
+      [
+        {
+          kind: 'provider-add',
+          name: 'commandcode-alias',
+          apiFormat: 'openai-compat',
+          endpoint: presetById('commandcode').endpoint,
+          listAfterApply: true,
+        },
+        { kind: 'provider-key-set', name: 'commandcode-alias' },
+      ],
+      []
+    );
+  });
+
+  it('clears on format, endpoint or preset changes and names the actual host', async () => {
+    const { editor } = await openAddForm();
+    await pick(editor, 'commandcode');
+    await userEvent.click(optIn());
+    await userEvent.selectOptions(within(editor).getByLabelText('API format'), 'ollama');
+    expect(optIn()).not.toBeChecked();
+    expect(optIn()).toHaveAccessibleDescription(
+      'Requests /api/tags once, then /api/show once per model. Nothing is generated.'
+    );
+    await userEvent.click(optIn());
+    const endpoint = within(editor).getByLabelText('Endpoint');
+    await userEvent.clear(endpoint);
+    await userEvent.type(endpoint, 'http://new.example:9090/path');
+    expect(optIn()).not.toBeChecked();
+    await userEvent.click(optIn());
+    expect(optIn()).toHaveAccessibleDescription(
+      /new.example:9090.*Remote destinations need approval for Golem\./
+    );
+    await pick(editor, 'ollama');
+    expect(optIn()).not.toBeChecked();
+  });
+
+  it('keeps the opt-in when reopening and treats removing it as a real field change', async () => {
+    const add: Change = {
+      kind: 'provider-add',
+      name: hosted.name,
+      apiFormat: hosted.apiFormat,
+      endpoint: hosted.endpoint,
+      listAfterApply: true,
+    };
+    const { onStage } = renderCard({ providers: [], stagedProviders: [hosted], changes: [add] });
+    await openEditor(hosted.name);
+    expect(optIn()).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeDisabled();
+    await userEvent.click(optIn());
+    await stage();
+    expect(onStage).toHaveBeenCalledWith(
+      [
+        {
+          kind: 'provider-add',
+          name: hosted.name,
+          apiFormat: hosted.apiFormat,
+          endpoint: hosted.endpoint,
+        },
+      ],
+      []
+    );
+  });
+
+  it('offers no opt-in on an applied row', async () => {
+    renderCard();
+    await openEditor();
+    expect(
+      screen.queryByRole('checkbox', { name: 'List models after Apply' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('explains a catalog even for a custom address', async () => {
+    const { editor } = await openAddForm();
+    await userEvent.type(
+      within(editor).getByLabelText('Endpoint'),
+      presetById('openrouter').endpoint
+    );
+    expect(optIn()).toHaveAccessibleDescription(/Some models may be outside your plan\./);
+  });
+
+  it('suppresses a no-list target and refuses a forged opt-in', async () => {
+    const preset = presetById('openai');
+    const property = jest.replaceProperty(preset, 'listing', 'none');
+    try {
+      const { editor } = await openAddForm();
+      await pick(editor, preset.id);
+      expect(
+        screen.queryByRole('checkbox', { name: 'List models after Apply' })
+      ).not.toBeInTheDocument();
+      const add = {
+        kind: 'provider-add',
+        name: preset.name,
+        endpoint: preset.endpoint,
+        apiFormat: preset.apiFormat,
+      };
+      const request = {
+        targetRevision: testRevision,
+        source: { kind: 'applied' },
+        changes: [add],
+        keys: {},
+      };
+      expect(() => parseSettingsApplyRequest(request, 'apply')).not.toThrow();
+      expect(() =>
+        parseSettingsApplyRequest(
+          { ...request, changes: [{ ...add, listAfterApply: true }] },
+          'apply'
+        )
+      ).toThrow();
+    } finally {
+      property.restore();
+    }
+  });
 
   it('makes Preset the first field and starts on Custom with a blank form', async () => {
     const { editor } = await openAddForm();

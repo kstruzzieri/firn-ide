@@ -1,10 +1,13 @@
 package ai
 
 import (
+	"crypto/sha256"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kstruzzieri/go-llm/configview"
 	"github.com/kstruzzieri/go-llm/fingerprint"
@@ -88,9 +91,11 @@ type ModelAccess struct {
 // them, those that read as a model identifier, so a page can say how many it
 // cannot show (#495 decides how).
 type ProviderListing struct {
-	ListedAt string   `json:"listedAt,omitempty"`
-	Models   []string `json:"models"`
-	Total    int      `json:"total"`
+	ListedAt  string   `json:"listedAt,omitempty"`
+	Models    []string `json:"models"`
+	Total     int      `json:"total"`
+	Truncated int      `json:"truncated"` // withheld by validation, not paging
+	Next      string   `json:"next,omitempty"`
 }
 
 // maxListingModels bounds a projected listing.
@@ -259,23 +264,35 @@ func capabilityList(mask provider.Capability) []string {
 	return out
 }
 
-// projectListing keeps, up to the bound, a listing's model names that read as
-// a model identifier: bounded, unchanged by the identifier scrub, no
-// whitespace, not a file path, and not containing the key it was listed
-// under. A namespaced name (zai-org/GLM-5.2) is a model identifier. Total
-// counts every listed model, shown or not.
-func projectListing(l configview.ListingExplanation, key string) *ProviderListing {
+// projectListing filters the whole committed snapshot before slicing it.
+// The continuation digest covers every safe spelling in order, even beyond
+// the current page. A name containing NUL is never a valid identifier.
+func projectListing(l configview.ListingExplanation, key string, secret func(string) bool, start int) (*ProviderListing, [32]byte) {
 	if !l.HasListing {
-		return nil
+		return nil, [32]byte{}
 	}
 	out := &ProviderListing{ListedAt: projectTime(l.ListedAt), Models: []string{}, Total: len(l.Models)}
+	var digest = sha256.New()
+	safe := 0
 	for _, m := range l.Models {
-		if len(out.Models) < maxListingModels && listedModelName(m.Model, key) {
+		if !listedModelName(m.Model, key) || secret(m.Model) {
+			out.Truncated++
+			continue
+		}
+		if safe >= start && len(out.Models) < maxListingModels {
 			out.Models = append(out.Models, m.Model)
 		}
+		_, _ = digest.Write([]byte(m.Model))
+		_, _ = digest.Write([]byte{0})
+		safe++
 	}
-	return out
+	return out, [32]byte(digest.Sum(nil))
 }
+
+// Listing names are untrusted. Reject key-shaped segments even when they
+// do not match a credential loaded by this process, along with URI escapes
+// capable of disguising a path, its separators or a traversal component.
+var unsafeListingID = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|AIza[0-9a-z_-]{20}|xox[baprs]-|AKIA[A-Z0-9]{16}|Bearer[:=]|(?:api[_-]?key|token|secret|password)=)|%(?:25|2e|2f|5c|00)|://`)
 
 // listedModelName reports whether a listed name reads as a model identifier
 // rather than a file path (no leading "/" or "~", no backslash, no drive
@@ -284,7 +301,7 @@ func projectListing(l configview.ListingExplanation, key string) *ProviderListin
 // carry it to the page. The listing's total still counts a dropped name.
 func listedModelName(name, key string) bool {
 	switch {
-	case !validRequestIdentifier(name),
+	case !utf8.ValidString(name), !validRequestIdentifier(name), unsafeListingID.MatchString(name),
 		strings.ContainsFunc(name, unicode.IsSpace),
 		strings.HasPrefix(name, "/"), strings.HasPrefix(name, "~"),
 		strings.Contains(name, `\`),

@@ -363,7 +363,9 @@ type ProviderProjection struct {
 	KeyMigratable    bool   `json:"keyMigratable"`
 	// Listing is the provider's model listing for its current key (#459);
 	// absent when there is none, or Firn does not hold the key.
-	Listing *ProviderListing `json:"listing,omitempty"`
+	Listing        *ProviderListing `json:"listing,omitempty"`
+	ListingState   string           `json:"listingState,omitempty"`
+	ListingFailure string           `json:"listingFailure,omitempty"`
 }
 
 // Diagnostic is one allowlisted configuration finding. SubjectName is a
@@ -766,7 +768,9 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capa
 		default:
 			row.Endpoint, row.Classification = endpoint, "remote"
 		}
-		if l := ev.listings[name]; l != nil {
+		listing := ev.listings[name]
+		row.ListingState, row.ListingFailure = listing.state, listing.failure
+		if l := listing.snapshot; l != nil {
 			c := *l
 			c.Models = slices.Clone(l.Models)
 			row.Listing = &c

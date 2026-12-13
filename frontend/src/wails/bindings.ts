@@ -2,6 +2,8 @@
 import { Call, type CancellablePromise } from '@wailsio/runtime';
 import type {
   ConfirmSettingsApplyRequest,
+  ListingPageRequest,
+  RefreshProviderModelsRequest,
   SaveGolemProfileAsRequest,
   SettingsApplyRequest,
   StatusRequest,
@@ -63,6 +65,8 @@ export const GOLEM_RAW_CALL_IDS = {
   ListGolemProfiles: 2723764165,
   LoadGolemProfile: 1561429884,
   PrepareGolemDestinationGrants: 4086758063,
+  ReadGolemListingPage: 3674315698,
+  RefreshGolemProviderModels: 1923939659,
   ReloadGolemSettings: 1366669581,
   RetryGolemCredentials: 2978155499,
   RunGolemTurn: 2592072505,
@@ -110,6 +114,13 @@ export const ListGolemProfiles = (): CancellablePromise<unknown> =>
 
 export const LoadGolemProfile = (profileID: string): CancellablePromise<unknown> =>
   Call.ByID(GOLEM_RAW_CALL_IDS.LoadGolemProfile, profileID);
+
+export const ReadGolemListingPage = (req: ListingPageRequest): CancellablePromise<unknown> =>
+  Call.ByID(GOLEM_RAW_CALL_IDS.ReadGolemListingPage, req);
+
+export const RefreshGolemProviderModels = (
+  req: RefreshProviderModelsRequest
+): CancellablePromise<unknown> => Call.ByID(GOLEM_RAW_CALL_IDS.RefreshGolemProviderModels, req);
 
 export const ReloadGolemSettings = (): CancellablePromise<unknown> =>
   Call.ByID(GOLEM_RAW_CALL_IDS.ReloadGolemSettings);

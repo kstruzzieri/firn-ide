@@ -81,6 +81,8 @@
   "ReadDirectory",
   "ReadDirectoryShallow",
   "ReadFile",
+  "ReadGolemListingPage",
+  "RefreshGolemProviderModels",
   "ReloadGolemSettings",
   "ReloadRunProfiles",
   "ResetGolemConversation",

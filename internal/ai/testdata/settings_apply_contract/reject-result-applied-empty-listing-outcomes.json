@@ -1,0 +1,19 @@
+{
+  "verdict": "reject",
+  "document": "apply_result",
+  "value": {
+    "status": "applied",
+    "listingOutcomes": [],
+    "projection": {
+      "state": "ready",
+      "sourceOrigin": "user_config",
+      "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "readOnly": false,
+      "editable": true,
+      "routes": [],
+      "models": [],
+      "providers": [],
+      "diagnostics": []
+    }
+  }
+}

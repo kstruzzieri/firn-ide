@@ -1,0 +1,97 @@
+{
+  "verdict": "accept",
+  "document": "apply_result",
+  "value": {
+    "status": "applied",
+    "listingOutcomes": [
+      {
+        "provider": "hosted",
+        "outcome": "listed"
+      }
+    ],
+    "projection": {
+      "state": "ready",
+      "sourceOrigin": "user_config",
+      "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "readOnly": false,
+      "editable": true,
+      "routes": [
+        {
+          "useCase": "agent",
+          "role": "agent-m"
+        }
+      ],
+      "models": [
+        {
+          "role": "agent-m",
+          "modelName": "wire-model",
+          "provider": "hosted",
+          "type": "dense",
+          "effectiveCapabilities": [
+            "chat",
+            "stream",
+            "tool_call"
+          ],
+          "capabilityFacts": {
+            "caps": [
+              "chat",
+              "stream",
+              "tool_call"
+            ],
+            "knownCaps": [
+              "chat",
+              "generate",
+              "stream",
+              "embed",
+              "tool_call",
+              "thinking",
+              "insert"
+            ],
+            "evidence": [
+              { "capability": "chat", "state": "yes", "source": "explicit" },
+              { "capability": "generate", "state": "no", "source": "explicit" },
+              { "capability": "stream", "state": "yes", "source": "explicit" },
+              { "capability": "embed", "state": "no", "source": "explicit" },
+              { "capability": "tool_call", "state": "yes", "source": "explicit" },
+              { "capability": "thinking", "state": "no", "source": "explicit" },
+              { "capability": "insert", "state": "no", "source": "explicit" }
+            ]
+          },
+          "exposedCapabilities": [
+            "chat",
+            "stream",
+            "tool_call"
+          ],
+          "thinkMode": "",
+          "routedUseCases": [
+            "agent"
+          ],
+          "hasThinkTags": false,
+          "hasSlots": false,
+          "hasPrice": false,
+          "hasQualityCtxCeiling": false,
+          "removable": false
+        }
+      ],
+      "providers": [
+        {
+          "name": "hosted",
+          "endpoint": "https://api.example.com/v1",
+          "classification": "remote",
+          "apiFormat": "openai-compat",
+          "credentialState": "available",
+          "credentialSource": "file",
+          "keyMigratable": false,
+          "listingState": "ready",
+          "listing": {
+            "listedAt": "2026-10-20T12:00:00Z",
+            "models": ["wire-model"],
+            "total": 1,
+            "truncated": 0
+          }
+        }
+      ],
+      "diagnostics": []
+    }
+  }
+}
