@@ -85,6 +85,12 @@ it('projects store state without drafts or raw events', () => {
 
 it('relays only the refusal actions and return focus when a retry reuses the user entry', () => {
   const c = seedRichConversation();
+  // Both attempts have settled. The shared fixture starts with a live
+  // approval, which would correctly suppress the model-switch action.
+  c.activeRunId = null;
+  c.pendingConsentTurn = null;
+  c.queuedTurns = [];
+  c.runs = { r1: { ...c.runs.r1, phase: 'failed' }, r2: { ...c.runs.r2, userEntryId: 'e1' } };
   c.transcript[0].runId = 'r2';
   c.lastFailedTurn = {
     userEntryId: 'e1',

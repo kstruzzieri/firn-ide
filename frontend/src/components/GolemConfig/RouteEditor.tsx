@@ -303,7 +303,7 @@ export interface RouteEditorProps {
   rowKey: string;
   /** `keep` accepts retained changes in place, clearing their Needs review. */
   onStage: (changes: Change[], drop: string[], keep?: Change[]) => void;
-  onClose: () => void;
+  onClose: (reason?: 'staged') => void;
   onUnstagedChange: (rowKey: string, unstaged: boolean) => void;
   /**
    * #284: called exactly once per successful Done staging with the finished
@@ -1565,7 +1565,7 @@ export function RouteEditor({
       const { confirmDrops, ...answered } = retained;
       onStage([], [], [confirmDrops !== undefined && drops.length === 0 ? answered : retained]);
     }
-    onClose();
+    onClose('staged');
   };
 
   const capsLegend =
@@ -1995,7 +1995,11 @@ export function RouteEditor({
         {/* One element either way, so focus never falls to body when the
             footer flips under it: Cancel discards an edit, Close only collapses
             an editor that matches its row — nothing to stage, nothing to cancel. */}
-        <button type="button" className={`${styles.button} ${styles.quiet}`} onClick={onClose}>
+        <button
+          type="button"
+          className={`${styles.button} ${styles.quiet}`}
+          onClick={() => onClose()}
+        >
           {unstaged ? 'Cancel' : 'Close'}
         </button>
         {/* §4.3: optional use cases only. The agent route is Firn's own run

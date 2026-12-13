@@ -300,10 +300,10 @@ export function GolemModelCard({
             stageBlocked={stageBlocked}
             onStage={onStage}
             onUnstagedChange={onUnstagedChange}
-            onClose={() => {
+            onClose={(reason) => {
               setMounted(false);
-              onClose('cancel');
-              if (!request) setFocusNonce((nonce) => nonce + 1);
+              onClose(reason ?? 'cancel');
+              if (!request || reason === 'staged') setFocusNonce((nonce) => nonce + 1);
             }}
             onStaged={(message) => {
               setMounted(false);

@@ -1951,26 +1951,45 @@ describe('GolemPanel cancel and retry', () => {
     expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('does not refocus the model list when Use model reports a conflict', async () => {
-    const user = await openRefusedTurn();
-    let finish!: (result: unknown) => void;
-    mockApplyGolemSettings.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = resolve;
-      })
-    );
-    await user.click(screen.getByRole('button', { name: 'Try another model' }));
-    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
-    await user.click(within(list).getByText(alternateModel));
-    await user.click(screen.getByRole('button', { name: 'Use model' }));
-    const title = screen.getByRole('heading', { name: 'Golem Configuration' });
-    title.focus();
-    await act(async () =>
-      finish({ status: 'conflict', conflict: 'target', consentOutcome: 'unchanged' })
-    );
-    expect(title).toHaveFocus();
-    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
-  });
+  it.each(['Use model', 'Apply'])(
+    'does not refocus the model list when %s reports a conflict',
+    async (action) => {
+      const user = await openRefusedTurn();
+      let finish!: (result: unknown) => void;
+      mockApplyGolemSettings.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+      );
+      await user.click(screen.getByRole('button', { name: 'Try another model' }));
+      const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+      if (action === 'Use model') {
+        await user.click(within(list).getByText(alternateModel));
+      } else {
+        await user.click(screen.getByRole('button', { name: 'Edit provider llamacpp' }));
+        const endpoint = screen.getByLabelText('Endpoint');
+        await user.clear(endpoint);
+        await user.type(endpoint, 'http://127.0.0.1:8091');
+        await user.click(screen.getByRole('button', { name: 'Done' }));
+      }
+      await user.click(screen.getByRole('button', { name: action }));
+      const title = screen.getByRole('heading', { name: 'Golem Configuration' });
+      title.focus();
+      await act(async () =>
+        finish({ status: 'conflict', conflict: 'target', consentOutcome: 'unchanged' })
+      );
+      expect(title).toHaveFocus();
+      if (action === 'Use model') {
+        await user.click(screen.getByRole('button', { name: 'Reload & review draft' }));
+        const picker = await screen.findByRole('group', { name: 'Choose the Golem model' });
+        await user.click(within(picker).getByRole('button', { name: 'Done' }));
+        expect(screen.getByRole('button', { name: 'Change Golem model' })).toHaveFocus();
+        // The undocked window must not be brought forward behind this tab.
+        expect(store().refusalFocus).toBeUndefined();
+      }
+      expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('moves keyboard focus from Try another model to the listbox and back on Cancel', async () => {
     const user = await openRefusedTurn();

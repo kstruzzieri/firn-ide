@@ -1469,6 +1469,8 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const apply = (origin: ApplyOrigin = 'page') => {
     if (body === null) return;
     setApplyOrigin(origin);
+    // A page write owns its own focus recovery, even if the picker is open.
+    if (origin === 'page' && pickerRequest) useGolemStore.setState({ pickerRequest: undefined });
     let request: SettingsApplyRequest;
     try {
       // #435: a literal goes only where its editor said it would when it was
