@@ -77,8 +77,10 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     // Any other chat needs only its name, its time and its live runs, for the
     // list and the background rows.
     const open = id === state.selectedConversationId;
+    // Retry first releases expired consent. Until consent settles, a
+    // newer prompt can replace this one without another click in chat.
     const retryRunId =
-      open && c.lastFailedTurn
+      open && !c.pendingConsentTurn && c.lastFailedTurn
         ? c.transcript.find((entry) => entry.id === c.lastFailedTurn?.userEntryId)?.runId
         : undefined;
     conversations[id] = {

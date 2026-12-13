@@ -14,6 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import * as golemModel from '../../../components/GolemConfig/golemModel';
 import type { ModelProjection, ProviderProjection } from '../../../types/golem';
+import { useGolemStore } from '../../../stores/golemStore';
 import { derivedFacts } from '../../helpers/capabilityFacts';
 
 jest.mock('../../../wails/bindings', () => ({
@@ -72,6 +73,22 @@ async function mount(reload: Reload = hybrid()): Promise<void> {
   render(<GolemConfigWorkspace onClose={() => {}} />);
   await screen.findByTestId('provider-row-llamacpp');
 }
+
+function inspectFailedModel() {
+  act(() =>
+    useGolemStore.setState({
+      pickerRequest: {
+        runId: 'refused',
+        mode: 'settings',
+        destination: { provider: 'llamacpp', model: 'qwen3.6:35b-a3b' },
+      },
+    })
+  );
+}
+
+afterEach(() => {
+  useGolemStore.setState({ pickerRequest: undefined });
+});
 
 const changeButton = () => screen.getByRole('button', { name: 'Change Golem model' });
 const sharedToggle = () => screen.getByRole('button', { name: /^Shared configuration/ });
@@ -856,6 +873,14 @@ describe('Codex round 1', () => {
       /gpt-9.*declared in Shared configuration/
     );
     expect(within(fold).queryByRole('button', { name: /Use model|Done/ })).toBeNull();
+
+    inspectFailedModel();
+    expect(within(fold).getByRole('button', { name: /Details of qwen3.6/ })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(screen.getByTestId('golem-model-current')).toHaveTextContent('gpt-9');
+    expect(ApplyGolemSettings).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1313,6 +1338,12 @@ describe('a read-only configuration', () => {
     await userEvent.click(sharedToggle());
     expect(screen.queryByRole('button', { name: /Edit route/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Assign/ })).toBeNull();
+
+    await userEvent.click(details);
+    inspectFailedModel();
+    expect(details).toHaveAttribute('aria-expanded', 'true');
+    expect(details).toHaveFocus();
+    expect(change).toHaveAttribute('aria-disabled', 'true');
   });
 });
 

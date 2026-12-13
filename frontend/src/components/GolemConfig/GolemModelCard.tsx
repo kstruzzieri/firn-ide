@@ -12,7 +12,7 @@
  * loads, and roles are managed under Shared configuration.
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   ModelPickerRequest,
   ModelProjection,
@@ -57,7 +57,7 @@ export interface GolemModelCardProps {
   open: boolean;
   request?: ModelPickerRequest;
   onToggle: () => void;
-  onClose: () => void;
+  onClose: (reason: 'cancel' | 'staged') => void;
   /** True when nothing else is staged on the page: the action reads Use model. */
   applies: boolean;
   /** True while a Use model write is pending or in flight: the picker shows its outcome. */
@@ -166,6 +166,23 @@ export function GolemModelCard({
     golemModelVerdict(target, short, card ? !!providerMove(changes, card.provider) : false);
 
   const unavailable = !editable && lockReason !== '';
+  const detailsRef = useRef<HTMLButtonElement>(null);
+  const inspectReadOnly =
+    unavailable &&
+    request?.mode === 'settings' &&
+    !!card &&
+    request.destination?.provider === card.provider &&
+    request.destination.model === card.modelName;
+  const [seenReadOnly, setSeenReadOnly] = useState<ModelPickerRequest>();
+  if (inspectReadOnly && request !== seenReadOnly) {
+    setSeenReadOnly(request);
+    setReadOnlyDetailsOpen(true);
+  }
+  useEffect(() => {
+    if (!request || !unavailable) return;
+    if (inspectReadOnly) detailsRef.current?.focus();
+    else document.getElementById(GOLEM_CHANGE_ID)?.focus();
+  }, [request, unavailable, inspectReadOnly]);
 
   return (
     <section className={`${styles.card} ${styles.golemCard}`} aria-labelledby="golem-model-title">
@@ -229,6 +246,7 @@ export function GolemModelCard({
           <button
             type="button"
             className={`${styles.button} ${styles.small} ${styles.quiet}`}
+            ref={detailsRef}
             aria-expanded={readOnlyDetailsOpen}
             aria-controls={READONLY_DETAILS_ID}
             onClick={() => setReadOnlyDetailsOpen((current) => !current)}
@@ -284,16 +302,16 @@ export function GolemModelCard({
             onUnstagedChange={onUnstagedChange}
             onClose={() => {
               setMounted(false);
-              onClose();
+              onClose('cancel');
               if (!request) setFocusNonce((nonce) => nonce + 1);
             }}
             onStaged={(message) => {
               setMounted(false);
               setAnnouncement(message);
-              if (!request) setFocusNonce((nonce) => nonce + 1);
-              // Use model applies at once; Done leaves it beside the rest.
+              // Done leaves the draft in configuration for the page's Apply.
+              if (!request || !applies) setFocusNonce((nonce) => nonce + 1);
               if (applies) onUse();
-              else onClose();
+              else onClose('staged');
             }}
           />
         )}

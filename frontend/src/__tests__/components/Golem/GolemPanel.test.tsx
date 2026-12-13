@@ -1836,6 +1836,19 @@ describe('GolemPanel cancel and retry', () => {
     ).toBeNull();
   });
 
+  it('withholds Try another model when a later consent request can take over Retry', async () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    await failTurn(RUN_A, 'provider_rejected', 'hosted refused the request (413).');
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_B));
+    type('requires approval');
+    pressEnter();
+    await flush();
+    expect(screen.getByRole('button', { name: 'Open model settings' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Try another model' })).toBeNull();
+  });
+
   const currentModel = 'qwen3.6:35b-a3b';
   const alternateModel = 'zai-org/GLM-5.2';
   async function openRefusedTurn(destination = { provider: 'llamacpp', model: currentModel }) {
@@ -1919,6 +1932,44 @@ describe('GolemPanel cancel and retry', () => {
       'false'
     );
     expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus in configuration when Done stages a model beside other edits', async () => {
+    const user = await openRefusedTurn();
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit provider llamacpp' }));
+    const endpoint = screen.getByLabelText('Endpoint');
+    await user.clear(endpoint);
+    await user.type(endpoint, 'http://127.0.0.1:8091');
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    const list = screen.getByRole('listbox', { name: 'Can run Golem' });
+    await user.click(within(list).getByText(alternateModel));
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.getByRole('button', { name: 'Change Golem model' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeVisible();
+    expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refocus the model list when Use model reports a conflict', async () => {
+    const user = await openRefusedTurn();
+    let finish!: (result: unknown) => void;
+    mockApplyGolemSettings.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    );
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    await user.click(within(list).getByText(alternateModel));
+    await user.click(screen.getByRole('button', { name: 'Use model' }));
+    const title = screen.getByRole('heading', { name: 'Golem Configuration' });
+    title.focus();
+    await act(async () =>
+      finish({ status: 'conflict', conflict: 'target', consentOutcome: 'unchanged' })
+    );
+    expect(title).toHaveFocus();
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
   });
 
   it('moves keyboard focus from Try another model to the listbox and back on Cancel', async () => {

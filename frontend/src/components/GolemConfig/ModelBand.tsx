@@ -718,8 +718,11 @@ export function ModelBand({
         (detail.description === undefined
           ? []
           : [{ role: detail.role, description: detail.description }])));
+  // A chat link can preview the failed route while Shared configuration
+  // holds a declaration. Keep that edit intact behind the preview.
+  const declaration = request && previewingOther ? null : manual;
   const detailState =
-    manual !== null
+    declaration !== null
       ? 'declaring'
       : detail === null
         ? 'empty'
@@ -1260,27 +1263,27 @@ export function ModelBand({
         data-testid="model-detail"
         data-state={detailState}
       >
-        {manual !== null && golem !== undefined ? (
+        {declaration !== null && golem !== undefined ? (
           // [#490] A hand declaration staged in Shared configuration reads
           // back here, read-only: the picker offers models already in the file.
           <>
             <div className={styles.detailHead}>
-              <span className={styles.detailName}>{manual.model}</span>
+              <span className={styles.detailName}>{declaration.model}</span>
               <span className={styles.grow} />
               <span className={styles.detailOwner}>declared in Shared configuration</span>
             </div>
             <p className={styles.fieldHint}>
               Choose a model above, or change this one in Shared configuration.
             </p>
-            {declaredWindow(manual.contextWindow) === undefined && (
+            {declaredWindow(declaration.contextWindow) === undefined && (
               <p className={styles.fieldHint}>{WINDOW_UNSET}</p>
             )}
           </>
-        ) : manual !== null ? (
+        ) : declaration !== null ? (
           <>
             <div className={styles.detailHead}>
               <span className={styles.detailName}>
-                {`declare "${manual.model === '' ? '…' : manual.model}"`}
+                {`declare "${declaration.model === '' ? '…' : declaration.model}"`}
               </span>
               <span className={styles.grow} />
               <span className={styles.detailOwner}>

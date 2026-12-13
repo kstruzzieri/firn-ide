@@ -561,17 +561,24 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
     setSeenPickerRequest(pickerRequest);
     if (pickerRequest) setGolemOpen(true);
   }
-  const closePicker = (applied: boolean) => {
+  // A challenge or conflict can remount the editor. Only the original
+  // open gets to move focus into the list, even if Apply needs a retry.
+  const [consumedRequest, setConsumedRequest] = useState<typeof pickerRequest>();
+  const closePicker = (reason: 'applied' | 'cancel' | 'staged') => {
     setGolemOpen(false);
     const state = useGolemStore.getState();
     if (!pickerRequest || state.pickerRequest !== pickerRequest) return;
     useGolemStore.setState({ pickerRequest: undefined });
+    if (reason === 'staged') return;
     const { runId, mode } = pickerRequest;
     if (
       state.selectedConversationId &&
       state.conversations[state.selectedConversationId]?.runs[runId]
     ) {
-      showGolem(undefined, { runId, target: applied && mode === 'try' ? 'retry' : mode });
+      showGolem(undefined, {
+        runId,
+        target: reason === 'applied' && mode === 'try' ? 'retry' : mode,
+      });
     }
   };
   const [sharedOpen, setSharedOpen] = useState(false);
@@ -1332,7 +1339,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const receive = (result: SettingsApplyResult): void => {
     switch (result.status) {
       case 'applied':
-        if (applyOriginRef.current === 'golem') closePicker(true);
+        if (applyOriginRef.current === 'golem') closePicker('applied');
         settle(
           { kind: 'result', result },
           { notice: result.warning === undefined ? APPLIED : APPLIED_UNCERTAIN }
@@ -2675,18 +2682,21 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   editable={canEdit}
                   lockReason={documentLocked ? GOLEM_READ_ONLY : ''}
                   open={golemOpen}
-                  request={pickerRequest}
+                  request={pickerRequest === consumedRequest ? undefined : pickerRequest}
                   onToggle={() => {
                     if (golemOpen) useGolemStore.setState({ pickerRequest: undefined });
                     setGolemOpen(!golemOpen);
                   }}
-                  onClose={() => closePicker(false)}
+                  onClose={closePicker}
                   applies={golemApplies}
                   applying={golemApplyPending || sending}
                   outcome={golemOutcome ? outcomeBlock : undefined}
                   onStage={stage}
                   onUnstagedChange={noteUnstaged}
-                  onUse={() => setGolemApplyPending(true)}
+                  onUse={() => {
+                    setConsumedRequest(pickerRequest);
+                    setGolemApplyPending(true);
+                  }}
                   onNotListed={(name) => requestEditor(`route:${GOLEM_USE_CASE}`, name)}
                   stageBlocked={
                     unstagedEditors.has(routeRowKey(GOLEM_USE_CASE)) ? GOLEM_BLOCKED_BY_SHARED : ''
