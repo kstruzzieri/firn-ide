@@ -44,11 +44,8 @@ coverage.out
 docs/plans/*
 docs/superpowers/
 
-# Agent worktrees (created by Task tool with isolation: worktree)
-.claude/worktrees/
-
-# Internal working tracker (local-only; lessons.md stays tracked as durable engineering doc)
-.claude/tasks/todo.md
+# Local Claude Code settings, working notes and worktrees
+.claude/
 
 # Misc
 *.log

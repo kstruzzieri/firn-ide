@@ -47,8 +47,8 @@ firn-ide/
 │   ├── roadmap.md              # Consolidated roadmap with all issues
 │   ├── design-specification.md # Full UI/UX specification
 │   └── architecture.md         # System architecture guide
-└── .claude/                    # Claude Code configuration
-    ├── settings.json           # Shared project settings
+└── .claude/                    # Optional local Claude Code configuration (ignored by Git)
+    ├── settings.json           # Local project settings
     ├── agents/                 # 12 project-specific agents
     └── commands/               # Workflow automation commands
 ```
@@ -98,7 +98,7 @@ Working-tree status, branch switching, side-by-side and editable diffs, hunk-lev
 - Only one workspace's language servers run at a time
 
 ## Development Principles
-- Reference .claude/workflow.md regarding workflow orchestration
+- Follow `.claude/workflow.md` when available locally.
 
 From `commands/code-review.md`:
 - No hard-coded, fallback, stub, or placeholder data - all values must be dynamically derived
@@ -112,7 +112,7 @@ From `commands/create-plan.md`:
 
 ## Agents
 
-Project-specific agents in `.claude/agents/`:
+Optional local agents in `.claude/agents/`:
 - `frontend-developer` - React/TypeScript UI
 - `backend-developer` - Go backend
 - `ui-designer` - Interface design
