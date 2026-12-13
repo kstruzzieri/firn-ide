@@ -31,6 +31,7 @@ import { RouteEditor } from './RouteEditor';
 
 export const GOLEM_CHANGE_ID = 'golem-model-change';
 export const GOLEM_PICKER_ID = 'golem-model-picker';
+const READONLY_DETAILS_ID = 'golem-model-details';
 const LOCK_ID = 'golem-model-locked';
 const EDITOR_ID = 'golem-model-editor';
 /** The picker's Apply gate key; never a route row's (`routeRowKey`). */
@@ -93,6 +94,7 @@ export function GolemModelCard({
    */
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
+  const [readOnlyDetailsOpen, setReadOnlyDetailsOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   /** Bumped to hand focus back to Change once the commit that closes the picker lands. */
   const [focusNonce, setFocusNonce] = useState(0);
@@ -143,7 +145,14 @@ export function GolemModelCard({
       ? stagedAnswersOf(base, changes, staged)
       : applied && answersAfter(base, changes, applied);
   const short = answers && floorShortfalls(answers, [GOLEM_USE_CASE]);
-  const target = card ?? (stagedModel && { modelName: stagedModel.model, type: stagedModel.type });
+  const target =
+    stagedModel !== null
+      ? {
+          modelName: stagedModel.model,
+          type: stagedModel.type,
+          capabilityFacts: card?.capabilityFacts,
+        }
+      : card;
   const verdict =
     target &&
     short &&
@@ -209,10 +218,30 @@ export function GolemModelCard({
       )}
       {card && <AccessLine model={card} />}
       {unavailable && card && (
-        <details className={styles.golemLine}>
-          <summary>Details of {card.modelName}</summary>
-          <CapabilityDetails evidence={card.capabilityFacts.evidence} />
-        </details>
+        <div className={styles.golemLine}>
+          <button
+            type="button"
+            className={`${styles.button} ${styles.small} ${styles.quiet}`}
+            aria-expanded={readOnlyDetailsOpen}
+            aria-controls={READONLY_DETAILS_ID}
+            onClick={() => setReadOnlyDetailsOpen((current) => !current)}
+          >
+            <span
+              className={styles.caret}
+              data-open={readOnlyDetailsOpen || undefined}
+              aria-hidden="true"
+            />
+            Details
+            <span className={styles.srOnly}>{` of ${card.modelName}`}</span>
+          </button>
+          <div id={READONLY_DETAILS_ID} hidden={!readOnlyDetailsOpen}>
+            <CapabilityDetails
+              evidence={card.capabilityFacts.evidence}
+              provider={card.provider}
+              modelName={card.modelName}
+            />
+          </div>
+        </div>
       )}
       {unavailable && (
         <p id={LOCK_ID} className={styles.fieldHint}>

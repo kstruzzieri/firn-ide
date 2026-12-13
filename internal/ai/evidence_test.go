@@ -319,6 +319,9 @@ func TestEvidenceCutOffReportsRecipeLimit(t *testing.T) {
 	if projectFact(provider.CapabilityFact{Method: method}).RequestedTokens != 0 {
 		t.Fatal("limit shown without a cut-off")
 	}
+	if projectFact(provider.CapabilityFact{Method: "unreviewed-probe", Detail: fingerprint.DetailCutOff}).RequestedTokens != 0 {
+		t.Fatal("limit shown for an unreviewed method")
+	}
 }
 
 func TestEvidenceStaleNameOnlyYesStillCounts(t *testing.T) {

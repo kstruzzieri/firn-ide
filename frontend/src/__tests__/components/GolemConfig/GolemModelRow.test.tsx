@@ -13,7 +13,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import * as golemModel from '../../../components/GolemConfig/golemModel';
-import type { ModelProjection } from '../../../types/golem';
+import type { ModelProjection, ProviderProjection } from '../../../types/golem';
 import { derivedFacts } from '../../helpers/capabilityFacts';
 
 jest.mock('../../../wails/bindings', () => ({
@@ -194,10 +194,56 @@ describe('#459 evidence in Golem Configuration', () => {
       'aria-expanded',
       'true'
     );
-    await userEvent.type(key, 'new-test-value');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('button', { name: 'Edit provider llamacpp' })).toHaveFocus();
+
+    await userEvent.click(screen.getByRole('button', { name: /Review access/ }));
+    const reopenedKey = screen.getByLabelText('New API key');
+    expect(reopenedKey).toHaveFocus();
+    await userEvent.type(reopenedKey, 'new-test-value');
     await userEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(golemCard()).not.toHaveTextContent('Provider refused');
     expect(ApplyGolemSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps AccessLine visible when migrating an unchanged key to Keychain and falls back when Clear key disables the input', async () => {
+    const reload = hybrid();
+    reload.projection.credentialStore = { backend: 'keychain', state: 'available' };
+    current(reload).access = { state: 'refused', status: 403, at: '2026-10-25T16:00:00Z' };
+    const provider = (reload.projection.providers as ProviderProjection[]).find(
+      (entry) => entry.name === 'llamacpp'
+    )!;
+    provider.keyMigratable = true;
+    provider.credentialSource = 'file';
+    provider.credentialState = 'available';
+    await mount(reload);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit provider llamacpp' }));
+    await userEvent.click(screen.getByLabelText(/Clear/));
+    await userEvent.click(screen.getByRole('button', { name: /Review access/ }));
+    expect(screen.getByLabelText('New API key')).toBeDisabled();
+    expect(screen.getByRole('group', { name: /llamacpp/ })).toHaveFocus();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /Move to Keychain/i }));
+    expect(golemCard()).toHaveTextContent(/Provider refused.*403/);
+  });
+
+  it('keeps the previewed card open when clicking non-button text inside the detail strip', async () => {
+    const reload = hybrid();
+    await mount(reload);
+    const fold = await openPicker();
+    const options = within(fold)
+      .getAllByRole('option')
+      .filter((option) => option.closest('[role="listbox"]'));
+    const other = options.findIndex((option) => within(option).queryByText('commandcode'));
+    expect(other).toBeGreaterThanOrEqual(0);
+    act(() => options[0].focus());
+    await userEvent.keyboard('{Home}' + '{ArrowRight}'.repeat(other));
+    const detail = within(fold).getByTestId('model-detail');
+    expect(detail).toHaveTextContent('from commandcode');
+    await userEvent.click(within(detail).getByTestId('golem-summary'));
+    expect(detail).toHaveTextContent('from commandcode');
   });
 
   it.each(['Tab', 'click'])('keeps the preview provider for Review access by %s', async (how) => {
@@ -311,7 +357,11 @@ describe('#459 evidence in Golem Configuration', () => {
     const fold = await openPicker();
     await userEvent.click(within(fold).getByRole('button', { name: '7 not verified' }));
     const details = within(fold).getByRole('button', { name: /Details for xai\/grok/ });
+    const panel = document.getElementById(details.getAttribute('aria-controls')!)!;
+    expect(panel).not.toBeVisible();
     await userEvent.click(details);
+    expect(panel).toBeVisible();
+    expect(details.closest('ul')).toHaveAttribute('role', 'list');
     expect(details.closest('li')).toHaveTextContent(
       /Tool support not verified.*Not counted: yes, reported by Ollama's own API, not tested through this endpoint/
     );
@@ -1248,8 +1298,14 @@ describe('a read-only configuration', () => {
     expect(reason).toBeVisible();
     expect(reason.textContent).toMatch(/read-only/);
     expect(golemCard()).toHaveTextContent('Provider refused (403)');
-    await userEvent.click(within(golemCard()).getByText(/Details of qwen3.6/));
-    expect(within(golemCard()).getByText(/Firn could not read its capability store/)).toBeVisible();
+    const details = within(golemCard()).getByRole('button', { name: /Details of qwen3.6/ });
+    expect(details).toHaveAttribute('aria-expanded', 'false');
+    const panel = document.getElementById(details.getAttribute('aria-controls')!)!;
+    expect(panel).not.toBeVisible();
+    await userEvent.click(details);
+    expect(details).toHaveAttribute('aria-expanded', 'true');
+    expect(panel).toBeVisible();
+    expect(within(panel).getByText(/Firn could not read its capability store/)).toBeVisible();
     expect(within(golemCard()).queryByRole('button', { name: /Review access/ })).toBeNull();
     await userEvent.click(change);
     expect(change).toHaveAttribute('aria-expanded', 'false');

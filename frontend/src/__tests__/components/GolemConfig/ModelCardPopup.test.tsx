@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { derivedFacts } from '../../helpers/capabilityFacts';
+import { CapabilityContext } from '../../../components/GolemConfig/capabilityContext';
 import { ModelCardPopup, type CardInfo } from '../../../components/GolemConfig/ModelCardPopup';
 
 const info = (over: Partial<CardInfo> = {}): CardInfo => ({
@@ -164,6 +165,41 @@ describe('ModelCardPopup', () => {
   it('never leaves the top of the viewport when neither side fits', () => {
     renderPopup({ anchor: anchorAt(40, 100, 760) });
     expect(screen.getByRole('tooltip').style.top).toBe('8px');
+  });
+
+  it('clamps inside the viewport instead of collapsing to zero height when both sides lack room', () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 200 });
+    renderPopup({ anchor: anchorAt(40, 10, 195) });
+    const pop = screen.getByRole('tooltip');
+    expect(pop.style.top).toBe('8px');
+    expect(pop.style.maxHeight).toBe('184px');
+  });
+
+  it('re-measures when CapabilityContext store status changes while open', () => {
+    const anchor = anchorAt(40, 640, 700);
+    const props = {
+      id: 'band-card-pop',
+      open: true,
+      anchor,
+      info: info({ provider: 'hosted' }),
+      layoutKey: 'k0',
+      onEnter: jest.fn(),
+      onLeave: jest.fn(),
+    };
+    const { rerender } = render(
+      <CapabilityContext.Provider value={{ store: 'file', changes: [] }}>
+        <ModelCardPopup {...props} />
+      </CapabilityContext.Provider>
+    );
+    expect(screen.getByRole('tooltip').style.top).toBe('434px');
+
+    mockRect(anchor, 40, 620, 680);
+    rerender(
+      <CapabilityContext.Provider value={{ store: 'disabled', changes: [] }}>
+        <ModelCardPopup {...props} />
+      </CapabilityContext.Provider>
+    );
+    expect(screen.getByRole('tooltip').style.top).toBe('414px');
   });
 
   it('re-places on a new layoutKey alone, with no scroll or resize event', () => {

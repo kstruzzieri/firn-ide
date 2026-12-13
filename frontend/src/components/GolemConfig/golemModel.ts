@@ -146,16 +146,26 @@ export function golemSummary(
   answers: CapabilityAnswers,
   evidence: readonly CapabilityEvidence[] = []
 ): string {
-  const yes = GOLEM_FLOOR.filter((cap) => answers.caps.includes(cap));
-  const parts = GOLEM_FLOOR.filter((cap) => !answers.caps.includes(cap)).map((cap) =>
-    answers.knownCaps.includes(cap)
-      ? `${cap}: no`
-      : unverified(
-          cap,
-          evidence.find((entry) => entry.capability === cap)
-        )
-  );
-  if (yes.length > 0) parts.push(`${yes.join(', ')}: yes`);
+  const byCap = new Map(evidence.map((entry) => [entry.capability, entry]));
+  const staleYes: string[] = [];
+  const plainYes: CapabilityName[] = [];
+  for (const cap of GOLEM_FLOOR) {
+    if (!answers.caps.includes(cap)) continue;
+    const entry = byCap.get(cap);
+    if (entry?.state === 'yes' && entry.stale === true) {
+      staleYes.push(`${cap}: yes, may have changed`);
+    } else {
+      plainYes.push(cap);
+    }
+  }
+  const parts = GOLEM_FLOOR.filter((cap) => !answers.caps.includes(cap)).map((cap) => {
+    if (answers.knownCaps.includes(cap)) return `${cap}: no`;
+    const entry = byCap.get(cap);
+    const text = unverified(cap, entry);
+    return entry?.unsaved || entry?.state === 'inconclusive' ? `${cap}: ${text}` : text;
+  });
+  parts.push(...staleYes);
+  if (plainYes.length > 0) parts.push(`${plainYes.join(', ')}: yes`);
   return parts.join(' · ');
 }
 
@@ -188,10 +198,14 @@ export function sourceWords(entry: CapabilityEvidence): string {
 export function evidenceDate(at: string, now: Date): { age: string; date: string } | null {
   const then = new Date(at);
   if (!Number.isFinite(then.getTime())) return null;
-  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = (d: Date) => {
+    const utc = new Date(0);
+    utc.setUTCFullYear(d.getFullYear(), d.getMonth(), d.getDate());
+    return utc.getTime();
+  };
   const days = (day(now) - day(then)) / 86_400_000;
   const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
-  const date = new Date(day(then)).toISOString().slice(0, 10);
+  const date = `${String(then.getFullYear()).padStart(4, '0')}-${String(then.getMonth() + 1).padStart(2, '0')}-${String(then.getDate()).padStart(2, '0')}`;
   if (minutes < 1) return { age: 'just now', date };
   if (minutes < 60) return { age: `${minutes} minute${minutes === 1 ? '' : 's'} ago`, date };
   if (days < 1) return { age: 'today', date };

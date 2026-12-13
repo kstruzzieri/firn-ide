@@ -2064,6 +2064,53 @@ export const providerMove = (
     : undefined;
 };
 
+/**
+ * [#459] Whether the draft changes or removes `provider`'s key or destination.
+ * Moving the unchanged key to the OS store (`provider-key-migrate`) keeps the
+ * same key and destination, so it does not invalidate current-key access.
+ */
+export const providerAccessChanged = (changes: readonly Change[], provider: string): boolean =>
+  changes.some((change) => {
+    switch (change.kind) {
+      case 'provider-add':
+      case 'provider-update':
+      case 'provider-remove':
+      case 'provider-key-set':
+      case 'provider-key-clear':
+        return change.name === provider;
+      default:
+        return false;
+    }
+  });
+
+/**
+ * [#459] Whether any staged change can alter what a model's saved capability
+ * evidence means once applied (moving/removing its provider, or editing a
+ * route targeting that selector).
+ */
+export const changesAffectModelEvidence = (
+  changes: readonly Change[],
+  provider?: string,
+  modelName?: string
+): boolean => {
+  if (provider === undefined) return changes.length > 0;
+  if (providerMove(changes, provider) !== undefined) return true;
+  return changes.some((change) => {
+    switch (change.kind) {
+      case 'provider-add':
+      case 'provider-remove':
+        return change.name === provider;
+      case 'route':
+        return (
+          change.modelFacts.provider === provider &&
+          (modelName === undefined || change.modelFacts.model === modelName)
+        );
+      default:
+        return false;
+    }
+  });
+};
+
 /** A selector's last written list can leave with a retargeted role. */
 export function losesCapabilityList(
   base: DraftBaseProjection,

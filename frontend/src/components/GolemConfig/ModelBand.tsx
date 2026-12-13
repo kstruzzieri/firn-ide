@@ -26,7 +26,7 @@
  * requirements, so nothing below is authoritative.
  */
 
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   MODEL_TYPES,
   type CapabilityName,
@@ -197,23 +197,28 @@ export interface GolemBand {
  * to the same saved answers without adding controls inside the listbox. */
 function BlockedDetails({ model }: { model: ModelProjection }) {
   const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   return (
     <>
       <button
         type="button"
         className={`${styles.button} ${styles.small} ${styles.quiet}`}
         aria-expanded={expanded}
+        aria-controls={panelId}
         onClick={() => setExpanded((open) => !open)}
       >
+        <span className={styles.caret} data-open={expanded || undefined} aria-hidden="true" />
         Details
         <span className={styles.srOnly}>{` for ${model.modelName} via ${model.provider}`}</span>
       </button>
-      {expanded && (
-        <div className={styles.blockedDetails}>
-          <AccessLine model={model} />
-          <CapabilityDetails evidence={model.capabilityFacts.evidence} />
-        </div>
-      )}
+      <div id={panelId} className={styles.blockedDetails} hidden={!expanded}>
+        <AccessLine model={model} />
+        <CapabilityDetails
+          evidence={model.capabilityFacts.evidence}
+          provider={model.provider}
+          modelName={model.modelName}
+        />
+      </div>
     </>
   );
 }
@@ -376,6 +381,7 @@ export function ModelBand({
   /** A card's facts in full, for its popup: the APPLIED card, never a staged declaration. */
   const cardInfo = (row: ModelRow): CardInfo => ({
     name: row.model.modelName,
+    provider: row.model.provider,
     type: TYPE_LABEL[row.model.type],
     facts: [
       row.model.parameters === undefined ? undefined : `${row.model.parameters} parameters`,
@@ -1183,6 +1189,7 @@ export function ModelBand({
       <div
         className={`${styles.detail} ${detailState === 'empty' ? styles.detailEmpty : ''}`}
         ref={detailRef}
+        tabIndex={golem ? -1 : undefined}
         onBlur={golem ? leavePreview : undefined}
         onMouseDownCapture={(event) => {
           // WebKit does not focus a clicked button by default, so blur can
@@ -1337,7 +1344,7 @@ export function ModelBand({
           >
             {groupLabel}
           </button>
-          <ul id={`${id}-cannot`} className={styles.cannotList} hidden={!showHidden}>
+          <ul id={`${id}-cannot`} role="list" className={styles.cannotList} hidden={!showHidden}>
             {shownBlocked.map((row) => {
               const verdict = row.verdict;
               return (

@@ -1944,6 +1944,10 @@ select.input {
   background-color: var(--surface-frame);
 }
 
+.detail:focus {
+  outline: none;
+}
+
 .detailEmpty {
   padding: 9px 14px;
   border-style: dashed;

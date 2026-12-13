@@ -1361,7 +1361,11 @@ export function RouteEditor({
           <span className={styles.srOnly}>{` of ${model.modelName}`}</span>
         </button>
         <div id={`${id}-details`} hidden={!detailsOpen}>
-          <CapabilityDetails evidence={card.capabilityFacts.evidence} />
+          <CapabilityDetails
+            evidence={card.capabilityFacts.evidence}
+            provider={card.provider}
+            modelName={card.modelName}
+          />
           {/* [#506] Plain text, read with Details: what a missing window costs chat. */}
           {card.contextWindow === undefined && (
             <p className={styles.fieldHint}>{`${WINDOW_UNSET} ${WINDOW_IN_FILE}`}</p>

@@ -5,7 +5,11 @@ import type {
   EvidenceFlag,
   ModelProjection,
 } from '../../types/golem';
-import { providerMove } from '../../types/golemConfig';
+import {
+  changesAffectModelEvidence,
+  providerAccessChanged,
+  providerMove,
+} from '../../types/golemConfig';
 import { CapabilityContext } from './capabilityContext';
 import {
   checkAction,
@@ -142,8 +146,18 @@ function EvidenceRow({ entry }: { entry: CapabilityEvidence }) {
           {otherAdapter.adapter === 'ollama'
             ? "reported by Ollama's own API"
             : 'checked through the OpenAI-compatible API'}
-          <Stored {...otherAdapter} />
-          {!tested && ', not tested through this endpoint'}
+          {otherAdapter.unsaved ? (
+            <>
+              <Age at={otherAdapter.at} />
+              {!tested && ', not tested through this endpoint'}
+              {`. ${UNSAVED}`}
+            </>
+          ) : (
+            <>
+              <Stored {...otherAdapter} />
+              {!tested && ', not tested through this endpoint'}
+            </>
+          )}
         </span>
       )}
       {history && (
@@ -158,12 +172,20 @@ function EvidenceRow({ entry }: { entry: CapabilityEvidence }) {
 
 /** Shared by the keyboard disclosure and the portaled card popup. A single
  * failed listing or model read can mark the page unreadable alongside saved answers. */
-export function CapabilityDetails({ evidence }: { evidence: readonly CapabilityEvidence[] }) {
+export function CapabilityDetails({
+  evidence,
+  provider,
+  modelName,
+}: {
+  evidence: readonly CapabilityEvidence[];
+  provider?: string;
+  modelName?: string;
+}) {
   const context = useContext(CapabilityContext);
   const store = context?.store;
   return (
     <>
-      {context && context.changes.length > 0 && (
+      {context && changesAffectModelEvidence(context.changes, provider, modelName) && (
         <p className={styles.fieldHint}>Saved answers before staged changes</p>
       )}
       {(store === 'disabled' || store === 'unreadable') && (
@@ -186,8 +208,7 @@ export function CapabilityDetails({ evidence }: { evidence: readonly CapabilityE
 export function AccessLine({ model }: { model: ModelProjection }) {
   const context = useContext(CapabilityContext);
   const { access, provider } = model;
-  if (!access || context?.changes.some((change) => 'name' in change && change.name === provider))
-    return null;
+  if (!access || (context && providerAccessChanged(context.changes, provider))) return null;
   return (
     <p className={styles.golemLine}>
       {access.state === 'answered' ? 'Last succeeded here' : 'Provider refused'}

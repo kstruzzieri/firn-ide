@@ -117,3 +117,43 @@ it.each([
     })
   ).toHaveTextContent(text);
 });
+
+it('punctuates an unsaved other-adapter answer cleanly when untested on this endpoint', () => {
+  const row = details({
+    capability: 'tool_call',
+    state: 'unknown',
+    source: 'none',
+    otherAdapter: { adapter: 'ollama', state: 'yes', method: 'ollama-show', unsaved: true },
+  });
+  expect(row).toHaveTextContent(
+    "Not counted: yes, reported by Ollama's own API, not tested through this endpoint. Not saved, so Firn cannot use it yet. Check again when the store is available."
+  );
+  expect(row.textContent).not.toContain('.,');
+});
+
+it('scopes the staged-changes hint to changes that affect the displayed model', () => {
+  const entry: CapabilityEvidence = { capability: 'tool_call', state: 'yes', source: 'probe' };
+  const { rerender } = render(
+    <CapabilityContext.Provider
+      value={{
+        store: 'file',
+        changes: [{ kind: 'provider-update', name: 'other', endpoint: 'http://127.0.0.1:9999' }],
+      }}
+    >
+      <CapabilityDetails evidence={[entry]} provider="hosted" modelName="acme/uncatalogued-7b" />
+    </CapabilityContext.Provider>
+  );
+  expect(screen.queryByText('Saved answers before staged changes')).toBeNull();
+
+  rerender(
+    <CapabilityContext.Provider
+      value={{
+        store: 'file',
+        changes: [{ kind: 'provider-update', name: 'hosted', endpoint: 'http://127.0.0.1:9999' }],
+      }}
+    >
+      <CapabilityDetails evidence={[entry]} provider="hosted" modelName="acme/uncatalogued-7b" />
+    </CapabilityContext.Provider>
+  );
+  expect(screen.getByText('Saved answers before staged changes')).toBeVisible();
+});

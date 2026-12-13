@@ -1582,14 +1582,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * Opens the editor a change belongs to. Route and defined-model rows live
    * in Shared configuration, so it unfolds first (#490).
    */
-  const requestEditor = (changeId: string, query?: string): void => {
+  const requestEditor = useCallback((changeId: string, query?: string): void => {
     if (changeId.startsWith('route:') || changeId.startsWith('role:')) setSharedOpen(true);
     setFocusRequest((current) => ({
       changeId,
       nonce: (current?.nonce ?? 0) + 1,
       ...(query === undefined ? {} : { query }),
     }));
-  };
+  }, []);
 
   const cancelDestination = async () => {
     const { challenge, intent } = outcomeRef.current;
@@ -1855,6 +1855,17 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   // blank source supplies its own: the draft is layered on THAT preview.
   const canEdit =
     body !== null && body.state === 'ready' && body.editable && !body.readOnly && !locked;
+
+  const capabilityContextValue = useMemo(
+    () => ({
+      store: body?.capabilityStore,
+      changes: projected.changes,
+      reviewAccess: canEdit
+        ? (provider: string) => requestEditor(`provider-key:${provider}`)
+        : undefined,
+    }),
+    [body?.capabilityStore, projected.changes, canEdit, requestEditor]
+  );
 
   /**
    * [#490] Editing the Golem model and the routes needs a writable document.
@@ -2630,15 +2641,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                 ))}
               </section>
             ) : (
-              <CapabilityContext.Provider
-                value={{
-                  store: body.capabilityStore,
-                  changes: draft.changes,
-                  reviewAccess: canEdit
-                    ? (provider) => requestEditor(`provider-key:${provider}`)
-                    : undefined,
-                }}
-              >
+              <CapabilityContext.Provider value={capabilityContextValue}>
                 <GolemModelCard
                   // A document move re-derives the picker; a lock only hides
                   // it (it is unmounted while the surface is not editable).

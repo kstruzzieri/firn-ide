@@ -159,7 +159,14 @@ func requestedTokens(method, detail string) int {
 	if detail != fingerprint.DetailCutOff {
 		return 0
 	}
-	recipe, _ := fingerprint.RecipeFor(method)
+	projected := projectMethod(method)
+	if projected == "" {
+		return 0
+	}
+	recipe, ok := fingerprint.RecipeFor(projected)
+	if !ok {
+		return 0
+	}
 	return recipe.MaxOutputTokensPerRequest
 }
 

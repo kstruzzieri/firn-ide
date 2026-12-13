@@ -112,11 +112,36 @@ describe('golemSummary', () => {
     expect(golemSummary(facts)).toBe('Tool support not verified · chat, stream: yes');
     expect(golemSummary(listedFacts(['chat', 'stream']))).toBe('tool_call: no · chat, stream: yes');
   });
+
+  it('[#459] names the capability on inconclusive, unsaved, and stale floor answers', () => {
+    const staleFacts = derivedFacts(['chat', 'stream', 'tool_call']);
+    staleFacts.evidence[4] = {
+      capability: 'tool_call',
+      state: 'yes',
+      source: 'probe',
+      stale: true,
+    };
+    expect(golemSummary(staleFacts, staleFacts.evidence)).toBe(
+      'tool_call: yes, may have changed · chat, stream: yes'
+    );
+
+    const inconclusiveFacts = derivedFacts(['chat', 'tool_call']);
+    inconclusiveFacts.evidence[2] = {
+      capability: 'stream',
+      state: 'inconclusive',
+      source: 'probe',
+      detail: 'check_failed',
+    };
+    expect(golemSummary(inconclusiveFacts, inconclusiveFacts.evidence)).toBe(
+      'stream: Last check got no usable answer · Check again · chat, tool_call: yes'
+    );
+  });
 });
 
 describe('evidenceDate', () => {
   const now = new Date(2026, 11, 12, 12);
   it.each([
+    [1440, 'just now'],
     [1, 'just now'],
     [0, 'just now'],
     [-1, '1 minute ago'],
@@ -133,6 +158,12 @@ describe('evidenceDate', () => {
     expect(
       evidenceDate(new Date(2026, 11, 11, 23, 45).toISOString(), new Date(2026, 11, 12, 1))
     ).toEqual({ age: 'yesterday', date: '2026-12-11' });
+    // Spring-forward DST boundary: 23 wall-clock hours still counts as 1 calendar day.
+    expect(
+      evidenceDate(new Date(2026, 2, 7, 12, 0).toISOString(), new Date(2026, 2, 8, 12, 0))
+    ).toEqual({ age: 'yesterday', date: '2026-03-07' });
+    // Two-digit years are preserved instead of coerced to 1900 + year.
+    expect(evidenceDate('0050-06-15T12:00:00Z', now)?.date).toBe('0050-06-15');
     expect(evidenceDate('invalid', now)).toBeNull();
   });
 });

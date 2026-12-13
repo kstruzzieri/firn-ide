@@ -284,7 +284,7 @@ export function ProvidersCard({
     ) {
       const target = document.getElementById(`${prefix}${pendingFocus.elementId}`);
       const key = pendingFocus.reviewKey
-        ? document.getElementById(`${pendingFocus.elementId}-key`)
+        ? document.getElementById(`${prefix}${pendingFocus.elementId}-key`)
         : null;
       // An unfinished Clear key disables the input. Keep that edit intact.
       (key instanceof HTMLInputElement && !key.disabled ? key : target)?.focus();
