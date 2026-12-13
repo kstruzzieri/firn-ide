@@ -13,7 +13,12 @@
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { ModelProjection, ProviderProjection, RouteProjection } from '../../types/golem';
+import type {
+  ModelPickerRequest,
+  ModelProjection,
+  ProviderProjection,
+  RouteProjection,
+} from '../../types/golem';
 import {
   answersAfter,
   floorShortfalls,
@@ -50,6 +55,7 @@ export interface GolemModelCardProps {
   lockReason: string;
   /** Whether the picker is open. The workspace owns it: it outlives a remount. */
   open: boolean;
+  request?: ModelPickerRequest;
   onToggle: () => void;
   onClose: () => void;
   /** True when nothing else is staged on the page: the action reads Use model. */
@@ -77,6 +83,7 @@ export function GolemModelCard({
   editable,
   lockReason,
   open,
+  request,
   onToggle,
   onClose,
   applies,
@@ -271,19 +278,19 @@ export function GolemModelCard({
             draft={draft}
             staged={staged}
             rowKey={GOLEM_ROW_KEY}
-            golem={{ applies, onNotListed }}
+            golem={{ applies, onNotListed, request }}
             stageBlocked={stageBlocked}
             onStage={onStage}
             onUnstagedChange={onUnstagedChange}
             onClose={() => {
               setMounted(false);
               onClose();
-              setFocusNonce((nonce) => nonce + 1);
+              if (!request) setFocusNonce((nonce) => nonce + 1);
             }}
             onStaged={(message) => {
               setMounted(false);
               setAnnouncement(message);
-              setFocusNonce((nonce) => nonce + 1);
+              if (!request) setFocusNonce((nonce) => nonce + 1);
               // Use model applies at once; Done leaves it beside the rest.
               if (applies) onUse();
               else onClose();

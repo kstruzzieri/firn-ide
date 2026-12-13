@@ -816,6 +816,8 @@ const initialState = () => ({
   failureRevision: 0,
   configTabOpen: false,
   configTabFocused: false,
+  pickerRequest: undefined,
+  refusalFocus: undefined,
   composerFocusRevision: 0,
   // App-scoped (#271 §5): `invalidateBinding` and `hydrateStatus` write named
   // fields only, so a repository switch never touches these four. They are
@@ -1382,6 +1384,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       set((state) => ({
         selectedConversationId: conversationId,
         lastChatByWorkspace: rememberChat(state, conversationId),
+        refusalFocus: undefined,
         composerFocusRevision: state.composerFocusRevision + 1,
       }));
       return OK;
@@ -1435,14 +1438,15 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           conversations: { ...latest.conversations, [id]: fresh },
           selectedConversationId: id,
           lastChatByWorkspace: { ...latest.lastChatByWorkspace, [workspaceKey]: id },
+          refusalFocus: undefined,
           composerFocusRevision: latest.composerFocusRevision + 1,
         };
       });
       return OK;
     },
 
-    requestComposerFocus() {
-      set((state) => ({ composerFocusRevision: state.composerFocusRevision + 1 }));
+    requestComposerFocus(refusalFocus) {
+      set((state) => ({ refusalFocus, composerFocusRevision: state.composerFocusRevision + 1 }));
     },
 
     // Window lifecycle (#271). Deliberately dumb writes: the ordering rule ("install only a
@@ -1483,13 +1487,16 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     },
 
     closeConfigTab() {
-      set({ configTabOpen: false, configTabFocused: false });
+      set({ configTabOpen: false, configTabFocused: false, pickerRequest: undefined });
     },
 
     setConfigTabFocused(focused: boolean) {
       // A closed tab cannot hold editor focus; guarding here means no caller has
       // to order its close against a competing surface's focus grab.
-      set((state) => ({ configTabFocused: focused && state.configTabOpen }));
+      set((state) => ({
+        configTabFocused: focused && state.configTabOpen,
+        pickerRequest: focused ? state.pickerRequest : undefined,
+      }));
     },
 
     // The composer text is supplied by whichever window the user is typing in

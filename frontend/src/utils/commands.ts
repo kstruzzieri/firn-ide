@@ -11,6 +11,7 @@ import {
   useIDEStore,
   type NavigationLocation,
 } from '../stores/ideStore';
+import type { ModelPickerIntent, RefusalFocus } from '../types/golem';
 import { useSearchStore } from '../stores/searchStore';
 import { computeEffectiveCenter, viewportSize } from './centerLayout';
 import { navigateToEditorLocation } from './editorNavigation';
@@ -102,7 +103,7 @@ export function showRunProfiles(): void {
  * StatusBar uses that to jump to the workspace whose run needs attention,
  * which is not necessarily the workspace the IDE has focused.
  */
-export function showGolem(conversationId?: string): void {
+export function showGolem(conversationId?: string, refusalFocus?: RefusalFocus): void {
   const golem = useGolemStore.getState();
   if (conversationId) {
     // The selection is a refusable act like any other: dropping its result
@@ -114,7 +115,7 @@ export function showGolem(conversationId?: string): void {
   }
   // Bumped before the branch, and whatever happens next: during a transfer
   // neither host is visible, so the request waits for whichever one becomes so.
-  golem.requestComposerFocus();
+  golem.requestComposerFocus(refusalFocus);
   const { phase } = golem.windowState;
   if (phase === 'ready') {
     // The chat is in the other window. Focusing this one's hidden tree would
@@ -161,7 +162,24 @@ export function toggleGolemPanel(): void {
  * editor area (#263 spec §3.1). The bar gear and the unavailable-state "Review
  * configuration" CTA route here too (#271 D1).
  */
-export function showGolemConfiguration(): void {
+export function showGolemConfiguration(picker?: ModelPickerIntent): void {
+  if (picker) {
+    // Resolve the route in the owning window. A delayed satellite click must
+    // never open a model from a different chat or from today's configuration.
+    const { conversations, selectedConversationId } = useGolemStore.getState();
+    const run = selectedConversationId && conversations[selectedConversationId]?.runs[picker.runId];
+    if (!run || run.phase !== 'failed') {
+      useIDEStore.getState().showToast('This failed turn is no longer in the open chat.', 'error');
+      return;
+    }
+    const destination = run.destination;
+    useGolemStore.setState({
+      pickerRequest: {
+        ...picker,
+        destination: destination && { provider: destination.provider, model: destination.model },
+      },
+    });
+  }
   focusConfigTab();
 }
 

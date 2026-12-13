@@ -30,6 +30,7 @@ import { useContext, useEffect, useId, useRef, useState, type ReactNode } from '
 import {
   MODEL_TYPES,
   type CapabilityName,
+  type ModelPickerRequest,
   type ModelProjection,
   type ModelType,
   type ProviderProjection,
@@ -185,6 +186,7 @@ export interface ModelBandProps {
  * to Shared configuration where a hand declaration lives.
  */
 export interface GolemBand {
+  request?: ModelPickerRequest;
   /** The model Golem runs now, marked `current`. */
   current: ModelProjection | null;
   /** The strip's body for the card it reads out. */
@@ -195,14 +197,30 @@ export interface GolemBand {
 
 /** An unselectable model has no popup or preview. Give it a keyboard path
  * to the same saved answers without adding controls inside the listbox. */
-function BlockedDetails({ model }: { model: ModelProjection }) {
-  const [expanded, setExpanded] = useState(false);
+function BlockedDetails({
+  model,
+  request,
+}: {
+  model: ModelProjection;
+  request?: ModelPickerRequest;
+}) {
+  const [expanded, setExpanded] = useState(!!request);
+  const [seenRequest, setSeenRequest] = useState(request);
+  const button = useRef<HTMLButtonElement>(null);
+  if (request && request !== seenRequest) {
+    setSeenRequest(request);
+    setExpanded(true);
+  }
+  useEffect(() => {
+    if (request) button.current?.focus();
+  }, [request]);
   const panelId = useId();
   return (
     <>
       <button
         type="button"
         className={`${styles.button} ${styles.small} ${styles.quiet}`}
+        ref={button}
         aria-expanded={expanded}
         aria-controls={panelId}
         onClick={() => setExpanded((open) => !open)}
@@ -327,6 +345,30 @@ export function ModelBand({
     });
   const eligible = judged.filter((row) => row.verdict.eligible);
   const blocked = judged.filter((row) => !row.verdict.eligible);
+
+  // A chat link walks to the admitted model, even after the route has
+  // changed. Preview alone must never stage a change or discard an edit.
+  const request = golem?.request;
+  const target = request?.destination;
+  const matchesTarget = ({ model }: ModelRow) =>
+    !!target && model.provider === target.provider && model.modelName === target.model;
+  const blockedTarget =
+    request?.mode === 'settings' && target ? blocked.find(matchesTarget) : undefined;
+  const [seenRequest, setSeenRequest] = useState<ModelPickerRequest>();
+  if (request && request !== seenRequest) {
+    setSeenRequest(request);
+    setQuery('');
+    if (blockedTarget) setShowHidden(true);
+    const index = eligible.findIndex(matchesTarget);
+    setActive(Math.max(0, index));
+    setPreviewing(index >= 0);
+  }
+  const focusGrid = blockedTarget ? undefined : request;
+  useEffect(() => {
+    if (!focusGrid) return;
+    const option = gridRef.current?.querySelector<HTMLElement>('[data-active]');
+    (option ?? gridRef.current)?.focus();
+  }, [focusGrid]);
 
   const needle = query.trim().toLowerCase();
   const named = (row: ModelRow): boolean => row.model.modelName.toLowerCase().includes(needle);
@@ -804,6 +846,13 @@ export function ModelBand({
         if (event.key === 'Escape') closePopup();
       }}
     >
+      {request && (!target || !judged.some(matchesTarget)) && (
+        <p className={styles.fieldHint} role="status">
+          {target
+            ? `${target.model} via ${target.provider} is no longer in this model list.`
+            : 'The model for this failed run is unavailable.'}
+        </p>
+      )}
       <div className={styles.bandHead}>
         {golem === undefined ? (
           <>
@@ -869,6 +918,7 @@ export function ModelBand({
         ref={gridRef}
         id={gridId}
         role="listbox"
+        tabIndex={request && !stops ? -1 : undefined}
         aria-label={golem === undefined ? `Models for ${useCase}` : undefined}
         aria-labelledby={golem === undefined ? undefined : `${id}-can`}
         className={styles.modelGrid}
@@ -1358,7 +1408,12 @@ export function ModelBand({
                       <FloorWarnings model={row.model} />
                       {verdict.eligible ? '' : verdict.reason}
                     </span>
-                    {showHidden && <BlockedDetails model={row.model} />}
+                    {showHidden && (
+                      <BlockedDetails
+                        model={row.model}
+                        request={row === blockedTarget ? request : undefined}
+                      />
+                    )}
                   </div>
                 </li>
               );

@@ -59,10 +59,10 @@ var (
 )
 
 // runFailureMessage is the presentation boundary for run.failed events
-// (golem.Options.FailureMessage). It names the provider and model and picks a
-// fixed sentence for what went wrong: a provider's HTTP refusal by status and
-// recognized reason, or a failed, refused, timed-out or interrupted
-// connection. No provider, network or certificate text is included. Every
+// (golem.Options.FailureMessage). Model request refusals name the provider
+// and status, with a possible cause based only on that status and whether
+// the request offered tools. Other HTTP and connection failures retain
+// their diagnoses. No provider, network or certificate text is included. Every
 // other failure keeps its fixed sentence. Run still returns the raw error,
 // which the host logs.
 func runFailureMessage(target providerTarget, code string, err error) string {
@@ -83,6 +83,19 @@ func runFailureMessage(target providerTarget, code string, err error) string {
 	model := displayName(target.model.Name)
 	var statusErr httpStatusError
 	if errors.As(err, &statusErr) && statusErr.HTTPStatusCode() >= 300 {
+		// A model refusal uses only the status and our own request. Keep it
+		// ahead of statusFailure, which reads the body for other diagnoses.
+		if code == "provider_rejected" {
+			status := statusErr.HTTPStatusCode()
+			message := fmt.Sprintf("%s refused the request (%d).", providerName, status)
+			switch {
+			case (status == 400 || status == 422) && errors.Is(err, errToolsOffered):
+				return message + " This model may not support tool calls."
+			case status == 404:
+				return message + " This model may not be on your plan, or is no longer served."
+			}
+			return message
+		}
 		return capUTF16(statusFailure(target, providerName, model, statusErr), maxRunFailureUnits)
 	}
 	var netErr net.Error

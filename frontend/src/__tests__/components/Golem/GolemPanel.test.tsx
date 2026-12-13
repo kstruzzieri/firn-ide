@@ -25,6 +25,7 @@ import { createCommands } from '../../../utils/commands';
 const mockRunGolemTurn = jest.fn();
 const mockCancelGolemRun = jest.fn();
 const mockReloadGolemSettings = jest.fn();
+const mockApplyGolemSettings = jest.fn();
 const mockResetGolemConversation = jest.fn();
 
 jest.mock('../../../wails/bindings', () => {
@@ -34,6 +35,8 @@ jest.mock('../../../wails/bindings', () => {
     RunGolemTurn: (...args: unknown[]) => mockRunGolemTurn(...args),
     CancelGolemRun: (...args: unknown[]) => mockCancelGolemRun(...args),
     ReloadGolemSettings: (...args: unknown[]) => mockReloadGolemSettings(...args),
+    ApplyGolemSettings: (...args: unknown[]) => mockApplyGolemSettings(...args),
+    ListGolemProfiles: async () => ({ status: 'loaded', profiles: [] }),
     ResetGolemConversation: (...args: unknown[]) => mockResetGolemConversation(...args),
   };
 });
@@ -1790,6 +1793,176 @@ describe('GolemPanel cancel and retry', () => {
 
     expect(mockCancelGolemRun).toHaveBeenCalledTimes(1);
     expect(mockCancelGolemRun.mock.calls[0][0]).toMatchObject(runIdentity(RUN_A));
+  });
+
+  async function failTurn(runId: string, code: string, message: string) {
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(runId));
+    type('prompt ' + runId);
+    pressEnter();
+    await flush();
+    act(() => {
+      store().ingestEvent(
+        eventPayload({ runId, seq: 2, type: 'run.failed', payload: { code, message } })
+      );
+    });
+  }
+
+  it('offers settings on both refusals and Try another model only on the turn Retry will resend', async () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    await failTurn(RUN_A, 'provider_rejected', 'hosted refused the request (413).');
+    await failTurn(RUN_B, 'provider_rejected', 'hosted refused the request (400).');
+    expect(screen.getAllByRole('button', { name: 'Open model settings' })).toHaveLength(2);
+    const retryModel = screen.getByRole('button', { name: 'Try another model' });
+    expect(screen.getByText('hosted refused the request (400).').parentElement).toContainElement(
+      retryModel
+    );
+  });
+
+  it.each([
+    [401, 'internal'],
+    [403, 'internal'],
+    [429, 'provider_unavailable'],
+  ] as const)('keeps a %i message and offers no model actions', async (status, code) => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    const message = 'provider response (HTTP ' + status + ').';
+    await failTurn(RUN_A, code, message);
+    expect(screen.getByText(message)).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: /Open model settings|Try another model/ })
+    ).toBeNull();
+  });
+
+  const currentModel = 'qwen3.6:35b-a3b';
+  const alternateModel = 'zai-org/GLM-5.2';
+  async function openRefusedTurn(destination = { provider: 'llamacpp', model: currentModel }) {
+    const reload = JSON.parse(
+      readFileSync('../internal/ai/testdata/golem_model_row/hybrid-cc.reload.json', 'utf8')
+    );
+    mockReloadGolemSettings.mockResolvedValue(reload);
+    mockApplyGolemSettings.mockResolvedValue({
+      status: 'applied',
+      projection: { ...reload.projection, revision: 'e'.repeat(64) },
+    });
+    hydrate();
+    selectFocused();
+    render(<PaletteAndPanelHarness />);
+    mockRunGolemTurn.mockResolvedValueOnce({
+      ...acceptedAdmission(RUN_A),
+      destination: { ...localDestination, ...destination },
+    });
+    type('send this only on Retry');
+    pressEnter();
+    await flush();
+    act(() => {
+      store().ingestEvent(
+        eventPayload({
+          seq: 2,
+          type: 'run.failed',
+          payload: { code: 'provider_rejected', message: 'llamacpp refused the request (413).' },
+        })
+      );
+    });
+    return userEvent.setup();
+  }
+
+  it('opens model settings on the refused route with Details expanded', async () => {
+    const user = await openRefusedTurn();
+    await user.click(screen.getByRole('button', { name: 'Open model settings' }));
+    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    expect(within(list).getByText(currentModel).closest('[role=option]')).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Details of ' + currentModel })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+  });
+
+  it('previews an older refused route without changing the current assignment', async () => {
+    const user = await openRefusedTurn({ provider: 'commandcode', model: alternateModel });
+    await user.click(screen.getByRole('button', { name: 'Open model settings' }));
+    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    expect(within(list).getByText(alternateModel).closest('[role=option]')).toHaveFocus();
+    expect(within(list).getByText(currentModel).closest('[role=option]')).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Details of ' + alternateModel })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+  });
+
+  it('opens the saved Details when a previously used model is now ineligible', async () => {
+    const user = await openRefusedTurn({ provider: 'commandcode', model: 'xai/grok-4.6' });
+    await user.click(screen.getByRole('button', { name: 'Open model settings' }));
+    const details = await screen.findByRole('button', {
+      name: 'Details for xai/grok-4.6 via commandcode',
+    });
+    expect(details).toHaveAttribute('aria-expanded', 'true');
+    expect(details).toHaveFocus();
+    expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+  });
+
+  it('explains a removed model without opening the replacement model’s Details', async () => {
+    const user = await openRefusedTurn({ provider: 'llamacpp', model: 'removed-model' });
+    await user.click(screen.getByRole('button', { name: 'Open model settings' }));
+    expect(
+      await screen.findByText('removed-model via llamacpp is no longer in this model list.')
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Details of ' + currentModel })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+  });
+
+  it('moves keyboard focus from Try another model to the listbox and back on Cancel', async () => {
+    const user = await openRefusedTurn();
+    const opener = screen.getByRole('button', { name: 'Try another model' });
+    opener.focus();
+    await user.keyboard('{Enter}');
+    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    expect(list).toContainElement(document.activeElement as HTMLElement);
+    const option = within(list).getByText(alternateModel).closest<HTMLElement>('[role=option]')!;
+    const options = within(list).getAllByRole('option');
+    await user.keyboard('{Home}' + '{ArrowRight}'.repeat(options.indexOf(option)) + '{Enter}');
+    screen.getByRole('button', { name: 'Cancel' }).focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(mockApplyGolemSettings).not.toHaveBeenCalled();
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns focus to Retry after Use model and waits for Retry to resend the refused turn', async () => {
+    const user = await openRefusedTurn();
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    await user.click(within(list).getByText(alternateModel));
+    screen.getByRole('button', { name: 'Use model' }).focus();
+    await user.keyboard('{Enter}');
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    await waitFor(() => expect(retry).toHaveFocus());
+    expect(mockApplyGolemSettings.mock.calls[0][0].changes).toEqual(
+      JSON.parse(
+        readFileSync(
+          '../internal/ai/testdata/golem_model_row/hybrid-cc.use-glm.request.json',
+          'utf8'
+        )
+      ).changes
+    );
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    await user.keyboard('{Enter}');
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(2);
+    expect(mockRunGolemTurn.mock.calls[1][0]).toMatchObject({
+      message: 'send this only on Retry',
+      identity: runIdentity(RUN_B),
+    });
   });
 
   it('offers Retry as a real button for a failed turn it still holds the request for', async () => {

@@ -26,6 +26,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useGolemStore } from '../../stores/golemStore';
+import { showGolem } from '../../utils/commands';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import {
   ApplyGolemSettings,
@@ -552,7 +554,26 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
    * [#490] The Golem model picker and the Shared configuration fold. Page
    * state: both outlive the card remount every lock and reset causes.
    */
-  const [golemOpen, setGolemOpen] = useState(false);
+  const pickerRequest = useGolemStore((state) => state.pickerRequest);
+  const [seenPickerRequest, setSeenPickerRequest] = useState(pickerRequest);
+  const [golemOpen, setGolemOpen] = useState(!!pickerRequest);
+  if (pickerRequest !== seenPickerRequest) {
+    setSeenPickerRequest(pickerRequest);
+    if (pickerRequest) setGolemOpen(true);
+  }
+  const closePicker = (applied: boolean) => {
+    setGolemOpen(false);
+    const state = useGolemStore.getState();
+    if (!pickerRequest || state.pickerRequest !== pickerRequest) return;
+    useGolemStore.setState({ pickerRequest: undefined });
+    const { runId, mode } = pickerRequest;
+    if (
+      state.selectedConversationId &&
+      state.conversations[state.selectedConversationId]?.runs[runId]
+    ) {
+      showGolem(undefined, { runId, target: applied && mode === 'try' ? 'retry' : mode });
+    }
+  };
   const [sharedOpen, setSharedOpen] = useState(false);
   /**
    * [#490] Which control started the write the outcome belongs to: the page's
@@ -1311,7 +1332,7 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
   const receive = (result: SettingsApplyResult): void => {
     switch (result.status) {
       case 'applied':
-        if (applyOriginRef.current === 'golem') setGolemOpen(false);
+        if (applyOriginRef.current === 'golem') closePicker(true);
         settle(
           { kind: 'result', result },
           { notice: result.warning === undefined ? APPLIED : APPLIED_UNCERTAIN }
@@ -2654,8 +2675,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
                   editable={canEdit}
                   lockReason={documentLocked ? GOLEM_READ_ONLY : ''}
                   open={golemOpen}
-                  onToggle={() => setGolemOpen((current) => !current)}
-                  onClose={() => setGolemOpen(false)}
+                  request={pickerRequest}
+                  onToggle={() => {
+                    if (golemOpen) useGolemStore.setState({ pickerRequest: undefined });
+                    setGolemOpen(!golemOpen);
+                  }}
+                  onClose={() => closePicker(false)}
                   applies={golemApplies}
                   applying={golemApplyPending || sending}
                   outcome={golemOutcome ? outcomeBlock : undefined}

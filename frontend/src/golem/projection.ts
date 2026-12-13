@@ -4,8 +4,14 @@ import type {
   GolemStoreState,
   ProviderDestination,
   RunPhase,
+  TranscriptEntry,
 } from '../types/golem';
-import type { GolemView, ProjectedConversation, ProjectedRun } from '../types/golemWindow';
+import type {
+  GolemView,
+  ProjectedConversation,
+  ProjectedRun,
+  ProjectedTranscript,
+} from '../types/golemWindow';
 
 /**
  * The presentation projection main publishes to the satellite (#271 spec §5.2).
@@ -24,7 +30,7 @@ import type { GolemView, ProjectedConversation, ProjectedRun } from '../types/go
  */
 /**
  * Exactly the slices the projection reads. Narrower than `GolemStoreState` on
- * purpose: it lets a host memoize on those seven subscriptions instead of on a
+ * purpose: it lets a host memoize on those subscriptions instead of on a
  * whole-store `getState()` read the dependency checker cannot see through.
  */
 export type GolemProjectionSource = Pick<
@@ -35,11 +41,30 @@ export type GolemProjectionSource = Pick<
   | 'hydratedIdentity'
   | 'selectedConversationId'
   | 'composerFocusRevision'
+  | 'refusalFocus'
   | 'chatSurface'
   | 'folderLabel'
   | 'repoKey'
   | 'lastChatByWorkspace'
 >;
+
+// A Retry reuses the user entry and assigns it a new run ID. Only the
+// refusal belonging to that run may offer to change models for Retry.
+function refusalActions(
+  entry: TranscriptEntry,
+  retryRunId: string | undefined
+): Pick<ProjectedTranscript, 'refusal'> {
+  if (entry.kind !== 'error' || entry.raw?.type !== 'run.failed') return {};
+  const payload = entry.raw.payload;
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    !('code' in payload) ||
+    payload.code !== 'provider_rejected'
+  )
+    return {};
+  return { refusal: entry.runId === retryRunId ? 'retry' : 'settings' };
+}
 
 export function buildGolemView(state: GolemProjectionSource): GolemView {
   const conversations: Record<string, ProjectedConversation> = Object.create(null) as Record<
@@ -52,6 +77,10 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     // Any other chat needs only its name, its time and its live runs, for the
     // list and the background rows.
     const open = id === state.selectedConversationId;
+    const retryRunId =
+      open && c.lastFailedTurn
+        ? c.transcript.find((entry) => entry.id === c.lastFailedTurn?.userEntryId)?.runId
+        : undefined;
     conversations[id] = {
       identity: c.identity,
       workspaceLabel: c.workspaceLabel,
@@ -72,6 +101,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
         runId: entry.runId,
         kind: entry.kind,
         text: entry.text,
+        ...refusalActions(entry, retryRunId),
         ...(entry.toolCallId === undefined ? {} : { toolCallId: entry.toolCallId }),
         ...(entry.toolName === undefined ? {} : { toolName: entry.toolName }),
         ...(entry.activity === undefined ? {} : { activity: entry.activity }),
@@ -113,6 +143,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     hydratedIdentity: state.hydratedIdentity,
     selectedConversationId: state.selectedConversationId,
     composerFocusRevision: state.composerFocusRevision,
+    ...(state.refusalFocus && { refusalFocus: state.refusalFocus }),
     processedThrough: 0, // stamped by the instance's main relay at flush time
     conversations,
     chatSurface: state.chatSurface,

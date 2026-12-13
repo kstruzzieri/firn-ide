@@ -650,7 +650,7 @@ const ACTIONS: GolemSurfaceActions = {
   },
   removeQueued: (conversationId, queueId) => run({ type: 'removeQueued', conversationId, queueId }),
   select: (conversationId) => run({ type: 'select', conversationId }),
-  openConfig: () => run({ type: 'openConfig' }),
+  openConfig: (picker) => run({ type: 'openConfig', ...(picker && { picker }) }),
 };
 
 /** The satellite's `GolemSurfaceActions`. Stable, so a memoized tree stays put. */
