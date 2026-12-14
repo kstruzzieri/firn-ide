@@ -131,6 +131,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       removeQueued: (id, queueId) =>
         reportRefusal(useGolemStore.getState().removeQueuedTurn(id, queueId)),
       select: (id) => reportRefusal(useGolemStore.getState().selectConversation(id)),
+      heard: (id, heard) => void useGolemStore.getState().markHeard(id, heard),
       openConfig: showGolemConfiguration,
     }),
     []
@@ -229,6 +230,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
         composerPending={false}
         focusRevision={view.composerFocusRevision}
         visible={visible}
+        shownElsewhere={windowPhase === 'ready'}
       />
     </div>
   );

@@ -207,6 +207,7 @@ function seedRichConversation(): ConversationView {
     lastActivityAt: 0,
     folderLabel: '',
     repoKey: '',
+    heard: { outcome: 'r1', working: 'r1|Golem is working.' },
   };
   useGolemStore.setState((s) => ({
     selectedConversationId: 'c1',
@@ -227,6 +228,8 @@ it('round-trips a rich projection through JSON and its own parser', () => {
   const view = buildGolemView(useGolemStore.getState());
   const wire: unknown = JSON.parse(JSON.stringify(view));
   expect(parseGolemView(wire)).toEqual(view);
+  // So does what was read out, so that window does not read it again (#732).
+  expect(view.conversations.c1.heard).toEqual({ outcome: 'r1', working: 'r1|Golem is working.' });
   // The app-wide Quiet or Ink choice reaches the undocked window (#684).
   expect(view.chatSurface).toBe('ink');
 

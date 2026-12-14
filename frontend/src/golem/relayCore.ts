@@ -1,4 +1,4 @@
-import { boundedGolemMessage, type GolemActionResult } from '../types/golem';
+import { boundedGolemMessage, isRecord, type GolemActionResult } from '../types/golem';
 import {
   GOLEM_WINDOW_MAX_PAYLOAD_BYTES,
   parseGolemAck,
@@ -245,6 +245,17 @@ export function createMainRelayCore(deps: MainRelayDeps): MainRelayCore {
       report(RELAY_UNEXPECTED_MESSAGE);
       return;
     }
+    // What the satellite read out is a report, not an admission (#732): applied
+    // on arrival and never acknowledged, outside the id order, so it can
+    // neither hold up nor refuse anything the user does.
+    if (isRecord(message.payload) && message.payload.type === 'heard') {
+      try {
+        await deps.execute(parseGolemViewAction(message.payload));
+      } catch (error) {
+        report(error);
+      }
+      return;
+    }
     const body = JSON.stringify(message.payload);
     const known = settledAcks.has(id);
     if (known) {
@@ -471,8 +482,15 @@ export interface SatelliteDeps {
   onError(error: Error): void;
 }
 
+type HeardReport = Extract<GolemViewAction, { type: 'heard' }>;
+
 export interface SatelliteCore {
   send(action: GolemViewAction): Promise<GolemAck>;
+  /**
+   * Posts what this window has read out. Outside the action queue: never
+   * acknowledged or retried, and a failed post is silent.
+   */
+  reportHeard(action: HeardReport): void;
   installBootstrap(view: GolemView | null, revision: number): void;
   receive(envelope: GolemWindowEnvelope): void;
   beginHandoff(handoff: number, readDrafts: () => GolemDraftMap): Promise<void>;
@@ -580,6 +598,20 @@ export function createSatelliteCore(deps: SatelliteDeps): SatelliteCore {
     head.posted = true;
     head.attempts = 1;
     postAction(head);
+  }
+
+  function reportHeard(action: HeardReport): void {
+    if (disposed) return;
+    void deps.transport
+      .post({
+        kind: 'action',
+        instance: deps.instance,
+        id: ++nextId, // Go wants one on every action; main reads none here
+        revision: viewRevision,
+        handoff: 0,
+        payload: action,
+      })
+      .catch(() => undefined);
   }
 
   function send(action: GolemViewAction): Promise<GolemAck> {
@@ -927,6 +959,7 @@ export function createSatelliteCore(deps: SatelliteDeps): SatelliteCore {
 
   return {
     send,
+    reportHeard,
     installBootstrap,
     receive,
     beginHandoff,

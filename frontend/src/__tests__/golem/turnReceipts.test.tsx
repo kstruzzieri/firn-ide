@@ -122,6 +122,7 @@ const actions = (): GolemSurfaceActions => ({
   removeQueued: jest.fn(),
   select: jest.fn(),
   newChat: jest.fn(),
+  heard: jest.fn(),
   openConfig: jest.fn(),
 });
 

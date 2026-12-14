@@ -10,6 +10,8 @@ import {
   type ConversationIdentity,
   type ConversationView,
   type GolemChatSurface,
+  type GolemHeard,
+  type GolemHeardLine,
   type GolemStoreState,
   type ModelPickerIntent,
   type PendingConsentTurn,
@@ -121,6 +123,7 @@ export type ProjectedConversation = Pick<
   | 'queuedTurns'
   | 'title'
   | 'lastActivityAt'
+  | 'heard'
   | 'folderLabel'
   | 'repoKey'
 > & {
@@ -156,6 +159,7 @@ export type GolemViewAction =
   | { type: 'removeQueued'; conversationId: string; queueId: string }
   | { type: 'select'; conversationId: string }
   | { type: 'newChat'; conversationId: string }
+  | { type: 'heard'; conversationId: string; heard: GolemHeard }
   | { type: 'openConfig'; picker?: ModelPickerIntent };
 
 export interface GolemAck {
@@ -181,6 +185,7 @@ const KINDS: readonly GolemWindowKind[] = [
   'ready',
   'abort',
 ];
+const HEARD_LINES: readonly GolemHeardLine[] = ['outcome', 'error', 'approval', 'working'];
 const ROLES: readonly GolemWindowRole[] = ['main', 'satellite'];
 const BRIDGE_PHASES: readonly GolemStoreState['bridgePhase'][] = [
   'unbound',
@@ -354,6 +359,18 @@ function parsePendingConsentTurn(
   return { identity, challenge };
 }
 
+function parseHeard(value: unknown): GolemHeard {
+  if (!isRecord(value)) return fail();
+  const heard: GolemHeard = {};
+  for (const line of HEARD_LINES) {
+    const id = value[line];
+    if (id === undefined) continue;
+    if (!isString(id)) return fail();
+    heard[line] = id;
+  }
+  return heard;
+}
+
 function parseConversation(conversationId: string, value: unknown): ProjectedConversation {
   if (!isRecord(value)) return fail();
   const identity = readIdentity(value.identity);
@@ -396,6 +413,7 @@ function parseConversation(conversationId: string, value: unknown): ProjectedCon
     lastFailedTurn: value.lastFailedTurn,
     title: value.title,
     lastActivityAt: value.lastActivityAt,
+    ...(value.heard !== undefined && { heard: parseHeard(value.heard) }),
     folderLabel: value.folderLabel,
     repoKey: value.repoKey,
   };
@@ -498,6 +516,10 @@ export function parseGolemViewAction(value: unknown): GolemViewAction {
     case 'select':
     case 'newChat':
       return isString(cid) ? { type: value.type, conversationId: cid } : fail();
+    case 'heard':
+      return isString(cid)
+        ? { type: 'heard', conversationId: cid, heard: parseHeard(value.heard) }
+        : fail();
     case 'cancelRun':
       return isString(value.runId) ? { type: 'cancelRun', runId: value.runId } : fail();
     case 'updateQueued':

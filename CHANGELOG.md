@@ -150,6 +150,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Golem panel again no longer repeats the last failure or chat message already
   read out. (#724)
 
+- Screen readers no longer hear Golem repeat what they already read. Opening
+  an older chat says that it opened, and reads an answer only if it came while
+  another chat was open. Moving Golem to its own window or docking it back does
+  not read the last reply again. Neither Retry nor a refused Cancel brings an
+  earlier failure back. "Golem is working." is now read only when a run lasts
+  half a second, so a quick answer or refusal is read on its own. (#732)
+
 - A provider whose `cache_affinity` names a mode that does not exist, or that
   is set on an Ollama provider, is now named when the configuration is
   rejected. Setting `"cache_affinity": "none"` on an opencode.ai provider now

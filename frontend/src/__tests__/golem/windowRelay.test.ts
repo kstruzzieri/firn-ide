@@ -575,6 +575,24 @@ describe('satellite actions', () => {
     expect(useGolemStore.getState().selectedConversationId).toBe(CONV);
   });
 
+  it('keeps on the chat what the satellite says it read out (#732)', async () => {
+    await ready();
+    const heard = { outcome: 'run-1' };
+
+    emit(
+      MESSAGE_EVENT,
+      fromSatellite({
+        kind: 'action',
+        id: 1,
+        payload: { type: 'heard', conversationId: CONV, heard },
+      })
+    );
+    await flush();
+
+    expect(acks()).toEqual([]);
+    expect(useGolemStore.getState().conversations[CONV].heard).toEqual(heard);
+  });
+
   it('routes openConfig to the one app-global configuration tab', async () => {
     await ready();
 

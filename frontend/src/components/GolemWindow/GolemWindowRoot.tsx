@@ -109,8 +109,9 @@ export function GolemWindowRoot() {
   const readOnly =
     view !== null && conversation !== null && readOnlyCause(view, conversation) !== null;
 
-  // Only Go's own `ready` makes this window the visible host. While it is
-  // bootstrapping or closing, main is still the one announcing.
+  // Only Go's own `ready` makes this window the visible host. Before it, main
+  // is still the one announcing; while this window closes neither is, and what
+  // comes then is read by whichever shows the chat next.
   const visible = windowState?.phase === 'ready';
   const canRetry = !retryChangesNothing(windowState);
   const composerPending = conversationId !== null && pendingComposers.has(conversationId);

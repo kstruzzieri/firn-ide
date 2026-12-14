@@ -179,6 +179,48 @@ function actionEnvelope(id: number, payload: unknown): GolemWindowEnvelope {
 }
 
 describe('main relay core', () => {
+  it('applies a heard report at once, with no acknowledgement and no place in the order (#732)', async () => {
+    const bus = new Bus();
+    let admit!: (result: GolemActionResult) => void;
+    const execute = jest.fn((action: GolemViewAction) =>
+      action.type === 'heard'
+        ? { ok: true }
+        : new Promise<GolemActionResult>((resolve) => {
+            admit = resolve;
+          })
+    );
+    const core = createMainRelayCore({
+      instance: 1,
+      snapshot: () => emptyView,
+      execute,
+      transport: bus.transport('main'),
+      onDrafts: jest.fn(),
+      onError: jest.fn(),
+    });
+    const heard = { type: 'heard', conversationId: 'c1', heard: { outcome: 'r1' } };
+    try {
+      // The first action is still being admitted when a later report arrives.
+      const first = core.receive(actionEnvelope(1, { type: 'retry', conversationId: 'c1' }));
+      await flush();
+      await core.receive(actionEnvelope(9, heard));
+      expect(execute.mock.calls.map(([action]) => action.type)).toEqual(['retry', 'heard']);
+
+      admit({ ok: true });
+      await first;
+      // An action older than the report is admitted, not refused as a replay.
+      const second = core.receive(actionEnvelope(2, { type: 'cancelRun', runId: 'r1' }));
+      await flush();
+      admit({ ok: true });
+      await second;
+      expect(bus.sent('main', 'ack').map((m) => m.payload)).toEqual([
+        { id: 1, ok: true },
+        { id: 2, ok: true },
+      ]);
+    } finally {
+      core.dispose();
+    }
+  });
+
   it('retires completed action bodies after the next id without reexecuting old replays', async () => {
     const bus = new Bus();
     const execute = jest.fn(() => ({ ok: true }));
@@ -731,6 +773,34 @@ describe('satellite core', () => {
       core.receive(ackEnvelope(posted[1], { id: posted[1].id, ok: false, reason: 'busy' }));
       // A definitive refusal resolves; it never rejects the caller's promise.
       await expect(second).resolves.toEqual({ id: posted[1].id, ok: false, reason: 'busy' });
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it('reports what it read past a waiting action and a handoff, silently if it fails (#732)', async () => {
+    const { bus, core, onError } = makeSatellite();
+    const heard = { type: 'heard', conversationId: 'c1', heard: { outcome: 'r1' } } as const;
+    const types = () =>
+      bus.sent('satellite', 'action').map((m) => (m.payload as GolemViewAction).type);
+    try {
+      core.send({ type: 'cancelRun', runId: 'r2' }).catch(() => undefined);
+      core.reportHeard(heard);
+      await flush();
+      expect(types()).toEqual(['cancelRun', 'heard']);
+
+      // It never reposts an action that is waiting for the user's Retry.
+      const post = jest.fn().mockRejectedValue(new Error('relay down'));
+      const down = makeSatellite({ transport: { post } });
+      down.core.send({ type: 'cancelRun', runId: 'r2' }).catch(() => undefined);
+      await flush();
+      expect(down.onError).toHaveBeenCalledTimes(1);
+      down.core.reportHeard(heard);
+      await flush();
+      expect(post.mock.calls.map(([m]) => m.payload.type)).toEqual(['cancelRun', 'heard']);
+      expect(down.onError).toHaveBeenCalledTimes(1);
+      down.core.dispose();
+      expect(onError).not.toHaveBeenCalled();
     } finally {
       core.dispose();
     }

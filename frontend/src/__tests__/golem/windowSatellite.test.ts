@@ -613,6 +613,15 @@ describe('acknowledged actions', () => {
     stop();
   });
 
+  it('reports what it read out (#732)', async () => {
+    const stop = await startReady();
+    actions.heard('conv-a', { outcome: 'r1' });
+    await flush();
+    const payload = { type: 'heard', conversationId: 'conv-a', heard: { outcome: 'r1' } };
+    expect(posted('action').map((message) => message.payload)).toEqual([payload]);
+    stop();
+  });
+
   it('keeps the lock and offers a retry when the acknowledgement never comes', async () => {
     const stop = await startReady();
     useDraftStore.getState().setDraft('conv-a', 'hello');

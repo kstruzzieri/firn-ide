@@ -183,6 +183,8 @@ function execute(action: GolemViewAction): GolemActionResult | Promise<GolemActi
       return s.selectConversation(action.conversationId);
     case 'newChat':
       return s.newChat(action.conversationId);
+    case 'heard':
+      return s.markHeard(action.conversationId, action.heard);
     case 'openConfig':
       // Go has already brought main forward for this intent; main owns the tab.
       showGolemConfiguration(action.picker);
