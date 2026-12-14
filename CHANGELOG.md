@@ -144,11 +144,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- After **Check and use** from Try another model, screen readers now hear
-  whether the check passed and that the configuration was applied when Firn
-  returns to Retry, also in a window too narrow to show Golem and Files side
-  by side. Showing the Golem panel again no longer repeats the last failure or
-  chat message already read out. (#724)
+- In a window too narrow to show Golem and Files side by side, screen readers
+  now hear the outcome of **Check and use** from Try another model, and that
+  the configuration was applied, after Firn returns to Retry. Showing the
+  Golem panel again no longer repeats the last failure or chat message already
+  read out. (#724)
 
 - A provider whose `cache_affinity` names a mode that does not exist, or that
   is set on an Ollama provider, is now named when the configuration is
