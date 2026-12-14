@@ -700,13 +700,15 @@ func (s *Store) atomicWriteLocked(relName string, data []byte) error {
 		return err
 	}
 	if int64(len(data)) > storeFileLimit {
-		return fmt.Errorf("%s would exceed %d bytes", relName, storeFileLimit)
+		return fmt.Errorf("%s would be larger than %d MiB, the most Firn reads or writes", relName, storeFileLimit>>20)
 	}
 	if err := s.checkDirsLocked(true); err != nil {
 		if errors.Is(err, filesystem.ErrUnsafePath) {
 			return s.refusePathLocked(relName, err)
 		}
-		return fmt.Errorf("creating .firn directory: %w", err)
+		// A workspace folder that no longer exists, or a .firn that could not
+		// be made; the wrapped error names the path.
+		return fmt.Errorf("preparing the folder for %s: %w", relName, err)
 	}
 	dest := filepath.Join(s.workspaceRoot, relName)
 	info, err := filesystem.Lstat(s.fs, dest)
@@ -718,7 +720,7 @@ func (s *Store) atomicWriteLocked(relName string, data []byte) error {
 	case !info.Mode().IsRegular():
 		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
 	}
-	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, filepath.Join(s.workspaceRoot, relName), data, fs.FileMode(0o644)); err != nil {
+	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, dest, data, fs.FileMode(0o644)); err != nil {
 		return fmt.Errorf("writing %s: %w", relName, err)
 	}
 	return nil

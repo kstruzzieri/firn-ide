@@ -509,8 +509,8 @@ func TestStoreLinkMissingWorkspaceFolderNotRecreated(t *testing.T) {
 	}
 
 	err := s.Save(latchUserProfile())
-	if err == nil || errors.Is(err, filesystem.ErrUnsafePath) {
-		t.Fatalf("Save = %v, want a plain failure", err)
+	if err == nil || errors.Is(err, filesystem.ErrUnsafePath) || !strings.Contains(err.Error(), "preparing the folder for "+profilesFileName) {
+		t.Fatalf("Save = %v, want a plain failure naming the step", err)
 	}
 	if _, err := os.Lstat(frontend); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Save recreated the deleted workspace folder: %v", err)
@@ -561,7 +561,7 @@ func TestStoreLinkWriteOverLimitRefused(t *testing.T) {
 	}
 	big := latchUserProfile()
 	big.Command = strings.Repeat("x", int(storeFileLimit))
-	if err := s.Save(big); err == nil || !strings.Contains(err.Error(), "would exceed") {
+	if err := s.Save(big); err == nil || !strings.Contains(err.Error(), profilesFileName+" would be larger than 1 MiB") {
 		t.Fatalf("Save = %v, want a size refusal", err)
 	}
 	if _, err := os.Lstat(latchProfilesPath(root)); !errors.Is(err, fs.ErrNotExist) {
