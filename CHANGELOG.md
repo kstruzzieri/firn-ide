@@ -295,6 +295,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Firn keeps a workspace's saved run profiles and last-run times inside the
+  workspace. It refuses a `.firn` folder, a detected workspace folder, or a
+  run-profile file that is a link or not a regular folder or file, reads and
+  writes those files only up to 1 MiB, and shows the refusal in the Run
+  Profiles panel with Reload. (#691)
+
 - Every build, test, lint and release job now runs on Go 1.27.5, the `toolchain`
   line in `go.mod`, fixing six Go standard-library advisories flagged by
   `govulncheck` in Go 1.27.4 (GO-2026-7037, GO-2026-7038, GO-2026-7039,
