@@ -9,7 +9,9 @@ import (
 )
 
 func storeMigrationFS(files map[string][]byte) *filesystem.Mock {
+	dirs := map[string]bool{}
 	return &filesystem.Mock{
+		StatFunc: mockStat(files, dirs),
 		ReadFileFunc: func(path string) ([]byte, error) {
 			if d, ok := files[path]; ok {
 				return d, nil
@@ -20,7 +22,7 @@ func storeMigrationFS(files map[string][]byte) *filesystem.Mock {
 			files[path] = data
 			return nil
 		},
-		MkdirAllFunc: func(path string, perm fs.FileMode) error { return nil },
+		MkdirAllFunc: mockMkdirAll(dirs),
 		RenameFunc: func(oldpath, newpath string) error {
 			data, ok := files[oldpath]
 			if !ok {
@@ -143,6 +145,7 @@ func TestStoreLoadMigrationPersistFailureIsNonFatal(t *testing.T) {
 		WriteFileFunc: func(path string, data []byte, perm fs.FileMode) error {
 			return errors.New("read-only file system")
 		},
+		StatFunc:     mockStat(files, nil),
 		MkdirAllFunc: func(path string, perm fs.FileMode) error { return nil },
 	}
 
