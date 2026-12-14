@@ -980,29 +980,37 @@ export function GolemSurface({
   // The two live regions below are unmounted while this host is hidden, and
   // WebKit announces a live region that is created with text in it (#724). So
   // when the host is shown again, each line they held when last shown stays
-  // out until it changes; a line that arrived while hidden is spoken. Per line,
-  // not per region: a new run must not bring back the reply before it.
+  // out until it first changes; a line that changed while hidden is spoken.
+  // Per line, not per region: a new run must not bring back the reply before
+  // it. Once changed, a line speaks again even if it returns to the old words
+  // (a second approval request for the same provider, a resumed run).
   const said = {
     reply: `${announcement.key}|${announcement.text}`,
     working: `${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`,
     chat: chatEvent.key,
   };
-  const [regions, setRegions] = useState(() => ({
-    visible,
-    shown: visible ? said : null,
-    quiet: null as typeof said | null,
-  }));
+  type Lines = typeof said;
+  const unchanged = (lines: Partial<Lines> | null): Partial<Lines> => ({
+    ...(lines?.reply === said.reply && { reply: said.reply }),
+    ...(lines?.working === said.working && { working: said.working }),
+    ...(lines?.chat === said.chat && { chat: said.chat }),
+  });
+  const [regions, setRegions] = useState<{
+    visible: boolean;
+    shown: Lines | null;
+    quiet: Partial<Lines>;
+  }>(() => ({ visible, shown: visible ? said : null, quiet: {} }));
   if (visible !== regions.visible) {
-    setRegions({ visible, shown: regions.shown, quiet: visible ? regions.shown : null });
+    setRegions({ visible, shown: regions.shown, quiet: visible ? unchanged(regions.shown) : {} });
   } else if (
     visible &&
     (regions.shown?.reply !== said.reply ||
       regions.shown.working !== said.working ||
       regions.shown.chat !== said.chat)
   ) {
-    setRegions({ ...regions, shown: said });
+    setRegions({ visible, shown: said, quiet: unchanged(regions.quiet) });
   }
-  const quiet = (line: keyof typeof said): boolean => regions.quiet?.[line] === said[line];
+  const quiet = (line: keyof Lines): boolean => regions.quiet[line] === said[line];
 
   // The island stays mounted through collapse now (#271), so focus follows an
   // explicit request rather than a mount: only a *changed* revision arms the

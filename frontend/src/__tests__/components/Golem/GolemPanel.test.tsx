@@ -21,6 +21,7 @@ import { __resetGolemStore, useGolemStore } from '../../../stores/golemStore';
 import { useIDEStore } from '../../../stores/ideStore';
 import { parseGolemStatus } from '../../../types/golem';
 import { computeEffectiveCenter } from '../../../utils/centerLayout';
+import { derivedFacts } from '../../helpers/capabilityFacts';
 import { createCommands } from '../../../utils/commands';
 
 const mockRunGolemTurn = jest.fn();
@@ -28,6 +29,8 @@ const mockCancelGolemRun = jest.fn();
 const mockReloadGolemSettings = jest.fn();
 const mockApplyGolemSettings = jest.fn();
 const mockResetGolemConversation = jest.fn();
+const mockPlanGolemModelCheck = jest.fn();
+const mockRunGolemModelCheck = jest.fn();
 
 jest.mock('../../../wails/bindings', () => {
   const actual = jest.requireActual('../../../wails/bindings');
@@ -39,6 +42,9 @@ jest.mock('../../../wails/bindings', () => {
     ApplyGolemSettings: (...args: unknown[]) => mockApplyGolemSettings(...args),
     ListGolemProfiles: async () => ({ status: 'loaded', profiles: [] }),
     ResetGolemConversation: (...args: unknown[]) => mockResetGolemConversation(...args),
+    PlanGolemModelCheck: (...args: unknown[]) => mockPlanGolemModelCheck(...args),
+    RunGolemModelCheck: (...args: unknown[]) => mockRunGolemModelCheck(...args),
+    CancelGolemModelCheck: async () => ({ status: 'cancelled' }),
   };
 });
 
@@ -1606,6 +1612,50 @@ describe('GolemPanel live regions when shown again', () => {
     expect(liveRegion()).toHaveTextContent(/refused while hidden/);
   });
 
+  it('announces a run that resumes after an approval asked for while hidden', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    const { rerender } = render(<GolemPanel visible />);
+    type('send this remotely');
+    pressEnter();
+    expect(liveRegion()).toHaveTextContent('Golem is working.');
+    rerender(<GolemPanel visible={false} />);
+    await flush();
+    rerender(<GolemPanel visible />);
+    expect(liveRegion()).toHaveTextContent(/approval/);
+
+    mockRunGolemTurn.mockResolvedValue(acceptedAdmission(RUN_A));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow & send' }));
+    await flush();
+    expect(liveRegion()).toHaveTextContent('Golem is working.');
+  });
+
+  it('announces a second approval request for the same provider', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    const { rerender } = render(<GolemPanel visible />);
+    type('send this remotely');
+    pressEnter();
+    await flush();
+    expect(liveRegion()).toHaveTextContent(/approval/);
+    rerender(<GolemPanel visible={false} />);
+    rerender(<GolemPanel visible />);
+    expect(liveTexts()[0]).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    await flush();
+    act(() => {
+      store().ingestEvent(eventPayload({ seq: 2, type: 'run.canceled', payload: {} }));
+    });
+    expect(liveRegion()).not.toHaveTextContent(/approval/);
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_B));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await flush();
+    expect(liveRegion()).toHaveTextContent(/approval/);
+  });
+
   it('still announces on showing a workspace switch made while hidden (#684)', () => {
     const { rerender } = render(<GolemPanel visible />);
     hydrate();
@@ -2149,6 +2199,90 @@ describe('GolemPanel cancel and retry', () => {
     await waitFor(() => expect(notice).toHaveTextContent('Configuration applied.'));
     expect(notice).toBeVisible();
     expect(spoken()).toEqual(['', '']);
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces a check from Try another model once each after the narrow layout returns to Retry (#724)', async () => {
+    act(() => useIDEStore.getState().revealCenterPanel('golem'));
+    const user = await openRefusedTurn(undefined, <CenterPairHarness />);
+    const { projection } = JSON.parse(
+      readFileSync('../internal/ai/testdata/golem_model_row/hybrid-cc.reload.json', 'utf8')
+    );
+    const listed = (verified: boolean) => ({
+      ...projection,
+      capabilityStore: 'file',
+      providers: projection.providers.map((provider: { name: string }) =>
+        provider.name === 'commandcode'
+          ? {
+              ...provider,
+              listingState: 'ready',
+              listing: {
+                models: ['org/new-coder'],
+                choices: [
+                  {
+                    model: 'org/new-coder',
+                    capabilityFacts: derivedFacts(
+                      verified ? ['chat', 'stream', 'tool_call'] : [],
+                      'probe'
+                    ),
+                  },
+                ],
+                total: 1,
+                truncated: 0,
+              },
+            }
+          : provider
+      ),
+    });
+    mockReloadGolemSettings.mockResolvedValue({ busy: false, projection: listed(false) });
+    mockPlanGolemModelCheck.mockResolvedValue({
+      status: 'ready',
+      plan: {
+        token: 'check-once',
+        host: 'api.commandcode.ai',
+        method: 'chat-stream-tools',
+        usualRequests: 1,
+        maxRequests: 2,
+        maxOutputTokensPerRequest: 2048,
+        modelLoads: 0,
+        store: 'file',
+        billingPlan: 'Command Code',
+      },
+    });
+    mockRunGolemModelCheck.mockResolvedValue({
+      status: 'completed',
+      projection: listed(true),
+      eligible: true,
+    });
+    mockApplyGolemSettings.mockResolvedValue({ status: 'applied', projection: listed(true) });
+
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
+    const notice = screen.getByTestId('golem-config-notice-announcement');
+    const heard: string[] = [];
+    const observer = new MutationObserver(() => {
+      const text = notice.textContent ?? '';
+      if (text !== '' && text !== heard.at(-1)) heard.push(text);
+    });
+    observer.observe(notice, { childList: true, subtree: true, characterData: true });
+    try {
+      await user.click(within(list).getByRole('option', { name: /org\/new-coder/ }));
+      await user.click(await screen.findByRole('button', { name: 'Check and use' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
+      expect(screen.getByTestId('files-area')).not.toBeVisible();
+      await waitFor(
+        () => expect(heard).toEqual(['org/new-coder can run Golem.', 'Configuration applied.']),
+        { timeout: 4000 }
+      );
+    } finally {
+      observer.disconnect();
+    }
+    expect(notice).toBeVisible();
+    const golem = screen.getByTestId('golem-area');
+    expect(Array.from(golem.querySelectorAll('[aria-live]'), (r) => r.textContent)).toEqual([
+      '',
+      '',
+    ]);
     expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
   });
 
