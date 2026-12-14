@@ -507,8 +507,10 @@ describe('CI Workflow', () => {
 
   // generate:bindings runs with -clean=true, so a Go-facing API or exported
   // model shape that changed without regenerating frontend/bindings would
-  // otherwise ship silently -- nothing else in CI would catch it.
-  it('should verify committed bindings are current after build.yml builds Linux', () => {
+  // otherwise ship silently -- nothing else in CI would catch it. The same
+  // build regenerates the committed icons under build/ (#725), so the
+  // failing assertion itself, not only the diagnostic print, covers both.
+  it('should verify the Linux build left committed bindings and build assets unchanged', () => {
     const content = readFileSync(resolve(workflowsDir, 'build.yml'), 'utf-8');
     const workflow = parse(content) as {
       jobs?: Record<string, { steps?: Array<{ run?: string }> }>;
@@ -522,8 +524,7 @@ describe('CI Workflow', () => {
       const run = step.run;
       return (
         typeof run === 'string' &&
-        run.includes('git status --porcelain -- frontend/bindings') &&
-        run.includes('test -z')
+        run.includes('test -z "$(git status --porcelain -- frontend/bindings build)"')
       );
     });
 
