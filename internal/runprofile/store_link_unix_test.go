@@ -19,7 +19,7 @@ func TestStoreFifoRefusedWithoutBlocking(t *testing.T) {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			root := latchRepo(t)
 			if err := syscall.Mkfifo(filepath.Join(root, name), 0o644); err != nil {
-				t.Skipf("cannot make a named pipe here: %v", err)
+				t.Fatalf("Mkfifo: %v", err)
 			}
 			s := NewStore(filesystem.NewOS(), root)
 			done := make(chan error, 1)
