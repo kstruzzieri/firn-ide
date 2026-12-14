@@ -977,6 +977,24 @@ export function GolemSurface({
         : 'Golem is working.'
       : '';
 
+  // The two live regions below are unmounted while this host is hidden, and
+  // WebKit announces a live region that is created with text in it (#724). So
+  // when the host is shown again, what each region held when it was last shown
+  // stays out until it changes; anything that arrived while hidden is spoken.
+  const runSaid = `${announcement.key}|${announcement.text}|${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`;
+  const [regions, setRegions] = useState(() => ({
+    visible,
+    shown: visible ? { run: runSaid, chat: chatEvent.key } : null,
+    quiet: null as { run: string; chat: number } | null,
+  }));
+  if (visible !== regions.visible) {
+    setRegions({ visible, shown: regions.shown, quiet: visible ? regions.shown : null });
+  } else if (visible && (regions.shown?.run !== runSaid || regions.shown.chat !== chatEvent.key)) {
+    setRegions({ ...regions, shown: { run: runSaid, chat: chatEvent.key } });
+  }
+  const runQuiet = regions.quiet?.run === runSaid;
+  const chatQuiet = regions.quiet?.chat === chatEvent.key;
+
   // The island stays mounted through collapse now (#271), so focus follows an
   // explicit request rather than a mount: only a *changed* revision arms the
   // composer, and only the visible host consumes it. A request raised while the
@@ -1490,9 +1508,8 @@ export function GolemSurface({
 
       {/* Only the visible host announces: two windows sharing one conversation
           would otherwise say the same thing twice. The region is unmounted
-          rather than emptied while hidden — a live region that is mounted with
-          content already in it is not announced, so leaving the last reply
-          parked here would make expanding or re-docking read it out again. */}
+          while hidden, and comes back without what it already said (#724):
+          expanding or re-docking must not read the last reply out again. */}
       {/* Keyed by the open chat: a switch remounts it with that chat's last run
           already inside, and a region mounted with its content is not read, so
           opening an older chat never reads out its last answer (#684). */}
@@ -1504,8 +1521,10 @@ export function GolemSurface({
           aria-live="polite"
           aria-atomic="false"
         >
-          {announcement.text && <span key={announcement.key}>{announcement.text}</span>}
-          {activeRun && activeAnnouncement && (
+          {!runQuiet && announcement.text && (
+            <span key={announcement.key}>{announcement.text}</span>
+          )}
+          {!runQuiet && activeRun && activeAnnouncement && (
             <span key={activeRun.identity.runId}>
               {announcement.text && ' '}
               {activeAnnouncement}
@@ -1518,7 +1537,7 @@ export function GolemSurface({
           speaks only of runs. */}
       {visible && (
         <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
-          {chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
+          {!chatQuiet && chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
         </div>
       )}
     </>

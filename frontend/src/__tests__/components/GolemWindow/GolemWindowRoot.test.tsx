@@ -535,7 +535,9 @@ describe('ownership phases', () => {
       })
     );
     expect(screen.getAllByRole('status')).toHaveLength(2); // runs, chat events (#684)
-    expect(announcer()).toHaveTextContent('answered');
+    // Back without the reply it already read out: a region created with text
+    // in it is announced (#724).
+    expect(announcer()).toBeEmptyDOMElement();
     expect(document.activeElement).toBe(composer());
   });
 

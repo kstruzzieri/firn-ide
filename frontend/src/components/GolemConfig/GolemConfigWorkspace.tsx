@@ -34,6 +34,7 @@ import {
   type ComponentProps,
   type KeyboardEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useGolemStore } from '../../stores/golemStore';
 import { showGolem } from '../../utils/commands';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
@@ -2754,15 +2755,22 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
             : ''}
         </div>
 
-        <div
-          className={styles.srOnly}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-          data-testid="golem-config-notice-announcement"
-        >
-          {liveAnnouncement !== '' && <span>{liveAnnouncement}</span>}
-        </div>
+        {/* [#724] Outside the page: an outcome can land after this page is
+            hidden, as when Use model hands focus back to Golem chat and a
+            narrow window then hides Files. Text in a hidden region is never
+            announced. */}
+        {createPortal(
+          <div
+            className={styles.srOnly}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="golem-config-notice-announcement"
+          >
+            {liveAnnouncement !== '' && <span>{liveAnnouncement}</span>}
+          </div>,
+          document.body
+        )}
 
         {/* [#550] A conflict's alert lives here, outside every card: a Use model
             conflict settles the draft, which remounts the Golem card the visible
