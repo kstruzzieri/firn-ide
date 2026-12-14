@@ -1571,11 +1571,13 @@ describe('GolemPanel live regions when shown again', () => {
 
     expect(liveTexts()).toEqual(['', '']);
 
-    // Only what was already said stays quiet: the next result is announced.
+    // Only what was already said stays quiet: the next run is announced, and
+    // starting it does not bring the earlier failure back with it.
     mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
     type('again');
     pressEnter();
     await flush();
+    expect(liveRegion().textContent?.trim()).toBe('Golem is working.');
     act(() => {
       store().ingestEvent(
         eventPayload({
@@ -1602,6 +1604,20 @@ describe('GolemPanel live regions when shown again', () => {
     rerender(<GolemPanel visible />);
 
     expect(liveRegion()).toHaveTextContent(/refused while hidden/);
+  });
+
+  it('still announces on showing a workspace switch made while hidden (#684)', () => {
+    const { rerender } = render(<GolemPanel visible />);
+    hydrate();
+    selectFocused();
+    rerender(<GolemPanel visible={false} />);
+    hydrate({
+      identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+      workspaceLabel: 'Backend',
+    });
+    rerender(<GolemPanel visible />);
+
+    expect(liveTexts()[1]).toBe('Golem: Backend. New chat.');
   });
 });
 

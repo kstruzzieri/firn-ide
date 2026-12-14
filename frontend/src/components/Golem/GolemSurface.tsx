@@ -979,21 +979,30 @@ export function GolemSurface({
 
   // The two live regions below are unmounted while this host is hidden, and
   // WebKit announces a live region that is created with text in it (#724). So
-  // when the host is shown again, what each region held when it was last shown
-  // stays out until it changes; anything that arrived while hidden is spoken.
-  const runSaid = `${announcement.key}|${announcement.text}|${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`;
+  // when the host is shown again, each line they held when last shown stays
+  // out until it changes; a line that arrived while hidden is spoken. Per line,
+  // not per region: a new run must not bring back the reply before it.
+  const said = {
+    reply: `${announcement.key}|${announcement.text}`,
+    working: `${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`,
+    chat: chatEvent.key,
+  };
   const [regions, setRegions] = useState(() => ({
     visible,
-    shown: visible ? { run: runSaid, chat: chatEvent.key } : null,
-    quiet: null as { run: string; chat: number } | null,
+    shown: visible ? said : null,
+    quiet: null as typeof said | null,
   }));
   if (visible !== regions.visible) {
     setRegions({ visible, shown: regions.shown, quiet: visible ? regions.shown : null });
-  } else if (visible && (regions.shown?.run !== runSaid || regions.shown.chat !== chatEvent.key)) {
-    setRegions({ ...regions, shown: { run: runSaid, chat: chatEvent.key } });
+  } else if (
+    visible &&
+    (regions.shown?.reply !== said.reply ||
+      regions.shown.working !== said.working ||
+      regions.shown.chat !== said.chat)
+  ) {
+    setRegions({ ...regions, shown: said });
   }
-  const runQuiet = regions.quiet?.run === runSaid;
-  const chatQuiet = regions.quiet?.chat === chatEvent.key;
+  const quiet = (line: keyof typeof said): boolean => regions.quiet?.[line] === said[line];
 
   // The island stays mounted through collapse now (#271), so focus follows an
   // explicit request rather than a mount: only a *changed* revision arms the
@@ -1510,9 +1519,8 @@ export function GolemSurface({
           would otherwise say the same thing twice. The region is unmounted
           while hidden, and comes back without what it already said (#724):
           expanding or re-docking must not read the last reply out again. */}
-      {/* Keyed by the open chat: a switch remounts it with that chat's last run
-          already inside, and a region mounted with its content is not read, so
-          opening an older chat never reads out its last answer (#684). */}
+      {/* Keyed by the open chat (#684): a switch remounts it with that chat's
+          last run already inside. */}
       {visible && (
         <div
           key={conversationId ?? ''}
@@ -1521,10 +1529,10 @@ export function GolemSurface({
           aria-live="polite"
           aria-atomic="false"
         >
-          {!runQuiet && announcement.text && (
+          {!quiet('reply') && announcement.text && (
             <span key={announcement.key}>{announcement.text}</span>
           )}
-          {!runQuiet && activeRun && activeAnnouncement && (
+          {!quiet('working') && activeRun && activeAnnouncement && (
             <span key={activeRun.identity.runId}>
               {announcement.text && ' '}
               {activeAnnouncement}
@@ -1537,7 +1545,7 @@ export function GolemSurface({
           speaks only of runs. */}
       {visible && (
         <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
-          {!chatQuiet && chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
+          {!quiet('chat') && chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
         </div>
       )}
     </>
