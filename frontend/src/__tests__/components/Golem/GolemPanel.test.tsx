@@ -1656,6 +1656,33 @@ describe('GolemPanel live regions when shown again', () => {
     expect(liveRegion()).toHaveTextContent(/approval/);
   });
 
+  it('announces on showing an approval request for another run made while hidden', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    const { rerender } = render(<GolemPanel visible />);
+    type('first');
+    pressEnter();
+    await flush();
+    expect(liveRegion()).toHaveTextContent(/approval/);
+    type('second');
+    pressEnter();
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    await flush();
+
+    rerender(<GolemPanel visible={false} />);
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_B));
+    act(() => {
+      store().ingestEvent(eventPayload({ seq: 2, type: 'run.canceled', payload: {} }));
+    });
+    await flush();
+    expect(store().conversations[CONV].pendingConsentTurn?.identity.runId).toBe(RUN_B);
+    rerender(<GolemPanel visible />);
+
+    expect(liveRegion()).toHaveTextContent(/approval/);
+  });
+
   it('still announces on showing a workspace switch made while hidden (#684)', () => {
     const { rerender } = render(<GolemPanel visible />);
     hydrate();
@@ -2259,10 +2286,13 @@ describe('GolemPanel cancel and retry', () => {
     await user.click(screen.getByRole('button', { name: 'Try another model' }));
     const list = await screen.findByRole('listbox', { name: 'Golem models' });
     const notice = screen.getByTestId('golem-config-notice-announcement');
+    // Every text the region comes to hold, a repeat after a clear included.
     const heard: string[] = [];
+    let held = '';
     const observer = new MutationObserver(() => {
       const text = notice.textContent ?? '';
-      if (text !== '' && text !== heard.at(-1)) heard.push(text);
+      if (text !== '' && text !== held) heard.push(text);
+      held = text;
     });
     observer.observe(notice, { childList: true, subtree: true, characterData: true });
     try {
@@ -2274,6 +2304,9 @@ describe('GolemPanel cancel and retry', () => {
         () => expect(heard).toEqual(['org/new-coder can run Golem.', 'Configuration applied.']),
         { timeout: 4000 }
       );
+      // Past the queue's spacing, so a late repeat would be recorded too.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+      expect(heard).toEqual(['org/new-coder can run Golem.', 'Configuration applied.']);
     } finally {
       observer.disconnect();
     }

@@ -985,7 +985,9 @@ export function GolemSurface({
   // it. Once changed, a line speaks again even if it returns to the old words
   // (a second approval request for the same provider, a resumed run).
   const said = {
-    reply: `${announcement.key}|${announcement.text}`,
+    // An approval request's key and words name only the provider; its run
+    // tells one request from the next.
+    reply: `${announcement.key}|${pending?.identity.runId ?? ''}|${announcement.text}`,
     working: `${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`,
     chat: chatEvent.key,
   };
