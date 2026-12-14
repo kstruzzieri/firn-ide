@@ -105,7 +105,7 @@ jobs:
           files: coverage.out
           fail_ci_if_error: false
 
-  # No "Build frontend" step here, unlike backend-tests: these three packages are
+  # No "Build frontend" step here, unlike backend-tests: the packages below are
   # leaves and none of them reaches main's `go:embed all:frontend/dist`. If that
   # ever changes this job fails with an embed error that reads like a bad
   # checkout — add the frontend build step rather than chasing the symptom.

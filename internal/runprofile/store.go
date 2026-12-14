@@ -85,7 +85,10 @@ var ErrProfilesFileChanged = errors.New("changed on disk")
 var errNewerProfilesVersion = errors.New("unsupported profiles file version")
 
 // SetScope assigns the owning-workspace identity used when migrating a legacy
-// v1 file loaded by this store. Call before Load.
+// v1 file loaded by this store. Its WorkspaceRelDir also names the folders the
+// store checks on the way to its files (containmentDirs): a store for a
+// workspace below the opened folder that skips SetScope checks only .firn.
+// Call before Load.
 func (s *Store) SetScope(scope MigrationScope) {
 	s.scope = scope
 }

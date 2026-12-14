@@ -753,3 +753,35 @@ func TestProjectLinkOuterWorkspaceFolderReplaced(t *testing.T) {
 	}
 	assertTreeUnchanged(t, outer, before)
 }
+
+// The sidecar's refusal holds after the link is repaired, until the next Load
+// clears it; the profiles file's twin is TestStoreLinkFirnRefusedOnSave.
+func TestStoreLinkRecencyLatchHoldsUntilLoad(t *testing.T) {
+	root := latchRepo(t)
+	s := NewStore(filesystem.NewOS(), root)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	out := outsideFirn(t)
+	link := filepath.Join(root, recencyFileName)
+	replaceWithLink(t, link, filepath.Join(out, filepath.Base(recencyFileName)))
+	assertRefused(t, s.RecordRun("new-user", 1), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
+
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(link, []byte(`{"version":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused(t, s.RecordRun("new-user", 2), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
+
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := s.PathRefusals(); got != nil {
+		t.Fatalf("Load must clear the refusal, got %v", got)
+	}
+	if err := s.RecordRun("new-user", 3); err != nil {
+		t.Fatalf("RecordRun after Load: %v", err)
+	}
+}

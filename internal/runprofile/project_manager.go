@@ -574,7 +574,8 @@ type RunProfilesSnapshot struct {
 // per-profile UI state. IDs are workspace-scoped and globally unique (Phase 1),
 // so a flat merged map is unambiguous. It also carries LoadWarnings, the last
 // Load's store-related issues plus any write refused since because the profiles
-// file changed on disk (never nil, so it marshals as an empty array).
+// file changed on disk or because the path to a store file is no longer safe
+// (never nil, so it marshals as an empty array).
 func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
