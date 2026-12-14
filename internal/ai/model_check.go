@@ -394,7 +394,9 @@ func (s *Service) runModelCheck(ctx context.Context, sn *loadedSnapshot, p pendi
 	if err != nil {
 		return stale
 	}
-	transport := s.listingTransport()
+	// go-llm sends a remote check through this transport as it is, proxy
+	// included, so it gets the hardening chat and listing get.
+	transport := hardenTransport(s.listingTransport())
 	defer transport.CloseIdleConnections()
 	var answer *configio.CheckResult
 	err = configio.RunCheck(ctx, p.plan, configio.RunOptions{Config: &cfg, Store: p.store, Policy: provider.NewDestinationPolicy(d), Transport: transport, OnResult: func(r configio.CheckResult) { answer = &r }})

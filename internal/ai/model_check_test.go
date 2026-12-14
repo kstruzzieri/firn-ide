@@ -3,10 +3,13 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -303,4 +306,40 @@ func TestModelCheckDisappearedFromListing(t *testing.T) {
 	plan := expectPlan(t, h.svc, req, "ready").Plan
 	publish("different", time.Second)
 	expectRun(t, h.svc, plan.Token, "plan_stale")
+}
+
+// A check must dial the approved destination itself, as chat and listing do.
+// The proxy sits on the base transport because net/http reads the proxy
+// environment only once per process.
+func TestModelCheckIgnoresProxy(t *testing.T) {
+	var proxied, direct atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxied.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		streamToolCall(w, "get_time", "{}")
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newApplyHarness(t, strings.Replace(hostedDenseNoList, "https://api.example.test/v1", "http://firn-proxy-canary.invalid:9/v1", 1))
+	h.svc.listingTransport = func() *http.Transport {
+		tr := baseTransport()
+		tr.Proxy = http.ProxyURL(proxyURL)
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == proxy.Listener.Addr().String() {
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}
+			direct.Add(1)
+			return nil, errors.New("the test refuses the direct dial")
+		}
+		return tr
+	}
+	req := ModelCheckRequest{Provider: "hosted", Revision: stagedTargetRevision(t), Model: hostedSel.model, UseCase: useCaseAgent, Force: true}
+	req.ChallengeToken = expectPlan(t, h.svc, req, "consent_required").Token
+	result := expectRun(t, h.svc, expectPlan(t, h.svc, req, "ready").Plan.Token, "failed")
+	if proxied.Load() != 0 || direct.Load() == 0 || result.Code != string(configio.CodeUnreachable) {
+		t.Fatalf("proxy requests %d, direct dials %d, code %s", proxied.Load(), direct.Load(), result.Code)
+	}
 }
