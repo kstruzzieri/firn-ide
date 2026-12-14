@@ -99,13 +99,14 @@ tasks:
 
   generate:icons:
     summary: Generates Windows `.ico` and Mac `.icns` from `build/appicon.png`.
-    run: once
+    # Run by hand after editing appicon.png, then commit both outputs. No build
+    # task depends on this (#725): the bytes it writes depend on the wails3
+    # release and on the Go release that compiled the CLI, so a build that ran
+    # it could rewrite the committed icons, with identical pixels, wherever
+    # either differed from the one that wrote them. The macOS bundle and the
+    # Windows executable embed the committed files instead. No
+    # sources/generates: a run by hand always regenerates.
     dir: build
-    sources:
-      - "appicon.png"
-    generates:
-      - "darwin/icons.icns"
-      - "windows/icon.ico"
     cmds:
       # PNG only. Firn ships no `appicon.icon` Icon Composer source, so the
       # upstream `-iconcomposerinput/-macassetdir` flags would make macOS 26+
