@@ -49,6 +49,7 @@ const plan = {
   billingPlan: 'Command Code',
   store: 'file',
 };
+const onStart = jest.fn();
 const onUse = jest.fn();
 const onReturn = jest.fn();
 const reviewAccess = jest.fn();
@@ -61,6 +62,7 @@ function prompt(eligible = false, open = true) {
           model={model}
           useCase="agent"
           eligible={eligible}
+          onStart={onStart}
           onUse={onUse}
           onReturn={onReturn}
           prompt={open}
@@ -117,6 +119,7 @@ it.each([
         apiFormat="openai-compat"
         prompt={false}
         eligible={false}
+        onStart={onStart}
         onUse={onUse}
         onReturn={onReturn}
       />

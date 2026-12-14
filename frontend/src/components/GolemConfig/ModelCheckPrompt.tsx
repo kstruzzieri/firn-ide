@@ -21,6 +21,8 @@ interface Props {
   useCase: string;
   apiFormat?: APIFormat;
   eligible: boolean;
+  /** The strip's own button starts a check: the owner holds this model in the strip. */
+  onStart: () => void;
   onUse: () => void;
   onReturn: () => void;
   prompt: boolean;
@@ -161,6 +163,7 @@ function Check({
   model,
   useCase,
   eligible,
+  onStart,
   onUse,
   onReturn,
   prompt,
@@ -335,7 +338,10 @@ function Check({
                 : action
             }
             className={`${styles.button} ${styles.small}`}
-            onClick={() => setState({ step: 'planning', force })}
+            onClick={() => {
+              onStart();
+              setState({ step: 'planning', force });
+            }}
           >
             {force
               ? checked || state.step === 'result'

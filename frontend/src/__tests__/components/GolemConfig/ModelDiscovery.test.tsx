@@ -289,3 +289,44 @@ it('assigns model 501 as embedding in Shared configuration using the picker’s 
   expect(api.ReadGolemListingPage).toHaveBeenCalledTimes(1);
   expect(api.RunGolemModelCheck).not.toHaveBeenCalled();
 }, 15000);
+
+it('uses a model checked from the strip after walking onto its card', async () => {
+  // resetAllMocks drops the setup file's ResizeObserver, and a focused card opens its popup.
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  const listed = ['org/aaa', 'org/zzz'];
+  const listing = (verified?: string) =>
+    projected({
+      models: listed,
+      choices: listed.map((name) => choice(name, name === verified)),
+      total: 2,
+      truncated: 0,
+    });
+  api.RunGolemModelCheck.mockResolvedValue({
+    status: 'completed',
+    projection: listing('org/zzz'),
+    eligible: true,
+  });
+  api.ApplyGolemSettings.mockResolvedValue({ status: 'applied', projection: listing('org/zzz') });
+  await mount(listing());
+  const active = () =>
+    document.querySelector<HTMLElement>('#golem-model-picker div[role=option][data-active]')!;
+  act(() => active().focus());
+  // The check moves org/zzz into the first group, so its index changes.
+  for (let i = 0; i < 30 && !active().textContent?.includes('org/zzz'); i++) {
+    fireEvent.keyDown(active(), { key: 'ArrowRight' });
+    await act(async () => {});
+  }
+  expect(active()).toHaveTextContent('org/zzz');
+  await userEvent.click(picker().getByRole('button', { name: 'Check and use…' }));
+  await userEvent.click(await picker().findByRole('button', { name: 'Check and use' }));
+  await waitFor(() => expect(api.ApplyGolemSettings).toHaveBeenCalledTimes(1));
+  expect(api.ApplyGolemSettings.mock.calls[0][0].changes[0].modelFacts).toMatchObject({
+    provider,
+    model: 'org/zzz',
+  });
+  expect(api.CancelGolemModelCheck).not.toHaveBeenCalled();
+});

@@ -1452,6 +1452,14 @@ export function ModelBand({
                     inspection.prompt &&
                     (inspection.retryForce !== undefined || shortfalls(detail).length > 0)
                   }
+                  onStart={() => {
+                    // A walked card is shown by its index, and a finished check
+                    // moves the model to another group. Hold it by key, as
+                    // Enter does, so the result and Use model stay on it.
+                    const key = optionKey(detail);
+                    if (inspection?.key !== key) inspect({ key, prompt: false });
+                    setPreviewing(false);
+                  }}
                   onReturn={() => {
                     const key = optionKey(detail);
                     inspect({ key, prompt: false });
