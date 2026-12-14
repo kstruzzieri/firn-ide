@@ -132,7 +132,8 @@ func (m *ProjectRunProfileManager) Load() error {
 		for _, p := range detected {
 			valid[p.ID] = true
 		}
-		if err := store.PruneState(valid); err != nil {
+		// An unsafe path is latched in the store and reported from PathRefusals.
+		if err := store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) {
 			warnings = append(warnings, fmt.Sprintf("workspace %q: could not prune stale profile state: %v", owner.Name, err))
 		}
 

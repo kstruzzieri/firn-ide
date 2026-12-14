@@ -1,6 +1,7 @@
 package runprofile
 
 import (
+	"encoding/json"
 	"errors"
 	"firn/internal/filesystem"
 	"fmt"
@@ -319,4 +320,339 @@ func TestStoreLinkOpenedFolderMayBeALink(t *testing.T) {
 			t.Fatalf("%s in the opened folder: %v, %v; want a regular file", name, info, err)
 		}
 	}
+}
+
+const (
+	profilesPathRefusal = "run profile changes are not saved, because the path to the profiles file is unsafe"
+	recencyPathRefusal  = "last-run times are not being recorded, because the path to the run-recency sidecar is unsafe"
+)
+
+func assertRefused(t *testing.T, err, sentinel error, text string) {
+	t.Helper()
+	if !errors.Is(err, sentinel) || err == nil || !strings.Contains(err.Error(), text) {
+		t.Fatalf("got %v; want %v with %q", err, sentinel, text)
+	}
+}
+
+// A .firn replaced by a link after Load (a branch checkout) refuses every
+// durable write, and keeps refusing after the link is repaired until Reload.
+func TestStoreLinkFirnRefusedOnSave(t *testing.T) {
+	for _, a := range latchActions {
+		t.Run(a.name, func(t *testing.T) {
+			root := latchRepo(t)
+			m := latchLoad(t, root)
+			out := outsideFirn(t)
+			before := snapshotTree(t, out)
+			firn := filepath.Join(root, ".firn")
+			replaceWithLink(t, firn, filepath.Join(out, ".firn"))
+
+			assertRefused(t, a.run(t, m), filesystem.ErrPathTypeMismatch, profilesPathRefusal)
+
+			if err := os.Remove(firn); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(firn, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			assertRefused(t, a.run(t, m), filesystem.ErrPathTypeMismatch, profilesPathRefusal)
+			assertTreeUnchanged(t, out, before)
+		})
+	}
+}
+
+func TestStoreLinkFilesRefusedOnSave(t *testing.T) {
+	t.Run("profiles", func(t *testing.T) {
+		root := latchRepo(t)
+		s := NewStore(filesystem.NewOS(), root)
+		if _, err := s.Load(); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		out := outsideFirn(t)
+		before := snapshotTree(t, out)
+		target := filepath.Join(out, filepath.Base(profilesFileName))
+		replaceWithLink(t, latchProfilesPath(root), target)
+
+		// The change check re-reads the file first, so the read refuses the link.
+		assertRefused(t, s.Save(latchUserProfile()), filesystem.ErrSymlinkRefused, profilesPathRefusal)
+		assertTreeUnchanged(t, out, before)
+		if got, err := os.Readlink(latchProfilesPath(root)); err != nil || got != target {
+			t.Fatalf("profiles link changed: %q, %v", got, err)
+		}
+	})
+	t.Run("recency", func(t *testing.T) {
+		root := latchRepo(t)
+		s := NewStore(filesystem.NewOS(), root)
+		if _, err := s.Load(); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if err := s.Save(latchUserProfile()); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		out := outsideFirn(t)
+		before := snapshotTree(t, out)
+		link := filepath.Join(root, recencyFileName)
+		target := filepath.Join(out, filepath.Base(recencyFileName))
+		replaceWithLink(t, link, target)
+
+		assertRefused(t, s.RecordRun("new-user", 1), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
+		assertTreeUnchanged(t, out, before)
+		if got, err := os.Readlink(link); err != nil || got != target {
+			t.Fatalf("recency link changed: %q, %v", got, err)
+		}
+	})
+}
+
+// scopedStore opens a store for the workspace at relDir under root, as the
+// project manager does.
+func scopedStore(t *testing.T, root, relDir string) *Store {
+	t.Helper()
+	s := NewStore(filesystem.NewOS(), filepath.Join(root, filepath.FromSlash(relDir)))
+	s.SetScope(MigrationScope{WorkspaceID: "w", WorkspaceName: "W", WorkspaceRelDir: relDir})
+	return s
+}
+
+func TestStoreLinkWorkspaceFolderReplacedAfterLoad(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "frontend", ".firn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := scopedStore(t, root, "frontend")
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	out := outsideFirn(t)
+	before := snapshotTree(t, out)
+	replaceWithLink(t, filepath.Join(root, "frontend"), out)
+
+	assertRefused(t, s.Save(latchUserProfile()), filesystem.ErrPathTypeMismatch, profilesPathRefusal)
+	assertRefused(t, s.RecordRun("new-user", 1), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
+	if got := s.PathRefusals(); len(got) != 2 {
+		t.Fatalf("PathRefusals = %v, want one per file", got)
+	}
+	assertTreeUnchanged(t, out, before)
+}
+
+func TestStoreLinkPathLatchIsPerFile(t *testing.T) {
+	root := latchRepo(t)
+	s := NewStore(filesystem.NewOS(), root)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	out := outsideFirn(t)
+	replaceWithLink(t, filepath.Join(root, recencyFileName), filepath.Join(out, filepath.Base(recencyFileName)))
+
+	assertRefused(t, s.RecordRun("new-user", 1), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
+	if err := s.Save(latchUserProfile()); err != nil {
+		t.Fatalf("Save must not be blocked by the sidecar's refusal: %v", err)
+	}
+	if got := s.PathRefusals(); len(got) != 1 {
+		t.Fatalf("PathRefusals = %v, want only the sidecar's", got)
+	}
+}
+
+func TestStoreLinkDanglingFirnRefusedOnSave(t *testing.T) {
+	root := latchRepo(t)
+	s := NewStore(filesystem.NewOS(), root)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "missing")
+	replaceWithLink(t, filepath.Join(root, ".firn"), target)
+
+	assertRefused(t, s.Save(latchUserProfile()), filesystem.ErrPathTypeMismatch, profilesPathRefusal)
+	assertRefused(t, s.RecordRun("new-user", 1), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("something was created at the dangling link's target: %v", err)
+	}
+}
+
+func TestStoreLinkFirstSaveCreatesRealFirn(t *testing.T) {
+	root := latchRepo(t)
+	if err := os.RemoveAll(filepath.Join(root, ".firn")); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(filesystem.NewOS(), root)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := s.Save(latchUserProfile()); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if info, err := os.Lstat(filepath.Join(root, ".firn")); err != nil || !info.IsDir() {
+		t.Fatalf(".firn: %v, %v; want a real folder", info, err)
+	}
+	if info, err := os.Lstat(latchProfilesPath(root)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("profiles file: %v, %v; want a regular file", info, err)
+	}
+}
+
+func TestStoreLinkMissingWorkspaceFolderNotRecreated(t *testing.T) {
+	root := t.TempDir()
+	frontend := filepath.Join(root, "frontend")
+	if err := os.Mkdir(frontend, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := scopedStore(t, root, "frontend")
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := os.RemoveAll(frontend); err != nil {
+		t.Fatal(err)
+	}
+
+	err := s.Save(latchUserProfile())
+	if err == nil || errors.Is(err, filesystem.ErrUnsafePath) {
+		t.Fatalf("Save = %v, want a plain failure", err)
+	}
+	if _, err := os.Lstat(frontend); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Save recreated the deleted workspace folder: %v", err)
+	}
+}
+
+// A destination the store cannot look up is never written: the write must know
+// what it would replace.
+func TestStoreLinkDestinationLookupFailsClosed(t *testing.T) {
+	mock, files := newMockFSWithFiles()
+	root := filepath.FromSlash("/workspace")
+	dest := filepath.Join(root, profilesFileName)
+	stat := mock.StatFunc
+	mock.StatFunc = func(path string) (fs.FileInfo, error) {
+		if path == dest {
+			return nil, fs.ErrPermission
+		}
+		return stat(path)
+	}
+	writes, renames := 0, 0
+	write, rename := mock.WriteFileFunc, mock.RenameFunc
+	mock.WriteFileFunc = func(path string, data []byte, perm fs.FileMode) error {
+		writes++
+		return write(path, data, perm)
+	}
+	mock.RenameFunc = func(oldpath, newpath string) error {
+		renames++
+		return rename(oldpath, newpath)
+	}
+
+	s := NewStore(mock, root)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := s.Save(latchUserProfile()); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("Save = %v, want the lookup's permission error", err)
+	}
+	if writes != 0 || renames != 0 || len(files) != 0 {
+		t.Fatalf("Save wrote %d, renamed %d, files %v; want nothing", writes, renames, files)
+	}
+}
+
+func TestStoreLinkWriteOverLimitRefused(t *testing.T) {
+	root := latchRepo(t)
+	s := NewStore(filesystem.NewOS(), root)
+	if _, err := s.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	big := latchUserProfile()
+	big.Command = strings.Repeat("x", int(storeFileLimit))
+	if err := s.Save(big); err == nil || !strings.Contains(err.Error(), "would exceed") {
+		t.Fatalf("Save = %v, want a size refusal", err)
+	}
+	if _, err := os.Lstat(latchProfilesPath(root)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an over-limit profiles file was written: %v", err)
+	}
+}
+
+func v1ProfilesFile(t *testing.T) []byte {
+	t.Helper()
+	data, err := json.Marshal(ProfilesFile{Version: 1, Profiles: []RunProfile{
+		{ID: "detected-package-json-test", Name: "npm run test", Type: ProfileTypeSingle, Source: ProfileSourceUser, Command: "npm run test"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+var v1Scope = MigrationScope{WorkspaceID: "frontend", WorkspaceName: "Frontend", WorkspaceRelDir: ""}
+
+// A refusal found during Load's own migration write is reported once, by the
+// latch, not again as a migration warning.
+func TestStoreLinkMigrationRefusalReportedOnce(t *testing.T) {
+	mock, files := newMockFSWithFiles()
+	root := filepath.FromSlash("/repo")
+	files[filepath.Join(root, profilesFileName)] = v1ProfilesFile(t)
+	firn := filepath.Join(root, ".firn")
+	stat := mock.StatFunc
+	firnLookups := 0
+	mock.StatFunc = func(path string) (fs.FileInfo, error) {
+		if path == firn {
+			firnLookups++
+			// A real folder for Load's read, then replaced before its write.
+			return mockFileInfo{name: path, dir: firnLookups == 1}, nil
+		}
+		return stat(path)
+	}
+
+	s := NewStore(mock, root)
+	s.SetScope(v1Scope)
+	got, err := s.Load()
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Load = %d profiles, %v; want the migrated profile", len(got), err)
+	}
+	for _, w := range s.Warnings {
+		if strings.Contains(w, "could not write migrated profiles") {
+			t.Fatalf("the refusal was reported again as a migration warning: %q", w)
+		}
+	}
+	if refusals := s.PathRefusals(); len(refusals) != 1 {
+		t.Fatalf("PathRefusals = %v, want the profiles file's", refusals)
+	}
+}
+
+// A valid .firn keeps working: the v1 migration is written back and legacy
+// recency moves to the sidecar on Load.
+func TestStoreLinkValidFirnUnchanged(t *testing.T) {
+	t.Run("v1 migration", func(t *testing.T) {
+		root := latchRepo(t)
+		if err := os.WriteFile(latchProfilesPath(root), v1ProfilesFile(t), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := NewStore(filesystem.NewOS(), root)
+		s.SetScope(v1Scope)
+		if _, err := s.Load(); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		data, err := os.ReadFile(latchProfilesPath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pf ProfilesFile
+		if err := json.Unmarshal(data, &pf); err != nil || pf.Version != profilesFileVersion {
+			t.Fatalf("profiles file version %d, %v; want %d", pf.Version, err, profilesFileVersion)
+		}
+		if s.PathRefusals() != nil || len(s.Warnings) != 0 {
+			t.Fatalf("refusals %v, warnings %q; want none", s.PathRefusals(), s.Warnings)
+		}
+	})
+	t.Run("legacy recency", func(t *testing.T) {
+		root := latchRepo(t)
+		legacy := `{"version":3,"profiles":[{"id":"keep-a","name":"Keep A","type":"single","source":"user","command":"echo a"}],"profileState":{"keep-a":{"lastRunAt":7}}}`
+		if err := os.WriteFile(latchProfilesPath(root), []byte(legacy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := NewStore(filesystem.NewOS(), root)
+		if _, err := s.Load(); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, recencyFileName))
+		if err != nil {
+			t.Fatalf("sidecar was not written on Load: %v", err)
+		}
+		var rf RecencyFile
+		if err := json.Unmarshal(data, &rf); err != nil || rf.Recency["keep-a"] != 7 {
+			t.Fatalf("sidecar %s, %v; want keep-a at 7", data, err)
+		}
+		if s.PathRefusals() != nil || len(s.Warnings) != 0 {
+			t.Fatalf("refusals %v, warnings %q; want none", s.PathRefusals(), s.Warnings)
+		}
+	})
 }
