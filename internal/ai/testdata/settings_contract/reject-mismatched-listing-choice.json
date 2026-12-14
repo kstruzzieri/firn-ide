@@ -1,0 +1,51 @@
+{
+  "verdict": "reject",
+  "projection": {
+    "state": "ready",
+    "sourceOrigin": "user_config",
+    "routes": [],
+    "models": [],
+    "providers": [
+      {
+        "name": "hosted",
+        "endpoint": "http://localhost:11434",
+        "classification": "local",
+        "apiFormat": "ollama",
+        "credentialState": "none",
+        "credentialSource": "none",
+        "keyMigratable": false,
+        "listingState": "ready",
+        "listing": {
+          "models": [
+            "acme/coder"
+          ],
+          "choices": [
+            {
+              "model": "another/model",
+              "capabilityFacts": {
+                "caps": [],
+                "knownCaps": [],
+                "evidence": [
+                  { "capability": "chat", "state": "unknown", "source": "none" },
+                  { "capability": "generate", "state": "unknown", "source": "none" },
+                  { "capability": "stream", "state": "unknown", "source": "none" },
+                  { "capability": "embed", "state": "unknown", "source": "none" },
+                  { "capability": "tool_call", "state": "unknown", "source": "none" },
+                  { "capability": "thinking", "state": "unknown", "source": "none" },
+                  { "capability": "insert", "state": "unknown", "source": "none" }
+                ]
+              }
+            }
+          ],
+          "total": 1,
+          "truncated": 0
+        }
+      }
+    ],
+    "diagnostics": [],
+    "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "readOnly": false,
+    "editable": true,
+    "capabilityStore": "file"
+  }
+}

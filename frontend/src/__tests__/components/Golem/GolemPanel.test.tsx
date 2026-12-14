@@ -1885,7 +1885,7 @@ describe('GolemPanel cancel and retry', () => {
   it('opens model settings on the refused route with Details expanded', async () => {
     const user = await openRefusedTurn();
     await user.click(screen.getByRole('button', { name: 'Open model settings' }));
-    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
     expect(within(list).getByText(currentModel).closest('[role=option]')).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Details of ' + currentModel })).toHaveAttribute(
       'aria-expanded',
@@ -1897,7 +1897,7 @@ describe('GolemPanel cancel and retry', () => {
   it('previews an older refused route without changing the current assignment', async () => {
     const user = await openRefusedTurn({ provider: 'commandcode', model: alternateModel });
     await user.click(screen.getByRole('button', { name: 'Open model settings' }));
-    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
     expect(within(list).getByText(alternateModel).closest('[role=option]')).toHaveFocus();
     expect(within(list).getByText(currentModel).closest('[role=option]')).toHaveAttribute(
       'aria-selected',
@@ -1914,10 +1914,10 @@ describe('GolemPanel cancel and retry', () => {
     const user = await openRefusedTurn({ provider: 'commandcode', model: 'xai/grok-4.6' });
     await user.click(screen.getByRole('button', { name: 'Open model settings' }));
     const details = await screen.findByRole('button', {
-      name: 'Details for xai/grok-4.6 via commandcode',
+      name: 'Details of xai/grok-4.6',
     });
     expect(details).toHaveAttribute('aria-expanded', 'true');
-    expect(details).toHaveFocus();
+    expect(screen.getByRole('option', { name: /xai\/grok-4.6/ })).toHaveFocus();
     expect(mockApplyGolemSettings).not.toHaveBeenCalled();
   });
 
@@ -1942,7 +1942,7 @@ describe('GolemPanel cancel and retry', () => {
     await user.clear(endpoint);
     await user.type(endpoint, 'http://127.0.0.1:8091');
     await user.click(screen.getByRole('button', { name: 'Done' }));
-    const list = screen.getByRole('listbox', { name: 'Can run Golem' });
+    const list = screen.getByRole('listbox', { name: 'Golem models' });
     await user.click(within(list).getByText(alternateModel));
     await user.click(screen.getByRole('button', { name: 'Done' }));
     expect(screen.getByRole('button', { name: 'Change Golem model' })).toHaveFocus();
@@ -1962,7 +1962,7 @@ describe('GolemPanel cancel and retry', () => {
         })
       );
       await user.click(screen.getByRole('button', { name: 'Try another model' }));
-      const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+      const list = await screen.findByRole('listbox', { name: 'Golem models' });
       if (action === 'Use model') {
         await user.click(within(list).getByText(alternateModel));
       } else {
@@ -1996,7 +1996,7 @@ describe('GolemPanel cancel and retry', () => {
     const opener = screen.getByRole('button', { name: 'Try another model' });
     opener.focus();
     await user.keyboard('{Enter}');
-    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
     expect(list).toContainElement(document.activeElement as HTMLElement);
     const option = within(list).getByText(alternateModel).closest<HTMLElement>('[role=option]')!;
     const options = within(list).getAllByRole('option');
@@ -2011,7 +2011,7 @@ describe('GolemPanel cancel and retry', () => {
   it('returns focus to Retry after Use model and waits for Retry to resend the refused turn', async () => {
     const user = await openRefusedTurn();
     await user.click(screen.getByRole('button', { name: 'Try another model' }));
-    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
     await user.click(within(list).getByText(alternateModel));
     screen.getByRole('button', { name: 'Use model' }).focus();
     const focusedIds: string[] = [];
@@ -2054,7 +2054,7 @@ describe('GolemPanel cancel and retry', () => {
     });
     const opener = screen.getByRole('button', { name: 'Try another model' });
     await user.click(opener);
-    const list = await screen.findByRole('listbox', { name: 'Can run Golem' });
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
     await user.click(within(list).getByText(alternateModel));
     await user.click(screen.getByRole('button', { name: 'Use model' }));
     await user.click(await screen.findByRole('button', { name: 'Reload & review draft' }));

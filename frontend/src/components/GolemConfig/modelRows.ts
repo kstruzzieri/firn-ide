@@ -12,17 +12,7 @@ export const canonicalCaps = (caps: Iterable<CapabilityName>): CapabilityName[] 
   return CAPABILITY_NAMES.filter((cap) => wanted.has(cap));
 };
 
-/**
- * Where a row came from. Today every row is `authored` — the models the
- * document already defines.
- *
- * SLICE D SEAM (contract b241d01): `RefreshInventory` results union in here as
- * `discovered` rows, behind the band header's reserved refresh slot and never
- * implicitly. `ProbeToolCall` then resolves a discovered row's tri-state
- * `tool_call` fact. No inventory call exists yet, and this type is the only
- * thing that anticipates one — the row builder below is the single place that
- * union will land, so nothing else in the band has to learn about provenance.
- */
+/** Discovery offers selectors only. Roles always come from the document. */
 export type ModelProvenance = 'authored' | 'discovered';
 
 export interface ModelRow {
@@ -38,7 +28,7 @@ export interface ModelRow {
  * [#490] A model as the Golem picker lists it: one entry per provider and
  * model, whatever facts its cards carry.
  */
-export const selectorKey = (model: ModelProjection): string =>
+export const selectorKey = (model: Pick<ModelProjection, 'provider' | 'modelName'>): string =>
   [model.provider, model.modelName].join('\u0000');
 
 /** The tuple `sameModelFacts` compares, flattened — the identity of a card. */
@@ -55,8 +45,8 @@ export const rowKey = (model: ModelProjection): string =>
 /**
  * The band's rows for one provider — or, for `null`, every provider (#490's
  * picker starts on All providers) — in the shared display order, grouped by
- * provider in `providers`' order. One builder, so Slice D adds discovered
- * models in a single place.
+ * provider in `providers`' order. A listing or a named model can only add a selector
+ * with no authored card, even when an authored type differs.
  *
  * `models` carries one entry per ROLE, so two roles naming the same model with
  * byte-identical facts arrive twice. The band picks a MODEL, not a role, so
@@ -78,9 +68,10 @@ export function buildModelRows(
 ): ModelRow[] {
   const listed = (model: ModelProjection): boolean =>
     provider === null || model.provider === provider;
+  const authored = models.filter((model) => model.role !== '' && listed(model));
+  const selectors = new Set(authored.map(selectorKey));
   const byKey = new Map<string, ModelRow>();
-  for (const model of models) {
-    if (!listed(model)) continue;
+  for (const model of authored) {
     const row = byKey.get(keyOf(model));
     if (row === undefined)
       byKey.set(keyOf(model), {
@@ -91,7 +82,12 @@ export function buildModelRows(
       });
     else row.roles.push(model.role);
   }
-  const byRole = new Map(models.filter(listed).map((model) => [model.role, model]));
+  for (const model of models) {
+    if (model.role !== '' || !listed(model) || selectors.has(selectorKey(model))) continue;
+    selectors.add(selectorKey(model));
+    byKey.set(keyOf(model), { model, provenance: 'discovered', roles: [], descriptions: [] });
+  }
+  const byRole = new Map(authored.map((model) => [model.role, model]));
   for (const row of byKey.values()) {
     // The projection's own order (UTF-8 bytes), not UTF-16: which note the card
     // shows and which role heads the strip both ride on it.

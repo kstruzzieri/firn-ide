@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Golem model picker and Shared configuration now let you filter listed
+  models or add an exact name. **Check and use** shows the destination and
+  request limits before you confirm. A successful check can apply the model
+  right away or stage it with other edits. **Details** shows the evidence,
+  and incompatible routes explain which capability is missing and where
+  that answer came from. (#496, #323)
+
 - Golem settings can list models for the current provider key. Choose **List
   models after Apply** when adding a provider, or **Refresh models** on its
   saved row. Firn asks for approval before contacting a new remote destination.

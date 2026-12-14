@@ -106,7 +106,7 @@ export function checkResult(
     case 'cut_off':
       return entry.requestedTokens === undefined
         ? 'Test reply was cut off at the token limit'
-        : `Test reply was cut off (${entry.requestedTokens.toLocaleString('en-US')} tokens requested)`;
+        : `Test reply was cut off at ${entry.requestedTokens.toLocaleString('en-US')} tokens`;
     case 'request_rejected':
       return 'Provider refused the test request';
     case 'tool_call_invalid':
@@ -121,7 +121,7 @@ export function checkResult(
 export const UNSAVED =
   'Not saved, so Firn cannot use it yet. Check again when the store is available.';
 
-export function checkAction(entry: CapabilityEvidence): string {
+export function checkAction(entry: Pick<CapabilityEvidence, 'detail'>): string {
   switch (entry.detail) {
     case 'tool_ignored':
     case 'tool_not_called':
@@ -141,30 +141,54 @@ function unverified(cap: CapabilityName, entry?: CapabilityEvidence): string {
   return NOT_VERIFIED[cap];
 }
 
+/** A draft can change a verdict. Only attribute the answer to a saved source
+ * when the actual saved answer agrees with the one being shown. */
+export function missingSource(cap: CapabilityName, entry?: CapabilityEvidence): string {
+  if (!entry || entry.state !== 'no' || entry.unsaved) return '';
+  const hint =
+    entry.source === 'explicit' ? `. Add ${cap} to capabilities if the model supports it.` : '';
+  return `${sourceWords(entry)}${hint}`;
+}
+
 /** The summary describes the prospective masks. Details always names the saved evidence. */
 export function golemSummary(
   answers: CapabilityAnswers,
-  evidence: readonly CapabilityEvidence[] = []
+  evidence: readonly CapabilityEvidence[] = [],
+  required: readonly CapabilityName[] = GOLEM_FLOOR
 ): string {
   const byCap = new Map(evidence.map((entry) => [entry.capability, entry]));
-  const staleYes: string[] = [];
+  const warnings: string[] = [];
   const plainYes: CapabilityName[] = [];
-  for (const cap of GOLEM_FLOOR) {
+  const now = new Date();
+  for (const cap of required) {
     if (!answers.caps.includes(cap)) continue;
     const entry = byCap.get(cap);
-    if (entry?.state === 'yes' && entry.stale === true) {
-      staleYes.push(`${cap}: yes, may have changed`);
+    if (entry?.flag?.cause === 'run_refused') {
+      const { at, status } = entry.flag;
+      const day = at && evidenceDate(at, now)?.date.slice(5);
+      warnings.push(
+        `${cap}: yes, but a run${day ? ` on ${day}` : ''} was refused${status ? ` (${status})` : ''}`
+      );
+    } else if (entry?.state === 'yes' && entry.stale === true) {
+      const age = entry.checkedAt && evidenceDate(entry.checkedAt, now)?.age;
+      const when = age ? `${sourceWords(entry)} ${age}, ` : '';
+      warnings.push(`${cap}: yes, ${when}may have changed${age ? ' · Check again' : ''}`);
     } else {
       plainYes.push(cap);
     }
   }
-  const parts = GOLEM_FLOOR.filter((cap) => !answers.caps.includes(cap)).map((cap) => {
-    if (answers.knownCaps.includes(cap)) return `${cap}: no`;
-    const entry = byCap.get(cap);
-    const text = unverified(cap, entry);
-    return entry?.unsaved || entry?.state === 'inconclusive' ? `${cap}: ${text}` : text;
-  });
-  parts.push(...staleYes);
+  const parts = required
+    .filter((cap) => !answers.caps.includes(cap))
+    .map((cap) => {
+      const entry = byCap.get(cap);
+      if (answers.knownCaps.includes(cap)) {
+        const source = missingSource(cap, entry);
+        return `${cap}: no${source ? `, ${source}` : ''}`;
+      }
+      const text = unverified(cap, entry);
+      return entry?.unsaved || entry?.state === 'inconclusive' ? `${cap}: ${text}` : text;
+    });
+  parts.push(...warnings);
   if (plainYes.length > 0) parts.push(`${plainYes.join(', ')}: yes`);
   return parts.join(' · ');
 }

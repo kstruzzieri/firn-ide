@@ -18,6 +18,8 @@ import (
 var providerPresetData []byte
 
 type listingPreset struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
 	Endpoint string `json:"endpoint"`
 	Format   string `json:"apiFormat"`
 	Listing  string `json:"listing"`
@@ -53,7 +55,7 @@ type listingTarget struct {
 	Format      string
 }
 
-func listingTargetFor(cfg *config.Config, name string) (listingTarget, bool) {
+func modelTargetFor(cfg *config.Config, name string) (listingTarget, bool) {
 	if cfg == nil {
 		return listingTarget{}, false
 	}
@@ -61,10 +63,21 @@ func listingTargetFor(cfg *config.Config, name string) (listingTarget, bool) {
 	if pc == nil {
 		return listingTarget{}, false
 	}
-	return newListingTarget(name, pc.BaseURL, pc.APIFormat)
+	return newModelTarget(name, pc.BaseURL, pc.APIFormat)
 }
 
+// A destination can support an exact-name choice and a capability check
+// even when its preset explicitly rules out listing.
 func newListingTarget(name, base, format string) (listingTarget, bool) {
+	t, ok := newModelTarget(name, base, format)
+	return t, ok && t.canList()
+}
+
+func (t listingTarget) canList() bool {
+	return listingKind(t.Destination.Endpoint, t.Format) != "none"
+}
+
+func newModelTarget(name, base, format string) (listingTarget, bool) {
 	if !validRequestIdentifier(name) || !golemAddressable(name) {
 		return listingTarget{}, false
 	}
@@ -77,7 +90,7 @@ func newListingTarget(name, base, format string) (listingTarget, bool) {
 		return listingTarget{}, false
 	}
 	binding, err := provider.EvidenceBindingFor(base, format)
-	if err != nil || binding.Endpoint != endpoint || listingKind(endpoint, binding.Adapter) == "none" {
+	if err != nil || binding.Endpoint != endpoint {
 		return listingTarget{}, false
 	}
 	class := "remote"
@@ -95,8 +108,8 @@ func plannedListings(req SettingsApplyRequest, cfg *config.Config) ([]listingTar
 		if !change.ListAfterApply {
 			continue
 		}
-		target, ok := listingTargetFor(cfg, change.Name)
-		if !ok || change.Kind != changeKindProviderAdd || change.APIFormat == nil || target.Format != *change.APIFormat {
+		target, ok := modelTargetFor(cfg, change.Name)
+		if !ok || !target.canList() || change.Kind != changeKindProviderAdd || change.APIFormat == nil || target.Format != *change.APIFormat {
 			return nil, false
 		}
 		targets = append(targets, target)

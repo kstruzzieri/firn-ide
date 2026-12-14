@@ -2741,14 +2741,14 @@ describe('route picker floors (wave 4c)', () => {
     // it: every card is offered and nothing is refused at open. gpt-5-mini is
     // a fork of reasoning alone onto chat-role's selector — agent stays on
     // reason-role — so it is eligible as before.
-    expect(screen.getByText('Model — every card below can serve reasoning')).toBeInTheDocument();
+    expect(screen.getByText('reasoning has no capability requirements')).toBeInTheDocument();
     expect(
       grid()
         .getAllByRole('option')
         .map((card) => within(card).getByText(/gpt|deepseek/).textContent)
     ).toEqual(['gpt-5', 'gpt-5-mini', 'deepseek']);
     expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /not eligible/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
 
     // Another card, then the applied one again: nothing to stage.
     await pickModel('gpt-5');

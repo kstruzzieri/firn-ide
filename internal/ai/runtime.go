@@ -293,12 +293,7 @@ func buildProvider(target providerTarget, userAgent string) (provider.Provider, 
 // hardens in place and returns as the provider's owned transport. A test hands
 // it a transport whose dialer answers names its own way.
 func buildProviderOn(transport *http.Transport, target providerTarget, userAgent string) (provider.Provider, *http.Transport, error) {
-	transport.Proxy = nil
-	// Either TLS dial hook replaces DialContext for https connections, and
-	// with it the loopback dial below.
-	transport.DialTLSContext = nil
-	transport.DialTLS = nil //nolint:staticcheck // deprecated, and still bypasses DialContext when set
-	transport.DialContext = loopbackDialContext(transport.DialContext)
+	hardenTransport(transport)
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   target.timeout,
@@ -375,6 +370,20 @@ func loopbackDialContext(dial func(context.Context, string, string) (net.Conn, e
 		}
 		return nil, errors.Join(errs...)
 	}
+}
+
+// hardenTransport makes a transport dial the consented destination and
+// nothing else. Chat, listing and capability checks all send through it:
+// environment proxies are ignored and "localhost" dials loopback without
+// asking the resolver. It changes the transport in place and returns it.
+func hardenTransport(transport *http.Transport) *http.Transport {
+	transport.Proxy = nil
+	// Either TLS dial hook replaces DialContext for https connections, and
+	// with it the loopback dial below.
+	transport.DialTLSContext = nil
+	transport.DialTLS = nil //nolint:staticcheck // deprecated, and still bypasses DialContext when set
+	transport.DialContext = loopbackDialContext(transport.DialContext)
+	return transport
 }
 
 // baseTransport returns the transport buildProvider hardens: a private copy

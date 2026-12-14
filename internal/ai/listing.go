@@ -87,33 +87,38 @@ func (s *Service) postApplyKeys(ctx context.Context, sn *loadedSnapshot, stored 
 
 // Verify the live file as well as the in-process snapshot. A key in an
 // environment reference may change without a revision change.
-func currentListingTarget(sn *loadedSnapshot, t listingTarget) bool {
+func currentModelTarget(sn *loadedSnapshot, t listingTarget) bool {
 	target, loaded, _, err := activeGrantTarget()
 	if err != nil || target.path != sn.canonicalPath || target.origin != sn.loaded.Origin || target.revision != sn.loaded.Revision {
 		return false
 	}
 	name := t.Destination.Provider
-	fresh, ok := listingTargetFor(loaded.Config, name)
+	fresh, ok := modelTargetFor(loaded.Config, name)
 	return ok && fresh == t && loaded.Config.Providers[name].APIKey == sn.loaded.Config.Providers[name].APIKey
 }
 
-func (s *Service) listingConfig(sn *loadedSnapshot, t listingTarget, keys transientKeys) (config.Config, bool) {
+// modelConfig resolves the applied row and builds the same whole-config
+// secret filter as Settings. Never use the cached agent credential or
+// assume a missing observation means a keyless destination.
+func (s *Service) modelConfig(sn *loadedSnapshot, t listingTarget, keys transientKeys) (config.Config, bool) {
 	name := t.Destination.Provider
-	binding, ok := listingTargetFor(sn.loaded.Config, name)
+	binding, ok := modelTargetFor(sn.loaded.Config, name)
 	if !ok || binding != t {
 		return config.Config{}, false
 	}
-	cfg := *sn.loaded.Config
-	pc := cfg.Providers[name]
 	if keys == nil {
 		keys = transientKeys{}
 	}
-	pc.APIKey = s.evidenceKeyFor(&cfg, sn.loaded.Origin == originWorkingDirectory, keys)(name)
-	if pc.APIKey == keyNotHeld {
+	cfg := *sn.loaded.Config
+	keyFor := s.evidenceKeyFor(sn.loaded.Config, sn.loaded.Origin == originWorkingDirectory, keys)
+	cfg.Providers = maps.Clone(cfg.Providers)
+	for providerName, pc := range cfg.Providers {
+		pc.APIKey = keyFor(providerName)
+		cfg.Providers[providerName] = pc
+	}
+	if cfg.Providers[name].APIKey == keyNotHeld {
 		return config.Config{}, false
 	}
-	cfg.Providers = maps.Clone(cfg.Providers)
-	cfg.Providers[name] = pc
 	return cfg, true
 }
 
@@ -161,12 +166,12 @@ func listingResult(name string, inv configview.Inventory, err error) (string, st
 	}
 }
 
-// listOne is the only path to a provider's model endpoints. The store
+// listOne is the only path to a provider's model listing. The store
 // preflight, hardened client and publisher use the very same resolved config.
 func (s *Service) listOne(ctx context.Context, sn *loadedSnapshot, t listingTarget, keys transientKeys) (attempt listingAttempt) {
 	attempt.outcome = "skipped"
 	name := t.Destination.Provider
-	cfg, ok := s.listingConfig(sn, t, keys)
+	cfg, ok := s.modelConfig(sn, t, keys)
 	if !ok || ctx.Err() != nil {
 		return
 	}
@@ -192,10 +197,10 @@ func (s *Service) listOne(ctx context.Context, sn *loadedSnapshot, t listingTarg
 		return
 	}
 	defer tr.CloseIdleConnections()
-	if !currentListingTarget(sn, t) || ctx.Err() != nil {
+	if !currentModelTarget(sn, t) || ctx.Err() != nil {
 		return
 	}
-	if _, ok := s.listingConfig(sn, t, keys); !ok {
+	if _, ok := s.modelConfig(sn, t, keys); !ok {
 		return
 	}
 	if t.Destination.Classification != "local" && !s.consent.Has(t.Destination.Digest) {
@@ -292,8 +297,8 @@ func (s *Service) runListings(ctx context.Context, sn *loadedSnapshot, targets [
 			continue
 		}
 		name := t.Destination.Provider
-		cfg, ok := s.listingConfig(sn, t, fresh)
-		if !ok || ctx.Err() == context.Canceled || sn != s.snapshotOrBuild() || !currentListingTarget(sn, t) {
+		cfg, ok := s.modelConfig(sn, t, fresh)
+		if !ok || ctx.Err() == context.Canceled || sn != s.snapshotOrBuild() || !currentModelTarget(sn, t) {
 			out[i].Outcome = "cancelled"
 			continue
 		}

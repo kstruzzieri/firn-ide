@@ -813,6 +813,7 @@ export interface ModelAccess {
  * model identifier.
  */
 export interface ProviderListing {
+  choices?: ModelChoice[];
   listedAt?: string;
   models: string[];
   total: number;
@@ -843,6 +844,12 @@ export const LISTING_FAILURE_REASONS = {
   no_result: 'no usable result',
 } as const;
 export type ListingFailure = keyof typeof LISTING_FAILURE_REASONS;
+
+export interface ModelChoice {
+  model: string;
+  capabilityFacts: ModelCapabilityFacts;
+  access?: ModelAccess;
+}
 
 export interface ModelProjection {
   role: string;
@@ -901,6 +908,7 @@ export interface ProviderProjection {
   keyMigratable: boolean;
   /** [#459] The current key's listing; absent when none or the key is not held. */
   listing?: ProviderListing;
+  named?: ProviderListing;
   listingState?: ListingState;
   listingFailure?: ListingFailure;
 }
@@ -1421,8 +1429,30 @@ export function readListedModels(value: unknown): string[] | null {
 export const isListingCursor = (value: unknown): value is string =>
   isCleanIdentifier(value, 256) && value !== '';
 
+/** A page may carry explanations only for its exact ordered, safe members. */
+export function readChoices(value: unknown, models: readonly string[]): ModelChoice[] | null {
+  if (!Array.isArray(value) || value.length !== models.length || models.length === 0) return null;
+  const out: ModelChoice[] = [];
+  for (const [i, item] of value.entries()) {
+    if (
+      !isRecord(item) ||
+      !hasOnlyKeys(item, ['model', 'capabilityFacts', 'access']) ||
+      item.model !== models[i]
+    )
+      return null;
+    const capabilityFacts = readCapabilityFacts(item.capabilityFacts);
+    const access = hasPresentKey(item, 'access') ? readAccess(item.access) : undefined;
+    if (!capabilityFacts || access === null) return null;
+    out.push({ model: models[i], capabilityFacts, ...(access ? { access } : {}) });
+  }
+  return out;
+}
+
 function readListing(value: unknown): ProviderListing | null {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['listedAt', 'models', 'total', 'truncated', 'next']))
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ['listedAt', 'models', 'total', 'truncated', 'next', 'choices'])
+  )
     return null;
   if (!isOptionalTime(value, 'listedAt')) return null;
   const { total, truncated, next } = value;
@@ -1439,7 +1469,10 @@ function readListing(value: unknown): ProviderListing | null {
     return null;
   if (total - truncated > MAX_LISTING_MODELS ? !isListingCursor(next) : next !== undefined)
     return null;
+  const choices = hasPresentKey(value, 'choices') ? readChoices(value.choices, models) : undefined;
+  if (choices === null) return null;
   return {
+    ...(choices ? { choices } : {}),
     ...(hasPresentKey(value, 'listedAt') ? { listedAt: value.listedAt as string } : {}),
     models,
     total,
@@ -1628,6 +1661,7 @@ function readProvider(value: unknown): ProviderProjection | null {
       'credentialSource',
       'keyMigratable',
       'listing',
+      'named',
       'listingState',
       'listingFailure',
     ])
@@ -1640,6 +1674,15 @@ function readProvider(value: unknown): ProviderProjection | null {
   if (
     listingFailure !== undefined &&
     (typeof listingFailure !== 'string' || !Object.hasOwn(LISTING_FAILURE_REASONS, listingFailure))
+  )
+    return null;
+  const named = hasPresentKey(value, 'named') ? readListing(value.named) : undefined;
+  if (
+    named === null ||
+    (named &&
+      (named.listedAt !== undefined ||
+        !named.models.length ||
+        (listingState !== 'ready' && listingState !== 'no_list')))
   )
     return null;
   let listing: ProviderListing | undefined;
@@ -1681,6 +1724,7 @@ function readProvider(value: unknown): ProviderProjection | null {
     credentialSource,
     keyMigratable,
     ...(listing === undefined ? {} : { listing }),
+    ...(named ? { named } : {}),
     ...(listingState === undefined ? {} : { listingState }),
     ...(listingFailure === undefined ? {} : { listingFailure: listingFailure as ListingFailure }),
   };

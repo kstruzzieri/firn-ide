@@ -108,6 +108,13 @@ describe('adapter routing', () => {
     ['ListGolemProfiles', []],
     ['LoadGolemProfile', ['profile-id']],
     ['PrepareGolemDestinationGrants', []],
+    ['AddGolemNamedModel', [{ provider: 'hosted', model: 'test', revision: 'rev' }]],
+    [
+      'PlanGolemModelCheck',
+      [{ provider: 'hosted', model: 'test', revision: 'rev', useCase: 'agent', force: false }],
+    ],
+    ['RunGolemModelCheck', ['token']],
+    ['CancelGolemModelCheck', ['token']],
     ['ReadGolemListingPage', [{ provider: 'hosted', revision: 'rev', cursor: 'opaque' }]],
     ['RefreshGolemProviderModels', [{ provider: 'hosted', revision: 'rev' }]],
     ['ReloadGolemSettings', []],

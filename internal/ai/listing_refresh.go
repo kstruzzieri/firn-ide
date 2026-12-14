@@ -35,14 +35,19 @@ type RefreshProviderModelsResult struct {
 	ListingOutcomes []ListingOutcome    `json:"listingOutcomes,omitempty"`
 }
 
-// Both actions use an applied row. The page cannot supply an address, a key,
+// Model actions use an applied row. The page cannot supply an address, a key,
 // a draft document or a replacement for the saved format.
 func appliedListing(sn *loadedSnapshot, name, revision string) (listingTarget, bool) {
+	t, ok := appliedModelTarget(sn, name, revision)
+	return t, ok && t.canList()
+}
+
+func appliedModelTarget(sn *loadedSnapshot, name, revision string) (listingTarget, bool) {
 	if sn.loadErr != nil || sn.loaded.Config == nil || !validRevision(revision) || sn.loaded.Revision != revision || exceedsProjectionBounds(sn.loaded.Config) {
 		return listingTarget{}, false
 	}
-	t, ok := listingTargetFor(sn.loaded.Config, name)
-	return t, ok && currentListingTarget(sn, t)
+	t, ok := modelTargetFor(sn.loaded.Config, name)
+	return t, ok && currentModelTarget(sn, t)
 }
 
 // authorizeListing runs under the binding writer. Busy is checked by the
@@ -135,7 +140,7 @@ func (s *Service) RefreshProviderModels(req RefreshProviderModelsRequest) (Refre
 	results, fresh := s.runListings(ctx, sn, []listingTarget{t}, nil)
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
-	if sn != s.snapshotOrBuild() || !currentListingTarget(sn, t) {
+	if sn != s.snapshotOrBuild() || !currentModelTarget(sn, t) {
 		return RefreshProviderModelsResult{Status: "conflict"}, nil
 	}
 	projection := s.credentialProjection(sn, fresh)
@@ -167,7 +172,7 @@ func (s *Service) ReadListingPage(req ListingPageRequest) (ListingPageResult, er
 		return conflict, nil
 	}
 	sn := s.snapshotOrBuild()
-	t, ok := appliedListing(sn, req.Provider, req.Revision)
+	t, ok := appliedModelTarget(sn, req.Provider, req.Revision)
 	ticket := s.creds.begin()
 	s.bindingGate.RUnlock()
 	if !ok {
@@ -177,26 +182,18 @@ func (s *Service) ReadListingPage(req ListingPageRequest) (ListingPageResult, er
 	keys := s.postApplyKeys(s.storeCtx, sn, nil, ticket)
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
-	if s.isClosing() || s.applying.Load() || sn != s.snapshotOrBuild() || !currentListingTarget(sn, t) {
+	if s.isClosing() || s.applying.Load() || sn != s.snapshotOrBuild() || !currentModelTarget(sn, t) {
 		return conflict, nil
 	}
-	cfg, ok := s.listingConfig(sn, t, keys)
+	cfg, ok := s.modelConfig(sn, t, keys)
 	if !ok {
 		return ListingPageResult{Status: "unavailable"}, nil
-	}
-	if keys == nil {
-		keys = transientKeys{}
-	}
-	keyFor := s.evidenceKeyFor(sn.loaded.Config, sn.loaded.Origin == originWorkingDirectory, keys)
-	for name, pc := range cfg.Providers {
-		pc.APIKey = keyFor(name)
-		cfg.Providers[name] = pc
 	}
 	page, err := s.evidence.listingPage(s.storeCtx, cfg, req.Provider, req.Cursor)
 	if err != nil {
 		return ListingPageResult{Status: "unavailable"}, nil
 	}
-	if _, ok := s.listingConfig(sn, t, keys); !ok {
+	if _, ok := s.modelConfig(sn, t, keys); !ok {
 		return conflict, nil
 	}
 	return page, nil

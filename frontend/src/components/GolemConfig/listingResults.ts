@@ -79,7 +79,9 @@ export function changedListingRows(
       row.listingState !== next.listingState ||
       row.listingFailure !== next.listingFailure ||
       row.listing?.listedAt !== next.listing?.listedAt ||
-      row.listing?.total !== next.listing?.total
+      row.listing?.total !== next.listing?.total ||
+      row.listing?.models.join('\0') !== next.listing?.models.join('\0') ||
+      row.named?.models.join('\0') !== next.named?.models.join('\0')
     ) {
       changed.add(row.name);
     }
@@ -138,6 +140,7 @@ export function maskProviderEvidence(
       if (!affected.has(row.name)) return row;
       const copy: DisplayProvider = { ...row, listingUnconfirmed: true };
       delete copy.listing;
+      delete copy.named;
       delete copy.listingFailure;
       return copy;
     }),

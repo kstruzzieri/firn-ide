@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -15,19 +16,21 @@ import (
 	"github.com/kstruzzieri/go-llm/config"
 	"github.com/kstruzzieri/go-llm/configview"
 	"github.com/kstruzzieri/go-llm/fingerprint"
+	"github.com/kstruzzieri/go-llm/provider"
 )
 
 type listingView struct {
-	state, failure string
-	snapshot       *ProviderListing
+	state, failure  string
+	snapshot, named *ProviderListing
 }
 
 // ListingPageResult is an offline continuation. Only ok carries any names,
 // and only an incomplete page carries another single-use cursor.
 type ListingPageResult struct {
-	Status string   `json:"status"`
-	Models []string `json:"models,omitempty"`
-	Next   string   `json:"next,omitempty"`
+	Status  string        `json:"status"`
+	Models  []string      `json:"models,omitempty"`
+	Next    string        `json:"next,omitempty"`
+	Choices []ModelChoice `json:"choices,omitempty"`
 }
 
 // A binding is an equality check for session-only state. It is never sent
@@ -56,12 +59,14 @@ func bindingForListing(name string, pc config.ProviderConfig) listingBinding {
 }
 
 type listingCursor struct {
-	provider string
-	binding  listingBinding
-	listedAt time.Time
-	digest   [sha256.Size]byte
-	offset   int
-	expires  time.Time
+	generation int64 // names alone cannot detect changes in capability evidence or access
+	named      bool
+	provider   string
+	binding    listingBinding
+	listedAt   time.Time
+	digest     [sha256.Size]byte
+	offset     int
+	expires    time.Time
 }
 
 type listingFailure struct {
@@ -116,10 +121,8 @@ func (s *listingSession) prune(providers map[string]config.ProviderConfig, now t
 
 func (e *evidenceStore) readListing(ctx context.Context, cfg config.Config, name string, reader fingerprint.EvidenceReader, secret func(string) bool) (listingView, error) {
 	pc := cfg.Providers[name]
-	if listingKind(pc.BaseURL, pc.APIFormat) == "none" {
-		return listingView{state: "no_list"}, nil
-	}
-	if _, ok := listingTargetFor(&cfg, name); !ok {
+	target, ok := modelTargetFor(&cfg, name)
+	if !ok {
 		return listingView{state: "invalid_target"}, nil
 	}
 	if strings.Contains(pc.APIKey, "${") {
@@ -128,17 +131,46 @@ func (e *evidenceStore) readListing(ctx context.Context, cfg config.Config, name
 	if reader == nil {
 		return listingView{state: "store_unavailable"}, nil
 	}
-	exp, err := configview.ExplainListing(ctx, cfg, reader, name)
+	// A concurrent writer can publish between reading names and reading
+	// their evidence. Retry that local race only, never a provider request.
+	for range 3 {
+		view, err := e.readListingSnapshot(ctx, cfg, name, reader, secret, target)
+		if !errors.Is(err, errChoiceGeneration) {
+			return view, err
+		}
+	}
+	return listingView{state: "store_unavailable"}, provider.ErrEvidenceUnreadable
+}
+
+func (e *evidenceStore) readListingSnapshot(ctx context.Context, cfg config.Config, name string, reader fingerprint.EvidenceReader, secret func(string) bool, target listingTarget) (listingView, error) {
+	pc := cfg.Providers[name]
+	read := &listingRead{EvidenceReader: reader}
+	exp, err := configview.ExplainListing(ctx, cfg, read, name)
 	if err != nil {
 		return listingView{state: "store_unavailable"}, err
 	}
 	if exp.Unavailable != "" {
 		return listingView{state: "key_unavailable"}, nil
 	}
-	l, digest := projectListing(exp, pc.APIKey, secret, 0)
-	view := listingView{state: "ready", snapshot: l}
+	named, namedDigest := projectNamed(exp, pc.APIKey, secret, 0)
+	view := listingView{state: "ready", named: named}
+	var digest [sha256.Size]byte
+	if target.canList() {
+		view.snapshot, digest = projectListing(exp, pc.APIKey, secret, 0)
+	} else {
+		view.state = "no_list"
+	}
+	if err := read.explainChoices(ctx, cfg, name, view.snapshot, named); err != nil {
+		return listingView{state: "store_unavailable"}, err
+	}
 	if e != nil {
-		c := listingCursor{provider: name, binding: bindingForListing(name, pc), listedAt: exp.ListedAt, digest: digest}
+		if named != nil {
+			e.nextPage(named, listingCursor{provider: name, generation: read.generation, binding: bindingForListing(name, pc), named: true, digest: namedDigest})
+		}
+		if view.state == "no_list" {
+			return view, nil
+		}
+		c := listingCursor{provider: name, generation: read.generation, binding: bindingForListing(name, pc), listedAt: exp.ListedAt, digest: digest}
 		if f, ok := e.listings.failures[name]; ok {
 			if f.binding == c.binding && f.hasListing == exp.HasListing && f.listedAt.Equal(exp.ListedAt) {
 				view.failure = f.code
@@ -146,14 +178,14 @@ func (e *evidenceStore) readListing(ctx context.Context, cfg config.Config, name
 				delete(e.listings.failures, name)
 			}
 		}
-		if l != nil {
-			e.nextPage(l, c)
+		if view.snapshot != nil {
+			e.nextPage(view.snapshot, c)
 		}
 	}
 	return view, nil
 }
 
-const maxListingCursors = 2 * maxProjectionEntries
+const maxListingCursors = 4 * maxProjectionEntries // listed and named pages for two projections
 
 func (e *evidenceStore) nextPage(l *ProviderListing, c listingCursor) {
 	c.offset += len(l.Models)
@@ -195,20 +227,37 @@ func (e *evidenceStore) listingPage(ctx context.Context, cfg config.Config, name
 		if !exists || !e.now().Before(c.expires) || c.binding != bindingForListing(name, pc) {
 			return
 		}
-		exp, err := configview.ExplainListing(ctx, cfg, reader, name)
+		read := &listingRead{EvidenceReader: reader}
+		exp, err := configview.ExplainListing(ctx, cfg, read, name)
 		if err != nil {
 			result.Status = "unavailable"
 			return
 		}
-		if !exp.HasListing || !exp.ListedAt.Equal(c.listedAt) {
+		if c.generation != read.generation {
 			return
 		}
-		l, digest := projectListing(exp, pc.APIKey, cfg.SecretMatcher(), c.offset)
+		var l *ProviderListing
+		var digest [sha256.Size]byte
+		if c.named {
+			l, digest = projectNamed(exp, pc.APIKey, cfg.SecretMatcher(), c.offset)
+		} else {
+			if !exp.HasListing || !exp.ListedAt.Equal(c.listedAt) {
+				return
+			}
+			l, digest = projectListing(exp, pc.APIKey, cfg.SecretMatcher(), c.offset)
+		}
 		if l == nil || len(l.Models) == 0 || digest != c.digest {
 			return
 		}
+		if err := read.explainChoices(ctx, cfg, name, l); err != nil {
+			if errors.Is(err, errChoiceGeneration) {
+				return
+			}
+			result.Status = "unavailable"
+			return
+		}
 		e.nextPage(l, c)
-		result = ListingPageResult{Status: "ok", Models: l.Models, Next: l.Next}
+		result = ListingPageResult{Status: "ok", Models: l.Models, Choices: l.Choices, Next: l.Next}
 	})
 	if err := ctx.Err(); err != nil {
 		return ListingPageResult{}, err
