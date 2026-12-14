@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"firn/internal/filesystem"
+	"firn/internal/workspace"
 	"fmt"
 	"io/fs"
 	"os"
@@ -360,6 +361,17 @@ func TestStoreLinkFirnRefusedOnSave(t *testing.T) {
 	}
 }
 
+// assertStillLink fails unless path is still a link: the store refused rather
+// than replacing it. The target's contents are checked by assertTreeUnchanged;
+// os.Readlink is not compared because Windows may report the target in another
+// form.
+func assertStillLink(t *testing.T, path string) {
+	t.Helper()
+	if info, err := os.Lstat(path); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("%s is no longer a link: %v, %v", path, info, err)
+	}
+}
+
 func TestStoreLinkFilesRefusedOnSave(t *testing.T) {
 	t.Run("profiles", func(t *testing.T) {
 		root := latchRepo(t)
@@ -375,9 +387,7 @@ func TestStoreLinkFilesRefusedOnSave(t *testing.T) {
 		// The change check re-reads the file first, so the read refuses the link.
 		assertRefused(t, s.Save(latchUserProfile()), filesystem.ErrSymlinkRefused, profilesPathRefusal)
 		assertTreeUnchanged(t, out, before)
-		if got, err := os.Readlink(latchProfilesPath(root)); err != nil || got != target {
-			t.Fatalf("profiles link changed: %q, %v", got, err)
-		}
+		assertStillLink(t, latchProfilesPath(root))
 	})
 	t.Run("recency", func(t *testing.T) {
 		root := latchRepo(t)
@@ -396,9 +406,7 @@ func TestStoreLinkFilesRefusedOnSave(t *testing.T) {
 
 		assertRefused(t, s.RecordRun("new-user", 1), filesystem.ErrPathTypeMismatch, recencyPathRefusal)
 		assertTreeUnchanged(t, out, before)
-		if got, err := os.Readlink(link); err != nil || got != target {
-			t.Fatalf("recency link changed: %q, %v", got, err)
-		}
+		assertStillLink(t, link)
 	})
 }
 
@@ -655,4 +663,93 @@ func TestStoreLinkValidFirnUnchanged(t *testing.T) {
 			t.Fatalf("refusals %v, warnings %q; want none", s.PathRefusals(), s.Warnings)
 		}
 	})
+}
+
+const linkRemedy = "Make the path named above a regular folder or file inside the workspace, not a link, then choose Reload in the Run Profiles panel"
+
+// linkRefusedRepo loads a clean repo, then replaces its .firn with a link, as a
+// branch checkout could, and returns the manager and the link's path.
+func linkRefusedRepo(t *testing.T) (*ProjectRunProfileManager, string, string, map[string]string) {
+	t.Helper()
+	root := latchRepo(t)
+	m := latchLoad(t, root)
+	out := outsideFirn(t)
+	before := snapshotTree(t, out)
+	firn := filepath.Join(root, ".firn")
+	replaceWithLink(t, firn, filepath.Join(out, ".firn"))
+	if _, err := m.SaveProfile(latchUserProfile()); !errors.Is(err, filesystem.ErrPathTypeMismatch) {
+		t.Fatalf("SaveProfile = %v, want ErrPathTypeMismatch", err)
+	}
+	return m, firn, out, before
+}
+
+func TestProjectLinkWriteRefusalInSnapshot(t *testing.T) {
+	m, _, out, before := linkRefusedRepo(t)
+	warnings := m.Snapshot().LoadWarnings
+	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], `workspace "`) || !strings.Contains(warnings[0], linkRemedy) {
+		t.Fatalf("want one workspace notice with the remedy, got %q", warnings)
+	}
+	assertTreeUnchanged(t, out, before)
+}
+
+func TestProjectLinkReloadClearsPathRefusal(t *testing.T) {
+	m, firn, _, _ := linkRefusedRepo(t)
+	if err := os.Remove(firn); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(firn, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if w := m.Snapshot().LoadWarnings; len(w) != 0 {
+		t.Fatalf("Reload must clear the notice, got %q", w)
+	}
+	if _, err := m.SaveProfile(latchUserProfile()); err != nil {
+		t.Fatalf("SaveProfile after Reload: %v", err)
+	}
+}
+
+// A detected two-level workspace whose outer folder became a link after Load
+// refuses the write and names that folder.
+func TestProjectLinkOuterWorkspaceFolderReplaced(t *testing.T) {
+	root := latchRepo(t)
+	python := filepath.Join(root, "backend", "python")
+	if err := os.MkdirAll(python, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(python, "pyproject.toml"), []byte("[project]\nname = \"svc\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := workspace.DetectWorkspaces(filesystem.NewOS(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ownerID string
+	for _, d := range defs {
+		if d.RelDir == "backend/python" {
+			ownerID = d.ID
+		}
+	}
+	if ownerID == "" {
+		t.Fatalf("fixture did not detect backend/python: %+v", defs)
+	}
+	m := latchLoad(t, root)
+
+	outer := t.TempDir()
+	outsideFirnAt(t, filepath.Join(outer, "python"))
+	before := snapshotTree(t, outer)
+	replaceWithLink(t, filepath.Join(root, "backend"), outer)
+
+	p := latchUserProfile()
+	p.WorkspaceID = ownerID
+	if _, err := m.SaveProfile(p); !errors.Is(err, filesystem.ErrPathTypeMismatch) {
+		t.Fatalf("SaveProfile = %v, want ErrPathTypeMismatch", err)
+	}
+	warnings := m.Snapshot().LoadWarnings
+	if len(warnings) != 1 || !strings.Contains(warnings[0], filepath.Join(root, "backend")+" is not a directory") {
+		t.Fatalf("want one notice naming the backend folder, got %q", warnings)
+	}
+	assertTreeUnchanged(t, outer, before)
 }

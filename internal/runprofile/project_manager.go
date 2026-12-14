@@ -196,9 +196,10 @@ func (m *ProjectRunProfileManager) warningsLocked() []string {
 
 // storeWarningsLocked returns a fresh, never-nil slice: the last Load's store
 // warnings, then a notice for each store that has refused a write, during that
-// Load or since, because its profiles file changed on disk (#397). That refusal names Reload, and the
-// panel offers Reload only while this list is non-empty. The caller holds m.mu
-// (read or write).
+// Load or since, because its profiles file changed on disk (#397) or because
+// the path to one of its files is no longer safe (#691). Those refusals name
+// Reload, and the panel offers Reload only while this list is non-empty. The
+// caller holds m.mu (read or write).
 func (m *ProjectRunProfileManager) storeWarningsLocked() []string {
 	out := append([]string{}, m.warnings...)
 	for _, relDir := range m.order {
@@ -207,6 +208,9 @@ func (m *ProjectRunProfileManager) storeWarningsLocked() []string {
 			continue
 		}
 		if err := u.store.ChangedOnDisk(); err != nil {
+			out = append(out, fmt.Sprintf("workspace %q: %v", u.ownerName, err))
+		}
+		for _, err := range u.store.PathRefusals() {
 			out = append(out, fmt.Sprintf("workspace %q: %v", u.ownerName, err))
 		}
 	}
@@ -560,7 +564,8 @@ type RunProfilesSnapshot struct {
 	// LoadWarnings are the store-related issues that Reload can clear: those from
 	// the last Load (a profiles file that could not be read, a migration that
 	// could not be written back, a run-recency sidecar problem, a failed prune),
-	// and a write refused since then because the profiles file changed on disk.
+	// and a write refused since then because the profiles file changed on disk
+	// or because the path to a store file is no longer safe.
 	// Shown in the panel with Reload. Detector issues are logged, not shown.
 	LoadWarnings []string `json:"loadWarnings"`
 }
