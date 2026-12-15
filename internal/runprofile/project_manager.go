@@ -185,6 +185,13 @@ func (m *ProjectRunProfileManager) Load() error {
 	return nil
 }
 
+// Workspaces returns the last load's definitions without rebuilding all profiles.
+func (m *ProjectRunProfileManager) Workspaces() []workspace.WorkspaceDef {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Clone(m.defs)
+}
+
 // Warnings returns the non-fatal issues currently known, for the log: everything
 // the panel shows (panelWarningsLocked), then each workspace detector's other
 // warnings from its latest detection. The combined profile list is otherwise
@@ -302,7 +309,11 @@ func (m *ProjectRunProfileManager) combineUnitLocked(u *storeUnit) ([]RunProfile
 func (m *ProjectRunProfileManager) normalizeOwner(p RunProfile, u *storeUnit) RunProfile {
 	owner, known := m.ownerDefs[p.WorkspaceID]
 	earlierRoot := !known && u.relDir == "" && workspace.IsRootID(p.WorkspaceID)
-	if p.WorkspaceID == "" || earlierRoot {
+	// Older versions used the raw child path even when it matched a root
+	// ID. Require the saved relative directory too: a standalone root
+	// profile in the same file has no relative directory.
+	legacyChild := u.ownerID != u.relDir && u.relDir != "" && p.WorkspaceID == u.relDir && p.WorkspaceRelDir == u.relDir
+	if p.WorkspaceID == "" || earlierRoot || legacyChild {
 		p.WorkspaceID = u.ownerID
 		p.WorkspaceName = u.ownerName
 		p.WorkspaceRelDir = u.relDir

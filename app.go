@@ -632,6 +632,9 @@ func (a *App) GetWorkspaceInfo(repoPath string) (WorkspaceInfo, error) {
 	if err != nil {
 		return WorkspaceInfo{}, a.golemError(err)
 	}
+	// The profile loader and Golem bridge start independently. If the load
+	// finished first, its refresh had no matching binding yet.
+	a.refreshGolemWorkspaces()
 	return WorkspaceInfo{
 		Name:      filepath.Base(root),
 		Path:      root,
@@ -1272,9 +1275,11 @@ func (a *App) refreshGolemWorkspaces() {
 		a.profileMu.RUnlock()
 		return
 	}
-	root, defs := a.profileWorkspaceRoot, a.profileManager.Snapshot().Workspaces
+	// Keep the load and its publication ordered. A late bind must not put
+	// an older list back after a concurrent Reload has published a newer one.
+	changed := a.aiService.RefreshWorkspaces(a.profileWorkspaceRoot, a.profileManager.Workspaces())
 	a.profileMu.RUnlock()
-	if a.aiService.RefreshWorkspaces(root, defs) {
+	if changed {
 		a.emit(ai.EventGolemStatusChanged, nil)
 	}
 }
