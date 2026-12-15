@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ type FSNotifyWatcher struct {
 	watchedPath string
 	mu          sync.RWMutex
 	stopCh      chan struct{}
+	done        chan struct{}
 	debouncer   *Debouncer
 }
 
@@ -49,16 +51,10 @@ func (w *FSNotifyWatcher) Watch(ctx context.Context, path string, callback func(
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	// Stop existing watch if any
 	if w.stopCh != nil {
-		close(w.stopCh)
-		w.stopCh = nil
-	}
-
-	// Clean up old debouncer
-	if w.debouncer != nil {
-		w.debouncer.Stop()
-		w.debouncer = nil
+		if err := w.stopLocked(); err != nil {
+			return err
+		}
 	}
 
 	if w.watcher == nil {
@@ -70,10 +66,9 @@ func (w *FSNotifyWatcher) Watch(ctx context.Context, path string, callback func(
 	}
 
 	w.watchedPath = path
-	w.stopCh = make(chan struct{})
 	w.debouncer = NewDebouncer(time.Duration(w.config.DebounceMs) * time.Millisecond)
 	fw := w.watcher
-	stopCh := w.stopCh
+	entries := &entryWatches{}
 
 	// Watch the resolved tree: WalkDir does not follow a symlinked root, and
 	// fsnotify's kqueue Add follows only one link. Events are re-spelled under
@@ -82,12 +77,16 @@ func (w *FSNotifyWatcher) Watch(ctx context.Context, path string, callback func(
 	if err != nil {
 		resolved = path
 	}
-	if err := w.addRecursive(fw, resolved); err != nil {
+	if err := w.addRecursive(fw, entries, resolved); err != nil {
+		entries.close()
+		_ = w.stopLocked()
 		return err
 	}
 
 	// Start event processing goroutine
-	go w.processEvents(ctx, fw, stopCh, respell(resolved, path, callback))
+	w.stopCh = make(chan struct{})
+	w.done = make(chan struct{})
+	go w.processEvents(ctx, fw, entries, respell(resolved, path, callback))
 
 	return nil
 }
@@ -118,10 +117,12 @@ func respell(resolved, root string, callback func(FileEvent)) func(FileEvent) {
 	}
 }
 
+const watchedEntryTypes = os.ModeSymlink | os.ModeNamedPipe
+
 // addRecursive watches root and every directory beneath it. The walk does not
 // follow symlinked subdirectories: the explorer does not expand them, and
 // following them risks cycles.
-func (w *FSNotifyWatcher) addRecursive(fw *fsnotify.Watcher, root string) error {
+func (w *FSNotifyWatcher) addRecursive(fw *fsnotify.Watcher, entries *entryWatches, root string) error {
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			// Skip inaccessible paths
@@ -133,6 +134,11 @@ func (w *FSNotifyWatcher) addRecursive(fw *fsnotify.Watcher, root string) error 
 				return filepath.SkipDir
 			}
 			return fw.Add(path)
+		}
+		if d.Type()&watchedEntryTypes != 0 && !w.shouldExclude(d.Name()) {
+			if info, err := d.Info(); err == nil {
+				entries.add(path, info)
+			}
 		}
 		return nil
 	})
@@ -153,18 +159,24 @@ func (w *FSNotifyWatcher) shouldExclude(name string) bool {
 	return false
 }
 
-func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watcher, stopCh <-chan struct{}, callback func(FileEvent)) {
+func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watcher, entries *entryWatches, callback func(FileEvent)) {
+	defer close(w.done)
+	defer entries.close()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-stopCh:
+		case <-w.stopCh:
 			return
 		case event, ok := <-fw.Events:
 			if !ok {
 				return
 			}
-			w.handleEvent(fw, event, callback)
+			w.handleEvent(fw, entries, event, callback)
+		case fd := <-entries.events:
+			for _, event := range entries.changes(fd, fw) {
+				w.handleEvent(fw, entries, event, callback)
+			}
 		case _, ok := <-fw.Errors:
 			if !ok {
 				return
@@ -174,7 +186,7 @@ func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watche
 	}
 }
 
-func (w *FSNotifyWatcher) handleEvent(fw *fsnotify.Watcher, event fsnotify.Event, callback func(FileEvent)) {
+func (w *FSNotifyWatcher) handleEvent(fw *fsnotify.Watcher, entries *entryWatches, event fsnotify.Event, callback func(FileEvent)) {
 	// Skip excluded files
 	baseName := filepath.Base(event.Name)
 	if w.shouldExclude(baseName) {
@@ -192,11 +204,18 @@ func (w *FSNotifyWatcher) handleEvent(fw *fsnotify.Watcher, event fsnotify.Event
 		callback(eventCopy)
 	})
 
-	// If a new directory was created, add it to the watcher
+	// A directory moved into the tree can already contain links and subdirectories.
 	if event.Has(fsnotify.Create) {
-		info, err := os.Stat(event.Name)
-		if err == nil && info.IsDir() && !w.shouldExclude(info.Name()) {
-			_ = fw.Add(event.Name)
+		info, err := os.Lstat(event.Name)
+		if err != nil {
+			return
+		}
+		if info.Mode()&watchedEntryTypes != 0 {
+			entries.add(event.Name, info)
+		} else if info.IsDir() {
+			if err := w.addRecursive(fw, entries, event.Name); err != nil {
+				log.Printf("watcher: adding directory %s: %v", event.Name, err)
+			}
 		}
 	}
 }
@@ -204,7 +223,7 @@ func (w *FSNotifyWatcher) handleEvent(fw *fsnotify.Watcher, event fsnotify.Event
 func (w *FSNotifyWatcher) convertEvent(event fsnotify.Event) *FileEvent {
 	// Check if path exists to determine if it's a directory
 	// For delete events, the path won't exist, so default to file
-	info, statErr := os.Stat(event.Name)
+	info, statErr := os.Lstat(event.Name)
 	isDir := statErr == nil && info.IsDir()
 
 	fe := &FileEvent{
@@ -238,9 +257,16 @@ func (w *FSNotifyWatcher) Stop() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	return w.stopLocked()
+}
+
+// Join the event loop before closing its descriptors or replacing its debouncer.
+func (w *FSNotifyWatcher) stopLocked() error {
 	if w.stopCh != nil {
 		close(w.stopCh)
+		<-w.done
 		w.stopCh = nil
+		w.done = nil
 	}
 
 	if w.debouncer != nil {
