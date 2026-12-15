@@ -187,8 +187,9 @@ func (r *searchRuleReader) infoExclude(dir string) string {
 		if target = filepath.FromSlash(target); !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(path), target)
 		}
-		// Windows alone has volume names. `\\` starts those that are no drive.
-		if volume := filepath.VolumeName(target); strings.HasPrefix(volume, `\\`) && !strings.EqualFold(volume, filepath.VolumeName(dir)) {
+		// Only Windows has volume names. One that is no plain drive, such as
+		// `C:`, can be a server in several spellings.
+		if volume := filepath.VolumeName(target); volume != filepath.VolumeName(dir) && (len(volume) != 2 || volume[1] != ':') {
 			return ""
 		}
 		return target
@@ -289,6 +290,9 @@ func (r *searchRuleReader) walk(dir string, scope ruleScope) {
 		}
 		return r.ctx.Err()
 	})
+	if r.ctx.Err() != nil {
+		return
+	}
 	if repository {
 		r.loadExcludes(dir, &scope)
 	}

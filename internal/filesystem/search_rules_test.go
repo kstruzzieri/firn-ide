@@ -311,7 +311,7 @@ func TestSearchRulesStopWhenCancelled(t *testing.T) {
 // folder's listing counts.
 func TestSearchRulesStopWhileListing(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{"a/.gitignore": "a\n", "b/.gitignore": "b\n"})
+	writeTree(t, root, map[string]string{"a/.gitignore": "a\n", "b/.gitignore": "b\n", "b/.git": "gitdir: elsewhere\n"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	recorder := &readRecorder{OS: NewOS()}
