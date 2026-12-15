@@ -50,7 +50,7 @@ func (m *Manager) SetIncludes(includes func(root string, includeHidden bool) ([]
 }
 
 // SetGlobalExcludes installs the function that names the user's global excludes
-// file, which only git knows. Call it before the first Search.
+// file. Call it before the first Search.
 func (m *Manager) SetGlobalExcludes(globalExcludes func(ctx context.Context, root string) string) {
 	m.globalExcludes = globalExcludes
 }

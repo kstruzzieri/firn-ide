@@ -67,12 +67,44 @@ func TestGlobalExcludes(t *testing.T) {
 	wantGlobalExcludes(t, "turned off", home, "")
 }
 
-// ripgrep reads the default excludes file whether or not git is installed.
+// ripgrep reads the user's excludes file whether or not git is installed.
 func TestGlobalExcludesWithoutGit(t *testing.T) {
 	home, defaultExcludes := userHome(t)
 	t.Setenv("PATH", t.TempDir())
-	if err := os.MkdirAll(filepath.Join(home, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	wantGlobalExcludes(t, "no git", home, defaultExcludes)
+	repo := filepath.Join(home, "repo")
+	writeFile(t, repo, ".git/config", "[core]\nexcludesFile = local\n")
+	wantGlobalExcludes(t, "default, ignoring repository config", repo, defaultExcludes)
+
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	writeFile(t, home, "xdg/git/config", "[core]\nexcludesFile = ~/from-xdg\n")
+	wantGlobalExcludes(t, "XDG config", repo, filepath.Join(home, "from-xdg"))
+	writeFile(t, home, ".gitconfig", "[CoRe]\r\nExcludesFile = \"~/my #rules\" ; comment\r\n[other]\r\nexcludesFile = unrelated\r\n")
+	wantGlobalExcludes(t, "home overrides XDG", repo, filepath.Join(home, "my #rules"))
+
+	writeFile(t, home, ".gitconfig", "[core]\nexcludesFile = first\n[include]\npath = more\n")
+	writeFile(t, home, "more", "[core]\nexcludesFile = .gitignore.local\n")
+	wantGlobalExcludes(t, "included relative excludes", repo, ".gitignore.local")
+
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "chosen"))
+	writeFile(t, home, "chosen", "[core]\nexcludesFile = ~/custom\n")
+	wantGlobalExcludes(t, "explicit global config", repo, filepath.Join(home, "custom"))
+	writeFile(t, home, "chosen", "[core]\nexcludesFile =\n")
+	wantGlobalExcludes(t, "explicitly disabled", repo, "")
+	t.Setenv("GIT_CONFIG_GLOBAL", "")
+	wantGlobalExcludes(t, "no user config", repo, filepath.Join(home, "xdg", "git", "ignore"))
+}
+
+func TestGlobalExcludesWithUnsupportedGit(t *testing.T) {
+	home, _ := userHome(t)
+	fakeGitOnPath(t, "echo 'git version 2.37.9'")
+	writeFile(t, home, ".gitconfig", "[core]\nexcludesFile = ~/custom\n")
+	wantGlobalExcludes(t, "unsupported git", home, filepath.Join(home, "custom"))
+}
+
+func TestGlobalExcludesWithoutGitSkipsBadIncludes(t *testing.T) {
+	home, _ := userHome(t)
+	t.Setenv("PATH", t.TempDir())
+	writeFile(t, home, ".gitconfig", "[include]\npath = ~/.gitconfig\n[core]\nexcludesFile = ~/custom\n[include]\npath = broken\n")
+	writeFile(t, home, "broken", "[core]\nexcludesFile = invalid\n[unfinished\n")
+	wantGlobalExcludes(t, "recursive and malformed includes", home, filepath.Join(home, "custom"))
 }

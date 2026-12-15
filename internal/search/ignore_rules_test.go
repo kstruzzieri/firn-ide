@@ -170,14 +170,26 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 		pick := func(from []string) string { return from[r.IntN(len(from))] }
 		above := t.TempDir()
 		dirs := []string{above}
+		written := make(map[string]bool)
 		for range 2 + r.IntN(8) {
 			dir := filepath.Join(pick(dirs), pick(folders))
+			// The two name pools overlap. Skip only collisions we created.
+			if written[dir] {
+				continue
+			}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
-				continue // A file has the name.
+				t.Fatalf("seed %d: create folder %q: %v", seed, dir, err)
 			}
 			dirs = append(dirs, dir)
 			for range 1 + r.IntN(5) {
-				_ = os.WriteFile(filepath.Join(dir, pick(files)), []byte("needle\n"), 0o600)
+				path := filepath.Join(dir, pick(files))
+				if slices.Contains(dirs, path) {
+					continue
+				}
+				if err := os.WriteFile(path, []byte("needle\n"), 0o600); err != nil {
+					t.Fatalf("seed %d: write file %q: %v", seed, path, err)
+				}
+				written[path] = true
 			}
 		}
 		var planted strings.Builder
@@ -191,8 +203,9 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 					if major < 15 {
 						continue // There a nested repository stops the rules above it.
 					}
-					if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
-						t.Fatal(err)
+					info := filepath.Join(dir, ".git", "info")
+					if err := os.MkdirAll(info, 0o755); err != nil {
+						t.Fatalf("seed %d: create folder %q: %v", seed, info, err)
 					}
 					repositories = true
 				}
@@ -200,10 +213,11 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 				for range 1 + r.IntN(5) {
 					body.WriteString(pick(patterns) + "\n")
 				}
-				if err := os.WriteFile(filepath.Join(dir, kind.name), []byte(body.String()), 0o600); err != nil {
-					t.Fatal(err)
+				path := filepath.Join(dir, kind.name)
+				if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
+					t.Fatalf("seed %d: write rules %q: %v", seed, path, err)
 				}
-				fmt.Fprintf(&planted, "%s: %q\n", filepath.Join(dir, kind.name), body.String())
+				fmt.Fprintf(&planted, "%s: %q\n", path, body.String())
 			}
 		}
 		root := dirs[r.IntN(min(3, len(dirs)))]
