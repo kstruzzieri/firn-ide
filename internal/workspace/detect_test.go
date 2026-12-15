@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // fsFromPaths builds a mock filesystem from a set of file paths. Intermediate
@@ -46,6 +47,14 @@ func fsFromFileContents(fileContents map[string][]byte, readErrors map[string]er
 				entries = append(entries, &mockEntry{name: d, dir: true})
 			}
 			return entries, nil
+		},
+		// The bounded reader checks the file's type and size before reading it.
+		StatFunc: func(path string) (fs.FileInfo, error) {
+			data, ok := fileContents[filepath.Clean(path)]
+			if !ok {
+				return nil, fs.ErrNotExist
+			}
+			return fstest.MapFS{"file": {Data: data}}.Stat("file")
 		},
 		ReadFileFunc: func(path string) ([]byte, error) {
 			if readCount != nil {
@@ -278,7 +287,7 @@ func TestPackageJSONClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reads := 0
 			fsys := fsFromFileContents(map[string][]byte{packagePath: []byte(tc.manifest)}, nil, &reads)
-			typ, accent, ok := classifyDir(fsys, filepath.FromSlash(root))
+			typ, accent, ok := classifyDir(fsys, filepath.FromSlash(root), filepath.FromSlash(root))
 			if typ != TypeFrontend || accent != "frontend" || !ok {
 				t.Fatalf("classifyDir = (%q, %q, %t), want frontend/frontend/true", typ, accent, ok)
 			}
@@ -309,7 +318,7 @@ func TestPackageJSONClassification(t *testing.T) {
 				map[string]error{packagePath: tc.readError},
 				&reads,
 			)
-			typ, accent, ok := classifyDir(fsys, filepath.FromSlash(root))
+			typ, accent, ok := classifyDir(fsys, filepath.FromSlash(root), filepath.FromSlash(root))
 			if typ != WorkspaceType("node") || accent != "node" || !ok {
 				t.Fatalf("classifyDir = (%q, %q, %t), want node/node/true", typ, accent, ok)
 			}
@@ -325,7 +334,7 @@ func TestPackageJSONClassification(t *testing.T) {
 			packagePath:                            []byte(`{"name":"service"}`),
 			filepath.FromSlash("/repo/Dockerfile"): nil,
 		}, nil, &reads)
-		typ, accent, ok := classifyDir(fsys, filepath.FromSlash(root))
+		typ, accent, ok := classifyDir(fsys, filepath.FromSlash(root), filepath.FromSlash(root))
 		if typ != WorkspaceType("node") || accent != "node" || !ok {
 			t.Fatalf("classifyDir = (%q, %q, %t), want node/node/true", typ, accent, ok)
 		}
@@ -341,7 +350,7 @@ func TestPackageJSONClassification(t *testing.T) {
 				packagePath:                           []byte(`{"dependencies":{"react":"1"}}`),
 				filepath.FromSlash("/repo/" + marker): nil,
 			}, nil, &reads)
-			typ, _, ok := classifyDir(fsys, filepath.FromSlash(root))
+			typ, _, ok := classifyDir(fsys, filepath.FromSlash(root), filepath.FromSlash(root))
 			if !ok {
 				t.Fatal("classifyDir did not classify the directory")
 			}

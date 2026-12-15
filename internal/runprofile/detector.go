@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"firn/internal/filesystem"
+	"firn/internal/workspace"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -28,8 +29,17 @@ var ConfigFiles = []string{
 type Detector struct {
 	fs            filesystem.FileSystem
 	workspaceRoot string
-	scope         MigrationScope // zero value = unscoped (legacy single-workspace path)
-	Warnings      []string
+	// openedRoot is the folder the user opened, which a linked manifest must not
+	// lead out of. It is workspaceRoot unless the project manager, which detects
+	// workspaces below the opened folder, says otherwise.
+	openedRoot string
+	scope      MigrationScope // zero value = unscoped (legacy single-workspace path)
+	// Warnings are the latest detection's parse problems. They are logged, not
+	// shown: a manifest fails to parse on every save while it is half typed.
+	Warnings []string
+	// readFailures are the manifests the latest detection could not read or
+	// refused to. They are shown in the panel.
+	readFailures []string
 }
 
 // NewDetector creates a Detector for the given workspace root.
@@ -37,6 +47,7 @@ func NewDetector(fsys filesystem.FileSystem, workspaceRoot string) *Detector {
 	return &Detector{
 		fs:            fsys,
 		workspaceRoot: workspaceRoot,
+		openedRoot:    workspaceRoot,
 	}
 }
 
@@ -57,17 +68,18 @@ func (d *Detector) profileID(source, name string) string {
 }
 
 // DetectAll scans for all recognized config files and returns detected profiles.
-// Non-fatal errors (e.g. unreadable files) are collected in d.Warnings.
+// Non-fatal errors are collected in d.readFailures and d.Warnings.
 func (d *Detector) DetectAll() []RunProfile {
 	var profiles []RunProfile
 	d.Warnings = nil
+	d.readFailures = nil
 	dockerComposeDetected := false
 
 	for _, configFile := range ConfigFiles {
 		path := filepath.Join(d.workspaceRoot, configFile)
 		if _, err := d.fs.Stat(path); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				d.Warnings = append(d.Warnings, fmt.Sprintf("cannot access %s: %v", configFile, err))
+				d.readFailures = append(d.readFailures, fmt.Sprintf("cannot access %s: %v", configFile, err))
 			}
 			continue
 		}
@@ -142,10 +154,31 @@ var npmLifecycleScripts = map[string]bool{
 	"postversion":    true,
 }
 
+// readManifest reads a project manifest, which comes from the repository: only a
+// regular file of at most workspace.ManifestLimit bytes, inside the opened
+// folder once its links are followed (#735). Anything else is recorded in
+// d.readFailures and reported as ok=false.
+func (d *Detector) readManifest(path string) (data []byte, ok bool) {
+	data, err := filesystem.ReadFileWithin(d.fs, d.openedRoot, path, workspace.ManifestLimit)
+	if err == nil {
+		return data, true
+	}
+	reason := err.Error()
+	switch {
+	case errors.Is(err, filesystem.ErrOutsideRoot):
+		reason = "it leads outside the opened folder; replace the link with a file, or open the folder that holds its target"
+	case errors.Is(err, filesystem.ErrFileTooLarge):
+		reason = fmt.Sprintf("it is larger than %d MiB", workspace.ManifestLimit>>20)
+	case errors.Is(err, filesystem.ErrPathTypeMismatch):
+		reason = "it is not a regular file"
+	}
+	d.readFailures = append(d.readFailures, fmt.Sprintf("%s was not read because %s", filepath.Base(path), reason))
+	return nil, false
+}
+
 func (d *Detector) detectPackageJSON(path string) []RunProfile {
-	data, err := d.fs.ReadFile(path)
-	if err != nil {
-		d.Warnings = append(d.Warnings, fmt.Sprintf("failed to read package.json: %v", err))
+	data, ok := d.readManifest(path)
+	if !ok {
 		return nil
 	}
 
@@ -238,9 +271,8 @@ func (d *Detector) detectGoMod() []RunProfile {
 var makeTargetRegex = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:(?:[^:=]|$)`)
 
 func (d *Detector) detectMakefile(path string) []RunProfile {
-	data, err := d.fs.ReadFile(path)
-	if err != nil {
-		d.Warnings = append(d.Warnings, fmt.Sprintf("failed to read Makefile: %v", err))
+	data, ok := d.readManifest(path)
+	if !ok {
 		return nil
 	}
 

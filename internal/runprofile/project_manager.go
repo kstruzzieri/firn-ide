@@ -37,7 +37,7 @@ type ProjectRunProfileManager struct {
 	order       []string                          // relDirs in display order
 	ownerRelDir map[string]string                 // workspaceId -> relDir
 	ownerDefs   map[string]workspace.WorkspaceDef // workspaceId -> def
-	warnings    []string                          // non-fatal store issues from the last Load; detector warnings are read live (warningsLocked)
+	warnings    []string                          // non-fatal store issues from the last Load; detector issues are read live (panelWarningsLocked, warningsLocked)
 }
 
 // NewProjectManager creates a coordinator rooted at the opened repo.
@@ -120,6 +120,7 @@ func (m *ProjectRunProfileManager) Load() error {
 
 		det := NewDetector(m.fs, root)
 		det.SetScope(scope)
+		det.openedRoot = m.repoRoot
 		detected := det.DetectAll()
 
 		// Drop profileState entries whose profile no longer exists (saved or
@@ -169,22 +170,38 @@ func (m *ProjectRunProfileManager) Load() error {
 	return nil
 }
 
-// Warnings returns the non-fatal issues currently known: store issues recorded
-// by the last Load (e.g. an unreadable workspace store, or a migration that
-// could not be written back) followed by each workspace detector's warnings from
-// its latest detection. The combined list is otherwise complete and usable.
+// Warnings returns the non-fatal issues currently known, for the log: everything
+// the panel shows (panelWarningsLocked), then the manifests each workspace's
+// latest detection could not parse. The combined profile list is otherwise
+// complete and usable.
 func (m *ProjectRunProfileManager) Warnings() []string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.warningsLocked()
 }
 
-// warningsLocked returns a fresh slice: the last Load's store warnings, then each
-// unit's current detector warnings in display order. Detector warnings are read
-// live because HandleFileChange and ReDetect re-run detection (which resets them)
-// without a Load. The caller holds m.mu (read or write).
-func (m *ProjectRunProfileManager) warningsLocked() []string {
+// panelWarningsLocked returns a fresh, never-nil slice: the store warnings, then
+// each manifest a unit's latest detection could not read or refused to, in
+// display order. Those are read live because HandleFileChange and ReDetect
+// re-run detection (which resets them) without a Load, so fixing the file clears
+// its notice. The caller holds m.mu (read or write).
+func (m *ProjectRunProfileManager) panelWarningsLocked() []string {
 	out := m.storeWarningsLocked()
+	for _, relDir := range m.order {
+		if u := m.units[relDir]; u != nil {
+			for _, failure := range u.detector.readFailures {
+				out = append(out, fmt.Sprintf("workspace %q: %s", u.ownerName, failure))
+			}
+		}
+	}
+	return out
+}
+
+// warningsLocked returns a fresh slice: panelWarningsLocked, then each unit's
+// current parse warnings, read live for the same reason. The caller holds m.mu
+// (read or write).
+func (m *ProjectRunProfileManager) warningsLocked() []string {
+	out := m.panelWarningsLocked()
 	for _, relDir := range m.order {
 		if u := m.units[relDir]; u != nil {
 			out = append(out, u.detector.Warnings...)
@@ -592,7 +609,7 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	}
 	return RunProfilesSnapshot{
 		Profiles: merged, ProfileState: state, PinnedProfileIDs: pinned,
-		LoadWarnings: m.storeWarningsLocked(),
+		LoadWarnings: m.panelWarningsLocked(),
 	}
 }
 
