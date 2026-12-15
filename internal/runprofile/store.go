@@ -588,8 +588,9 @@ func sameProfilesFile(known, onDisk []byte) bool {
 
 // refuseIfChangedLocked re-reads run-profiles.json and refuses the write when
 // it is not the file this store last read or wrote (#397). A difference
-// latches: memory is stale until a Load. A failed re-read refuses this write
-// only, since nothing is known to have changed. Caller holds s.mu.
+// latches: memory is stale until a Load. An unsafe path latches too
+// (refusePathLocked). Any other failed re-read refuses this write only, since
+// nothing is known to have changed. Caller holds s.mu.
 //
 // ponytail: check-then-rename leaves a window of a few microseconds in which
 // an external write can still be lost; closing it needs a lock every writer
