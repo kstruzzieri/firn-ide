@@ -977,6 +977,43 @@ export function GolemSurface({
         : 'Golem is working.'
       : '';
 
+  // The two live regions below are unmounted while this host is hidden, and
+  // WebKit announces a live region that is created with text in it (#724). So
+  // when the host is shown again, each line they held when last shown stays
+  // out until it first changes; a line that changed while hidden is spoken.
+  // Per line, not per region: a new run must not bring back the reply before
+  // it. Once changed, a line speaks again even if it returns to the old words
+  // (a second approval request for the same provider, a resumed run).
+  const said = {
+    // An approval request's key and words name only the provider; its run
+    // tells one request from the next.
+    reply: `${announcement.key}|${pending?.identity.runId ?? ''}|${announcement.text}`,
+    working: `${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`,
+    chat: chatEvent.key,
+  };
+  type Lines = typeof said;
+  const unchanged = (lines: Partial<Lines> | null): Partial<Lines> => ({
+    ...(lines?.reply === said.reply && { reply: said.reply }),
+    ...(lines?.working === said.working && { working: said.working }),
+    ...(lines?.chat === said.chat && { chat: said.chat }),
+  });
+  const [regions, setRegions] = useState<{
+    visible: boolean;
+    shown: Lines | null;
+    quiet: Partial<Lines>;
+  }>(() => ({ visible, shown: visible ? said : null, quiet: {} }));
+  if (visible !== regions.visible) {
+    setRegions({ visible, shown: regions.shown, quiet: visible ? unchanged(regions.shown) : {} });
+  } else if (
+    visible &&
+    (regions.shown?.reply !== said.reply ||
+      regions.shown.working !== said.working ||
+      regions.shown.chat !== said.chat)
+  ) {
+    setRegions({ visible, shown: said, quiet: unchanged(regions.quiet) });
+  }
+  const quiet = (line: keyof Lines): boolean => regions.quiet[line] === said[line];
+
   // The island stays mounted through collapse now (#271), so focus follows an
   // explicit request rather than a mount: only a *changed* revision arms the
   // composer, and only the visible host consumes it. A request raised while the
@@ -1490,12 +1527,10 @@ export function GolemSurface({
 
       {/* Only the visible host announces: two windows sharing one conversation
           would otherwise say the same thing twice. The region is unmounted
-          rather than emptied while hidden — a live region that is mounted with
-          content already in it is not announced, so leaving the last reply
-          parked here would make expanding or re-docking read it out again. */}
-      {/* Keyed by the open chat: a switch remounts it with that chat's last run
-          already inside, and a region mounted with its content is not read, so
-          opening an older chat never reads out its last answer (#684). */}
+          while hidden, and comes back without what it already said (#724):
+          expanding or re-docking must not read the last reply out again. */}
+      {/* Keyed by the open chat (#684): a switch remounts it with that chat's
+          last run already inside. */}
       {visible && (
         <div
           key={conversationId ?? ''}
@@ -1504,8 +1539,10 @@ export function GolemSurface({
           aria-live="polite"
           aria-atomic="false"
         >
-          {announcement.text && <span key={announcement.key}>{announcement.text}</span>}
-          {activeRun && activeAnnouncement && (
+          {!quiet('reply') && announcement.text && (
+            <span key={announcement.key}>{announcement.text}</span>
+          )}
+          {!quiet('working') && activeRun && activeAnnouncement && (
             <span key={activeRun.identity.runId}>
               {announcement.text && ' '}
               {activeAnnouncement}
@@ -1518,7 +1555,7 @@ export function GolemSurface({
           speaks only of runs. */}
       {visible && (
         <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
-          {chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
+          {!quiet('chat') && chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
         </div>
       )}
     </>

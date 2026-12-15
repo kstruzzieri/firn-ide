@@ -11,7 +11,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactElement } from 'react';
 import { CommandPalette } from '../../../components/CommandPalette';
 import { GolemPanel } from '../../../components/Golem';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
@@ -20,6 +20,8 @@ import { useGitStore } from '../../../stores/gitStore';
 import { __resetGolemStore, useGolemStore } from '../../../stores/golemStore';
 import { useIDEStore } from '../../../stores/ideStore';
 import { parseGolemStatus } from '../../../types/golem';
+import { computeEffectiveCenter } from '../../../utils/centerLayout';
+import { derivedFacts } from '../../helpers/capabilityFacts';
 import { createCommands } from '../../../utils/commands';
 
 const mockRunGolemTurn = jest.fn();
@@ -27,6 +29,8 @@ const mockCancelGolemRun = jest.fn();
 const mockReloadGolemSettings = jest.fn();
 const mockApplyGolemSettings = jest.fn();
 const mockResetGolemConversation = jest.fn();
+const mockPlanGolemModelCheck = jest.fn();
+const mockRunGolemModelCheck = jest.fn();
 
 jest.mock('../../../wails/bindings', () => {
   const actual = jest.requireActual('../../../wails/bindings');
@@ -38,6 +42,9 @@ jest.mock('../../../wails/bindings', () => {
     ApplyGolemSettings: (...args: unknown[]) => mockApplyGolemSettings(...args),
     ListGolemProfiles: async () => ({ status: 'loaded', profiles: [] }),
     ResetGolemConversation: (...args: unknown[]) => mockResetGolemConversation(...args),
+    PlanGolemModelCheck: (...args: unknown[]) => mockPlanGolemModelCheck(...args),
+    RunGolemModelCheck: (...args: unknown[]) => mockRunGolemModelCheck(...args),
+    CancelGolemModelCheck: async () => ({ status: 'cancelled' }),
   };
 });
 
@@ -1540,6 +1547,157 @@ describe('GolemPanel transcript', () => {
   });
 });
 
+// ── showing the panel again (#724) ────────────────────────────────────────────
+//
+// WebKit posts a live region created with text as an announcement, so the
+// regions must not come back holding what they already said while shown.
+
+describe('GolemPanel live regions when shown again', () => {
+  const liveTexts = () =>
+    Array.from(document.querySelectorAll('[aria-live]'), (region) => region.textContent ?? '');
+
+  const failRun = (seq: number, message: string) =>
+    act(() => {
+      store().ingestEvent(eventPayload({ seq, type: 'run.failed', payload: { message } }));
+    });
+
+  it('does not bring back a failure or chat event it already announced', async () => {
+    const { rerender } = render(<GolemPanel visible />);
+    hydrate();
+    selectFocused();
+    expect(liveTexts()[1]).toMatch(/New chat/); // the chat event, heard while shown
+    type('what is up');
+    pressEnter();
+    await flush();
+    failRun(2, 'the provider refused');
+    expect(liveRegion()).toHaveTextContent(/the provider refused/);
+
+    rerender(<GolemPanel visible={false} />);
+    rerender(<GolemPanel visible />);
+
+    expect(liveTexts()).toEqual(['', '']);
+
+    // Only what was already said stays quiet: the next run is announced, and
+    // starting it does not bring the earlier failure back with it.
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    type('again');
+    pressEnter();
+    await flush();
+    expect(liveRegion().textContent?.trim()).toBe('Golem is working.');
+    act(() => {
+      store().ingestEvent(
+        eventPayload({
+          runId: RUN_B,
+          seq: 2,
+          type: 'run.failed',
+          payload: { message: 'refused again' },
+        })
+      );
+    });
+    expect(liveRegion()).toHaveTextContent(/refused again/);
+  });
+
+  it('still announces on showing a result that arrived while hidden', async () => {
+    hydrate();
+    selectFocused();
+    const { rerender } = render(<GolemPanel visible />);
+    type('what is up');
+    pressEnter();
+    await flush();
+
+    rerender(<GolemPanel visible={false} />);
+    failRun(2, 'refused while hidden');
+    rerender(<GolemPanel visible />);
+
+    expect(liveRegion()).toHaveTextContent(/refused while hidden/);
+  });
+
+  it('announces a run that resumes after an approval asked for while hidden', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    const { rerender } = render(<GolemPanel visible />);
+    type('send this remotely');
+    pressEnter();
+    expect(liveRegion()).toHaveTextContent('Golem is working.');
+    rerender(<GolemPanel visible={false} />);
+    await flush();
+    rerender(<GolemPanel visible />);
+    expect(liveRegion()).toHaveTextContent(/approval/);
+
+    mockRunGolemTurn.mockResolvedValue(acceptedAdmission(RUN_A));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow & send' }));
+    await flush();
+    expect(liveRegion()).toHaveTextContent('Golem is working.');
+  });
+
+  it('announces a second approval request for the same provider', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    const { rerender } = render(<GolemPanel visible />);
+    type('send this remotely');
+    pressEnter();
+    await flush();
+    expect(liveRegion()).toHaveTextContent(/approval/);
+    rerender(<GolemPanel visible={false} />);
+    rerender(<GolemPanel visible />);
+    expect(liveTexts()[0]).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    await flush();
+    act(() => {
+      store().ingestEvent(eventPayload({ seq: 2, type: 'run.canceled', payload: {} }));
+    });
+    expect(liveRegion()).not.toHaveTextContent(/approval/);
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_B));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await flush();
+    expect(liveRegion()).toHaveTextContent(/approval/);
+  });
+
+  it('announces on showing an approval request for another run made while hidden', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    const { rerender } = render(<GolemPanel visible />);
+    type('first');
+    pressEnter();
+    await flush();
+    expect(liveRegion()).toHaveTextContent(/approval/);
+    type('second');
+    pressEnter();
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    await flush();
+
+    rerender(<GolemPanel visible={false} />);
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_B));
+    act(() => {
+      store().ingestEvent(eventPayload({ seq: 2, type: 'run.canceled', payload: {} }));
+    });
+    await flush();
+    expect(store().conversations[CONV].pendingConsentTurn?.identity.runId).toBe(RUN_B);
+    rerender(<GolemPanel visible />);
+
+    expect(liveRegion()).toHaveTextContent(/approval/);
+  });
+
+  it('still announces on showing a workspace switch made while hidden (#684)', () => {
+    const { rerender } = render(<GolemPanel visible />);
+    hydrate();
+    selectFocused();
+    rerender(<GolemPanel visible={false} />);
+    hydrate({
+      identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+      workspaceLabel: 'Backend',
+    });
+    rerender(<GolemPanel visible />);
+
+    expect(liveTexts()[1]).toBe('Golem: Backend. New chat.');
+  });
+});
+
 // ── focus ─────────────────────────────────────────────────────────────────────
 
 describe('GolemPanel focus', () => {
@@ -1851,7 +2009,10 @@ describe('GolemPanel cancel and retry', () => {
 
   const currentModel = 'qwen3.6:35b-a3b';
   const alternateModel = 'zai-org/GLM-5.2';
-  async function openRefusedTurn(destination = { provider: 'llamacpp', model: currentModel }) {
+  async function openRefusedTurn(
+    destination = { provider: 'llamacpp', model: currentModel },
+    ui: ReactElement = <PaletteAndPanelHarness />
+  ) {
     const reload = JSON.parse(
       readFileSync('../internal/ai/testdata/golem_model_row/hybrid-cc.reload.json', 'utf8')
     );
@@ -1862,7 +2023,7 @@ describe('GolemPanel cancel and retry', () => {
     });
     hydrate();
     selectFocused();
-    render(<PaletteAndPanelHarness />);
+    render(ui);
     mockRunGolemTurn.mockResolvedValueOnce({
       ...acceptedAdmission(RUN_A),
       destination: { ...localDestination, ...destination },
@@ -2043,6 +2204,119 @@ describe('GolemPanel cancel and retry', () => {
       message: 'send this only on Retry',
       identity: runIdentity(RUN_B),
     });
+  });
+
+  it('announces the applied model after returning to a Retry the narrow layout swapped in (#724)', async () => {
+    act(() => useIDEStore.getState().revealCenterPanel('golem'));
+    const user = await openRefusedTurn(undefined, <CenterPairHarness />);
+    const golem = screen.getByTestId('golem-area');
+    const spoken = () => Array.from(golem.querySelectorAll('[aria-live]'), (r) => r.textContent);
+    expect(spoken().join(' ')).toMatch(/refused the request/);
+
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
+    expect(golem).not.toBeVisible();
+    await user.click(within(list).getByText(alternateModel));
+    await user.click(screen.getByRole('button', { name: 'Use model' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
+    // The window #724 was found in: Golem and Configuration do not fit side by side.
+    expect(screen.getByTestId('files-area')).not.toBeVisible();
+
+    const notice = screen.getByTestId('golem-config-notice-announcement');
+    await waitFor(() => expect(notice).toHaveTextContent('Configuration applied.'));
+    expect(notice).toBeVisible();
+    expect(spoken()).toEqual(['', '']);
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces a check from Try another model once each after the narrow layout returns to Retry (#724)', async () => {
+    act(() => useIDEStore.getState().revealCenterPanel('golem'));
+    const user = await openRefusedTurn(undefined, <CenterPairHarness />);
+    const { projection } = JSON.parse(
+      readFileSync('../internal/ai/testdata/golem_model_row/hybrid-cc.reload.json', 'utf8')
+    );
+    const listed = (verified: boolean) => ({
+      ...projection,
+      capabilityStore: 'file',
+      providers: projection.providers.map((provider: { name: string }) =>
+        provider.name === 'commandcode'
+          ? {
+              ...provider,
+              listingState: 'ready',
+              listing: {
+                models: ['org/new-coder'],
+                choices: [
+                  {
+                    model: 'org/new-coder',
+                    capabilityFacts: derivedFacts(
+                      verified ? ['chat', 'stream', 'tool_call'] : [],
+                      'probe'
+                    ),
+                  },
+                ],
+                total: 1,
+                truncated: 0,
+              },
+            }
+          : provider
+      ),
+    });
+    mockReloadGolemSettings.mockResolvedValue({ busy: false, projection: listed(false) });
+    mockPlanGolemModelCheck.mockResolvedValue({
+      status: 'ready',
+      plan: {
+        token: 'check-once',
+        host: 'api.commandcode.ai',
+        method: 'chat-stream-tools',
+        usualRequests: 1,
+        maxRequests: 2,
+        maxOutputTokensPerRequest: 2048,
+        modelLoads: 0,
+        store: 'file',
+        billingPlan: 'Command Code',
+      },
+    });
+    mockRunGolemModelCheck.mockResolvedValue({
+      status: 'completed',
+      projection: listed(true),
+      eligible: true,
+    });
+    mockApplyGolemSettings.mockResolvedValue({ status: 'applied', projection: listed(true) });
+
+    await user.click(screen.getByRole('button', { name: 'Try another model' }));
+    const list = await screen.findByRole('listbox', { name: 'Golem models' });
+    const notice = screen.getByTestId('golem-config-notice-announcement');
+    // Every text the region comes to hold, a repeat after a clear included.
+    const heard: string[] = [];
+    let held = '';
+    const observer = new MutationObserver(() => {
+      const text = notice.textContent ?? '';
+      if (text !== '' && text !== held) heard.push(text);
+      held = text;
+    });
+    observer.observe(notice, { childList: true, subtree: true, characterData: true });
+    try {
+      await user.click(within(list).getByRole('option', { name: /org\/new-coder/ }));
+      await user.click(await screen.findByRole('button', { name: 'Check and use' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus());
+      expect(screen.getByTestId('files-area')).not.toBeVisible();
+      await waitFor(
+        () => expect(heard).toEqual(['org/new-coder can run Golem.', 'Configuration applied.']),
+        { timeout: 4000 }
+      );
+      // Past the queue's spacing, so a late repeat would be recorded too.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+      expect(heard).toEqual(['org/new-coder can run Golem.', 'Configuration applied.']);
+    } finally {
+      observer.disconnect();
+    }
+    expect(notice).toBeVisible();
+    const golem = screen.getByTestId('golem-area');
+    expect(Array.from(golem.querySelectorAll('[aria-live]'), (r) => r.textContent)).toEqual([
+      '',
+      '',
+    ]);
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
   });
 
   it('returns focus to Try another model without bouncing to Change when closing after a conflict', async () => {
@@ -2478,6 +2752,28 @@ function PaletteAndPanelHarness() {
       <GolemPanel visible />
       {configTabOpen && <GolemConfigWorkspace onClose={() => {}} />}
       <CommandPalette open={open} commands={commands} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
+/**
+ * IDEShell's center pair over the same budget: a collapsed panel is display:none,
+ * and Golem is told whether it is shown. jsdom's 1024px window is too narrow for
+ * both, as the window #724 was found in.
+ */
+function CenterPairHarness() {
+  const ide = useIDEStore();
+  const { center } = computeEffectiveCenter(ide, window.innerWidth);
+  const configTabOpen = useGolemStore((state) => state.configTabOpen);
+  const hidden = { display: 'none' } as const;
+  return (
+    <>
+      <div data-testid="files-area" style={center.filesCollapsed ? hidden : undefined}>
+        {configTabOpen && <GolemConfigWorkspace onClose={() => {}} />}
+      </div>
+      <div data-testid="golem-area" style={center.golemCollapsed ? hidden : undefined}>
+        <GolemPanel visible={!center.golemCollapsed} />
+      </div>
     </>
   );
 }
