@@ -121,7 +121,7 @@ func ReadSearchRules(ctx context.Context, fsys FileSystem, root string, includeH
 		return SearchRules{}, err
 	}
 	if r.leftOut > 0 {
-		log.Printf("firn: searching %s without the rules of %d ignore files, first %v", root, r.leftOut, r.firstErr)
+		log.Printf("firn: searching %s without the rules of %d ignore file(s), first %v", root, r.leftOut, r.firstErr)
 	}
 
 	rules := SearchRules{Base: r.base, Path: "./" + r.fromBase(root)}

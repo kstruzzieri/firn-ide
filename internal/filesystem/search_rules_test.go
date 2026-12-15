@@ -255,11 +255,11 @@ func TestSearchRulesLimits(t *testing.T) {
 	for name, big := range map[string]string{
 		"one file past the bytes": strings.Repeat("#", searchRuleBytes+1),
 		"rules past the count":    strings.Repeat("a\n", searchRuleCount),
-		"a long folder's prefix":  strings.Repeat("a\n", searchRuleBytes/200),
+		"a long folder's prefix":  strings.Repeat("a\n", searchRuleBytes/100),
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			deep := strings.Repeat("d", 200)
+			deep := strings.Repeat("d", 100)
 			writeTree(t, root, map[string]string{".gitignore": "first\n", deep + "/.gitignore": big, "z/.gitignore": "last\n"})
 			wantLines(t, readSearchRules(t, root, IgnoreSources{Top: root}), "/**/first", "/z/**/last")
 		})
