@@ -382,7 +382,8 @@ interface IDEActions {
     profileState: Record<string, RunProfileUIState>,
     workspaceEpoch: number | undefined,
     historySnapshot: runhistory.Snapshot | undefined,
-    loadWarnings: string[]
+    loadWarnings: string[],
+    workspaces?: workspace.WorkspaceDef[]
   ) => void;
   setSelectedProfile: (id: string | null) => void;
   adoptProfileLocal: (id: string) => void;
@@ -991,6 +992,36 @@ function mergeRunHistorySnapshot(
 }
 
 /**
+ * The id in defs that id stands for, or null. A folder has at most one root
+ * workspace, and its id carries the type it had when the folder opened, so one
+ * saved under an earlier type still means the root.
+ */
+function resolveWorkspaceId(defs: workspace.WorkspaceDef[], id: string | null): string | null {
+  if (id === null || defs.some((d) => d.id === id)) return id;
+  if (!id.startsWith('root:')) return null;
+  return defs.find((d) => d.relDir === '' && d.id !== 'project')?.id ?? null;
+}
+
+/** A newly detected workspace list, with the selection checked against it. */
+function withWorkspaces(
+  state: Pick<IDEState, 'workspaces' | 'activeWorkspaceId' | 'lastFocusedWorkspaceId'>,
+  defs: workspace.WorkspaceDef[]
+): Pick<IDEState, 'workspaces' | 'activeWorkspaceId' | 'lastFocusedWorkspaceId'> {
+  const activeWorkspaceId = resolveWorkspaceId(defs, state.activeWorkspaceId) ?? 'project';
+  return {
+    // Snapshots repeat the list with every recorded run; keep the object, and
+    // with it the renders that depend on it, unless something changed.
+    workspaces: JSON.stringify(defs) === JSON.stringify(state.workspaces) ? state.workspaces : defs,
+    activeWorkspaceId,
+    // If the active workspace is a real (non-project) workspace, lastFocused follows it.
+    lastFocusedWorkspaceId:
+      activeWorkspaceId !== 'project'
+        ? activeWorkspaceId
+        : resolveWorkspaceId(defs, state.lastFocusedWorkspaceId),
+  };
+}
+
+/**
  * The whole center-pair truth a reveal writes (#271 §2.3): the requested panel
  * becomes the explicit intent and stops being a rail, and the peer is left as
  * the user set it. `revealCenterPanel` and `focusProfileOutput` both go through
@@ -1074,37 +1105,12 @@ export const useIDEStore = create<IDEStore>()(
       setWorkspace: (workspace) =>
         set({ workspace, workingDirectory: workspace?.path ?? '' }, false, 'setWorkspace'),
 
-      setWorkspaces: (defs) =>
-        set(
-          (state) => {
-            const activeValid = defs.some((d) => d.id === state.activeWorkspaceId);
-            const nextActive = activeValid ? state.activeWorkspaceId : 'project';
-
-            const lastStillValid =
-              state.lastFocusedWorkspaceId !== null &&
-              defs.some((d) => d.id === state.lastFocusedWorkspaceId);
-            let nextLast = lastStillValid ? state.lastFocusedWorkspaceId : null;
-
-            // If the active workspace is a real (non-project) workspace, lastFocused follows it.
-            if (nextActive !== 'project') {
-              nextLast = nextActive;
-            }
-
-            return {
-              workspaces: defs,
-              activeWorkspaceId: nextActive,
-              lastFocusedWorkspaceId: nextLast,
-            };
-          },
-          false,
-          'setWorkspaces'
-        ),
+      setWorkspaces: (defs) => set((state) => withWorkspaces(state, defs), false, 'setWorkspaces'),
 
       setActiveWorkspace: (id) =>
         set(
           (state) => {
-            const valid = state.workspaces.some((d) => d.id === id);
-            const nextId = valid ? id : 'project';
+            const nextId = resolveWorkspaceId(state.workspaces, id) ?? 'project';
             return {
               activeWorkspaceId: nextId,
               lastFocusedWorkspaceId: nextId !== 'project' ? nextId : state.lastFocusedWorkspaceId,
@@ -1509,7 +1515,8 @@ export const useIDEStore = create<IDEStore>()(
         runProfileState,
         workspaceEpoch,
         historySnapshot,
-        loadWarnings
+        loadWarnings,
+        workspaces = []
       ) =>
         set(
           (state) => {
@@ -1530,6 +1537,8 @@ export const useIDEStore = create<IDEStore>()(
                   ? workspaceEpoch
                   : state.workspaceEpoch,
               runEventsPaused: false,
+              // One update with the profiles, which the panel scopes by this list.
+              ...(workspaces.length > 0 ? withWorkspaces(state, workspaces) : {}),
               ...reset,
               ...(historySnapshot ? mergeRunHistorySnapshot(historyState, historySnapshot) : {}),
             };

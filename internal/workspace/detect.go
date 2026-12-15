@@ -128,8 +128,15 @@ func projectWorkspace() WorkspaceDef {
 	return WorkspaceDef{ID: "project", Name: "Project", RelDir: "", Type: TypeProject, Accent: "project"}
 }
 
+const rootIDPrefix = "root:"
+
 func rootWorkspaceID(typ WorkspaceType) string {
-	return "root:" + string(typ)
+	return rootIDPrefix + string(typ)
+}
+
+// IsRootID reports whether id names a repo root's typed workspace, of any type.
+func IsRootID(id string) bool {
+	return strings.HasPrefix(id, rootIDPrefix)
 }
 
 func workspaceForDir(relDir string, typ WorkspaceType, accent string) WorkspaceDef {

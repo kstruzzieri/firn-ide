@@ -267,6 +267,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as that language in its editor tab's tooltip, and the editor and Structure
   panel no longer treat it as having language-server support. (#617)
 
+- Reload in the Run Profiles panel now updates the workspace list too. When a
+  project's `package.json` gained or lost a frontend framework while the folder
+  was open, Reload moved its run profiles to a workspace the list did not have,
+  and Workspace view showed none of them until you reopened the folder. A
+  workspace added or removed on disk now also shows up in, or leaves, the list
+  and Golem. Reopening the folder after its type changed keeps that workspace
+  selected and the profiles you saved in it listed. (#739)
+
 - Fixed timing cases in which a file opened or reopened while a language
   server was starting, restarting after a crash or an interpreter change, or
   stopping after its last file closed could miss the new server, leaving it

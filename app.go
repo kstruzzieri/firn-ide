@@ -1129,7 +1129,11 @@ func (a *App) LoadRunProfiles(workspacePath string) error {
 		a.SetLSPWorkspaceRoot(workspacePath)
 	}
 
-	return a.loadRunProfilesLocked(workspacePath)
+	if err := a.loadRunProfilesLocked(workspacePath); err != nil {
+		return err
+	}
+	a.refreshGolemWorkspaces()
+	return nil
 }
 
 // loadRunProfilesLocked performs the profile loading under profileMu.
@@ -1214,7 +1218,7 @@ func (a *App) GetRunProfilesSnapshot() runprofile.RunProfilesSnapshot {
 	a.profileMu.RLock()
 	defer a.profileMu.RUnlock()
 	if a.profileManager == nil {
-		snap := runprofile.RunProfilesSnapshot{Profiles: []runprofile.RunProfile{}, ProfileState: map[string]runprofile.ProfileUIState{}, LoadWarnings: []string{}}
+		snap := runprofile.RunProfilesSnapshot{Profiles: []runprofile.RunProfile{}, ProfileState: map[string]runprofile.ProfileUIState{}, LoadWarnings: []string{}, Workspaces: []workspace.WorkspaceDef{}}
 		if a.executor != nil {
 			snap.WorkspaceEpoch = a.executor.CurrentEpoch()
 		}
@@ -1248,11 +1252,31 @@ func (a *App) ReloadRunProfiles() (runprofile.RunProfilesSnapshot, error) {
 	}
 	snap := a.runProfilesSnapshot(m)
 	a.profileMu.Unlock()
+	a.refreshGolemWorkspaces()
 	for _, w := range m.Warnings() {
 		log.Printf("run profiles: %s", w)
 	}
 	a.emit("runprofiles:changed", snap)
 	return snap, nil
+}
+
+// refreshGolemWorkspaces hands Golem the workspaces the last load detected, and
+// tells the frontend to read its status again when they changed. Call it before
+// the frontend learns of them: Golem refuses a workspace it was not given.
+func (a *App) refreshGolemWorkspaces() {
+	if a.aiService == nil {
+		return
+	}
+	a.profileMu.RLock()
+	if a.profileManager == nil {
+		a.profileMu.RUnlock()
+		return
+	}
+	root, defs := a.profileWorkspaceRoot, a.profileManager.Snapshot().Workspaces
+	a.profileMu.RUnlock()
+	if a.aiService.RefreshWorkspaces(root, defs) {
+		a.emit(ai.EventGolemStatusChanged, nil)
+	}
 }
 
 // AdoptRunProfile adds a profile to its workspace working set and emits an update.

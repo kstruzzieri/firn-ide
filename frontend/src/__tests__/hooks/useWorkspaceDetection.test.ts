@@ -79,3 +79,38 @@ it('clears stale workspaces immediately on repo switch (no cross-repo leak)', as
   });
   expect(useIDEStore.getState().workspaces).toHaveLength(1);
 });
+
+// Loading the run profiles detects workspaces too, and scopes the profiles with
+// what it found. When that list is in first, this scan is the older of the two.
+it.each(['resolves', 'rejects'])(
+  'keeps a list that a run-profile snapshot brought while its own scan was out, when it %s',
+  async (outcome) => {
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const project = { id: 'project', name: 'Project', relDir: '', type: 'project' };
+    const root = { id: 'root:frontend', name: 'Frontend', relDir: '', type: 'frontend' };
+    let settle = () => {};
+    mockDetect.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        settle = () =>
+          outcome === 'resolves'
+            ? resolve([project, { ...root, id: 'root:node', name: 'Node' }])
+            : reject(new Error('scan failed'));
+      })
+    );
+    renderHook(() => useWorkspaceDetection());
+    act(() => {
+      useIDEStore.setState({ workspace: { name: 'repo', path: '/repo' } });
+    });
+    act(() => {
+      useIDEStore.getState().setWorkspaces([project, root] as never);
+    });
+
+    await act(async () => settle());
+
+    expect(useIDEStore.getState().workspaces.map((w) => w.id)).toEqual([
+      'project',
+      'root:frontend',
+    ]);
+    logged.mockRestore();
+  }
+);

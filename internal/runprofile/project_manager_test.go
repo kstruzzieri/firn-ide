@@ -3,9 +3,11 @@ package runprofile
 import (
 	"encoding/json"
 	"firn/internal/filesystem"
+	"firn/internal/workspace"
 	"fmt"
 	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -681,5 +683,141 @@ func TestProjectManagerValidateProfileChecksWorkspace(t *testing.T) {
 	// Base validation still applies (missing name) regardless of workspace.
 	if res := pm.ValidateProfile(RunProfile{ID: "d", Type: ProfileTypeSingle, Command: "x", WorkspaceID: "frontend"}); res.Valid {
 		t.Error("missing name should be invalid")
+	}
+}
+
+const (
+	nodeManifest     = `{"scripts":{"dev":"run"}}`
+	frontendManifest = `{"scripts":{"dev":"run"},"dependencies":{"react":"1"}}`
+)
+
+// A root workspace's ID carries its type. Profile IDs, adoption, pipelines, live
+// runs, open forms and Golem chats all hold that ID, so loading an open folder
+// again updates what the workspace is called and keeps what it is known by.
+func TestProjectManagerReloadKeepsTheRootWorkspaceID(t *testing.T) {
+	files := map[string][]byte{"/repo/package.json": []byte(nodeManifest)}
+	pm := NewProjectManager(newProjectTestFS(files), "/repo")
+	if err := pm.Load(); err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	dev := scopedDetectedID("root:node", "package.json", "dev")
+	if err := pm.AdoptProfile(dev); err != nil {
+		t.Fatalf("AdoptProfile: %v", err)
+	}
+	if res, err := pm.SaveProfile(RunProfile{ID: "mine", Name: "Mine", Type: ProfileTypeSingle, Command: "echo", WorkspaceID: "root:node"}); err != nil || !res.Valid {
+		t.Fatalf("SaveProfile: err=%v res=%+v", err, res)
+	}
+
+	files["/repo/package.json"] = []byte(frontendManifest)
+	files["/repo/api/go.mod"] = []byte("module api\n")
+	if err := pm.Load(); err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	snap := pm.Snapshot()
+	want := []workspace.WorkspaceDef{
+		{ID: "project", Name: "Project", Type: workspace.TypeProject, Accent: "project"},
+		{ID: "root:node", Name: "Frontend", Type: workspace.TypeFrontend, Accent: "frontend"},
+		{ID: "api", Name: "Go", RelDir: "api", Type: workspace.TypeGo, Accent: "go"},
+	}
+	if !slices.Equal(snap.Workspaces, want) {
+		t.Errorf("Workspaces = %+v, want %+v", snap.Workspaces, want)
+	}
+	for _, id := range []string{dev, "mine"} {
+		p := findProfile(snap.Profiles, id)
+		if p == nil || p.WorkspaceID != "root:node" || p.WorkspaceName != "Frontend" {
+			t.Errorf("%s = %+v, want it in root:node, now named Frontend", id, p)
+		}
+	}
+	if !snap.ProfileState[dev].Adopted {
+		t.Errorf("%s lost its place in the working set: %+v", dev, snap.ProfileState)
+	}
+}
+
+// The ID follows the type the next time the folder opens. A profile saved under
+// the old one is still the folder's own, so it stays listed and editable.
+func TestProjectManagerReownsSavedProfilesOfAnEarlierRootType(t *testing.T) {
+	files := map[string][]byte{"/repo/package.json": []byte(nodeManifest)}
+	fsys := newProjectTestFS(files)
+	pm := NewProjectManager(fsys, "/repo")
+	if err := pm.Load(); err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	for _, id := range []string{"root:node", "project"} {
+		res, err := pm.SaveProfile(RunProfile{ID: "in-" + id, Name: id, Type: ProfileTypeSingle, Command: "echo", WorkspaceID: id})
+		if err != nil || !res.Valid {
+			t.Fatalf("SaveProfile(%s): err=%v res=%+v", id, err, res)
+		}
+	}
+
+	files["/repo/package.json"] = []byte(frontendManifest)
+	pm = NewProjectManager(fsys, "/repo")
+	if err := pm.Load(); err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+
+	for id, want := range map[string][2]string{
+		"in-root:node": {"root:frontend", "Frontend"},
+		"in-project":   {"project", "Project"}, // still a workspace, so not touched
+	} {
+		p := findProfile(pm.GetAllProfiles(), id)
+		if p == nil || p.WorkspaceID != want[0] || p.WorkspaceName != want[1] {
+			t.Fatalf("%s = %+v, want owner %v", id, p, want)
+		}
+		p.Command = "edited"
+		if res, err := pm.SaveProfile(*p); err != nil || !res.Valid {
+			t.Errorf("editing %s: err=%v res=%+v", id, err, res)
+		}
+	}
+}
+
+// Switching branches can take the manifest away and bring it back. The folder
+// never closed, so the root comes back under the ID it opened with.
+func TestProjectManagerReloadRestoresTheRootWorkspaceID(t *testing.T) {
+	files := map[string][]byte{"/repo/package.json": []byte(nodeManifest)}
+	pm := NewProjectManager(newProjectTestFS(files), "/repo")
+	ids := func() []string {
+		t.Helper()
+		if err := pm.Load(); err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+		var ids []string
+		for _, w := range pm.Snapshot().Workspaces {
+			ids = append(ids, w.ID)
+		}
+		return ids
+	}
+
+	opened := ids()
+	delete(files, "/repo/package.json")
+	if got := ids(); !slices.Equal(got, []string{"project"}) {
+		t.Fatalf("workspaces without a manifest = %v, want only project", got)
+	}
+	files["/repo/package.json"] = []byte(frontendManifest)
+	if got := ids(); !slices.Equal(got, opened) {
+		t.Errorf("workspaces = %v, want %v again", got, opened)
+	}
+}
+
+// A nested folder's store is also the one Firn uses when that folder is opened by
+// itself, where its root ID is right. And a folder that moved with its .firn
+// still names the old path in its working directories. Neither is the opened
+// folder under an earlier type, so both keep the owner they were saved with.
+func TestProjectManagerKeepsForeignOwnersInNestedStores(t *testing.T) {
+	const store = `{"version":3,"profiles":[{"id":"mine","name":"Mine","type":"single","source":"user","command":"echo","workspaceId":%q,"workspaceName":"Saved"}]}`
+	for _, owner := range []string{"root:node", "root:go", "moved"} {
+		t.Run(owner, func(t *testing.T) {
+			pm := NewProjectManager(newProjectTestFS(map[string][]byte{
+				"/repo/go.mod":                      []byte("module x\n"),
+				"/repo/api/go.mod":                  []byte("module x\n"),
+				"/repo/api/.firn/run-profiles.json": fmt.Appendf(nil, store, owner),
+			}), "/repo")
+			if err := pm.Load(); err != nil {
+				t.Fatalf("Load() error: %v", err)
+			}
+			if p := findProfile(pm.GetAllProfiles(), "mine"); p == nil || p.WorkspaceID != owner || p.WorkspaceName != "Saved" {
+				t.Errorf("mine = %+v, want its saved owner %s", p, owner)
+			}
+		})
 	}
 }
