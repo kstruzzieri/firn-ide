@@ -3,7 +3,6 @@ package filesystem
 import (
 	"bytes"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,8 +12,8 @@ import (
 func listedNames(t *testing.T, fsys FileSystem, root, dir string) (names, logged string) {
 	t.Helper()
 	var buf bytes.Buffer
+	defer log.SetOutput(log.Writer())
 	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
 	entries, err := NewDirectoryReader(fsys).ReadDirectoryShallow(dir, root)
 	if err != nil {
 		t.Fatal(err)
