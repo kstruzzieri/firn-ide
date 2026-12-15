@@ -307,6 +307,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GO-2026-7049, GO-2026-7051, and GO-2026-7052 in `net/http`, `mime/multipart`,
   and `encoding/json`).
 
+- Opening a folder no longer stalls on a `package.json` or `Makefile` that is a
+  named pipe or links to an endless device, and Firn no longer lists run
+  profiles from one that links outside the opened folder. Links within the
+  folder still work. Firn skips a manifest that leads outside, is not a regular
+  file, is larger than 8 MiB or cannot be opened, and names it in the Run
+  Profiles panel, where an unreadable manifest used to go unmentioned. (#735)
+
 - API keys added in Golem settings are stored in the system credential store
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
   Linux without a Secret Service, Settings warns that a key will be saved in

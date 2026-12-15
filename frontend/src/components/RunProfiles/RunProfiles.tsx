@@ -500,7 +500,7 @@ export function RunProfiles() {
     try {
       const { loadWarnings: remaining } = normalizeSnapshot(await ReloadRunProfiles());
       if (remaining.length > 0) {
-        showToast('Run profiles reloaded, but a problem with the saved profiles remains', 'error');
+        showToast('Run profiles reloaded, but a problem remains', 'error');
       } else {
         const region = document.querySelector<HTMLElement>('[data-run-profiles-status]');
         const active = document.activeElement;

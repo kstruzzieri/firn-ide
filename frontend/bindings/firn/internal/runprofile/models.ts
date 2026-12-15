@@ -239,7 +239,9 @@ export class RunProfilesSnapshot {
      * the last Load (a profiles file that could not be read, a migration that
      * could not be written back, a run-recency sidecar problem, a failed prune),
      * and a write refused since then because the profiles file changed on disk.
-     * Shown in the panel with Reload. Detector issues are logged, not shown.
+     * Then each project manifest the latest detection could not read or refused
+     * to (#735). Shown in the panel with Reload. A manifest that does not parse
+     * is logged, not shown.
      */
     "loadWarnings": string[];
 

@@ -238,9 +238,13 @@ Run recency is stored separately:
 }
 ```
 
+### Detection Reads
+
+Run-profile detection reads `package.json` and `Makefile`, and workspace detection reads `package.json` to tell Frontend from Node. Both come from the repository, so both use `filesystem.ReadFileWithin` with the opened folder as the boundary (#735): links are followed while the file they lead to is inside the opened folder, and the file must be a regular one of at most 8 MiB (`workspace.ManifestLimit`). The boundary is the opened folder rather than the detected workspace, so a package may link to a manifest at the repository root. A refused or unreadable manifest is skipped, the rest still loads, and the panel names it. Workspace detection stays quiet, because run-profile detection reads the same `package.json` and reports it. Every other recognized file is matched by name only and never opened.
+
 ### Snapshot Hydration Contract
 
-`RunProfilesSnapshot{ profiles, profileState, loadWarnings }` (defined in `internal/runprofile/project_manager.go`) is the single contract the frontend hydrates from; `loadWarnings` carries only the store-related issues from the last load (a `.firn/run-profiles.json` that could not be read, a migration that could not be written back, a run-recency sidecar problem, a failed prune), which the panel shows with a Reload action; detector warnings are logged, not shown. It is:
+`RunProfilesSnapshot{ profiles, profileState, loadWarnings }` (defined in `internal/runprofile/project_manager.go`) is the single contract the frontend hydrates from; `loadWarnings` carries only the store-related issues from the last load (a `.firn/run-profiles.json` that could not be read, a migration that could not be written back, a run-recency sidecar problem, a failed prune) and the project manifests detection could not read or refused to, which the panel shows with a Reload action; a manifest that does not parse is logged, not shown. It is:
 
 - Returned by `App.GetRunProfilesSnapshot()` for the initial load.
 - Emitted on the `runprofiles:changed` Wails event after every state change — initial load, pin/unpin, variant change, adopt/unadopt, the panel's Reload (`App.ReloadRunProfiles`, an in-place re-read that leaves running profiles and language servers alone), file-watcher re-detection of a changed config file (`handleWatchEvent` → `HandleFileChange`), and a successful run.

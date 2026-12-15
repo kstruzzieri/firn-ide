@@ -577,7 +577,9 @@ type RunProfilesSnapshot struct {
 	// the last Load (a profiles file that could not be read, a migration that
 	// could not be written back, a run-recency sidecar problem, a failed prune),
 	// and a write refused since then because the profiles file changed on disk.
-	// Shown in the panel with Reload. Detector issues are logged, not shown.
+	// Then each project manifest the latest detection could not read or refused
+	// to (#735). Shown in the panel with Reload. A manifest that does not parse
+	// is logged, not shown.
 	LoadWarnings []string `json:"loadWarnings"`
 }
 
@@ -585,7 +587,8 @@ type RunProfilesSnapshot struct {
 // per-profile UI state. IDs are workspace-scoped and globally unique (Phase 1),
 // so a flat merged map is unambiguous. It also carries LoadWarnings, the last
 // Load's store-related issues plus any write refused since because the profiles
-// file changed on disk (never nil, so it marshals as an empty array).
+// file changed on disk, then the manifests detection did not read (never nil, so
+// it marshals as an empty array).
 func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

@@ -776,7 +776,7 @@ describe('RunProfiles panel — load warnings notice', () => {
 
     await waitFor(() =>
       expect(useIDEStore.getState().toast).toEqual({
-        message: 'Run profiles reloaded, but a problem with the saved profiles remains',
+        message: 'Run profiles reloaded, but a problem remains',
         type: 'error',
       })
     );

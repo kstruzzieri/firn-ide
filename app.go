@@ -1012,9 +1012,9 @@ func (a *App) handleWatchEvent(event watcher.FileEvent) {
 	a.profileMu.RUnlock()
 
 	if changed {
-		// Detector warnings never reach the panel, so log them here to leave a
-		// trace of a config file that stopped parsing. Store warnings repeat by
-		// design; config-file changes are debounced and rare.
+		// Parse warnings never reach the panel, so log them here to leave a
+		// trace of a config file that stopped parsing. The warnings the panel
+		// shows repeat by design; config-file changes are debounced and rare.
 		for _, w := range m.Warnings() {
 			log.Printf("run profiles: %s", w)
 		}
