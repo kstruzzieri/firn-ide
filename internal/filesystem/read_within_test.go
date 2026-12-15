@@ -1,7 +1,9 @@
 package filesystem
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -221,6 +223,32 @@ func TestReadFileWithinReadsCloudPlaceholders(t *testing.T) {
 	writeWithin(t, path, string(make([]byte, withinLimit+1)))
 	if data, err := ReadFileWithin(decoratedFS{NewOS(), 4}, root, path, withinLimit); !errors.Is(err, ErrFileTooLarge) || data != nil {
 		t.Errorf("placeholder that grew = %d bytes, %v; want ErrFileTooLarge", len(data), err)
+	}
+}
+
+type cloudStreamFS struct {
+	decoratedFS
+	stream *bytes.Reader
+}
+
+func (c cloudStreamFS) openCloudFile(string) (io.ReadCloser, error) {
+	return io.NopCloser(c.stream), nil
+}
+
+// The placeholder's recorded size can be stale by the time the cloud provider
+// supplies the contents. Check how much was read as well as the returned error.
+func TestCloudPlaceholderGrowthStopsAtLimitPlusOne(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Makefile")
+	writeWithin(t, path, "body")
+	stream := bytes.NewReader(make([]byte, 4*withinLimit))
+	cloud := cloudStreamFS{decoratedFS{NewOS(), 4}, stream}
+	data, err := ReadFileWithin(cloud, root, path, withinLimit)
+	if !errors.Is(err, ErrFileTooLarge) || data != nil {
+		t.Fatalf("placeholder that grew = %d bytes, %v; want nil, ErrFileTooLarge", len(data), err)
+	}
+	if n := stream.Size() - int64(stream.Len()); n != withinLimit+1 {
+		t.Errorf("read %d bytes, want %d", n, withinLimit+1)
 	}
 }
 

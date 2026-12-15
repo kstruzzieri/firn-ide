@@ -25,6 +25,10 @@ func (o *OS) ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+func (o *OS) openCloudFile(path string) (io.ReadCloser, error) {
+	return os.Open(path)
+}
+
 func (o *OS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error) {
 	file, err := openReadNoFollow(path, false)
 	if err != nil {
@@ -48,12 +52,9 @@ func (o *OS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, err
 	if info.Size() > limit {
 		return nil, info, fmt.Errorf("%w: %d bytes", ErrFileTooLarge, limit)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	data, err := readLimited(file, limit)
 	if err != nil {
 		return nil, info, err
-	}
-	if int64(len(data)) > limit {
-		return nil, info, fmt.Errorf("%w: %d bytes", ErrFileTooLarge, limit)
 	}
 	if int64(len(data)) != info.Size() {
 		return nil, info, fmt.Errorf("file changed during bounded read")

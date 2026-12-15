@@ -3,6 +3,7 @@ package filesystem
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,10 @@ const RepoFileLimit int64 = 8 << 20
 
 type limitedFileReader interface {
 	ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error)
+}
+
+type cloudFileOpener interface {
+	openCloudFile(path string) (io.ReadCloser, error)
 }
 
 type limitedDirReader interface {
@@ -120,21 +125,34 @@ func resolveLinks(fsys FileSystem, resolver linkResolver, path string) (string, 
 // readRepoFile is ReadFileBounded for files that may sit in a cloud folder.
 // Windows marks a OneDrive file with a reparse point, which Go reports as
 // irregular and the bounded reader refuses. The bounded reader has by then ruled
-// out links and junctions, so this is the file itself and an ordinary open is
-// right; the recorded size still applies.
+// out links and junctions. Reopen normally to hydrate the placeholder and cap
+// the stream even if the contents have grown since the size check.
 func readRepoFile(fsys FileSystem, path string, limit int64) ([]byte, error) {
 	data, info, err := ReadFileBounded(fsys, path, limit)
-	if err == nil || info == nil || info.Mode().Type() != fs.ModeIrregular {
+	if !errors.Is(err, ErrPathTypeMismatch) || info == nil || info.Mode().Type() != fs.ModeIrregular {
 		return data, err
 	}
-	size := info.Size()
-	if size <= limit {
-		if data, err = fsys.ReadFile(path); err != nil {
-			return nil, err
-		}
-		size = int64(len(data))
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%w: %d bytes", ErrFileTooLarge, limit)
 	}
-	if size > limit {
+	opener, ok := fsys.(cloudFileOpener)
+	if !ok {
+		return nil, err
+	}
+	file, err := opener.openCloudFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return readLimited(file, limit)
+}
+
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("%w: %d bytes", ErrFileTooLarge, limit)
 	}
 	return data, nil
