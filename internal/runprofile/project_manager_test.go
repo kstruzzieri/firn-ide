@@ -735,6 +735,82 @@ func TestProjectManagerReloadKeepsTheRootWorkspaceID(t *testing.T) {
 	}
 }
 
+func TestProjectManagerReloadSeparatesRootFromSameNamedDirectory(t *testing.T) {
+	files := map[string][]byte{"/repo/package.json": []byte(nodeManifest)}
+	pm := NewProjectManager(newProjectTestFS(files), "/repo")
+	load := func() {
+		t.Helper()
+		if err := pm.Load(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(id, owner, command string) {
+		t.Helper()
+		result, err := pm.SaveProfile(RunProfile{
+			ID: id, Name: id, WorkspaceID: owner, Type: ProfileTypeSingle, Command: command,
+		})
+		if err != nil || !result.Valid {
+			t.Fatalf("save %q in %q: %+v, %v", id, owner, result, err)
+		}
+	}
+	load()
+	save("mine", "root:node", "echo original")
+
+	files["/repo/package.json"] = []byte(frontendManifest)
+	files["/repo/root:node/package.json"] = []byte(nodeManifest)
+	load()
+	defs := pm.Snapshot().Workspaces
+	if len(defs) != 3 || defs[1].ID != "root:node" || defs[2].RelDir != "root:node" || defs[2].ID == defs[1].ID {
+		t.Fatalf("want separate root and child workspaces: %+v", defs)
+	}
+	save("mine", defs[1].ID, "echo edited")
+	save("another", defs[1].ID, "echo new")
+	save("child", defs[2].ID, "echo child")
+	for path, want := range map[string]map[string]string{
+		"/repo/.firn/run-profiles.json":           {"mine": "echo edited", "another": "echo new"},
+		"/repo/root:node/.firn/run-profiles.json": {"child": "echo child"},
+	} {
+		var stored ProfilesFile
+		if err := json.Unmarshal(files[path], &stored); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if len(stored.Profiles) != len(want) {
+			t.Fatalf("%s: unexpected profiles %+v", path, stored.Profiles)
+		}
+		for id, command := range want {
+			if p := findProfile(stored.Profiles, id); p == nil || p.Command != command {
+				t.Errorf("%s: profile %q = %+v, want command %q", path, id, p, command)
+			}
+		}
+	}
+}
+
+func TestProjectManagerRecognizesLegacyChildOwnerByRelativeDirectory(t *testing.T) {
+	files := map[string][]byte{
+		"/repo/package.json":           []byte(nodeManifest),
+		"/repo/root:node/package.json": []byte(nodeManifest),
+		"/repo/root:node/.firn/run-profiles.json": []byte(`{"version":3,"profiles":[
+			{"id":"child","name":"Child","type":"single","source":"user","command":"echo child","workspaceId":"root:node","workspaceRelDir":"root:node"},
+			{"id":"standalone","name":"Standalone","type":"single","source":"user","command":"echo standalone","workspaceId":"root:node"}
+		]}`),
+	}
+	pm := NewProjectManager(newProjectTestFS(files), "/repo")
+	if err := pm.Load(); err != nil {
+		t.Fatal(err)
+	}
+	profiles := pm.GetAllProfiles()
+	child := findProfile(profiles, "child")
+	if child == nil || child.WorkspaceID != "./root:node" || child.WorkspaceRelDir != "root:node" {
+		t.Fatalf("legacy child profile = %+v", child)
+	}
+	if p := findProfile(profiles, "standalone"); p == nil || p.WorkspaceID != "root:node" || p.WorkspaceRelDir != "" {
+		t.Errorf("standalone profile changed owner: %+v", p)
+	}
+	if res, err := pm.SaveProfile(*child); err != nil || !res.Valid {
+		t.Errorf("edit child: %+v, %v", res, err)
+	}
+}
+
 // The ID follows the type the next time the folder opens. A profile saved under
 // the old one is still the folder's own, so it stays listed and editable.
 func TestProjectManagerReownsSavedProfilesOfAnEarlierRootType(t *testing.T) {

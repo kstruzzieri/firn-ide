@@ -70,6 +70,33 @@ func TestGetRunProfilesSnapshotWithoutWorkspaceHasAnEmptyWorkspaceList(t *testin
 	}
 }
 
+// The Golem bridge and profile loader start independently. A bind that finishes
+// last sees the new type on disk, but must accept the ID the open folder kept.
+func TestGolemBindingAfterReloadUsesLoadedWorkspaceID(t *testing.T) {
+	app := newGolemApp(t)
+	root := t.TempDir()
+	writePackageJSON(t, root, "")
+	if err := app.LoadRunProfiles(root); err != nil {
+		t.Fatal(err)
+	}
+	writePackageJSON(t, root, `"react":"^19.0.0"`)
+	snap, err := app.ReloadRunProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Workspaces) != 2 || snap.Workspaces[1].ID != "root:node" || snap.Workspaces[1].Name != "Frontend" {
+		t.Fatalf("unexpected reloaded workspaces: %+v", snap.Workspaces)
+	}
+	info, err := app.GetWorkspaceInfo(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := app.GetGolemStatus(ai.StatusRequest{RepoEpoch: info.RepoEpoch, WorkspaceID: snap.Workspaces[1].ID})
+	if err != nil || status.WorkspaceLabel != snap.Workspaces[1].Name {
+		t.Fatalf("Golem label = %q, want Frontend (status %q, err %v)", status.WorkspaceLabel, status.InitError, err)
+	}
+}
+
 // Golem accepts only the workspaces it was given, so one that a load finds in the
 // open folder has to reach it before the frontend can select it, and a new type
 // has to reach its label.

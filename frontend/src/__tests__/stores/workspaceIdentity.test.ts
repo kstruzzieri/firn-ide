@@ -51,6 +51,19 @@ describe('workspace identity store slice', () => {
     };
     const opened = [defs[0], root, defs[1]] as workspace.WorkspaceDef[];
 
+    it('does not treat a removed child named root:docs as a renamed root', () => {
+      const child = { ...defs[1], id: 'root:docs', relDir: 'root:docs' };
+      const { setWorkspaces, setActiveWorkspace, setRunProfilesSnapshot } = useIDEStore.getState();
+      setWorkspaces([...opened, child] as workspace.WorkspaceDef[]);
+      setActiveWorkspace(child.id);
+      expect(useIDEStore.getState().activeWorkspaceId).toBe(child.id);
+
+      setRunProfilesSnapshot([], {}, 1, undefined, [], opened);
+
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('project');
+      expect(useIDEStore.getState().lastFocusedWorkspaceId).toBeNull();
+    });
+
     it('selects the root when the list arrives after the saved selection', () => {
       useIDEStore.setState({ activeWorkspaceId: 'root:node' });
       useIDEStore.getState().setWorkspaces(opened);

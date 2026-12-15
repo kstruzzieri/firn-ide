@@ -134,13 +134,32 @@ func rootWorkspaceID(typ WorkspaceType) string {
 	return rootIDPrefix + string(typ)
 }
 
-// IsRootID reports whether id names a repo root's typed workspace, of any type.
+// IsRootID recognizes IDs the detector can issue for the root. A directory
+// called "root:docs", for example, is an ordinary child.
 func IsRootID(id string) bool {
-	return strings.HasPrefix(id, rootIDPrefix)
+	name, ok := strings.CutPrefix(id, rootIDPrefix)
+	if !ok {
+		return false
+	}
+	if WorkspaceType(name) == TypeFrontend { // packageHasFrontendDependency
+		return true
+	}
+	for _, rule := range markerRules {
+		if WorkspaceType(name) == rule.typ {
+			return true
+		}
+	}
+	return false
 }
 
 func workspaceForDir(relDir string, typ WorkspaceType, accent string) WorkspaceDef {
-	return WorkspaceDef{ID: relDir, Name: typeLabel(typ), RelDir: relDir, Type: typ, Accent: accent}
+	id := relDir
+	if IsRootID(id) {
+		// Reserve every possible root ID even when the root currently has
+		// another type. A clean relative path can never start with "./".
+		id = "./" + relDir
+	}
+	return WorkspaceDef{ID: id, Name: typeLabel(typ), RelDir: relDir, Type: typ, Accent: accent}
 }
 
 // subDirs returns the names of non-ignored immediate subdirectories of dir.

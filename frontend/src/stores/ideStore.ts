@@ -996,9 +996,16 @@ function mergeRunHistorySnapshot(
  * workspace, and its id carries the type it had when the folder opened, so one
  * saved under an earlier type still means the root.
  */
-function resolveWorkspaceId(defs: workspace.WorkspaceDef[], id: string | null): string | null {
+function resolveWorkspaceId(
+  defs: workspace.WorkspaceDef[],
+  id: string | null,
+  previous?: workspace.WorkspaceDef[]
+): string | null {
   if (id === null || defs.some((d) => d.id === id)) return id;
   if (!id.startsWith('root:')) return null;
+  // A child path can also start with "root:". If it disappeared on Reload,
+  // its selection must not transfer to the repo root.
+  if (previous?.some((d) => d.id === id && d.relDir !== '')) return null;
   return defs.find((d) => d.relDir === '' && d.id !== 'project')?.id ?? null;
 }
 
@@ -1007,7 +1014,8 @@ function withWorkspaces(
   state: Pick<IDEState, 'workspaces' | 'activeWorkspaceId' | 'lastFocusedWorkspaceId'>,
   defs: workspace.WorkspaceDef[]
 ): Pick<IDEState, 'workspaces' | 'activeWorkspaceId' | 'lastFocusedWorkspaceId'> {
-  const activeWorkspaceId = resolveWorkspaceId(defs, state.activeWorkspaceId) ?? 'project';
+  const activeWorkspaceId =
+    resolveWorkspaceId(defs, state.activeWorkspaceId, state.workspaces) ?? 'project';
   return {
     // Snapshots repeat the list with every recorded run; keep the object, and
     // with it the renders that depend on it, unless something changed.
@@ -1017,7 +1025,7 @@ function withWorkspaces(
     lastFocusedWorkspaceId:
       activeWorkspaceId !== 'project'
         ? activeWorkspaceId
-        : resolveWorkspaceId(defs, state.lastFocusedWorkspaceId),
+        : resolveWorkspaceId(defs, state.lastFocusedWorkspaceId, state.workspaces),
   };
 }
 

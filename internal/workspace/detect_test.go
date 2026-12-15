@@ -177,6 +177,15 @@ func TestDetectWorkspaces(t *testing.T) {
 			},
 		},
 		{
+			name:  "child IDs cannot take a root ID even before a root marker appears",
+			files: []string{"/repo/root:frontend/go.mod", "/repo/root:docs/requirements.txt"},
+			want: []WorkspaceDef{
+				project,
+				{ID: "root:docs", Name: "Python", RelDir: "root:docs", Type: TypePython, Accent: "python"},
+				{ID: "./root:frontend", Name: "Go", RelDir: "root:frontend", Type: TypeGo, Accent: "go"},
+			},
+		},
+		{
 			name:  "root marker id does not collide with matching subdir",
 			files: []string{"/repo/package.json", "/repo/frontend/package.json"},
 			want: []WorkspaceDef{
