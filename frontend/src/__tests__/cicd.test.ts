@@ -507,8 +507,10 @@ describe('CI Workflow', () => {
 
   // generate:bindings runs with -clean=true, so a Go-facing API or exported
   // model shape that changed without regenerating frontend/bindings would
-  // otherwise ship silently -- nothing else in CI would catch it.
-  it('should verify committed bindings are current after build.yml builds Linux', () => {
+  // otherwise ship silently -- nothing else in CI would catch it. A build must
+  // also leave the committed files under build/ alone (#725), so the failing
+  // assertion itself, not only the diagnostic print, covers both.
+  it('should verify the Linux build left committed bindings and build assets unchanged', () => {
     const content = readFileSync(resolve(workflowsDir, 'build.yml'), 'utf-8');
     const workflow = parse(content) as {
       jobs?: Record<string, { steps?: Array<{ run?: string }> }>;
@@ -522,12 +524,44 @@ describe('CI Workflow', () => {
       const run = step.run;
       return (
         typeof run === 'string' &&
-        run.includes('git status --porcelain -- frontend/bindings') &&
-        run.includes('test -z')
+        run.includes('test -z "$(git status --porcelain -- frontend/bindings build)"')
       );
     });
 
     expect(driftCheck).toBeDefined();
+  });
+
+  // #725: the icon bytes depend on the wails3 release and on the Go release
+  // that compiled the CLI, so a build that regenerated the committed icons
+  // could leave them modified on other machines. The check above only notices while
+  // CI's CLI happens to write different bytes. Scans every Taskfile the root
+  // one includes, parsed so a comment naming the task does not count; only
+  // the task's own definition may run it.
+  it('should not regenerate the committed icons during a build', () => {
+    type Taskfile = { includes?: Record<string, string>; tasks?: Record<string, unknown> };
+    const root = parse(readFileSync(resolve(rootDir, 'Taskfile.yml'), 'utf-8')) as Taskfile;
+    const taskfiles: Array<[string, Taskfile]> = [
+      ['Taskfile.yml', root],
+      ...Object.values(root.includes ?? {}).map((path): [string, Taskfile] => [
+        path,
+        parse(readFileSync(resolve(rootDir, path), 'utf-8')) as Taskfile,
+      ]),
+    ];
+    let defined = false;
+    const callers: string[] = [];
+    for (const [path, taskfile] of taskfiles) {
+      for (const [name, task] of Object.entries(taskfile.tasks ?? {})) {
+        if (name === 'generate:icons') {
+          defined = true;
+        } else if (/generate[: ]icons/.test(JSON.stringify(task))) {
+          callers.push(`${path} ${name}`);
+        }
+      }
+    }
+
+    // The scan reached the definition, so an emptied include list fails here.
+    expect(defined).toBe(true);
+    expect(callers).toEqual([]);
   });
 
   // #286 item 4: testutil.ListenNonLoopback skips its callers (the F15

@@ -10,7 +10,7 @@ build. Wails v3 orchestrates builds with [Task](https://taskfile.dev); the root
 | --- | --- |
 | `config.yml` | Project identity and version. `info.version` is the single source of truth for the packaged product version. |
 | `Taskfile.yml` | Shared tasks: frontend install/build, binding generation, icon generation, build-asset refresh. |
-| `appicon.png` | The one tracked icon source (1024x1024). `darwin/icons.icns` and `windows/icon.ico` are generated from it. |
+| `appicon.png` | The one tracked icon source (1024x1024). `darwin/icons.icns` and `windows/icon.ico` are generated from it by hand (see below). |
 | `darwin/` | macOS Taskfile plus the generated `Info.plist`, `Info.dev.plist`, and `icons.icns`. |
 | `linux/` | Linux Taskfile. |
 | `windows/` | Windows Taskfile plus the generated `info.json`, `wails.exe.manifest`, and `icon.ico`. |
@@ -67,13 +67,18 @@ generates them; the upstream templates still declare macOS 12. It fails if
 either plist no longer contains exactly one `LSMinimumSystemVersion` string.
 Use the task above so this post-processing runs on every refresh.
 
-Icons are regenerated from `appicon.png` alone:
+The macOS bundle and the Windows executable embed the committed
+`darwin/icons.icns` and `windows/icon.ico`; no build rewrites them. After
+editing `appicon.png`, regenerate both and commit them:
 
 ```sh
-wails3 generate icons -input build/appicon.png \
-  -macfilename build/darwin/icons.icns \
-  -windowsfilename build/windows/icon.ico
+wails3 task common:generate:icons
 ```
+
+The bytes this task writes depend on the `wails3` release and on the Go release
+that compiled your CLI, so regenerating an unchanged `appicon.png` can still
+change both files, with identical pixels. Commit them only when the artwork
+changed.
 
 ## Packaging scope
 
