@@ -1321,11 +1321,13 @@ func (a *App) mutateAndEmitProfiles(fn func(*runprofile.ProjectRunProfileManager
 }
 
 // A refused write can also change the snapshot. A profiles file change
-// latches a Reload notice (#397), and Unpin rechecks detection on disk,
-// which can withdraw the menu action before the watcher catches up.
+// latches a Reload notice (#397), as does a store path that is no longer safe
+// (#691), and Unpin rechecks detection on disk, which can withdraw the menu
+// action before the watcher catches up.
 func profileWriteChangedSnapshot(err error) bool {
 	return err == nil ||
 		errors.Is(err, runprofile.ErrProfilesFileChanged) ||
+		errors.Is(err, filesystem.ErrUnsafePath) ||
 		errors.Is(err, runprofile.ErrUnpinUnavailable)
 }
 
@@ -1571,16 +1573,20 @@ func (a *App) recordRunProfile(profileID string, launchedAt int64) {
 		return
 	}
 	err := a.profileManager.RecordRun(profileID, launchedAt)
+	// An unsafe store path latches a notice the panel must show (#691); the run
+	// itself is unaffected.
+	shouldEmit := err == nil || errors.Is(err, filesystem.ErrUnsafePath)
 	var snap runprofile.RunProfilesSnapshot
-	if err == nil {
+	if shouldEmit {
 		snap = a.runProfilesSnapshot(a.profileManager)
 	}
 	a.profileMu.RUnlock()
 	if err != nil {
 		log.Printf("could not record run recency for %s: %v", profileID, err)
-		return
 	}
-	a.emit("runprofiles:changed", snap)
+	if shouldEmit {
+		a.emit("runprofiles:changed", snap)
+	}
 }
 
 // StopRunProfile stops a running profile (SIGTERM → 3s → SIGKILL).

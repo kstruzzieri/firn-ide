@@ -8,6 +8,7 @@ import (
 )
 
 func newManagerTestFS(files map[string][]byte) *filesystem.Mock {
+	dirs := map[string]bool{}
 	return &filesystem.Mock{
 		ReadFileFunc: func(path string) ([]byte, error) {
 			data, ok := files[path]
@@ -20,15 +21,8 @@ func newManagerTestFS(files map[string][]byte) *filesystem.Mock {
 			files[path] = data
 			return nil
 		},
-		StatFunc: func(path string) (fs.FileInfo, error) {
-			if _, ok := files[path]; ok {
-				return mockFileInfo{name: path}, nil
-			}
-			return nil, fs.ErrNotExist
-		},
-		MkdirAllFunc: func(path string, perm fs.FileMode) error {
-			return nil
-		},
+		StatFunc:     mockStat(files, dirs),
+		MkdirAllFunc: mockMkdirAll(dirs),
 		RemoveFunc: func(path string) error {
 			delete(files, path)
 			return nil

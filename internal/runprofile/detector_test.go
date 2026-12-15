@@ -12,9 +12,14 @@ type mockFileInfo struct {
 	dir  bool
 }
 
-func (m mockFileInfo) Name() string       { return m.name }
-func (m mockFileInfo) Size() int64        { return 0 }
-func (m mockFileInfo) Mode() fs.FileMode  { return 0o644 }
+func (m mockFileInfo) Name() string { return m.name }
+func (m mockFileInfo) Size() int64  { return 0 }
+func (m mockFileInfo) Mode() fs.FileMode {
+	if m.dir {
+		return fs.ModeDir | 0o755
+	}
+	return 0o644
+}
 func (m mockFileInfo) ModTime() time.Time { return time.Time{} }
 func (m mockFileInfo) IsDir() bool        { return m.dir }
 func (m mockFileInfo) Sys() interface{}   { return nil }

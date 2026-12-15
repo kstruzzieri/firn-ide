@@ -209,6 +209,8 @@ For LSP diagnostics and workspace search state, use `lspStore` and `searchStore`
 
 Run profiles live in per-workspace `.firn/` metadata owned by the `internal/runprofile` package. Saved profile definitions and adoption live in `.firn/run-profiles.json`; volatile run recency lives in `.firn/run-recency.json`.
 
+`.firn/` can come from the repository, so the store keeps both files inside the workspace (#691). Every read and write first checks, without following links, each folder between the opened folder and the file: the detected workspace's own folders, then `.firn`. Each must be a real directory, and the file must be absent or a regular file. Reads go through `filesystem.ReadFileBounded`, which refuses a final link and stops at 1 MiB; writes over 1 MiB are refused too. The opened folder itself is trusted as given, so opening a folder through a link still works; a folder replaced by a link after it was opened is followed too (#733). A save creates `.firn` but never recreates the opened folder or a workspace folder inside it. A link or wrong entry found at load time is a load warning; one found by a later write (for example after a branch checkout replaced a folder with a link) latches for that file until Reload and is reported the same way. A write over the limit does not latch: it fails the action that tried it, or becomes a load warning when that was the version-1 migration.
+
 ### File Schema (v3)
 
 The profiles file is versioned. **v3** adds an adoption-only `profileState` map keyed by profile ID, alongside the unchanged `profiles` array:
@@ -252,7 +254,7 @@ Three other kinds of project file share that size limit. Their rules differ beca
 
 ### Snapshot Hydration Contract
 
-`RunProfilesSnapshot{ profiles, profileState, loadWarnings }` (defined in `internal/runprofile/project_manager.go`) is the single contract the frontend hydrates from; `loadWarnings` carries only the store-related issues from the last load (a `.firn/run-profiles.json` that could not be read, a migration that could not be written back, a run-recency sidecar problem, a failed prune) and the project manifests detection could not read or refused to, which the panel shows with a Reload action; a manifest that does not parse is logged, not shown. It is:
+`RunProfilesSnapshot{ profiles, profileState, loadWarnings }` (defined in `internal/runprofile/project_manager.go`) is the single contract the frontend hydrates from; `loadWarnings` carries only the store-related issues Reload can clear: those from the last load (a `.firn/run-profiles.json` that could not be read, a migration that could not be written back, a run-recency sidecar problem, a failed prune) and a write refused since then because the profiles file changed on disk or the path to a store file is no longer safe; and then the project manifests detection could not read or refused to. The panel shows them with a Reload action; a manifest that does not parse is logged, not shown. It is:
 
 - Returned by `App.GetRunProfilesSnapshot()` for the initial load.
 - Emitted on the `runprofiles:changed` Wails event after every state change — initial load, pin/unpin, variant change, adopt/unadopt, the panel's Reload (`App.ReloadRunProfiles`, an in-place re-read that leaves running profiles and language servers alone), file-watcher re-detection of a changed config file (`handleWatchEvent` → `HandleFileChange`), and a successful run.

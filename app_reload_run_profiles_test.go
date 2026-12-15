@@ -295,3 +295,47 @@ func TestHandleWatchEventLogsDetectorWarnings(t *testing.T) {
 		t.Fatalf("want the re-detection to log %q, got %q", want, logs.String())
 	}
 }
+
+// Issue #691: a write refused because .firn became a link after Load (a branch
+// checkout) must reach the panel, from a save and from a recorded run alike.
+func TestAppRunProfileWriteRefusalEmitsSnapshot(t *testing.T) {
+	app, path, got := reloadApp(t)
+	if err := os.WriteFile(path, []byte(reloadSavedProfiles), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.ReloadRunProfiles(); err != nil {
+		t.Fatalf("ReloadRunProfiles: %v", err)
+	}
+	got.events, got.snaps = nil, nil
+
+	outside := t.TempDir()
+	firn := filepath.Dir(path)
+	if err := os.RemoveAll(firn); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, firn); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create a symlink here: %v", err)
+		}
+		t.Fatal(err)
+	}
+
+	if _, err := app.SaveRunProfile(reloadUserProfile(app)); !errors.Is(err, filesystem.ErrUnsafePath) {
+		t.Fatalf("SaveRunProfile = %v, want ErrUnsafePath", err)
+	}
+	if len(got.snaps) != 1 || len(got.snaps[0].LoadWarnings) != 1 {
+		t.Fatalf("want one snapshot with the save's notice, got %d snapshots %+v", len(got.snaps), got.snaps)
+	}
+
+	app.recordRunProfile("keep-a", 1)
+	if len(got.snaps) != 2 {
+		t.Fatalf("a refused run record must emit a snapshot, got %d", len(got.snaps))
+	}
+	w := got.snaps[1].LoadWarnings
+	if len(w) != 2 || w[0] == w[1] {
+		t.Fatalf("want the save's and the run's notices, got %q", w)
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("something was written outside the workspace: %v, %v", entries, err)
+	}
+}
