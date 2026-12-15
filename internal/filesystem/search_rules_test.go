@@ -256,6 +256,7 @@ func TestSearchRulesLimits(t *testing.T) {
 		folder, body string
 		kept         int // Rules kept besides the first and the last file's.
 	}{
+		"comments within the bytes":   {"d", strings.Repeat("#", searchRuleBytes/2) + "\na\n", 1},
 		"one file past the bytes":     {"d", strings.Repeat("#", searchRuleBytes+1), 0},
 		"folder name past the bytes":  {long, strings.Repeat("a\n", searchRuleBytes/len(long)), 0},
 		"as many rules as fit":        {"d", strings.Repeat("a\n", searchRuleCount-2), searchRuleCount - 2},
@@ -416,6 +417,43 @@ func TestSearchRulesRelativeGlobalExcludes(t *testing.T) {
 	top := t.TempDir()
 	writeTree(t, top, map[string]string{".git/HEAD": "", "mine": "/front/a\n", "front/a": ""})
 	wantLines(t, readSearchRules(t, filepath.Join(top, "front"), "mine"), "/front/a")
+
+	above := t.TempDir()
+	writeTree(t, above, map[string]string{"mine": "outside\n", "app/.git/HEAD": "", "app/mine": "scratch\n", "plain/mine": "outside\n"})
+	wantLines(t, readSearchRules(t, above, "mine"), "/app/**/scratch")
+}
+
+// Comments count as well, or files of them could hold any amount of memory.
+func TestSearchRulesCountComments(t *testing.T) {
+	root := t.TempDir()
+	note := "#" + strings.Repeat("-", searchRuleBytes*2/3) + "\n"
+	writeTree(t, root, map[string]string{".gitignore": note + "first\n", "a/.gitignore": note + "second\n", "b/.gitignore": "third\n"})
+	wantLines(t, readSearchRules(t, root, ""), "/**/first", "/b/**/third")
+}
+
+// Typing on cancels a search, whichever file it is reading.
+func TestSearchRulesStopBetweenFiles(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{".gitignore": "g\n", ".ignore": "i\n", ".rgignore": "r\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fsys := &cancelOnRead{readRecorder: &readRecorder{OS: NewOS()}, cancel: cancel}
+	if _, err := ReadSearchRules(ctx, fsys, root, false, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(fsys.reads) != 1 {
+		t.Errorf("read %q, want only the first file", fsys.reads)
+	}
+}
+
+type cancelOnRead struct {
+	*readRecorder
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnRead) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error) {
+	c.cancel()
+	return c.readRecorder.ReadFileLimited(path, limit)
 }
 
 // An unreadable folder has no rules; ripgrep reports it when it gets there.
