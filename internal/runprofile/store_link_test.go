@@ -494,26 +494,32 @@ func TestStoreLinkFirstSaveCreatesRealFirn(t *testing.T) {
 	}
 }
 
+// A save never recreates a folder that was deleted while Firn had it open: only
+// .firn is created, and only inside a folder that exists.
 func TestStoreLinkMissingWorkspaceFolderNotRecreated(t *testing.T) {
-	root := t.TempDir()
-	frontend := filepath.Join(root, "frontend")
-	if err := os.Mkdir(frontend, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	s := scopedStore(t, root, "frontend")
-	if _, err := s.Load(); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if err := os.RemoveAll(frontend); err != nil {
-		t.Fatal(err)
-	}
+	for name, relDir := range map[string]string{"opened folder": "", "folder inside it": "frontend"} {
+		t.Run(name, func(t *testing.T) {
+			opened := filepath.Join(t.TempDir(), "opened")
+			workspaceDir := filepath.Join(opened, relDir)
+			if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s := scopedStore(t, opened, relDir)
+			if _, err := s.Load(); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if err := os.RemoveAll(workspaceDir); err != nil {
+				t.Fatal(err)
+			}
 
-	err := s.Save(latchUserProfile())
-	if err == nil || errors.Is(err, filesystem.ErrUnsafePath) || !strings.Contains(err.Error(), "preparing the folder for "+profilesFileName) {
-		t.Fatalf("Save = %v, want a plain failure naming the step", err)
-	}
-	if _, err := os.Lstat(frontend); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("Save recreated the deleted workspace folder: %v", err)
+			err := s.Save(latchUserProfile())
+			if !errors.Is(err, fs.ErrNotExist) || errors.Is(err, filesystem.ErrUnsafePath) || !strings.Contains(err.Error(), "preparing the folder for "+profilesFileName) {
+				t.Errorf("Save = %v, want a plain not-exist failure naming the step", err)
+			}
+			if _, err := os.Lstat(workspaceDir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Save recreated the deleted folder: %v", err)
+			}
+		})
 	}
 }
 

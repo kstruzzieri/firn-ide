@@ -237,8 +237,9 @@ func (s *Store) containmentDirs() []string {
 // checkDirsLocked refuses any folder from containmentDirs that is not a real
 // directory: a link (symlink or Windows junction) or a file. Lstat reports a
 // missing folder as not existing, which readers treat as an absent store file.
-// With create, a missing .firn is made, then checked again like the rest; a
-// missing workspace folder is never recreated. Caller holds s.mu.
+// With create, a missing .firn is made, then checked again like the rest; the
+// opened folder and the workspace folders in it are never recreated. Caller
+// holds s.mu.
 //
 // ponytail: each folder is checked by path and then used by path, so a process
 // that swaps one for a link in between still wins; repository content cannot.
@@ -247,6 +248,11 @@ func (s *Store) checkDirsLocked(create bool) error {
 	for i, dir := range dirs {
 		info, err := filesystem.Lstat(s.fs, dir)
 		if create && i == len(dirs)-1 && errors.Is(err, fs.ErrNotExist) {
+			// MkdirAll would recreate a deleted opened folder along with .firn.
+			// Stat, because the opened folder may be a link.
+			if _, err := s.fs.Stat(s.workspaceRoot); err != nil {
+				return err
+			}
 			if err := s.fs.MkdirAll(dir, 0o755); err != nil {
 				return err
 			}
