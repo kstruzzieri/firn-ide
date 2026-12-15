@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -108,13 +109,12 @@ func ReadFileLinked(fsys FileSystem, path string, limit int64) ([]byte, error) {
 // refused instead, because callers pass over a missing file without a word.
 func resolveLinks(fsys FileSystem, resolver linkResolver, path string) (string, error) {
 	resolved, err := resolver.EvalSymlinks(path)
-	if err == nil {
-		return resolved, nil
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, err = fsys.Stat(path); err == nil {
+			err = fmt.Errorf("%w: %s cannot be resolved", ErrSymlinkRefused, path)
+		}
 	}
-	if _, statErr := fsys.Stat(path); statErr == nil {
-		return "", fmt.Errorf("%w: %s: %v", ErrSymlinkRefused, path, err)
-	}
-	return "", err
+	return resolved, err
 }
 
 // readRepoFile is ReadFileBounded for files that may sit in a cloud folder.
@@ -124,10 +124,20 @@ func resolveLinks(fsys FileSystem, resolver linkResolver, path string) (string, 
 // right; the recorded size still applies.
 func readRepoFile(fsys FileSystem, path string, limit int64) ([]byte, error) {
 	data, info, err := ReadFileBounded(fsys, path, limit)
-	if err != nil && info != nil && info.Mode().Type() == fs.ModeIrregular && info.Size() <= limit {
-		return fsys.ReadFile(path)
+	if err == nil || info == nil || info.Mode().Type() != fs.ModeIrregular {
+		return data, err
 	}
-	return data, err
+	size := info.Size()
+	if size <= limit {
+		if data, err = fsys.ReadFile(path); err != nil {
+			return nil, err
+		}
+		size = int64(len(data))
+	}
+	if size > limit {
+		return nil, fmt.Errorf("%w: %d bytes", ErrFileTooLarge, limit)
+	}
+	return data, nil
 }
 
 // crossesLink reports whether anything between root and path is not a real

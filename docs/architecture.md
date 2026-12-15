@@ -246,7 +246,7 @@ Three other kinds of project file share that size limit. Their rules differ beca
 
 | File | Links | Named pipes | When it is refused |
 | --- | --- | --- | --- |
-| `.gitignore` (file tree) | Followed inside the opened folder (`ReadFileWithin`), as search's ripgrep does. Git follows none. | Refused | The tree lists what the rules would have hidden, and the log says why |
+| `.gitignore` (file tree) | Followed inside the opened folder (`ReadFileWithin`). Git follows none, and search's ripgrep follows all. | Refused | Its rules do not apply, those of the folders above still do, and the log says why |
 | `.python-version`, `pyproject.toml`, `pyrightconfig.json` (Python detection) | Followed anywhere (`ReadFileLinked`), because the language server opens the same files through the same links | Refused | Detection carries on as if the file were absent, and the log says why |
 | Env files named by a run profile | Followed anywhere; the profile chose the path | Read, because 1Password mounts local `.env` files as pipes | The run does not start, and its error says why |
 

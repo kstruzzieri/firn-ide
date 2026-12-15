@@ -10,8 +10,8 @@ import (
 
 const withinLimit = 64
 
-// readRecorder is the real filesystem, noting each path handed to the bounded
-// reader: an error alone would not prove a refused file was never opened.
+// readRecorder is the real filesystem, noting each path handed to either reader:
+// an error alone would not prove a refused file was never opened.
 type readRecorder struct {
 	*OS
 	reads []string
@@ -20,6 +20,11 @@ type readRecorder struct {
 func (r *readRecorder) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error) {
 	r.reads = append(r.reads, path)
 	return r.OS.ReadFileLimited(path, limit)
+}
+
+func (r *readRecorder) ReadFile(path string) ([]byte, error) {
+	r.reads = append(r.reads, path)
+	return r.OS.ReadFile(path)
 }
 
 func writeWithin(t *testing.T, path, body string) {
@@ -210,8 +215,12 @@ func TestReadFileWithinReadsCloudPlaceholders(t *testing.T) {
 	if data, err := ReadFileWithin(decoratedFS{NewOS(), 4}, root, path, withinLimit); err != nil || string(data) != "body" {
 		t.Errorf("placeholder = %q, %v; want body, nil", data, err)
 	}
-	if data, err := ReadFileWithin(decoratedFS{NewOS(), withinLimit + 1}, root, path, withinLimit); err == nil || data != nil {
-		t.Errorf("placeholder over the limit = %q, %v; want a refusal", data, err)
+	if data, err := ReadFileWithin(decoratedFS{NewOS(), withinLimit + 1}, root, path, withinLimit); !errors.Is(err, ErrFileTooLarge) || data != nil {
+		t.Errorf("placeholder over the limit = %q, %v; want ErrFileTooLarge", data, err)
+	}
+	writeWithin(t, path, string(make([]byte, withinLimit+1)))
+	if data, err := ReadFileWithin(decoratedFS{NewOS(), 4}, root, path, withinLimit); !errors.Is(err, ErrFileTooLarge) || data != nil {
+		t.Errorf("placeholder that grew = %d bytes, %v; want ErrFileTooLarge", len(data), err)
 	}
 }
 
@@ -247,12 +256,20 @@ type junctionFS struct{ *OS }
 
 func (junctionFS) EvalSymlinks(string) (string, error) { return "", fs.ErrNotExist }
 
+func (j junctionFS) Stat(path string) (fs.FileInfo, error) {
+	if filepath.Base(path) == "denied" {
+		return nil, fs.ErrPermission
+	}
+	return j.OS.Stat(path)
+}
+
 // Callers skip a missing file without a word, so a file that is there but cannot
 // be resolved must not look missing.
 func TestUnresolvableLinkIsRefusedNotMissing(t *testing.T) {
 	root := t.TempDir()
 	writeWithin(t, filepath.Join(root, "real"), "body")
 	linkWithin(t, "real", filepath.Join(root, "link"))
+	linkWithin(t, "real", filepath.Join(root, "denied"))
 	linkWithin(t, "nowhere", filepath.Join(root, "dangling"))
 
 	for reader, read := range map[string]func(path string) ([]byte, error){
@@ -261,6 +278,9 @@ func TestUnresolvableLinkIsRefusedNotMissing(t *testing.T) {
 	} {
 		if _, err := read(filepath.Join(root, "link")); !errors.Is(err, ErrSymlinkRefused) || errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: %v, want ErrSymlinkRefused and not ErrNotExist", reader, err)
+		}
+		if _, err := read(filepath.Join(root, "denied")); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s denied: %v, want ErrPermission", reader, err)
 		}
 		if _, err := read(filepath.Join(root, "dangling")); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s dangling: %v, want ErrNotExist", reader, err)
