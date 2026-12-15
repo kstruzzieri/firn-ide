@@ -37,9 +37,9 @@ type Manager struct {
 	// out of hidden folders as the request's IncludeHidden says (#450).
 	includes func(root string, includeHidden bool) ([]string, error)
 
-	// excludeFiles, when set, names the ignore files git keeps elsewhere for a
-	// search root: the user's global excludes and the repository's info/exclude.
-	excludeFiles func(ctx context.Context, root string) []string
+	// globalExcludes, when set, names the user's global excludes file for a
+	// search root, or "".
+	globalExcludes func(ctx context.Context, root string) string
 }
 
 // SetIncludes installs the function that names, for a search root, the files
@@ -49,11 +49,10 @@ func (m *Manager) SetIncludes(includes func(root string, includeHidden bool) ([]
 	m.includes = includes
 }
 
-// SetExcludeFiles installs the function that names the ignore files git keeps
-// outside a search root, lowest precedence first. Without it a search applies
-// only those in the root and above. Call it before the first Search.
-func (m *Manager) SetExcludeFiles(excludeFiles func(ctx context.Context, root string) []string) {
-	m.excludeFiles = excludeFiles
+// SetGlobalExcludes installs the function that names the user's global excludes
+// file, which only git knows. Call it before the first Search.
+func (m *Manager) SetGlobalExcludes(globalExcludes func(ctx context.Context, root string) string) {
+	m.globalExcludes = globalExcludes
 }
 
 // activeRun is the bookkeeping entry for a single in-flight rg invocation.
@@ -147,7 +146,7 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		return true
 	}
 
-	outcome := runRipgrep(runCtx, m.cfg, req, include, m.excludeFiles, collector)
+	outcome := runRipgrep(runCtx, m.cfg, req, include, m.globalExcludes, collector)
 
 	switch {
 	case errors.Is(outcome.Err, errCanceled):

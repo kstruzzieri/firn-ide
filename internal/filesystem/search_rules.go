@@ -52,18 +52,21 @@ var searchRuleNames = [searchRuleKinds]string{kindGitignore: ".gitignore", kindI
 
 // ReadSearchRules gathers the ignore rules for a search of root, so that
 // ripgrep opens no ignore file itself: it follows any link, reads without a
-// limit and waits on a named pipe (#741). userFiles are the ignore files git
-// keeps elsewhere, the global excludes and the repository's info/exclude,
-// lowest precedence first; one that does not exist is passed over.
+// limit and waits on a named pipe (#741). globalExcludes is git's
+// core.excludesFile, or "". A file that does not exist is passed over.
 //
 // Only regular files within the limits above count. In root and below, a link
 // must stay inside root, as in the file tree. Between root and the top of the
-// repository it must stay inside the repository. Files further up, and
-// userFiles, belong to the user and may lead anywhere. A file left out is
-// logged, and its folder is searched without it.
+// repository it must stay inside the repository. Files further up,
+// globalExcludes and each repository's info/exclude belong to the user and may
+// be links to anywhere. A file left out is logged, and its folder is searched
+// without it.
 //
 // It returns ctx's error once ctx is done, and no other.
-func ReadSearchRules(ctx context.Context, fsys FileSystem, root string, includeHidden bool, userFiles []string) (SearchRules, error) {
+func ReadSearchRules(ctx context.Context, fsys FileSystem, root string, includeHidden bool, globalExcludes string) (SearchRules, error) {
+	if err := ctx.Err(); err != nil {
+		return SearchRules{}, err
+	}
 	root = filepath.Clean(root)
 	if resolver, ok := fsys.(linkResolver); ok {
 		// The folders above root are those of the folder itself. Windows cannot
@@ -88,20 +91,25 @@ func ReadSearchRules(ctx context.Context, fsys FileSystem, root string, includeH
 	slices.Reverse(dirs)
 
 	r := searchRuleReader{ctx: ctx, fsys: fsys, root: root, includeHidden: includeHidden}
-	linked := func(path string, limit int64) ([]byte, error) { return ReadFileLinked(fsys, path, limit) }
 	var scope ruleScope
 	inRepository := false
 	for _, dir := range dirs {
 		inRepository = inRepository || dir == top
 		if dir == top || dir == root && top == "" {
-			for _, path := range userFiles {
-				r.load(kindUser, dir, path, linked, &scope)
+			switch {
+			case filepath.IsAbs(globalExcludes):
+				r.load(kindUser, dir, globalExcludes, r.linked, &scope)
+			case globalExcludes != "":
+				r.load(kindUser, dir, filepath.Join(dir, globalExcludes), r.within(dir), &scope)
 			}
 		}
 		if dir == root {
 			break
 		}
-		read := linked
+		if dir == top {
+			r.load(kindUser, dir, r.infoExclude(dir), r.linked, &scope)
+		}
+		read := r.linked
 		if inRepository {
 			read = r.within(top)
 		}
@@ -151,6 +159,37 @@ func (r *searchRuleReader) within(root string) readRules {
 	return func(path string, limit int64) ([]byte, error) { return ReadFileWithin(r.fsys, root, path, limit) }
 }
 
+func (r *searchRuleReader) linked(path string, limit int64) ([]byte, error) {
+	return ReadFileLinked(r.fsys, path, limit)
+}
+
+// infoExclude is where git keeps the excludes of the repository at dir, or ""
+// when its .git leads nowhere. A submodule's or linked worktree's .git is a
+// file naming the folder, and a worktree shares the main repository's excludes.
+func (r *searchRuleReader) infoExclude(dir string) string {
+	follow := func(path, prefix string) string {
+		data, err := r.linked(path, searchRuleBytes)
+		target, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), prefix)
+		if err != nil || !ok || target == "" {
+			return ""
+		}
+		if target = filepath.FromSlash(target); !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		return target
+	}
+	gitDir := filepath.Join(dir, ".git")
+	if info, err := r.fsys.Stat(gitDir); err != nil || !info.IsDir() {
+		if gitDir = follow(gitDir, "gitdir: "); gitDir == "" {
+			return ""
+		}
+	}
+	if common := follow(filepath.Join(gitDir, "commondir"), ""); common != "" {
+		gitDir = common
+	}
+	return filepath.Join(gitDir, "info", "exclude")
+}
+
 // fromBase is dir from the folder ripgrep runs in, "/"-separated; "" is that
 // folder itself.
 func (r *searchRuleReader) fromBase(dir string) string {
@@ -168,7 +207,7 @@ func (r *searchRuleReader) fromBase(dir string) string {
 // and ripgrep compares exactly.
 func (r *searchRuleReader) namesOnDisk(base, dir string) []string {
 	var names []string
-	for ; dir != base && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+	for ; dir != base && r.ctx.Err() == nil; dir = filepath.Dir(dir) {
 		name, parent := filepath.Base(dir), filepath.Dir(dir)
 		var others []string
 		exact := false
@@ -214,9 +253,11 @@ func listDir(fsys FileSystem, path string, visit func([]fs.DirEntry) error) erro
 func (r *searchRuleReader) walk(dir string, scope ruleScope) error {
 	var found [searchRuleKinds]bool
 	var folders []string
+	repository := false
 	_ = listDir(r.fsys, dir, func(entries []fs.DirEntry) error {
 		for _, entry := range entries {
 			name := entry.Name()
+			repository = repository || name == ".git"
 			if entry.IsDir() {
 				if !vcsDirs[name] && (r.includeHidden || !strings.HasPrefix(name, ".")) {
 					folders = append(folders, name)
@@ -232,6 +273,12 @@ func (r *searchRuleReader) walk(dir string, scope ruleScope) error {
 		}
 		return r.ctx.Err()
 	})
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if repository {
+		r.load(kindUser, dir, r.infoExclude(dir), r.linked, &scope)
+	}
 	for kind, name := range searchRuleNames {
 		if found[kind] {
 			r.load(kind, dir, filepath.Join(dir, name), r.within(r.root), &scope)
@@ -242,19 +289,22 @@ func (r *searchRuleReader) walk(dir string, scope ruleScope) error {
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		if folder := filepath.Join(dir, name); !scope.ignores(folder) {
+		if folder := filepath.Join(dir, name); !scope.ignores(r.fromBase(folder)) {
 			if err := r.walk(folder, scope); err != nil {
 				return err
 			}
 		}
 	}
-	return r.ctx.Err()
+	return nil
 }
 
 // load adds the rules of one ignore file, which apply below dir, to the result
 // and to scope. A file that cannot be read, or that would pass a limit, is left
 // out whole: half of one could keep a rule and lose the exception after it.
 func (r *searchRuleReader) load(kind int, dir, path string, read readRules, scope *ruleScope) {
+	if path == "" {
+		return
+	}
 	data, err := read(path, int64(searchRuleBytes-r.bytes))
 	if errors.Is(err, fs.ErrNotExist) {
 		return
@@ -285,11 +335,11 @@ func (r *searchRuleReader) load(kind int, dir, path string, read readRules, scop
 // parse returns the rules in data, each as a line for ripgrep and as a rule for
 // the walk, and counts them toward the limits.
 func (r *searchRuleReader) parse(dir, data string) ([]string, []searchRule, error) {
-	prefix := ""
+	prefix, under := "", 0
 	if r.base != "" && r.base != dir {
-		prefix = "/" + oneLine(globEscaper.Replace(r.fromBase(dir)))
+		folder := r.fromBase(dir)
+		prefix, under = "/"+oneLine(globEscaper.Replace(folder)), len(folder)+1
 	}
-	under := strings.TrimSuffix(filepath.ToSlash(dir), "/") + "/"
 
 	var lines []string
 	var rules []searchRule
@@ -307,15 +357,16 @@ func (r *searchRuleReader) parse(dir, data string) ([]string, []searchRule, erro
 		}
 		rule.name = strings.TrimSuffix(line, "/")
 		rule.anchored = rule.anchored || strings.Contains(rule.name, "/")
+		pattern := oneLine(line)
 		// Before version 16 ripgrep trims more than spaces from the end.
-		rule.unsure = strings.ContainsAny(rule.name, globChars) || strings.TrimRightFunc(line, unicode.IsSpace) != line
+		rule.unsure = strings.ContainsAny(pattern, globChars) || strings.TrimRightFunc(line, unicode.IsSpace) != line
 
 		// Starting with "/", no line can become a comment or an exception.
 		text := prefix + "/"
 		if !rule.anchored {
 			text += "**/"
 		}
-		text += oneLine(line) + "\n"
+		text += pattern + "\n"
 		if rule.negated {
 			text = "!" + text
 		}
@@ -326,8 +377,7 @@ func (r *searchRuleReader) parse(dir, data string) ([]string, []searchRule, erro
 		lines = append(lines, text)
 		rules = append(rules, rule)
 	}
-	// Comments count too, so that they cannot add up to more than the limit.
-	r.bytes += max(size, len(data))
+	r.bytes += size
 	r.count += len(lines)
 	return lines, rules, nil
 }
@@ -359,7 +409,7 @@ func oneLine(s string) string {
 
 // searchRule is what the walk needs to know of a rule.
 type searchRule struct {
-	under    string // The rule's folder, "/"-separated and ending in "/".
+	under    int    // How much of a path from base is the rule's own folder.
 	name     string // The pattern, without "!" and the slashes around it.
 	negated  bool
 	anchored bool
@@ -369,14 +419,13 @@ type searchRule struct {
 // ruleScope holds, by kind, the rules from a folder and those above it.
 type ruleScope [searchRuleKinds][]searchRule
 
-// ignores reports whether ripgrep is certain to skip the folder at path, which
-// lies below every rule's folder. Only plain names are judged: the tree's
+// ignores reports whether ripgrep is certain to skip the folder at path, named
+// from base and below every rule's folder. Only plain names are judged: the tree's
 // matcher and ripgrep read some wildcards differently ("?" against "é"), and
 // skipping a folder ripgrep enters would lose the rules in it. Entering one it
 // skips costs time, and room for rules that have no effect.
 func (s *ruleScope) ignores(path string) bool {
-	path = filepath.ToSlash(path)
-	base := path[strings.LastIndexByte(path, '/')+1:]
+	folder := path[strings.LastIndexByte(path, '/')+1:]
 	for _, rules := range slices.Backward(s[:]) {
 		for i := len(rules) - 1; i >= 0; i-- {
 			rule := &rules[i]
@@ -386,9 +435,9 @@ func (s *ruleScope) ignores(path string) bool {
 				}
 				continue
 			}
-			name := base
+			name := folder
 			if rule.anchored {
-				name = path[len(rule.under):]
+				name = path[rule.under:]
 			}
 			if name == rule.name {
 				return !rule.negated

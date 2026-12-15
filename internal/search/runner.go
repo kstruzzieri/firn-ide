@@ -238,13 +238,13 @@ type runOutcome struct {
 // The passes share one MatchCap and one duplicate-line guard, and the first
 // failure ends the run. One timeout covers them and reading the ignore rules.
 //
-// excludeFiles, which may be nil, names the ignore files git keeps elsewhere.
+// globalExcludes, which may be nil, names the user's global excludes file.
 //
 // The context owned by the caller controls cancelation. When ctx is canceled
 // before rg finishes, runRipgrep returns errCanceled. Process group
 // cleanup is delegated to exec.CommandContext + Wait; exec.CommandContext
 // already kills the child process on context expiry on all supported OSes.
-func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, excludeFiles func(ctx context.Context, root string) []string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
+func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, globalExcludes func(ctx context.Context, root string) string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
 	// ripgrep is looked up on the user's login PATH (#562).
 	if loginenv.WaitContext(ctx) != nil {
 		return runOutcome{Err: errCanceled}
@@ -257,11 +257,11 @@ func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, includ
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
-	var userFiles []string
-	if excludeFiles != nil {
-		userFiles = excludeFiles(runCtx, req.Root)
+	excludes := ""
+	if globalExcludes != nil {
+		excludes = globalExcludes(runCtx, req.Root)
 	}
-	rules, err := filesystem.ReadSearchRules(runCtx, filesystem.NewOS(), req.Root, req.Options.IncludeHidden, userFiles)
+	rules, err := filesystem.ReadSearchRules(runCtx, filesystem.NewOS(), req.Root, req.Options.IncludeHidden, excludes)
 	if ctx.Err() != nil {
 		return runOutcome{Err: errCanceled}
 	}

@@ -33,7 +33,7 @@ func TestManager_ParentRulesAndResultPaths(t *testing.T) {
 	})
 	root := filepath.Join(top, "front")
 	mgr := NewManager()
-	mgr.SetExcludeFiles(func(context.Context, string) []string { return []string{filepath.Join(top, "excludes")} })
+	mgr.SetGlobalExcludes(func(context.Context, string) string { return filepath.Join(top, "excludes") })
 
 	resp := mgr.Search(context.Background(), SearchRequest{RequestID: "p", Root: root, Query: "needle"})
 	got := map[string]string{}
@@ -73,21 +73,21 @@ func TestManager_LinkedIgnoreFile(t *testing.T) {
 func TestManager_RulesShareTheSearchesLimits(t *testing.T) {
 	requireRipgrep(t)
 	root := withWorkspace(t, map[string]string{"a.txt": "needle\n"})
-	blocked := func(ctx context.Context, _ string) []string {
+	blocked := func(ctx context.Context, _ string) string {
 		<-ctx.Done()
-		return nil
+		return ""
 	}
 
 	mgr := NewManager()
 	mgr.cfg.Timeout = 50 * time.Millisecond
-	mgr.SetExcludeFiles(blocked)
+	mgr.SetGlobalExcludes(blocked)
 	resp := mgr.Search(context.Background(), SearchRequest{RequestID: "slow", Root: root, Query: "needle"})
 	if resp.Status != StatusFailed || !strings.Contains(resp.Message, "timed out") {
 		t.Errorf("slow rules: status %s, message %q, want failed and timed out", resp.Status, resp.Message)
 	}
 
 	mgr = NewManager()
-	mgr.SetExcludeFiles(func(ctx context.Context, root string) []string {
+	mgr.SetGlobalExcludes(func(ctx context.Context, root string) string {
 		mgr.Cancel("canceled")
 		return blocked(ctx, root)
 	})
@@ -164,7 +164,7 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 	kinds := []struct {
 		name string
 		odds float64
-	}{{".gitignore", .5}, {".ignore", .15}, {".rgignore", .1}}
+	}{{".gitignore", .5}, {".ignore", .15}, {".rgignore", .1}, {filepath.Join(".git", "info", "exclude"), .15}}
 	for seed := range uint64(120) {
 		r := rand.New(rand.NewPCG(seed, 741))
 		pick := func(from []string) string { return from[r.IntN(len(from))] }
@@ -181,10 +181,20 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 			}
 		}
 		var planted strings.Builder
+		repositories := false
 		for _, dir := range dirs {
 			for _, kind := range kinds {
 				if r.Float64() >= kind.odds {
 					continue
+				}
+				if filepath.Base(kind.name) == "exclude" {
+					if major < 15 {
+						continue // There a nested repository stops the rules above it.
+					}
+					if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					repositories = true
 				}
 				var body strings.Builder
 				for range 1 + r.IntN(5) {
@@ -197,7 +207,7 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 			}
 		}
 		root := dirs[r.IntN(min(3, len(dirs)))]
-		if major < 15 {
+		if major < 15 || repositories { // Firn, like git, drops .gitignore files from above a repository.
 			root = above
 		}
 		hidden := r.IntN(2) == 0

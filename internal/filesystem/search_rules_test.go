@@ -21,9 +21,9 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-func readSearchRules(t *testing.T, root string, userFiles ...string) SearchRules {
+func readSearchRules(t *testing.T, root, globalExcludes string) SearchRules {
 	t.Helper()
-	rules, err := ReadSearchRules(context.Background(), NewOS(), root, false, userFiles)
+	rules, err := ReadSearchRules(context.Background(), NewOS(), root, false, globalExcludes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestSearchRulesCarryTheirFolder(t *testing.T) {
 		"pkg/a/.gitignore": "!keep.log\r\n/only\nsub/*.tmp\n!\n/\n\\#hash\n\\!bang\npad  \nkept\\ \n",
 	})
 
-	rules := readSearchRules(t, root)
+	rules := readSearchRules(t, root, "")
 	wantLines(t, rules,
 		"/**/*.log", "/top", "/docs/api", "/**/out/",
 		"!/pkg/a/**/keep.log", "/pkg/a/only", "/pkg/a/sub/*.tmp",
@@ -78,10 +78,10 @@ func TestSearchRulesFollowRipgrepPrecedence(t *testing.T) {
 	writeTree(t, root, map[string]string{
 		".rgignore": "r1\n", ".ignore": "i1\n", ".gitignore": "g1\n",
 		"a/.rgignore": "r2\n", "a/.ignore": "i2\n", "a/.gitignore": "g2\n",
-		"user": "u1\n",
+		"user": "u1\n", ".git/info/exclude": "e1\n", "a/.git/info/exclude": "e2\n",
 	})
 	rules := readSearchRules(t, root, filepath.Join(root, "user"))
-	wantLines(t, rules, "/**/u1", "/**/g1", "/a/**/g2", "/**/i1", "/a/**/i2", "/**/r1", "/a/**/r2")
+	wantLines(t, rules, "/**/u1", "/**/e1", "/a/**/e2", "/**/g1", "/a/**/g2", "/**/i1", "/a/**/i2", "/**/r1", "/a/**/r2")
 }
 
 // The walk leaves out a folder only when a plain name ignores it for certain:
@@ -107,7 +107,7 @@ func TestSearchRulesSkipOnlyFoldersIgnoredForCertain(t *testing.T) {
 			root := t.TempDir()
 			writeTree(t, root, tc.files)
 			writeTree(t, root, map[string]string{"a/gen/.gitignore": "inside\n"})
-			entered := slices.Contains(readSearchRules(t, root).lines(), "/a/gen/**/inside")
+			entered := slices.Contains(readSearchRules(t, root, "").lines(), "/a/gen/**/inside")
 			if entered != tc.entered {
 				t.Errorf("entered a/gen = %t, want %t", entered, tc.entered)
 			}
@@ -120,9 +120,9 @@ func TestSearchRulesSkipHiddenAndVersionControlFolders(t *testing.T) {
 	writeTree(t, root, map[string]string{
 		".git/.gitignore": "g\n", "a/.svn/.gitignore": "s\n", ".github/.gitignore": "h\n", "a/.gitignore": "a\n",
 	})
-	wantLines(t, readSearchRules(t, root), "/a/**/a")
+	wantLines(t, readSearchRules(t, root, ""), "/a/**/a")
 
-	shown, err := ReadSearchRules(context.Background(), NewOS(), root, true, nil)
+	shown, err := ReadSearchRules(context.Background(), NewOS(), root, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestSearchRulesEscapeFolderNames(t *testing.T) {
 		"b\n!.env\nsrc/.gitignore": "x\n",
 		"c é/.gitignore":           "x\n",
 	})
-	wantLines(t, readSearchRules(t, root),
+	wantLines(t, readSearchRules(t, root, ""),
 		`/a\[1\]\{b\}\*\?\\c/**/x`, "/b?!.env?src/**/x", "/c é/**/x")
 }
 
@@ -150,7 +150,7 @@ func TestSearchRulesEscapeFolderNames(t *testing.T) {
 func TestSearchRulesAreUTF8(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{".gitignore": "\xef\xbb\xbffirst\nbad\xff\xfename\nlast\n"})
-	wantLines(t, readSearchRules(t, root), "/**/first", "/**/bad??name", "/**/last")
+	wantLines(t, readSearchRules(t, root, ""), "/**/first", "/**/bad??name", "/**/last")
 }
 
 // As in the tree, a link counts while its target is inside the opened folder.
@@ -163,7 +163,7 @@ func TestSearchRulesLinks(t *testing.T) {
 	linkWithin(t, filepath.Join("..", "b"), filepath.Join(root, "c", "linked"))
 
 	recorder := &readRecorder{OS: NewOS()}
-	rules, err := ReadSearchRules(context.Background(), recorder, root, false, nil)
+	rules, err := ReadSearchRules(context.Background(), recorder, root, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,9 +188,8 @@ func TestSearchRulesFromParentFolders(t *testing.T) {
 		"repo/pkgs/back/.gitignore":                 "sibling\n",
 		"repo/.git/info/exclude":                    "/pkgs/front/private\n",
 	})
-	exclude := filepath.Join(top, ".git", "info", "exclude")
 
-	rules := readSearchRules(t, root, exclude)
+	rules := readSearchRules(t, root, "")
 	wantLines(t, rules, "/pkgs/front/private", "/pkgs/front/dist", "/**/node_modules/", "/pkgs/front/**/own", "/pkgs/**/mid")
 	if rules.Base != physical(t, top) || rules.Path != "./pkgs/front" {
 		t.Errorf("base %q path %q, want %q and ./pkgs/front", rules.Base, rules.Path, physical(t, top))
@@ -198,7 +197,7 @@ func TestSearchRulesFromParentFolders(t *testing.T) {
 
 	// Git applies no rule from above the repository; .ignore is ripgrep's own.
 	writeTree(t, above, map[string]string{".ignore": "everywhere\n"})
-	rules = readSearchRules(t, root, exclude)
+	rules = readSearchRules(t, root, "")
 	if rules.Base != physical(t, above) || rules.Path != "./repo/pkgs/front" {
 		t.Errorf("base %q path %q, want %q and ./repo/pkgs/front", rules.Base, rules.Path, physical(t, above))
 	}
@@ -242,7 +241,7 @@ func TestSearchRulesOpenedThroughALink(t *testing.T) {
 	link := filepath.Join(above, "elsewhere", "opened")
 	linkWithin(t, filepath.Join(top, "front"), link)
 
-	rules := readSearchRules(t, link)
+	rules := readSearchRules(t, link, "")
 	wantLines(t, rules, "/front/dist")
 	if rules.Base != physical(t, top) || rules.Path != "./front" {
 		t.Errorf("base %q path %q, want %q and ./front", rules.Base, rules.Path, physical(t, top))
@@ -266,7 +265,7 @@ func TestSearchRulesLimits(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			writeTree(t, root, map[string]string{".gitignore": "first\n", tc.folder + "/.gitignore": tc.body, "z/.gitignore": "last\n"})
-			got := readSearchRules(t, root).lines()
+			got := readSearchRules(t, root, "").lines()
 			if len(got) != tc.kept+2 || got[0] != "/**/first" || got[len(got)-1] != "/z/**/last" {
 				t.Errorf("%d rules, first %q, last %q; want %d between /**/first and /z/**/last", len(got), got[0], got[len(got)-1], tc.kept)
 			}
@@ -282,7 +281,7 @@ func TestSearchRulesAreGrouped(t *testing.T) {
 		fmt.Fprintf(&body, "n%d\n", i)
 	}
 	writeTree(t, root, map[string]string{".gitignore": body.String()})
-	rules := readSearchRules(t, root)
+	rules := readSearchRules(t, root, "")
 	if len(rules.Groups) != 3 || len(rules.lines()) != 2500 {
 		t.Fatalf("%d rules in %d groups, want 2500 in 3", len(rules.lines()), len(rules.Groups))
 	}
@@ -293,7 +292,7 @@ func TestSearchRulesAreGrouped(t *testing.T) {
 
 func TestSearchRulesNone(t *testing.T) {
 	root := t.TempDir()
-	rules := readSearchRules(t, root)
+	rules := readSearchRules(t, root, "")
 	if len(rules.Groups) != 0 || rules.Base != physical(t, root) || rules.Path != "./" {
 		t.Errorf("got %+v, want no groups and the folder itself", rules)
 	}
@@ -302,7 +301,7 @@ func TestSearchRulesNone(t *testing.T) {
 func TestSearchRulesStopWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ReadSearchRules(ctx, NewOS(), t.TempDir(), false, nil); !errors.Is(err, context.Canceled) {
+	if _, err := ReadSearchRules(ctx, NewOS(), t.TempDir(), false, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
@@ -314,14 +313,18 @@ func TestSearchRulesStopWhileListing(t *testing.T) {
 	writeTree(t, root, map[string]string{"a/.gitignore": "a\n", "b/.gitignore": "b\n"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	fsys := &listing{OS: NewOS(), before: func(path string) error {
+	recorder := &readRecorder{OS: NewOS()}
+	fsys := &listing{readRecorder: recorder, before: func(path string) error {
 		if filepath.Base(path) == "b" {
 			cancel()
 		}
 		return nil
 	}}
-	if _, err := ReadSearchRules(ctx, fsys, root, false, nil); !errors.Is(err, context.Canceled) {
+	if _, err := ReadSearchRules(ctx, fsys, root, false, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if want := []string{filepath.Join(physical(t, root), "a", ".gitignore")}; !slices.Equal(recorder.reads, want) {
+		t.Errorf("read %q, want only %q", recorder.reads, want)
 	}
 }
 
@@ -360,37 +363,72 @@ func TestReadDirBatches(t *testing.T) {
 // any spelling. A parent's rule names the folder as it is on disk.
 func TestSearchRulesUseTheNamesOnDisk(t *testing.T) {
 	top := t.TempDir()
-	writeTree(t, top, map[string]string{".gitignore": "/pkgs/front/dist\n", "pkgs/front/.gitignore": "own\n"})
+	writeTree(t, top, map[string]string{
+		".gitignore":                 "gen/\n!/pkgs/front/gen/\n/pkgs/front/dist\n",
+		"pkgs/front/gen/.gitignore":  "inside\n",
+		"pkgs/front/dist/.gitignore": "ignored\n",
+	})
 	root := filepath.Join(top, "PKGS", "Front")
 	if _, err := os.Stat(root); err != nil {
 		t.Skip("this disk tells upper case from lower case")
 	}
-	rules := readSearchRules(t, root)
-	wantLines(t, rules, "/pkgs/front/dist", "/pkgs/front/**/own")
+	rules := readSearchRules(t, root, "")
+	wantLines(t, rules, "/**/gen/", "!/pkgs/front/gen/", "/pkgs/front/dist", "/pkgs/front/gen/**/inside")
 	if rules.Path != "./pkgs/front" {
 		t.Errorf("path %q, want ./pkgs/front", rules.Path)
 	}
 }
 
-// Before version 16 ripgrep trims a tab after a name, so this exception brings
-// the folder back there.
-func TestSearchRulesEnterAFolderATrailingTabMayBringBack(t *testing.T) {
+// Before version 16 ripgrep trims a tab after a name, and an invalid byte is
+// handed over as a wildcard. Either exception can bring the folder back.
+func TestSearchRulesEnterAFolderAnOddExceptionMayBringBack(t *testing.T) {
+	for exception, rule := range map[string]string{"!gen\t": "!/**/gen\t", "!g\xedn": "!/**/g?n"} {
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{".gitignore": "gen/\n" + exception + "\n", "gen/.gitignore": "inside\n"})
+		wantLines(t, readSearchRules(t, root, ""), "/**/gen/", rule, "/gen/**/inside")
+	}
+}
+
+// Every repository has excludes of its own, wherever it is: a folder of
+// checkouts may be opened. A linked worktree or submodule has a .git file that
+// leads to them.
+func TestSearchRulesOfEachRepository(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{".gitignore": "gen/\n!gen\t\n", "gen/.gitignore": "inside\n"})
-	wantLines(t, readSearchRules(t, root), "/**/gen/", "!/**/gen\t", "/gen/**/inside")
+	main := filepath.Join(root, "main")
+	writeTree(t, root, map[string]string{
+		"main/.git/info/exclude":             "notes\n",
+		"main/.git/worktrees/side/commondir": "../..\n",
+		"main/.git/modules/sub/info/exclude": "sub-notes\n",
+		"main/sub/.git":                      "gitdir: ../.git/modules/sub\n",
+		"side/.git":                          "gitdir: " + filepath.ToSlash(filepath.Join(main, ".git", "worktrees", "side")) + "\n",
+		"odd/.git":                           "nothing git wrote\n",
+		"odd/info/exclude":                   "not excludes\n",
+		"elsewhere/global":                   "global\n",
+		"side/.gitignore":                    "side-own\n",
+	})
+	wantLines(t, readSearchRules(t, root, filepath.Join(root, "elsewhere", "global")),
+		"/**/global", "/main/**/notes", "/main/sub/**/sub-notes", "/side/**/notes", "/side/**/side-own")
+	wantLines(t, readSearchRules(t, filepath.Join(root, "side"), ""), "/**/notes", "/**/side-own")
+}
+
+// Git takes a relative core.excludesFile from the top of the repository.
+func TestSearchRulesRelativeGlobalExcludes(t *testing.T) {
+	top := t.TempDir()
+	writeTree(t, top, map[string]string{".git/HEAD": "", "mine": "/front/a\n", "front/a": ""})
+	wantLines(t, readSearchRules(t, filepath.Join(top, "front"), "mine"), "/front/a")
 }
 
 // An unreadable folder has no rules; ripgrep reports it when it gets there.
 func TestSearchRulesPassOverAnUnreadableFolder(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{"a/.gitignore": "a\n", "b/.gitignore": "b\n"})
-	fsys := &listing{OS: NewOS(), before: func(path string) error {
+	fsys := &listing{readRecorder: &readRecorder{OS: NewOS()}, before: func(path string) error {
 		if filepath.Base(path) == "a" {
 			return os.ErrPermission
 		}
 		return nil
 	}}
-	rules, err := ReadSearchRules(context.Background(), fsys, root, false, nil)
+	rules, err := ReadSearchRules(context.Background(), fsys, root, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +437,7 @@ func TestSearchRulesPassOverAnUnreadableFolder(t *testing.T) {
 
 // listing is the real filesystem with a hook before each folder is listed.
 type listing struct {
-	*OS
+	*readRecorder
 	before func(path string) error
 }
 

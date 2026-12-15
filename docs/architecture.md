@@ -252,7 +252,7 @@ Three other kinds of project file share that size limit; search's ignore files h
 | --- | --- | --- | --- |
 | `.gitignore` (file tree) | Followed inside the opened folder (`ReadFileWithin`). Git follows none. | Refused | Its rules do not apply, those of the folders above still do, and the log says why |
 | `.python-version`, `pyproject.toml`, `pyrightconfig.json` (Python detection) | Followed anywhere (`ReadFileLinked`), because the language server opens the same files through the same links | Refused | Detection carries on as if the file were absent, and the log says why |
-| `.gitignore`, `.ignore`, `.rgignore` and git's exclude files (search) | Followed inside the opened folder; between it and the repository's top folder, inside the repository; above that, anywhere | Refused | Its rules do not apply, everything else is searched, and the log says why |
+| `.gitignore`, `.ignore`, `.rgignore` (search) | Followed inside the opened folder; between it and the repository's top folder, inside the repository; above that, anywhere. Git's global excludes and `info/exclude` are the user's own, and followed anywhere | Refused | Its rules do not apply, everything else is searched, and the log says why |
 | Env files named by a run profile | Followed anywhere; the profile chose the path | Read, because 1Password mounts local `.env` files as pipes. On macOS and Linux, stopping a pipeline ends the wait for the writer | The run does not start, and its error says why |
 
 A cloud placeholder can grow while it downloads. Both regular and cloud reads stop at the limit plus one byte to detect overflow. Ordinary runs use a blocking open for env files. On macOS and Linux, pipeline steps wait for either the env pipe or a private cancellation pipe. Closing the latter wakes only that step. An empty writer closing ends the env file, just as it does for a nonempty writer.
@@ -261,7 +261,7 @@ A cloud placeholder can grow while it downloads. Both regular and cloud reads st
 
 ripgrep reads no ignore file itself. It would follow any link, read without a limit and wait on a named pipe, and a repository can hold all three (#741). `filesystem.ReadSearchRules` walks the opened folder instead and `internal/search` runs ripgrep with `--no-ignore` and the rules in `--ignore-file`s:
 
-- **Sources, lowest precedence first:** the user's global excludes and `info/exclude` (`git.Service.ExcludeFiles`), then every `.gitignore`, every `.ignore`, every `.rgignore`, outer folders first. Parent folders count too, but no `.gitignore` from above the repository, whose top is the nearest folder holding `.git`.
+- **Sources, lowest precedence first:** the user's global excludes (`git.Service.GlobalExcludes`), each repository's `info/exclude`, then every `.gitignore`, every `.ignore`, every `.rgignore`, outer folders first. Parent folders count too, but no `.gitignore` from above the repository, whose top is the nearest folder holding `.git`.
 - **Each rule carries its folder**, because `--ignore-file` rules apply from the folder ripgrep runs in. That is the highest folder with a rule, so results come back relative and the runner makes them absolute again.
 - **Limits on the rules of one search:** 512 KiB and 20,000 rules. ripgrep's memory grows with the number of rules, so the tree's 8 MiB is too much here. A file that would pass a limit is left out whole. The walk itself is bounded by the search's 30-second limit.
 - **At most 1,000 rules share a file.** ripgrep passes over a rule it cannot read, but drops a whole file whose rules together compile too large.
