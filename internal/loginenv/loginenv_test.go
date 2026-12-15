@@ -52,14 +52,23 @@ func resolveWithin(t *testing.T, d time.Duration, shell string, environ []string
 }
 
 // timeoutOnDemand is a context a test ends the way start's timeout would:
-// once it has ended, Err reports context.DeadlineExceeded.
-type timeoutOnDemand struct{ context.Context }
+// once it has ended, Err and context.Cause (including on derived contexts)
+// report context.DeadlineExceeded.
+type timeoutOnDemand struct {
+	done <-chan struct{}
+}
+
+func (c timeoutOnDemand) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c timeoutOnDemand) Done() <-chan struct{}       { return c.done }
+func (c timeoutOnDemand) Value(any) any               { return nil }
 
 func (c timeoutOnDemand) Err() error {
-	if c.Context.Err() != nil {
+	select {
+	case <-c.done:
 		return context.DeadlineExceeded
+	default:
+		return nil
 	}
-	return nil
 }
 
 // resolveUntilReached runs resolve, times it out once the shell has written a
@@ -70,8 +79,7 @@ func (c timeoutOnDemand) Err() error {
 func resolveUntilReached(t *testing.T, reached, shell string, environ []string) ([]string, error) {
 	t.Helper()
 	parent, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ctx := timeoutOnDemand{parent}
+	ctx := timeoutOnDemand{done: parent.Done()}
 	type result struct {
 		env []string
 		err error
@@ -81,6 +89,16 @@ func resolveUntilReached(t *testing.T, reached, shell string, environ []string) 
 		env, err := resolve(ctx, shell, environ)
 		done <- result{env, err}
 	}()
+	stopped := false
+	defer func() {
+		cancel()
+		if !stopped {
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}()
 	for deadline := time.Now().Add(resolveTimeout); ; time.Sleep(20 * time.Millisecond) {
 		// The redirection creates the file before anything is written to it.
 		if raw, _ := os.ReadFile(reached); strings.HasSuffix(string(raw), "\n") {
@@ -88,6 +106,7 @@ func resolveUntilReached(t *testing.T, reached, shell string, environ []string) 
 		}
 		select {
 		case r := <-done:
+			stopped = true
 			t.Fatalf("resolve returned before the shell wrote %s: %q, %v", filepath.Base(reached), r.env, r.err)
 		default:
 		}
@@ -96,6 +115,7 @@ func resolveUntilReached(t *testing.T, reached, shell string, environ []string) 
 		}
 	}
 	cancel()
+	stopped = true
 	select {
 	case r := <-done:
 		return r.env, r.err
