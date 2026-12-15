@@ -27,6 +27,41 @@ func waitForStepPreparing(t *testing.T, e *Executor, pipelineID string) {
 	t.Fatal("the pipeline did not reach its first step")
 }
 
+// openPipeWriter connects to the pipe once something reads it, and fails the
+// test instead of blocking when nothing does.
+func openPipeWriter(t *testing.T, pipe string) *os.File {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if w, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			return w
+		}
+	}
+	t.Fatal("nothing reads the pipe")
+	return nil
+}
+
+func sendToPipe(t *testing.T, w *os.File, text string) {
+	t.Helper()
+	if _, err := w.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stopWithin fails the test when stop hangs or reports failure.
+func stopWithin(t *testing.T, stop func() bool) {
+	t.Helper()
+	stopped := make(chan bool, 1)
+	go func() { stopped <- stop() }()
+	select {
+	case ok := <-stopped:
+		if !ok {
+			t.Fatal("stopping failed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stop is still waiting for the env file")
+	}
+}
+
 // A pipeline step whose env file is a pipe waits for whoever writes to it, as
 // with the .env files 1Password mounts. Stop has to end that wait, and leave no
 // reader behind: one would take the variables meant for the next run.
@@ -59,27 +94,13 @@ func TestStopEndsAPipelineWaitingOnItsEnvFile(t *testing.T) {
 			}
 			waitForStepPreparing(t, e, "pipeline")
 			if tc.writes {
-				w, err := os.OpenFile(pipe, os.O_WRONLY, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
+				w := openPipeWriter(t, pipe)
 				defer func() { _ = w.Close() }()
-				if _, err := w.WriteString("TOKEN=old\n"); err != nil {
-					t.Fatal(err)
-				}
+				sendToPipe(t, w, "TOKEN=old\n")
 			}
 			time.Sleep(tc.settle)
 
-			stopped := make(chan bool, 1)
-			go func() { stopped <- tc.stop(e) }()
-			select {
-			case ok := <-stopped:
-				if !ok {
-					t.Fatal("stopping failed")
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("Stop is still waiting for the env file")
-			}
+			stopWithin(t, func() bool { return tc.stop(e) })
 
 			snaps := waitForCompoundSnapshot(t, spy, RunStateStopped, 5*time.Second)
 			if got := snaps[len(snaps)-1].Steps[0]; got.State != CompoundStepStopped || got.ErrorMessage != "" {
@@ -115,21 +136,12 @@ func TestPipelineReadsItsEnvFileAfterAStoppedRun(t *testing.T) {
 	}
 
 	start()
-	stopped := make(chan error, 1)
-	go func() { stopped <- e.Stop("pipeline") }()
-	select {
-	case err := <-stopped:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Stop is still waiting for the env file")
-	}
+	stopWithin(t, func() bool { return e.Stop("pipeline") == nil })
 
 	start()
-	if err := os.WriteFile(pipe, []byte("TOKEN=new\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	w := openPipeWriter(t, pipe)
+	sendToPipe(t, w, "TOKEN=new\n")
+	_ = w.Close()
 	if !waitForCompoundState(e, "pipeline", RunStateSuccess, 10*time.Second) {
 		t.Fatalf("second run ended %q", e.GetStatus("pipeline").State)
 	}
@@ -160,17 +172,15 @@ func TestStoppedPipelineLeavesAnotherReaderWaiting(t *testing.T) {
 	}
 	waitForStepPreparing(t, e, "pipeline")
 	time.Sleep(100 * time.Millisecond)
-	if err := e.Stop("pipeline"); err != nil {
-		t.Fatal(err)
-	}
+	stopWithin(t, func() bool { return e.Stop("pipeline") == nil })
 	select {
 	case env := <-other:
 		t.Fatalf("the other reader ended with %v before anything was written", env)
 	case <-time.After(200 * time.Millisecond):
 	}
-	if err := os.WriteFile(pipe, []byte("TOKEN=new\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	w := openPipeWriter(t, pipe)
+	sendToPipe(t, w, "TOKEN=new\n")
+	_ = w.Close()
 	select {
 	case env := <-other:
 		if env["TOKEN"] != "new" {

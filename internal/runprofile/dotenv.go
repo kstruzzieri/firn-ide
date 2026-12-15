@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -25,26 +26,27 @@ import (
 // the bounded reader the other repository files use; only the size is capped.
 //
 // A pipe is read once its writer sends something; ending ctx ends that wait.
+// Windows named pipes are read as any file, and wait whatever ctx says.
 func ParseEnvFile(ctx context.Context, path string) (map[string]string, error) {
 	flags := os.O_RDONLY
-	info, err := os.Stat(path)
-	isPipe := err == nil && info.Mode()&fs.ModeNamedPipe != 0
-	if isPipe {
-		flags |= syscall.O_NONBLOCK
+	if runtime.GOOS != "windows" {
+		flags |= syscall.O_NONBLOCK // only matters to a pipe, which would wait here
 	}
 	f, err := os.OpenFile(path, flags, 0)
 	if err != nil {
 		return nil, fmt.Errorf("reading env file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-
-	env := make(map[string]string)
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("reading env file: %w", err)
+	}
 	var source io.Reader = f
-	if isPipe {
-		// Ends a read that is waiting on Linux; macOS does not wait there.
-		defer context.AfterFunc(ctx, func() { _ = f.SetReadDeadline(time.Now()) })()
+	if runtime.GOOS != "windows" && info.Mode()&fs.ModeNamedPipe != 0 {
 		source = &pipeReader{ctx: ctx, f: f}
 	}
+
+	env := make(map[string]string)
 	limited := &io.LimitedReader{R: source, N: filesystem.RepoFileLimit + 1}
 	scanner := bufio.NewScanner(limited)
 	for scanner.Scan() {
@@ -95,9 +97,10 @@ func ParseEnvFile(ctx context.Context, path string) (map[string]string, error) {
 // keeps a blocked read blocked when its file is closed, and waking it by writing
 // to the pipe would wake every other run reading the same one, with no variables.
 //
-// ponytail: it looks again every 20 ms, and only while a run waits for its env
-// file. A writer that connects and leaves without sending anything may go
-// unnoticed, so the wait goes on.
+// ponytail: it looks again every few milliseconds, and only while a run waits for
+// its env file. The first looks come quickly, because a writer that was already
+// waiting sends at once and may be back with a second copy. A writer that connects
+// and leaves without sending anything may go unnoticed, so the wait goes on.
 type pipeReader struct {
 	ctx     context.Context
 	f       *os.File
@@ -105,20 +108,23 @@ type pipeReader struct {
 }
 
 func (p *pipeReader) Read(b []byte) (int, error) {
-	for {
+	for wait := time.Millisecond; p.ctx.Err() == nil; wait = min(2*wait, 10*time.Millisecond) {
+		// Linux waits in Read for a connected writer, so it needs a limit. macOS
+		// has no deadline for pipes and returns EAGAIN instead.
+		_ = p.f.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 		n, err := p.f.Read(b)
 		switch {
-		case errors.Is(err, syscall.EAGAIN): // connected, nothing sent yet
-			p.started = true
+		case errors.Is(err, syscall.EAGAIN), errors.Is(err, os.ErrDeadlineExceeded):
+			p.started = true // connected, nothing sent yet
 		case err == io.EOF && !p.started: // nobody has connected
-		default:
+		case p.ctx.Err() == nil:
 			p.started = true
 			return n, err
 		}
 		select {
 		case <-p.ctx.Done():
-			return 0, p.ctx.Err()
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(wait):
 		}
 	}
+	return 0, p.ctx.Err()
 }

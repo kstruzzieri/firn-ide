@@ -3,6 +3,8 @@
 package runprofile
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,5 +64,43 @@ func TestParseEnvFile_StopsAtTheLimit(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "larger than 8 MiB") {
 		t.Fatalf("endless env file: %v, want an error naming the 8 MiB limit", err)
+	}
+}
+
+// A writer may pause between lines; only its leaving ends the file.
+func TestParseEnvFile_WaitsForASlowPipeWriter(t *testing.T) {
+	env, err := pipeEnv(t, func(w *os.File) {
+		for _, text := range []string{"FIRST=1\nSEC", "OND=2\n", "THIRD=3\n"} {
+			_, _ = w.WriteString(text)
+			time.Sleep(120 * time.Millisecond)
+		}
+	})
+	if err != nil || env["FIRST"] != "1" || env["SECOND"] != "2" || env["THIRD"] != "3" || len(env) != 3 {
+		t.Fatalf("ParseEnvFile = %v, %v; want all three values", env, err)
+	}
+}
+
+// What a writer sends after the run was stopped belongs to the next run.
+func TestPipeReaderTakesNothingOnceStopped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteString("A=1\n"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	b := make([]byte, 16)
+	if n, err := (&pipeReader{ctx: ctx, f: f}).Read(b); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Errorf("Read = %d, %v; want nothing and context.Canceled", n, err)
+	}
+	if n, err := f.Read(b); err != nil || string(b[:n]) != "A=1\n" {
+		t.Errorf("left in the pipe: %q, %v; want A=1", b[:n], err)
 	}
 }
