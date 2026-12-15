@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -24,6 +25,10 @@ const profilesFileVersion = 3
 // run-profiles.json: stamping a run must not rewrite profile definitions.
 const recencyFileName = ".firn/run-recency.json"
 const recencyFileVersion = 1
+
+// storeFileLimit bounds every read and write of either store file. Both come
+// from the repository, so a read must not take whatever a file holds (#691).
+const storeFileLimit int64 = 1 << 20
 
 // Store manages persistent storage of run profiles. Durable config (profile
 // definitions + adoption) lives in run-profiles.json; volatile run recency
@@ -60,6 +65,13 @@ type Store struct {
 	// from memory would drop it; writeRecencyLocked refuses while this is set.
 	// The next Load that reads the sidecar clears it.
 	recencyErr error
+	// pathErrs latches, per store file (profilesFileName, recencyFileName), a
+	// write refused because a folder on the way to the file, or the file itself,
+	// is a link or not what it should be (#691). Load-time refusals stay in
+	// loadErr and recencyErr; this one is found after Load, for example once a
+	// branch checkout replaced a folder, and nothing else would show it. Writes
+	// to that file stay refused until the next Load clears it.
+	pathErrs map[string]error
 }
 
 // ErrProfilesFileChanged marks a durable write refused because
@@ -73,7 +85,10 @@ var ErrProfilesFileChanged = errors.New("changed on disk")
 var errNewerProfilesVersion = errors.New("unsupported profiles file version")
 
 // SetScope assigns the owning-workspace identity used when migrating a legacy
-// v1 file loaded by this store. Call before Load.
+// v1 file loaded by this store. Its WorkspaceRelDir also names the folders the
+// store checks on the way to its files (containmentDirs): a store for a
+// workspace below the opened folder that skips SetScope checks only .firn.
+// Call before Load.
 func (s *Store) SetScope(scope MigrationScope) {
 	s.scope = scope
 }
@@ -96,9 +111,10 @@ func (s *Store) Load() ([]RunProfile, error) {
 	s.Warnings = nil
 	s.loadErr = nil
 	s.changedErr = nil
+	s.pathErrs = nil
 
 	path := filepath.Join(s.workspaceRoot, profilesFileName)
-	data, err := s.fs.ReadFile(path)
+	data, err := s.readStoreFileLocked(profilesFileName)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, s.latchLoadErr(fmt.Errorf("reading profiles file %s: %w", path, err))
 	}
@@ -144,9 +160,10 @@ func (s *Store) Load() ([]RunProfile, error) {
 			// Persist is best-effort: a successful migration must not be lost
 			// just because the directory is read-only. Keep the migrated data
 			// in memory and record a warning instead of failing the load.
-			// A refusal because the file changed since the read above is latched
-			// and reported from the latch (ChangedOnDisk), not repeated here.
-			if err := s.persist(); err != nil && !errors.Is(err, ErrProfilesFileChanged) {
+			// A refusal because the file changed since the read above, or because
+			// its path is no longer safe, is latched and reported from the latch
+			// (ChangedOnDisk, PathRefusals), not repeated here.
+			if err := s.persist(); err != nil && !errors.Is(err, ErrProfilesFileChanged) && !errors.Is(err, filesystem.ErrUnsafePath) {
 				s.Warnings = append(s.Warnings, fmt.Sprintf("could not write migrated profiles to %s: %v", path, err))
 			}
 		}
@@ -187,12 +204,81 @@ func (s *Store) latchLoadErr(err error) error {
 // fixes the file and the Reload that makes Firn read it again.
 func loadRemedy(err error) string {
 	switch {
+	case errors.Is(err, filesystem.ErrUnsafePath):
+		return "Make the path named above a regular folder or file inside the workspace, not a link, then choose Reload in the Run Profiles panel"
 	case errors.Is(err, errNewerProfilesVersion):
 		return "Remove the file and choose Reload in the Run Profiles panel, or open the workspace with the newer Firn that wrote it"
 	case errors.Is(err, fs.ErrPermission):
 		return "Restore read access to the file and its .firn directory, then choose Reload in the Run Profiles panel"
 	}
 	return "Fix or remove the file, then choose Reload in the Run Profiles panel"
+}
+
+// containmentDirs returns the folders between the folder the user opened and the
+// store files, outermost first: each folder of the workspace's path relative to
+// the opened folder, then .firn. The opened folder itself is trusted as given,
+// so opening a folder through a link keeps working, and one replaced by a link
+// after it was opened is followed too (#733). Everything below it comes from the
+// repository and may have been replaced by a link since detection, for example
+// by a branch checkout.
+func (s *Store) containmentDirs() []string {
+	var parts []string
+	if rel := s.scope.WorkspaceRelDir; rel != "" && rel != "." {
+		parts = strings.Split(rel, "/")
+	}
+	dirs := make([]string, len(parts), len(parts)+1)
+	dir := s.workspaceRoot
+	for i := len(parts) - 1; i >= 0; i-- {
+		dirs[i] = dir
+		dir = filepath.Dir(dir)
+	}
+	return append(dirs, filepath.Join(s.workspaceRoot, ".firn"))
+}
+
+// checkDirsLocked refuses any folder from containmentDirs that is not a real
+// directory: a link (symlink or Windows junction) or a file. Lstat reports a
+// missing folder as not existing, which readers treat as an absent store file.
+// With create, a missing .firn is made, then checked again like the rest; the
+// opened folder and the workspace folders in it are never recreated. Caller
+// holds s.mu.
+//
+// ponytail: each folder is checked by path and then used by path, so a process
+// that swaps one for a link in between still wins; repository content cannot.
+func (s *Store) checkDirsLocked(create bool) error {
+	dirs := s.containmentDirs()
+	for i, dir := range dirs {
+		info, err := filesystem.Lstat(s.fs, dir)
+		if create && i == len(dirs)-1 && errors.Is(err, fs.ErrNotExist) {
+			// MkdirAll would recreate a deleted opened folder along with .firn.
+			// Stat, because the opened folder may be a link.
+			if _, err := s.fs.Stat(s.workspaceRoot); err != nil {
+				return err
+			}
+			if err := s.fs.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			info, err = filesystem.Lstat(s.fs, dir)
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory", filesystem.ErrPathTypeMismatch, dir)
+		}
+	}
+	return nil
+}
+
+// readStoreFileLocked reads one store file without following a link at it or
+// on the way to it, and without reading past storeFileLimit. On Windows a cloud
+// placeholder file (OneDrive) reports as irregular and is refused, as it is for
+// every other ReadFileBounded caller. Caller holds s.mu.
+func (s *Store) readStoreFileLocked(relName string) ([]byte, error) {
+	if err := s.checkDirsLocked(false); err != nil {
+		return nil, err
+	}
+	data, _, err := filesystem.ReadFileBounded(s.fs, filepath.Join(s.workspaceRoot, relName), storeFileLimit)
+	return data, err
 }
 
 // loadRefusal explains why writeProfilesLocked will not write: the file, the
@@ -228,7 +314,7 @@ func (s *Store) latchRecencyErr(err error) {
 func (s *Store) loadRecencyLocked() {
 	s.recencyErr = nil
 	path := filepath.Join(s.workspaceRoot, recencyFileName)
-	data, err := s.fs.ReadFile(path)
+	data, err := s.readStoreFileLocked(recencyFileName)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.latchRecencyErr(fmt.Errorf("reading recency sidecar %s: %w", path, err))
 		return
@@ -237,7 +323,8 @@ func (s *Store) loadRecencyLocked() {
 	// treat both as absent, as Load does for the profiles file (#332).
 	if err != nil || len(bytes.TrimSpace(data)) == 0 {
 		if hasRecency(s.state) {
-			if werr := s.writeRecencyLocked(s.state); werr != nil {
+			// An unsafe path is latched and reported from PathRefusals.
+			if werr := s.writeRecencyLocked(s.state); werr != nil && !errors.Is(werr, filesystem.ErrUnsafePath) {
 				s.Warnings = append(s.Warnings, fmt.Sprintf("could not migrate recency to %s: %v", path, werr))
 			}
 		}
@@ -501,8 +588,9 @@ func sameProfilesFile(known, onDisk []byte) bool {
 
 // refuseIfChangedLocked re-reads run-profiles.json and refuses the write when
 // it is not the file this store last read or wrote (#397). A difference
-// latches: memory is stale until a Load. A failed re-read refuses this write
-// only, since nothing is known to have changed. Caller holds s.mu.
+// latches: memory is stale until a Load. An unsafe path latches too
+// (refusePathLocked). Any other failed re-read refuses this write only, since
+// nothing is known to have changed. Caller holds s.mu.
 //
 // ponytail: check-then-rename leaves a window of a few microseconds in which
 // an external write can still be lost; closing it needs a lock every writer
@@ -511,8 +599,14 @@ func (s *Store) refuseIfChangedLocked() error {
 	if s.changedErr != nil {
 		return s.changedErr
 	}
+	if err := s.pathErrs[profilesFileName]; err != nil {
+		return err
+	}
 	path := filepath.Join(s.workspaceRoot, profilesFileName)
-	onDisk, err := s.fs.ReadFile(path)
+	onDisk, err := s.readStoreFileLocked(profilesFileName)
+	if errors.Is(err, filesystem.ErrUnsafePath) {
+		return s.refusePathLocked(profilesFileName, err)
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		remedy := "Check the file, then try again"
 		if errors.Is(err, fs.ErrPermission) {
@@ -536,6 +630,40 @@ func (s *Store) ChangedOnDisk() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.changedErr
+}
+
+// PathRefusals returns the latched write refusals for an unsafe path, profiles
+// file first, or nil.
+func (s *Store) PathRefusals() []error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []error
+	for _, name := range []string{profilesFileName, recencyFileName} {
+		if err := s.pathErrs[name]; err != nil {
+			out = append(out, err)
+		}
+	}
+	return out
+}
+
+// pathRefusal is the single source of the wording for a write refused because
+// the path to a store file is unsafe: what is not happening, why (the wrapped
+// error names the path) and the remedy.
+func pathRefusal(relName string, err error) error {
+	if relName == recencyFileName {
+		return fmt.Errorf("last-run times are not being recorded, because the path to the run-recency sidecar is unsafe (%w); %s", err, loadRemedy(err))
+	}
+	return fmt.Errorf("run profile changes are not saved, because the path to the profiles file is unsafe (%w); %s", err, loadRemedy(err))
+}
+
+// refusePathLocked latches the refusal for relName until the next Load and
+// returns it. Caller holds s.mu.
+func (s *Store) refusePathLocked(relName string, err error) error {
+	if s.pathErrs == nil {
+		s.pathErrs = map[string]error{}
+	}
+	s.pathErrs[relName] = pathRefusal(relName, err)
+	return s.pathErrs[relName]
 }
 
 // writeRecencyLocked atomically writes the run-recency sidecar. This is the hot
@@ -568,13 +696,39 @@ type unsyncedFS struct{ filesystem.FileSystem }
 // a rename, so a torn write can never corrupt the destination — important
 // because the recency sidecar is written frequently. The temp name is random:
 // .firn comes from the repository, so a file or link already at a fixed name
-// would be written through. Caller holds s.mu.
+// would be written through.
+//
+// Every folder on the way must be a real directory and the destination absent
+// or a regular file (#691); a refusal latches for that file until the next
+// Load. A rename would replace a link at the destination rather than write
+// through it, but the store refuses it anyway, so a repository's link is never
+// silently swapped for a file. Caller holds s.mu.
 func (s *Store) atomicWriteLocked(relName string, data []byte) error {
-	dir := filepath.Join(s.workspaceRoot, ".firn")
-	if err := s.fs.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("creating .firn directory: %w", err)
+	if err := s.pathErrs[relName]; err != nil {
+		return err
 	}
-	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, filepath.Join(s.workspaceRoot, relName), data, fs.FileMode(0o644)); err != nil {
+	if int64(len(data)) > storeFileLimit {
+		return fmt.Errorf("%s would be larger than %d MiB, the most Firn reads or writes", relName, storeFileLimit>>20)
+	}
+	if err := s.checkDirsLocked(true); err != nil {
+		if errors.Is(err, filesystem.ErrUnsafePath) {
+			return s.refusePathLocked(relName, err)
+		}
+		// A workspace folder that no longer exists, or a .firn that could not
+		// be made; the wrapped error names the path.
+		return fmt.Errorf("preparing the folder for %s: %w", relName, err)
+	}
+	dest := filepath.Join(s.workspaceRoot, relName)
+	info, err := filesystem.Lstat(s.fs, dest)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		// Fail closed: a write must know what it would replace.
+		return fmt.Errorf("checking %s before writing: %w", relName, err)
+	case !info.Mode().IsRegular():
+		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
+	}
+	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, dest, data, fs.FileMode(0o644)); err != nil {
 		return fmt.Errorf("writing %s: %w", relName, err)
 	}
 	return nil

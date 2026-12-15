@@ -34,10 +34,8 @@ func newMockFSWithFiles() (*filesystem.Mock, map[string][]byte) {
 			files[path] = data
 			return nil
 		},
-		MkdirAllFunc: func(path string, perm fs.FileMode) error {
-			dirs[path] = true
-			return nil
-		},
+		StatFunc:     mockStat(files, dirs),
+		MkdirAllFunc: mockMkdirAll(dirs),
 		RenameFunc: func(oldpath, newpath string) error {
 			data, ok := files[oldpath]
 			if !ok {

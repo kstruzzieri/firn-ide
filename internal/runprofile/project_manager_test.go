@@ -28,6 +28,7 @@ func (e projDirEntry) Info() (fs.FileInfo, error) { return mockFileInfo{name: e.
 // newProjectTestFS derives ReadDir from the file map and serves
 // ReadFile/Write/Stat/Mkdir/Remove from the same map.
 func newProjectTestFS(files map[string][]byte) *filesystem.Mock {
+	dirs := map[string]bool{}
 	return &filesystem.Mock{
 		ReadFileFunc: func(path string) ([]byte, error) {
 			if d, ok := files[path]; ok {
@@ -39,13 +40,8 @@ func newProjectTestFS(files map[string][]byte) *filesystem.Mock {
 			files[path] = data
 			return nil
 		},
-		StatFunc: func(path string) (fs.FileInfo, error) {
-			if _, ok := files[path]; ok {
-				return mockFileInfo{name: path}, nil
-			}
-			return nil, fs.ErrNotExist
-		},
-		MkdirAllFunc: func(path string, perm fs.FileMode) error { return nil },
+		StatFunc:     mockStat(files, dirs),
+		MkdirAllFunc: mockMkdirAll(dirs),
 		RemoveFunc:   func(path string) error { delete(files, path); return nil },
 		ReadDirFunc: func(dir string) ([]fs.DirEntry, error) {
 			dir = strings.TrimSuffix(dir, "/")
