@@ -144,6 +144,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Workspace search no longer hangs or fills memory in a folder whose ignore file
+  is a named pipe, links to an endless device or is very large. Firn now reads
+  ignore files itself, leaves out one it cannot use and searches the rest of the
+  folder as usual. A `.gitignore` that links outside the opened folder no longer
+  hides files in search, as in the file tree, and neither does a `.gitignore`
+  above the repository, as in Git. (#741)
+
 - In a window too narrow to show Golem and Files side by side, screen readers
   now hear the outcome of **Check and use** from Try another model, and that
   the configuration was applied, after Firn returns to Retry. Showing the

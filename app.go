@@ -189,6 +189,9 @@ func NewApp() *App {
 	// Tracked files a .gitignore rule matches: the tree lists them (#536), and
 	// ripgrep searches them only when named.
 	app.searchManager.SetIncludes(app.dirReader.TrackedIgnoredFiles)
+	// ripgrep reads no ignore file itself (#741), so git names the ones besides
+	// .gitignore. The search's own time limit applies.
+	app.searchManager.SetIgnoreSources(app.gitService.IgnoreSources)
 	return app
 }
 
