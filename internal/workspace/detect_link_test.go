@@ -67,7 +67,7 @@ func TestDetectWorkspacesIgnoresManifestLinkedOutsideRepo(t *testing.T) {
 	}
 }
 
-func TestDetectWorkspacesStopsAtManifestLimit(t *testing.T) {
+func TestDetectWorkspacesStopsAtTheSizeLimit(t *testing.T) {
 	root := t.TempDir()
 	pad := func(size int) string {
 		body := make([]byte, size)
@@ -77,8 +77,8 @@ func TestDetectWorkspacesStopsAtManifestLimit(t *testing.T) {
 		copy(body, reactManifest)
 		return string(body)
 	}
-	writeManifest(t, filepath.Join(root, "full", "package.json"), pad(int(ManifestLimit)))
-	writeManifest(t, filepath.Join(root, "over", "package.json"), pad(int(ManifestLimit)+1))
+	writeManifest(t, filepath.Join(root, "full", "package.json"), pad(int(filesystem.RepoFileLimit)))
+	writeManifest(t, filepath.Join(root, "over", "package.json"), pad(int(filesystem.RepoFileLimit)+1))
 
 	if got := detectedType(t, root, "full"); got != TypeFrontend {
 		t.Errorf("at the limit: type = %q, want %q", got, TypeFrontend)

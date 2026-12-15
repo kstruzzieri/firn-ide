@@ -52,7 +52,7 @@ func hasPoetryMarker(root string) bool {
 }
 
 func pyprojectHasTable(root, table string) bool {
-	b, err := os.ReadFile(filepath.Join(root, "pyproject.toml"))
+	b, err := readConfig(filepath.Join(root, "pyproject.toml"))
 	if err != nil {
 		return false
 	}

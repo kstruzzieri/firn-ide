@@ -44,7 +44,7 @@ func TestReadFileWithinNeverFollowsAJunctionBelowRoot(t *testing.T) {
 
 	fsys := &readRecorder{OS: NewOS()}
 	data, err := ReadFileWithin(fsys, root, filepath.Join(root, "web", "Makefile"), withinLimit)
-	if err == nil || errors.Is(err, os.ErrNotExist) || data != nil || len(fsys.reads) != 0 {
-		t.Fatalf("ReadFileWithin = %q, %v after opening %q; want a refusal with nothing opened", data, err, fsys.reads)
+	if !errors.Is(err, ErrSymlinkRefused) || errors.Is(err, os.ErrNotExist) || data != nil || len(fsys.reads) != 0 {
+		t.Fatalf("ReadFileWithin = %q, %v after opening %q; want ErrSymlinkRefused with nothing opened", data, err, fsys.reads)
 	}
 }

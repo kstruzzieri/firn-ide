@@ -6,12 +6,17 @@ package pythonenv
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+
+	"firn/internal/filesystem"
 )
 
 // Env is the detected Python analysis environment for a project root.
@@ -40,10 +45,22 @@ func OSDeps() Deps {
 	return Deps{
 		Getenv:   os.Getenv,
 		Stat:     os.Stat,
-		ReadFile: os.ReadFile,
+		ReadFile: readConfig,
 		ReadDir:  os.ReadDir,
 		LookPath: exec.LookPath,
 	}
+}
+
+// readConfig reads a project's Python config. It follows links out of the
+// project: the language server reads the same files through the same links, so
+// refusing one here would only make the two disagree. A pipe or an endless file
+// is refused, and detection carries on as if the file were absent.
+func readConfig(path string) ([]byte, error) {
+	data, err := filesystem.ReadFileLinked(filesystem.NewOS(), path, filesystem.RepoFileLimit)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("lsp: python config %s was not read: %v", path, err)
+	}
+	return data, err
 }
 
 // Detect resolves the analysis environment for projectRoot.

@@ -240,7 +240,15 @@ Run recency is stored separately:
 
 ### Detection Reads
 
-Run-profile detection reads `package.json` and `Makefile`, and workspace detection reads `package.json` to tell Frontend from Node. Both come from the repository, so both use `filesystem.ReadFileWithin` with the opened folder as the boundary (#735): links are followed while the file they lead to is inside the opened folder, and the file must be a regular one of at most 8 MiB (`workspace.ManifestLimit`). The boundary is the opened folder rather than the detected workspace, so a package may link to a manifest at the repository root. A refused or unreadable manifest is skipped, the rest still loads, and the panel names it. Workspace detection stays quiet, because run-profile detection reads the same `package.json` and reports it. Every other recognized file is matched by name only and never opened.
+Run-profile detection reads `package.json` and `Makefile`, and workspace detection reads `package.json` to tell Frontend from Node. Both come from the repository, so both use `filesystem.ReadFileWithin` with the opened folder as the boundary (#735): links are followed while the file they lead to is inside the opened folder, and the file must be a regular one of at most 8 MiB (`filesystem.RepoFileLimit`). The boundary is the opened folder rather than the detected workspace, so a package may link to a manifest at the repository root. A refused or unreadable manifest is skipped, the rest still loads, and the panel names it. Workspace detection stays quiet, because run-profile detection reads the same `package.json` and reports it. Every other recognized file is matched by name only and never opened.
+
+Three other kinds of project file share that size limit. Their rules differ because of who else reads them:
+
+| File | Links | Named pipes | When it is refused |
+| --- | --- | --- | --- |
+| `.gitignore` (file tree) | Followed inside the opened folder (`ReadFileWithin`), as search's ripgrep does. Git follows none. | Refused | The tree lists what the rules would have hidden, and the log says why |
+| `.python-version`, `pyproject.toml`, `pyrightconfig.json` (Python detection) | Followed anywhere (`ReadFileLinked`), because the language server opens the same files through the same links | Refused | Detection carries on as if the file were absent, and the log says why |
+| Env files named by a run profile | Followed anywhere; the profile chose the path | Read, because 1Password mounts local `.env` files as pipes | The run does not start, and its error says why |
 
 ### Snapshot Hydration Contract
 

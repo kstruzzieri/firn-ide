@@ -314,6 +314,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file, is larger than 8 MiB or cannot be opened, and names it in the Run
   Profiles panel, where an unreadable manifest used to go unmentioned. (#735)
 
+- The file tree and Python setup no longer stall on a `.gitignore` or Python
+  config file that is a named pipe or links to an endless device. Firn now reads
+  at most 8 MiB of those files and of env files. A `.gitignore` linked from
+  outside the opened folder no longer hides files in the tree; Git does not
+  follow such links either. Env files can still be links or named pipes, such as
+  the ones 1Password mounts. (#735)
+
 - API keys added in Golem settings are stored in the system credential store
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
   Linux without a Secret Service, Settings warns that a key will be saved in

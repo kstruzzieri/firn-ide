@@ -58,11 +58,6 @@ var ignoredDirs = map[string]bool{
 	".firn":        true,
 }
 
-// ManifestLimit bounds each project manifest detection reads, here and for run
-// profiles. Real ones pass the 1 MiB that bounds .firn: GitLens' package.json is
-// 1.1 MB, and GCC's Makefile template is 2.4 MB (#735).
-const ManifestLimit int64 = 8 << 20
-
 // DetectWorkspaces scans a repo for focused workspaces. The synthetic "Project"
 // entry (whole repo, neutral accent) is always first. The repo root and its
 // subdirectories up to depth 2 are classified by marker files. Read-only.
@@ -194,7 +189,7 @@ func classifyDir(fsys filesystem.FileSystem, repoPath, dir string) (WorkspaceTyp
 // is not silent: run-profile detection reads the same file under the same rule
 // and shows why (Detector.readManifest).
 func packageHasFrontendDependency(fsys filesystem.FileSystem, repoPath, manifestPath string) bool {
-	data, err := filesystem.ReadFileWithin(fsys, repoPath, manifestPath, ManifestLimit)
+	data, err := filesystem.ReadFileWithin(fsys, repoPath, manifestPath, filesystem.RepoFileLimit)
 	if err != nil {
 		return false
 	}

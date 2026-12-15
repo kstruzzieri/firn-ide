@@ -7,6 +7,12 @@ import (
 	"path/filepath"
 )
 
+// RepoFileLimit bounds each file Firn reads from a repository to learn about the
+// project: manifests, .gitignore, Python config and env files. Real manifests
+// pass the 1 MiB that bounds .firn: GitLens' package.json is 1.1 MB, and GCC's
+// Makefile template is 2.4 MB (#735).
+const RepoFileLimit int64 = 8 << 20
+
 type limitedFileReader interface {
 	ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error)
 }
@@ -53,30 +59,80 @@ func ReadFileBounded(fsys FileSystem, path string, limit int64) ([]byte, fs.File
 // ponytail: the path is resolved and then read by path, so a process that swaps
 // a folder for a link in between still wins; repository content cannot.
 func ReadFileWithin(fsys FileSystem, root, path string, limit int64) ([]byte, error) {
-	if resolver, ok := fsys.(linkResolver); ok && crossesLink(fsys, root, path) {
-		// Only now, because on Windows EvalSymlinks fails on any path that
-		// crosses a junction: resolving every path would lose the plain files
-		// of a project kept under one. It also means a junction below root is
-		// refused, not followed.
-		resolved, err := resolver.EvalSymlinks(path)
+	if resolver, ok := fsys.(linkResolver); ok {
+		info, err := Lstat(fsys, path)
 		if err != nil {
 			return nil, err
 		}
-		if !holds(fsys, root, resolved) {
-			return nil, fmt.Errorf("%w: %s", ErrOutsideRoot, resolved)
+		// Plain paths are left alone, because on Windows EvalSymlinks fails on
+		// any path that crosses a junction: resolving every path would lose the
+		// plain files of a project kept under one. It also means a junction
+		// below root is refused, not followed.
+		if info.Mode()&fs.ModeSymlink != 0 || crossesLink(fsys, root, path) {
+			resolved, err := resolveLinks(fsys, resolver, path)
+			if err != nil {
+				return nil, err
+			}
+			if !holds(fsys, root, resolved) {
+				return nil, fmt.Errorf("%w: %s", ErrOutsideRoot, resolved)
+			}
+			path = resolved
 		}
-		path = resolved
 	}
-	data, _, err := ReadFileBounded(fsys, path, limit)
+	return readRepoFile(fsys, path, limit)
+}
+
+// ReadFileLinked reads path as ReadFileWithin does, but follows links wherever
+// they lead. It suits a file whose content Firn never shows and which another
+// program opens through the same link anyway.
+func ReadFileLinked(fsys FileSystem, path string, limit int64) ([]byte, error) {
+	if resolver, ok := fsys.(linkResolver); ok {
+		info, err := Lstat(fsys, path)
+		if err != nil {
+			return nil, err
+		}
+		// Folders on the way may be links: only the last name is opened without
+		// following. Resolving just when that one is a link keeps the files of a
+		// project under a Windows junction, as in ReadFileWithin.
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if path, err = resolveLinks(fsys, resolver, path); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return readRepoFile(fsys, path, limit)
+}
+
+// resolveLinks returns the file path leads to. Windows cannot resolve a path
+// that crosses a junction and calls the file missing; one that is there is
+// refused instead, because callers pass over a missing file without a word.
+func resolveLinks(fsys FileSystem, resolver linkResolver, path string) (string, error) {
+	resolved, err := resolver.EvalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+	if _, statErr := fsys.Stat(path); statErr == nil {
+		return "", fmt.Errorf("%w: %s: %v", ErrSymlinkRefused, path, err)
+	}
+	return "", err
+}
+
+// readRepoFile is ReadFileBounded for files that may sit in a cloud folder.
+// Windows marks a OneDrive file with a reparse point, which Go reports as
+// irregular and the bounded reader refuses. The bounded reader has by then ruled
+// out links and junctions, so this is the file itself and an ordinary open is
+// right; the recorded size still applies.
+func readRepoFile(fsys FileSystem, path string, limit int64) ([]byte, error) {
+	data, info, err := ReadFileBounded(fsys, path, limit)
+	if err != nil && info != nil && info.Mode().Type() == fs.ModeIrregular && info.Size() <= limit {
+		return fsys.ReadFile(path)
+	}
 	return data, err
 }
 
-// crossesLink reports whether path is a link, or anything between root and path
-// is not a real directory. It reports true when it cannot tell.
+// crossesLink reports whether anything between root and path is not a real
+// directory. It reports true when it cannot tell.
 func crossesLink(fsys FileSystem, root, path string) bool {
-	if info, err := Lstat(fsys, path); err != nil || info.Mode()&fs.ModeSymlink != 0 {
-		return true
-	}
 	root = filepath.Clean(root)
 	for dir := filepath.Dir(path); dir != root; dir = filepath.Dir(dir) {
 		info, err := Lstat(fsys, dir)

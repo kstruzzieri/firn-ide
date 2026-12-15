@@ -3,14 +3,21 @@ package runprofile
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+
+	"firn/internal/filesystem"
 )
 
 // ParseEnvFile reads a .env file and returns key-value pairs.
 // Supports: KEY=VALUE, # comments, blank lines, single/double quoted values,
 // export prefix (stripped). Lines without '=' are skipped.
-// Returns error if the file cannot be read.
+// Returns error if the file cannot be read or is over filesystem.RepoFileLimit.
+//
+// The profile names the file, so it may be a link, lie outside the project, or be
+// a named pipe, which is how 1Password mounts a local .env file. That rules out
+// the bounded reader the other repository files use; only the size is capped.
 func ParseEnvFile(path string) (map[string]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -19,7 +26,8 @@ func ParseEnvFile(path string) (map[string]string, error) {
 	defer func() { _ = f.Close() }()
 
 	env := make(map[string]string)
-	scanner := bufio.NewScanner(f)
+	limited := &io.LimitedReader{R: f, N: filesystem.RepoFileLimit + 1}
+	scanner := bufio.NewScanner(limited)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 
@@ -55,6 +63,9 @@ func ParseEnvFile(path string) (map[string]string, error) {
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("reading env file: %w", err)
+	}
+	if limited.N == 0 {
+		return nil, fmt.Errorf("reading env file: %s is larger than %d MiB", path, filesystem.RepoFileLimit>>20)
 	}
 
 	return env, nil

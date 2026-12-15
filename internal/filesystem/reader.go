@@ -349,11 +349,17 @@ func (d *DirectoryReader) scopeFor(root string) (listScope, error) {
 	return listScope{root: root, tracked: tracked}, nil
 }
 
-// loadGitignore reads the rules scoped to one directory.
-func (d *DirectoryReader) loadGitignore(path string) []ignoreRule {
+// loadGitignore reads the rules scoped to one directory of the tree at root. A
+// file that cannot be read hides nothing, so the tree shows more, not less. Git
+// follows no .gitignore link at all; ripgrep follows every one, so a link inside
+// root still applies here and the tree matches what search leaves out.
+func (d *DirectoryReader) loadGitignore(root, path string) []ignoreRule {
 	gitignorePath := filepath.Join(path, ".gitignore")
-	content, err := d.fs.ReadFile(gitignorePath)
+	content, err := ReadFileWithin(d.fs, root, gitignorePath, RepoFileLimit)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("firn: listing %s without its ignore rules: %s: %v", path, gitignorePath, err)
+		}
 		return nil
 	}
 
@@ -584,7 +590,7 @@ func (d *DirectoryReader) ReadDirectoryShallow(path string, rootPath string) ([]
 
 // readDirRecursive reads a directory recursively and returns FileEntry slice.
 func (d *DirectoryReader) readDirRecursive(path string, inheritedRules []ignoreRule, scope listScope) ([]FileEntry, error) {
-	local := d.loadGitignore(path)
+	local := d.loadGitignore(scope.root, path)
 	// Build on a fresh backing array. Reusing inheritedRules' array via
 	// append(inheritedRules, ...) would let each sibling recursion write local
 	// rules into the same spare capacity and clobber the previous sibling's.
@@ -618,7 +624,7 @@ func (d *DirectoryReader) readDirRecursive(path string, inheritedRules []ignoreR
 // is ignored and scope's exception set does not list it; a listed one marks
 // scope ignored, so path's listing holds only the set's paths.
 func (d *DirectoryReader) loadGitignoreRules(rootPath, path string, scope *listScope) ([]ignoreRule, bool) {
-	rules := d.loadGitignore(rootPath)
+	rules := d.loadGitignore(rootPath, rootPath)
 	rel, err := filepath.Rel(rootPath, path)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return rules, false
@@ -633,7 +639,7 @@ func (d *DirectoryReader) loadGitignoreRules(rootPath, path string, scope *listS
 			}
 			scope.ignored = true
 		}
-		rules = append(rules, d.loadGitignore(current)...)
+		rules = append(rules, d.loadGitignore(rootPath, current)...)
 	}
 	return rules, false
 }

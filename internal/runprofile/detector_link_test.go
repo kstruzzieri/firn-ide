@@ -2,7 +2,6 @@ package runprofile
 
 import (
 	"firn/internal/filesystem"
-	"firn/internal/workspace"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -176,7 +175,7 @@ func TestDetectionLinkToNothingIsSilent(t *testing.T) {
 func TestDetectionNoticeNamesOversizedManifestAndClears(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "Makefile")
-	over := "big:\n" + strings.Repeat("#", int(workspace.ManifestLimit))
+	over := "big:\n" + strings.Repeat("#", int(filesystem.RepoFileLimit))
 	writeDetectFile(t, path, over)
 	m := loadRealProject(t, root)
 
@@ -206,5 +205,25 @@ func TestDetectionNoticeNamesOversizedManifestAndClears(t *testing.T) {
 	}
 	if names := loadedNames(m); !strings.Contains(names, "make small") {
 		t.Errorf("the fixed Makefile was not detected: %s", names)
+	}
+}
+
+// unresolvableFS resolves links as Windows does where a junction is on the way.
+type unresolvableFS struct{ *filesystem.OS }
+
+func (unresolvableFS) EvalSymlinks(string) (string, error) { return "", os.ErrNotExist }
+
+func TestDetectionNoticeExplainsAnUnresolvableLink(t *testing.T) {
+	root := t.TempDir()
+	writeDetectFile(t, filepath.Join(root, "rules.mk"), "build:\n")
+	linkDetectFile(t, "rules.mk", filepath.Join(root, "Makefile"))
+
+	m := NewProjectManager(unresolvableFS{filesystem.NewOS()}, root)
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	w := m.Snapshot().LoadWarnings
+	if want := "Makefile was not read because it is reached through a link or junction Firn cannot resolve"; len(w) != 1 || !strings.Contains(w[0], want) {
+		t.Errorf("notice = %q, want one containing %q", w, want)
 	}
 }

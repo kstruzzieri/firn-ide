@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"firn/internal/filesystem"
-	"firn/internal/workspace"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -164,11 +163,11 @@ var npmLifecycleScripts = map[string]bool{
 }
 
 // readManifest reads a project manifest, which comes from the repository: only a
-// regular file of at most workspace.ManifestLimit bytes, inside the opened
+// regular file of at most filesystem.RepoFileLimit bytes, inside the opened
 // folder once its links are followed (#735). Anything else is recorded in
 // d.readFailures and reported as ok=false.
 func (d *Detector) readManifest(path string) (data []byte, ok bool) {
-	data, err := filesystem.ReadFileWithin(d.fs, d.openedRoot, path, workspace.ManifestLimit)
+	data, err := filesystem.ReadFileWithin(d.fs, d.openedRoot, path, filesystem.RepoFileLimit)
 	if err == nil {
 		return data, true
 	}
@@ -176,8 +175,10 @@ func (d *Detector) readManifest(path string) (data []byte, ok bool) {
 	switch {
 	case errors.Is(err, filesystem.ErrOutsideRoot):
 		reason = "it leads outside the opened folder; replace the link with a file, or open the folder that holds its target"
+	case errors.Is(err, filesystem.ErrSymlinkRefused):
+		reason = "it is reached through a link or junction Firn cannot resolve"
 	case errors.Is(err, filesystem.ErrFileTooLarge):
-		reason = fmt.Sprintf("it is larger than %d MiB", workspace.ManifestLimit>>20)
+		reason = fmt.Sprintf("it is larger than %d MiB", filesystem.RepoFileLimit>>20)
 	case errors.Is(err, filesystem.ErrPathTypeMismatch):
 		reason = "it is not a regular file"
 	}

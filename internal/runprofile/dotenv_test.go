@@ -3,7 +3,10 @@ package runprofile
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"firn/internal/filesystem"
 )
 
 func writeTempEnv(t *testing.T, content string) string {
@@ -154,5 +157,29 @@ func TestParseEnvFile_EmptyValue(t *testing.T) {
 	}
 	if env["KEY"] != "" {
 		t.Errorf("KEY = %q, want empty string", env["KEY"])
+	}
+}
+
+func TestParseEnvFile_AcceptsAFileAtTheLimit(t *testing.T) {
+	line := "#" + strings.Repeat("x", 1022) + "\n"
+	body := "KEY=VALUE\n" + strings.Repeat(line, int(filesystem.RepoFileLimit)/len(line))
+	body = body[:filesystem.RepoFileLimit]
+
+	if env, err := ParseEnvFile(writeTempEnv(t, body)); err != nil || env["KEY"] != "VALUE" {
+		t.Errorf("file at the limit = %v, %v; want KEY=VALUE", env, err)
+	}
+	if env, err := ParseEnvFile(writeTempEnv(t, body+"\n")); err == nil || env != nil {
+		t.Errorf("file over the limit = %v, %v; want an error", env, err)
+	}
+}
+
+// The profile names the file, so one kept outside the project is allowed.
+func TestParseEnvFile_FollowsLinks(t *testing.T) {
+	link := filepath.Join(t.TempDir(), ".env")
+	if err := os.Symlink(writeTempEnv(t, "KEY=VALUE\n"), link); err != nil {
+		t.Skipf("cannot create links here: %v", err)
+	}
+	if env, err := ParseEnvFile(link); err != nil || env["KEY"] != "VALUE" {
+		t.Errorf("linked env file = %v, %v; want KEY=VALUE", env, err)
 	}
 }

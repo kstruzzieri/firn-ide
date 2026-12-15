@@ -187,3 +187,83 @@ func TestReadFileWithinRefusesLinksUnderARelativeRoot(t *testing.T) {
 		t.Fatalf("ReadFileWithin = %q, %v; want nil, ErrOutsideRoot", data, err)
 	}
 }
+
+// decoratedFS reports every file as a Windows cloud placeholder reads: the
+// bounded reader hands back its ModeIrregular metadata and refuses it, while an
+// ordinary open works.
+type decoratedFS struct {
+	*OS
+	size int64
+}
+
+func (d decoratedFS) ReadFileLimited(path string, _ int64) ([]byte, fs.FileInfo, error) {
+	return nil, &mockFileInfo{mode: fs.ModeIrregular, size: d.size}, ErrPathTypeMismatch
+}
+
+// Windows gives a OneDrive file a reparse point, and Go calls it irregular. It
+// is still the file itself, and projects are kept in OneDrive folders.
+func TestReadFileWithinReadsCloudPlaceholders(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Makefile")
+	writeWithin(t, path, "body")
+
+	if data, err := ReadFileWithin(decoratedFS{NewOS(), 4}, root, path, withinLimit); err != nil || string(data) != "body" {
+		t.Errorf("placeholder = %q, %v; want body, nil", data, err)
+	}
+	if data, err := ReadFileWithin(decoratedFS{NewOS(), withinLimit + 1}, root, path, withinLimit); err == nil || data != nil {
+		t.Errorf("placeholder over the limit = %q, %v; want a refusal", data, err)
+	}
+}
+
+func TestReadFileLinkedFollowsLinksAnywhere(t *testing.T) {
+	base := t.TempDir()
+	writeWithin(t, filepath.Join(base, "shared", "pyproject.toml"), "body")
+	writeWithin(t, filepath.Join(base, "shared", "over"), string(make([]byte, withinLimit+1)))
+	linkWithin(t, filepath.Join(base, "shared", "pyproject.toml"), filepath.Join(base, "repo", "file"))
+	linkWithin(t, filepath.Join(base, "shared"), filepath.Join(base, "repo", "dir"))
+	linkWithin(t, "nowhere", filepath.Join(base, "repo", "dangling"))
+
+	for _, name := range []string{"file", filepath.Join("dir", "pyproject.toml")} {
+		data, err := ReadFileLinked(NewOS(), filepath.Join(base, "repo", name), withinLimit)
+		if err != nil || string(data) != "body" {
+			t.Errorf("%s = %q, %v; want body, nil", name, data, err)
+		}
+	}
+	for name, want := range map[string]error{
+		filepath.Join("dir", "over"): ErrFileTooLarge,
+		"dir":                        ErrPathTypeMismatch,
+		"dangling":                   fs.ErrNotExist,
+		"absent":                     fs.ErrNotExist,
+	} {
+		if _, err := ReadFileLinked(NewOS(), filepath.Join(base, "repo", name), withinLimit); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", name, err, want)
+		}
+	}
+}
+
+// junctionFS resolves links as Windows does below a junction: the file opens,
+// but EvalSymlinks says it does not exist.
+type junctionFS struct{ *OS }
+
+func (junctionFS) EvalSymlinks(string) (string, error) { return "", fs.ErrNotExist }
+
+// Callers skip a missing file without a word, so a file that is there but cannot
+// be resolved must not look missing.
+func TestUnresolvableLinkIsRefusedNotMissing(t *testing.T) {
+	root := t.TempDir()
+	writeWithin(t, filepath.Join(root, "real"), "body")
+	linkWithin(t, "real", filepath.Join(root, "link"))
+	linkWithin(t, "nowhere", filepath.Join(root, "dangling"))
+
+	for reader, read := range map[string]func(path string) ([]byte, error){
+		"ReadFileWithin": func(path string) ([]byte, error) { return ReadFileWithin(junctionFS{NewOS()}, root, path, withinLimit) },
+		"ReadFileLinked": func(path string) ([]byte, error) { return ReadFileLinked(junctionFS{NewOS()}, path, withinLimit) },
+	} {
+		if _, err := read(filepath.Join(root, "link")); !errors.Is(err, ErrSymlinkRefused) || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v, want ErrSymlinkRefused and not ErrNotExist", reader, err)
+		}
+		if _, err := read(filepath.Join(root, "dangling")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s dangling: %v, want ErrNotExist", reader, err)
+		}
+	}
+}
