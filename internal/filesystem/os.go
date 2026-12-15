@@ -21,6 +21,33 @@ func (o *OS) ReadDir(path string) ([]fs.DirEntry, error) {
 	return os.ReadDir(path)
 }
 
+// dirBatch is how many entries ReadDirBatches hands over at a time.
+const dirBatch = 1024
+
+// ReadDirBatches hands visit the entries of path in batches, in no particular
+// order, and stops at visit's first error.
+func (o *OS) ReadDirBatches(path string, visit func([]fs.DirEntry) error) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		entries, err := dir.ReadDir(dirBatch)
+		if len(entries) > 0 {
+			if err := visit(entries); err != nil {
+				return err
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 func (o *OS) ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }

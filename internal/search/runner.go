@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"firn/internal/filesystem"
 	"firn/internal/loginenv"
 )
 
@@ -68,34 +70,27 @@ func isMissingTool(err error) bool {
 // Order:
 //  1. --no-config: ignore user-level ripgrep configuration so our flags are
 //     authoritative.
-//  2. --no-require-git: honor .gitignore / .ignore even when the search root
-//     is not inside a Git repository. Firn IDE workspaces commonly target
-//     plain folders; without this flag ripgrep silently disables ignore rules
-//     for non-Git roots and surfaces files the user expects to be hidden.
+//  2. --no-ignore: ripgrep reads no ignore file on its own. It would follow any
+//     link, read without a limit and wait on a named pipe, and the files come
+//     from the repository (#741). Firn reads them (filesystem.ReadSearchRules)
+//     and passes the rules in ignoreFiles, later ones winning.
 //  3. --json, --line-number, --column, --color=never: stable parsing contract.
 //  4. Hidden folders (#450): --glob exclusions for .git, .hg and .svn, then
 //     --hidden when IncludeHidden, otherwise --glob '!.*/'.
 //  5. Mode flags: --fixed-strings, --case-sensitive/--ignore-case, --word-regexp.
 //  6. --regexp <query>: query is its own argv element; leading "-" is safe.
 //  7. -- <paths...>: end-of-options sentinel so paths starting with "-" are
-//     safe. paths defaults to the search root. runRipgrep also names files
-//     ripgrep must search although an ignore rule matches them, the tracked
-//     files of #536: ripgrep always searches a path named on its command line.
-func buildArgs(req SearchRequest, paths ...string) []string {
-	if len(paths) == 0 {
-		paths = []string{req.Root}
-	}
-	args := make([]string, 0, 22+len(paths))
+//     safe. They are the searched folder and the files ripgrep must search
+//     although an ignore rule matches them, the tracked files of #536: ripgrep
+//     always searches a path named on its command line.
+func buildArgs(req SearchRequest, ignoreFiles []string, paths ...string) []string {
+	args := make([]string, 0, 24+2*len(ignoreFiles)+len(paths))
 	args = append(args,
 		// Ignore any user-level ripgrep config file so our explicit flags
 		// are authoritative. Without this, a stray RIPGREP_CONFIG_PATH or
 		// ~/.ripgreprc could change case behavior, ignore rules, etc.
 		"--no-config",
-		// Apply .gitignore / .ignore even outside a Git repo so workspaces
-		// rooted at a plain folder still hide ignored files. Without this,
-		// ripgrep requires the root to be inside a .git tree before it
-		// honors any ignore rules at all.
-		"--no-require-git",
+		"--no-ignore",
 		"--json",
 		"--line-number",
 		"--column",
@@ -108,6 +103,13 @@ func buildArgs(req SearchRequest, paths ...string) []string {
 		"--glob", "!.hg",
 		"--glob", "!.svn",
 	)
+	for _, file := range ignoreFiles {
+		args = append(args, "--ignore-file", file)
+	}
+	if len(ignoreFiles) > 0 {
+		// The searched folder may hold the temporary one.
+		args = append(args, "--glob", "!"+filepath.Base(filepath.Dir(ignoreFiles[0]))+"/")
+	}
 	if req.Options.IncludeHidden {
 		args = append(args, "--hidden")
 	} else {
@@ -163,11 +165,12 @@ func argsSize(args []string) int {
 }
 
 // includeBudget is the room one pass has for include paths: the command-line
-// budget less the binary and everything else buildArgs puts on the line,
-// root and query included. It can be negative for a query too long to search
-// at all; includeBatches then gives each path a pass of its own.
-func includeBudget(bin string, req SearchRequest) int {
-	return commandLineBudget - argsSize([]string{bin}) - argsSize(buildArgs(req))
+// budget less the binary and everything else buildArgs puts on the first
+// pass's line: rules, searched folder and query included. It can be negative
+// for a query too long to search at all; includeBatches then gives each path a
+// pass of its own.
+func includeBudget(bin string, req SearchRequest, ignoreFiles []string, folder string) int {
+	return commandLineBudget - argsSize([]string{bin}) - argsSize(buildArgs(req, ignoreFiles, folder))
 }
 
 // includeBatches splits include into groups whose argsSize stays within
@@ -191,6 +194,34 @@ func includeBatches(include []string, budget int) [][]string {
 	return batches
 }
 
+// writeIgnoreFiles stores each group of rules in a file of its own for ripgrep
+// to read, all in one temporary folder, and returns their paths and what
+// removes them.
+func writeIgnoreFiles(groups []string) (files []string, remove func(), err error) {
+	if len(groups) == 0 {
+		return nil, func() {}, nil
+	}
+	// In full: ripgrep runs in another folder.
+	temp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp(temp, ".firn-search-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	remove = func() { _ = os.RemoveAll(dir) }
+	for i, group := range groups {
+		file := filepath.Join(dir, fmt.Sprintf("rules-%d", i))
+		if err := os.WriteFile(file, []byte(group), 0o600); err != nil {
+			remove()
+			return nil, nil, err
+		}
+		files = append(files, file)
+	}
+	return files, remove, nil
+}
+
 // runOutcome captures the terminal state of one rg invocation.
 type runOutcome struct {
 	Truncated bool
@@ -203,14 +234,17 @@ type runOutcome struct {
 //
 // include names files to search although an ignore rule matches them. They
 // ride in batches sized to the command-line budget (includeBatches): the
-// first pass searches the root and the first batch, each later pass one batch. The passes share one timeout, one
-// MatchCap and one duplicate-line guard, and the first failure ends the run.
+// first pass searches the root and the first batch, each later pass one batch.
+// The passes share one MatchCap and one duplicate-line guard, and the first
+// failure ends the run. One timeout covers them and reading the ignore rules.
+//
+// globalExcludes, which may be nil, names the user's global excludes file.
 //
 // The context owned by the caller controls cancelation. When ctx is canceled
 // before rg finishes, runRipgrep returns errCanceled. Process group
 // cleanup is delegated to exec.CommandContext + Wait; exec.CommandContext
 // already kills the child process on context expiry on all supported OSes.
-func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
+func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, globalExcludes func(ctx context.Context, root string) string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
 	// ripgrep is looked up on the user's login PATH (#562).
 	if loginenv.WaitContext(ctx) != nil {
 		return runOutcome{Err: errCanceled}
@@ -223,17 +257,36 @@ func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, includ
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
+	excludes := ""
+	if globalExcludes != nil {
+		excludes = globalExcludes(runCtx, req.Root)
+	}
+	rules, err := filesystem.ReadSearchRules(runCtx, filesystem.NewOS(), req.Root, req.Options.IncludeHidden, excludes)
+	if ctx.Err() != nil {
+		return runOutcome{Err: errCanceled}
+	}
+	if err != nil {
+		return runOutcome{Err: fmt.Errorf("search timed out after %s while reading ignore rules", cfg.Timeout)}
+	}
+	ignoreFiles, removeIgnoreFiles, err := writeIgnoreFiles(rules.Groups)
+	if err != nil {
+		return runOutcome{Err: fmt.Errorf("store ignore rules: %w", err)}
+	}
+	defer removeIgnoreFiles()
+
 	run := &ripgrepRun{
 		ctx:      ctx,
 		runCtx:   runCtx,
 		cancel:   cancel,
 		cfg:      cfg,
 		bin:      bin,
+		root:     req.Root,
+		rules:    rules,
 		onMatch:  onMatch,
 		lastLine: make(map[string]int),
 	}
-	batches := includeBatches(include, includeBudget(bin, req))
-	paths := []string{req.Root}
+	batches := includeBatches(include, includeBudget(bin, req, ignoreFiles, rules.Path))
+	paths := []string{rules.Path}
 	if len(batches) > 0 {
 		paths = append(paths, batches[0]...)
 	}
@@ -243,11 +296,15 @@ func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, includ
 		if ctx.Err() != nil {
 			return runOutcome{Truncated: run.truncated, Err: errCanceled}
 		}
-		outcome := run.pass(buildArgs(req, paths...))
+		if runCtx.Err() != nil {
+			return runOutcome{Truncated: run.truncated, Err: fmt.Errorf("search timed out after %s", cfg.Timeout)}
+		}
+		outcome := run.pass(buildArgs(req, ignoreFiles, paths...))
 		if outcome.Err != nil || run.canceledAfterCap || i+1 >= len(batches) {
 			return outcome
 		}
-		paths = batches[i+1]
+		// Only named files are left, and ripgrep applies no rule to those.
+		paths, ignoreFiles = batches[i+1], nil
 	}
 }
 
@@ -257,6 +314,8 @@ type ripgrepRun struct {
 	cancel      context.CancelFunc
 	cfg         runnerConfig
 	bin         string
+	root        string
+	rules       filesystem.SearchRules
 	onMatch     func(filePath string, m LineMatch) bool
 
 	collected        int
@@ -271,14 +330,22 @@ type ripgrepRun struct {
 	lastLine map[string]int
 }
 
+// absolute is the path of a file ripgrep reports. It names a file it walked to
+// from the folder it was given, "./app/a.go", and a named one as named.
+func (r *ripgrepRun) absolute(path string) string {
+	if rel, walked := strings.CutPrefix(path, r.rules.Path); walked {
+		return filepath.Join(r.root, rel)
+	}
+	return path
+}
+
 // pass runs one ripgrep process with args and classifies how it ended.
 func (r *ripgrepRun) pass(args []string) runOutcome {
 	ctx, runCtx, cfg := r.ctx, r.runCtx, r.cfg
 	cmd := exec.CommandContext(runCtx, r.bin, args...)
-	// Intentionally do not set cmd.Dir: we always pass an absolute search
-	// root as a positional argument, and ripgrep emits absolute paths in
-	// that mode. Setting Dir would couple ripgrep's CWD to the search root
-	// and could surprise downstream tooling that inspects relative paths.
+	// ripgrep applies --ignore-file rules from the folder it runs in, and only
+	// to relative paths in version 13. absolute turns its answers back.
+	cmd.Dir = r.rules.Base
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -307,6 +374,7 @@ func (r *ripgrepRun) pass(args []string) runOutcome {
 		r.cancel()
 	}
 	parseErr := parseEvents(stdout, func(filePath string, m LineMatch) bool {
+		filePath = r.absolute(filePath)
 		if last, seen := r.lastLine[filePath]; seen && m.Line <= last {
 			return true
 		}

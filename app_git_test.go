@@ -1000,8 +1000,56 @@ func TestWorkspace_FolderGitCannotListStillListsAndSearches(t *testing.T) {
 	}
 }
 
+// TestSearchWorkspace_AppliesGitsOtherIgnoreFiles (#741): ripgrep no longer
+// finds the user's global excludes and the repository's info/exclude by itself,
+// so the app names them. The repository's top folder ends the search for parent
+// .gitignore files: the "*" above it is another repository's, such as one that
+// keeps a home folder's dotfiles.
+func TestSearchWorkspace_AppliesGitsOtherIgnoreFiles(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skipf("ripgrep not installed: %v", err)
+	}
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(home, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("gitconfig", "[core]\n\texcludesFile = "+filepath.ToSlash(filepath.Join(home, "excludes"))+"\n")
+	write("excludes", "global.txt\n")
+	write(".gitignore", "*\n")
+	for _, name := range []string{"a.txt", "global.txt", "private.txt", "dist/built.txt"} {
+		write("repo/front/"+name, "needle\n")
+	}
+	write("repo/.gitignore", "/front/dist/\n")
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = repo
+	cmd.Env = isolatedGitEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	write("repo/.git/info/exclude", "/front/private.txt\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+
+	resp := NewApp().SearchWorkspace(search.SearchRequest{RequestID: "741", Root: filepath.Join(repo, "front"), Query: "needle"})
+	if resp.Status != search.StatusSuccess || resp.TotalFiles != 1 || resp.Files[0].RelativePath != "a.txt" {
+		t.Fatalf("search = %+v, want only a.txt", resp)
+	}
+}
+
 func TestWorkspace_MissingGitStillListsAndSearches(t *testing.T) {
 	root, bin := t.TempDir(), t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
 	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("needle\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1030,6 +1078,21 @@ func TestWorkspace_MissingGitStillListsAndSearches(t *testing.T) {
 	response := app.SearchWorkspace(search.SearchRequest{RequestID: "missing-git", Root: root, Query: "needle"})
 	if response.Status != search.StatusSuccess || response.TotalFiles != 1 || response.Files[0].RelativePath != "a.txt" {
 		t.Fatalf("search without Git = %+v, want one match in a.txt", response)
+	}
+
+	// ripgrep used to read the user's custom excludes even without git (#741).
+	for path, body := range map[string]string{
+		filepath.Join(home, ".gitconfig"): "[core]\n\texcludesFile = ~/custom\n",
+		filepath.Join(home, "custom"):     "debug.log\n",
+		filepath.Join(root, "debug.log"):  "needle\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response = app.SearchWorkspace(search.SearchRequest{RequestID: "missing-git-excludes", Root: root, Query: "needle"})
+	if response.Status != search.StatusSuccess || response.TotalFiles != 1 || response.Files[0].RelativePath != "a.txt" {
+		t.Errorf("SearchWorkspace without Git using ~/custom = %+v, want only a.txt", response)
 	}
 }
 

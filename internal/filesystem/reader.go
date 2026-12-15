@@ -351,8 +351,8 @@ func (d *DirectoryReader) scopeFor(root string) (listScope, error) {
 
 // loadGitignore reads the rules scoped to one directory of the tree at root. A
 // file that cannot be read adds none; rules from the folders above still apply.
-// Git follows no .gitignore link and search's ripgrep follows every one. Here a
-// link counts while it stays inside root.
+// Git follows no .gitignore link. Here one counts while it stays inside root, as
+// in search (ReadSearchRules).
 func (d *DirectoryReader) loadGitignore(root, path string) []ignoreRule {
 	gitignorePath := filepath.Join(path, ".gitignore")
 	content, err := ReadFileWithin(d.fs, root, gitignorePath, RepoFileLimit)
