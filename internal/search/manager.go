@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"firn/internal/filesystem"
 )
 
 // Manager owns active search request lifecycles. The Wails App layer holds
@@ -36,6 +38,10 @@ type Manager struct {
 	// an ignore rule matches them: the tracked, ignored files of #536, left
 	// out of hidden folders as the request's IncludeHidden says (#450).
 	includes func(root string, includeHidden bool) ([]string, error)
+
+	// ignoreSources, when set, names the user's global excludes and the
+	// repository's info/exclude and top folder for a search root.
+	ignoreSources func(ctx context.Context, root string) filesystem.IgnoreSources
 }
 
 // SetIncludes installs the function that names, for a search root, the files
@@ -43,6 +49,13 @@ type Manager struct {
 // the first Search.
 func (m *Manager) SetIncludes(includes func(root string, includeHidden bool) ([]string, error)) {
 	m.includes = includes
+}
+
+// SetIgnoreSources installs the function that names what git adds to the ignore
+// files for a search root. Without it a search still applies the ignore files
+// themselves. Call it before the first Search.
+func (m *Manager) SetIgnoreSources(sources func(ctx context.Context, root string) filesystem.IgnoreSources) {
+	m.ignoreSources = sources
 }
 
 // activeRun is the bookkeeping entry for a single in-flight rg invocation.
@@ -136,7 +149,7 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		return true
 	}
 
-	outcome := runRipgrep(runCtx, m.cfg, req, include, collector)
+	outcome := runRipgrep(runCtx, m.cfg, req, include, m.ignoreSources, collector)
 
 	switch {
 	case errors.Is(outcome.Err, errCanceled):

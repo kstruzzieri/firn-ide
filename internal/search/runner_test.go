@@ -21,9 +21,9 @@ import (
 func TestBuildArgs(t *testing.T) {
 	// #450: version-control metadata is never searched, and with hidden
 	// folders hidden no dot-folder is, even one an ignore file whitelists.
-	vcs := []string{"--glob", "!.git", "--glob", "!.hg", "--glob", "!.svn"}
+	vcs := []string{"--glob", "!.git", "--glob", "!.hg", "--glob", "!.svn", "--glob", "!.firn-search-*"}
 	head := func(hidden ...string) []string {
-		args := []string{"--no-config", "--no-require-git", "--json", "--line-number", "--column", "--color", "never"}
+		args := []string{"--no-config", "--no-ignore", "--json", "--line-number", "--column", "--color", "never"}
 		args = append(args, vcs...)
 		if len(hidden) == 0 {
 			hidden = []string{"--glob", "!.*/"}
@@ -33,6 +33,7 @@ func TestBuildArgs(t *testing.T) {
 	cases := []struct {
 		name    string
 		req     SearchRequest
+		rules   []string // files of ignore rules
 		include []string // the paths after --; empty means the root
 		want    []string
 	}{
@@ -101,6 +102,18 @@ func TestBuildArgs(t *testing.T) {
 			),
 		},
 		{
+			// #741: ripgrep reads no ignore file but these.
+			name:  "ignore-rules",
+			req:   SearchRequest{Root: "/r", Query: "needle"},
+			rules: []string{"/tmp/rules-0", "/tmp/rules-1"},
+			want: append(append(append([]string{}, head()[:len(head())-2]...),
+				"--ignore-file", "/tmp/rules-0", "--ignore-file", "/tmp/rules-1", "--glob", "!.*/"),
+				"--fixed-strings", "--ignore-case",
+				"--regexp", "needle",
+				"--", "/r",
+			),
+		},
+		{
 			name: "include-hidden-searches-dot-folders",
 			req:  SearchRequest{Root: "/r", Query: "needle", Options: SearchOptions{IncludeHidden: true}},
 			want: append(head("--hidden"),
@@ -113,7 +126,11 @@ func TestBuildArgs(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := buildArgs(tc.req, tc.include...)
+			paths := tc.include
+			if len(paths) == 0 {
+				paths = []string{tc.req.Root}
+			}
+			got := buildArgs(tc.req, tc.rules, paths...)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("buildArgs:\n got %#v\nwant %#v", got, tc.want)
 			}
@@ -162,15 +179,15 @@ func TestIncludeBatches(t *testing.T) {
 // long query leaves less room for them.
 func TestIncludeBudget(t *testing.T) {
 	req := SearchRequest{Root: "/r", Query: "needle"}
-	short := includeBudget("/bin/rg", req)
+	short := includeBudget("/bin/rg", req, nil, req.Root)
 	req.Query = strings.Repeat("q", 20000)
-	long := includeBudget("/bin/rg", req)
+	long := includeBudget("/bin/rg", req, nil, req.Root)
 	if short <= 0 || short > commandLineBudget || short-long != 20000-len("needle") {
 		t.Fatalf("includeBudget = %d for a short query, %d for a 20,000-byte one; want the difference to be the query growth", short, long)
 	}
 	// Windows escapes each quote with a backslash.
 	req.Query = strings.Repeat(`"`, 3000)
-	if quoted := includeBudget("/bin/rg", req); short-quoted != 2*3000-len("needle") {
+	if quoted := includeBudget("/bin/rg", req, nil, req.Root); short-quoted != 2*3000-len("needle") {
 		t.Fatalf("includeBudget = %d for 3,000 quotes, want %d: each takes two bytes once escaped", quoted, short-(2*3000-len("needle")))
 	}
 }
@@ -299,7 +316,8 @@ func TestRunRipgrepCancelsProcessAtMatchCap(t *testing.T) {
 	outcome := runRipgrep(
 		context.Background(),
 		runnerConfig{MatchCap: matchCap, Timeout: time.Minute},
-		SearchRequest{RequestID: "cap", Root: "/tmp", Query: "needle"},
+		SearchRequest{RequestID: "cap", Root: dir, Query: "needle"},
+		nil,
 		nil,
 		func(string, LineMatch) bool { delivered++; return true },
 	)
@@ -523,7 +541,7 @@ func TestRunRipgrepWaitsForTheLoginEnvironment(t *testing.T) {
 	loginenvtest.Start(t, 500*time.Millisecond, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	outcome := runRipgrep(context.Background(), runnerConfig{MatchCap: 10, Timeout: 10 * time.Second},
-		SearchRequest{RequestID: "login-env", Root: t.TempDir(), Query: "needle"}, nil,
+		SearchRequest{RequestID: "login-env", Root: t.TempDir(), Query: "needle"}, nil, nil,
 		func(string, LineMatch) bool { return true })
 
 	if outcome.Err != nil {
@@ -547,7 +565,7 @@ func TestRunRipgrepCanceledWhileWaitingForTheLoginEnvironment(t *testing.T) {
 
 	began := time.Now()
 	outcome := runRipgrep(ctx, runnerConfig{MatchCap: 10, Timeout: 10 * time.Second},
-		SearchRequest{RequestID: "canceled", Root: t.TempDir(), Query: "needle"}, nil,
+		SearchRequest{RequestID: "canceled", Root: t.TempDir(), Query: "needle"}, nil, nil,
 		func(string, LineMatch) bool { return true })
 
 	if !errors.Is(outcome.Err, errCanceled) {

@@ -1,0 +1,210 @@
+package search
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"firn/internal/filesystem"
+)
+
+// ignoreSourcesAre stands in for git's answer about the opened folder.
+func ignoreSourcesAre(sources filesystem.IgnoreSources) func(context.Context, string) filesystem.IgnoreSources {
+	return func(context.Context, string) filesystem.IgnoreSources { return sources }
+}
+
+// Rules from the folders above the opened one apply as ripgrep applied them,
+// and results keep the opened folder's own paths although ripgrep now runs
+// from the repository's top.
+func TestManager_ParentRulesAndResultPaths(t *testing.T) {
+	requireRipgrep(t)
+	top := withWorkspace(t, map[string]string{
+		".gitignore":           "/front/dist\nnode_modules/\n",
+		"front/a.txt":          "needle\n",
+		"front/src/b.txt":      "needle\n",
+		"front/dist/c.txt":     "needle\n",
+		"front/node_modules/d": "needle\n",
+		"back/e.txt":           "needle\n",
+	})
+	root := filepath.Join(top, "front")
+	mgr := NewManager()
+	mgr.SetIgnoreSources(ignoreSourcesAre(filesystem.IgnoreSources{Top: top}))
+
+	resp := mgr.Search(context.Background(), SearchRequest{RequestID: "p", Root: root, Query: "needle"})
+	got := map[string]string{}
+	for _, file := range resp.Files {
+		got[file.RelativePath] = file.Path
+	}
+	want := map[string]string{"a.txt": filepath.Join(root, "a.txt"), "src/b.txt": filepath.Join(root, "src", "b.txt")}
+	if resp.Status != StatusSuccess || len(got) != len(want) || got["a.txt"] != want["a.txt"] || got["src/b.txt"] != want["src/b.txt"] {
+		t.Fatalf("status %s (%s), files %v, want %v", resp.Status, resp.Message, got, want)
+	}
+}
+
+// A link in the opened folder hides files only while it leads to a file inside
+// that folder, as in the file tree.
+func TestManager_LinkedIgnoreFile(t *testing.T) {
+	requireRipgrep(t)
+	above := withWorkspace(t, map[string]string{
+		"outside": "a.txt\n", "repo/inside": "b.txt\n", "repo/a.txt": "needle\n", "repo/b.txt": "needle\n", "repo/c.txt": "needle\n",
+	})
+	root := filepath.Join(above, "repo")
+	for target, want := range map[string][]string{"inside": {"a.txt", "c.txt"}, filepath.Join("..", "outside"): {"a.txt", "b.txt", "c.txt"}} {
+		link := filepath.Join(root, ".gitignore")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("cannot create a symbolic link: %v", err)
+		}
+		if got := searchedFiles(t, NewManager(), root, SearchOptions{}); !slices.Equal(got, want) {
+			t.Errorf(".gitignore linked to %s: files = %v, want %v", target, got, want)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Reading the rules is part of the search: it stops with it, and within its
+// time limit.
+func TestManager_RulesShareTheSearchesLimits(t *testing.T) {
+	requireRipgrep(t)
+	root := withWorkspace(t, map[string]string{"a.txt": "needle\n"})
+	blocked := func(ctx context.Context, _ string) filesystem.IgnoreSources {
+		<-ctx.Done()
+		return filesystem.IgnoreSources{}
+	}
+
+	mgr := NewManager()
+	mgr.cfg.Timeout = 50 * time.Millisecond
+	mgr.SetIgnoreSources(blocked)
+	resp := mgr.Search(context.Background(), SearchRequest{RequestID: "slow", Root: root, Query: "needle"})
+	if resp.Status != StatusFailed || !strings.Contains(resp.Message, "timed out") {
+		t.Errorf("slow rules: status %s, message %q, want failed and timed out", resp.Status, resp.Message)
+	}
+
+	mgr = NewManager()
+	mgr.SetIgnoreSources(func(ctx context.Context, root string) filesystem.IgnoreSources {
+		mgr.Cancel("canceled")
+		return blocked(ctx, root)
+	})
+	if resp := mgr.Search(context.Background(), SearchRequest{RequestID: "canceled", Root: root, Query: "needle"}); resp.Status != StatusCanceled {
+		t.Errorf("canceled rules: status %s (%s), want canceled", resp.Status, resp.Message)
+	}
+}
+
+// The rules pass through a temporary folder. It is gone after the search, and
+// a search of the folder holding it does not find it.
+func TestManager_RulesLeaveNothingBehind(t *testing.T) {
+	requireRipgrep(t)
+	root := withWorkspace(t, map[string]string{".gitignore": "needle-rule\n", "a.txt": "needle\n"})
+	temp := filepath.Join(root, "tmp")
+	if err := os.Mkdir(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
+	if got, want := searchedFiles(t, NewManager(), root, SearchOptions{IncludeHidden: true}), []string{".gitignore", "a.txt"}; !slices.Equal(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
+	}
+	entries, err := os.ReadDir(temp)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("left behind: %v, %v", entries, err)
+	}
+}
+
+// TestManager_MatchesRipgrepsOwnIgnoreHandling searches random folders with
+// random ignore files, and compares the files found with those ripgrep finds
+// when it reads the same ignore files itself.
+func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
+	bin := requireRipgrep(t)
+	folders := []string{"a", "b", "gen", "é", "x y", "a[1]", "t{z}", "!n", "#h"}
+	files := []string{"f", "g.tmp", "keep.tmp", ".env", "é", "!p", "#p", "a", "b"}
+	if runtime.GOOS != "windows" {
+		folders = append(folders, `q\w`)
+		files = append(files, "p ")
+	}
+	patterns := []string{
+		"a", "b", "gen", "gen/", "/gen", "/a/b", "a/b/", "*.tmp", "!keep.tmp", "!gen/", "!a", "?", "?/", "é", `\!p`, `\#p`, "!*",
+		"**/b", "a/**", "a/**/b", "/**/g.tmp", "*", "!*/", "x y", `x\ y/`, `p\ `, "f  ", "//a", "/", "[ab]", "[!a]", "!.env", "#c", "",
+		"a[1]", `a\[1\]`, "t{z}", "{a,b}", "f\t", "b/*", "/b/*/f", "!/b/a/f", `\a`, "!!n",
+	}
+	// Before version 15 ripgrep misses a parent folder's "a/**" when "a" itself
+	// is searched (BurntSushi/ripgrep#829), so only whole trees compare there.
+	version, err := exec.Command(bin, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var major int
+	if _, err := fmt.Sscanf(string(version), "ripgrep %d.", &major); err != nil {
+		t.Fatalf("version %q: %v", version, err)
+	}
+	for seed := range uint64(120) {
+		r := rand.New(rand.NewPCG(seed, 741))
+		pick := func(from []string) string { return from[r.IntN(len(from))] }
+		above := t.TempDir()
+		dirs := []string{above}
+		for range 2 + r.IntN(8) {
+			dir := filepath.Join(pick(dirs), pick(folders))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				continue // A file has the name.
+			}
+			dirs = append(dirs, dir)
+			for range 1 + r.IntN(5) {
+				_ = os.WriteFile(filepath.Join(dir, pick(files)), []byte("needle\n"), 0o600)
+			}
+		}
+		var planted strings.Builder
+		for _, dir := range dirs {
+			for name, odds := range map[string]float64{".gitignore": .5, ".ignore": .15, ".rgignore": .1} {
+				if r.Float64() >= odds {
+					continue
+				}
+				var body strings.Builder
+				for range 1 + r.IntN(5) {
+					body.WriteString(pick(patterns) + "\n")
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body.String()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintf(&planted, "%s: %q\n", filepath.Join(dir, name), body.String())
+			}
+		}
+		root := dirs[r.IntN(min(3, len(dirs)))]
+		if major < 15 {
+			root = above
+		}
+		hidden := r.IntN(2) == 0
+
+		args := []string{"--no-config", "--no-require-git", "--no-ignore-global", "--files-with-matches", "--null", "--glob", "!.git"}
+		if hidden {
+			args = append(args, "--hidden")
+		} else {
+			args = append(args, "--glob", "!.*/")
+		}
+		out, _ := exec.Command(bin, append(args, "needle", root)...).Output() // Exits 1 when nothing matches.
+		want := []string{}
+		for path := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+			if path != "" {
+				want = append(want, path)
+			}
+		}
+		got := []string{}
+		resp := NewManager().Search(context.Background(), SearchRequest{RequestID: "r", Root: root, Query: "needle", Options: SearchOptions{IncludeHidden: hidden}})
+		for _, file := range resp.Files {
+			got = append(got, file.Path)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("seed %d, root %s, hidden %t:\n got %q\nwant %q\n%s", seed, root, hidden, got, want, planted.String())
+		}
+	}
+}
