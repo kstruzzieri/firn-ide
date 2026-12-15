@@ -90,10 +90,11 @@ func crossesLink(fsys FileSystem, root, path string) bool {
 // holds reports whether one of the folders above path, which has no links left
 // in it, is root. It compares folders rather than names: two spellings can name
 // one folder on a case-insensitive volume, and two folders on Windows can differ
-// only in case.
+// only in case. A relative path is never held: its parents end in "..", not at a
+// volume.
 func holds(fsys FileSystem, root, path string) bool {
 	want, err := fsys.Stat(root)
-	if err != nil {
+	if err != nil || !filepath.IsAbs(path) {
 		return false
 	}
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {

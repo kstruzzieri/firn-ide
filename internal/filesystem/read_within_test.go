@@ -174,3 +174,16 @@ func TestReadFileWithinReadsFilesystemsWithoutLinks(t *testing.T) {
 		t.Fatalf("ReadFileWithin = %q, %v; want body, nil", data, err)
 	}
 }
+
+// The folder walk that decides containment only means something for an absolute
+// path: from ../shared it would reach "." by way of "..".
+func TestReadFileWithinRefusesLinksUnderARelativeRoot(t *testing.T) {
+	base := t.TempDir()
+	writeWithin(t, filepath.Join(base, "shared", "Makefile"), "secret")
+	linkWithin(t, filepath.Join("..", "shared", "Makefile"), filepath.Join(base, "repo", "Makefile"))
+	t.Chdir(filepath.Join(base, "repo"))
+
+	if data, err := ReadFileWithin(NewOS(), ".", "Makefile", withinLimit); !errors.Is(err, ErrOutsideRoot) || data != nil {
+		t.Fatalf("ReadFileWithin = %q, %v; want nil, ErrOutsideRoot", data, err)
+	}
+}
