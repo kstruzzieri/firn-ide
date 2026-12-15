@@ -190,6 +190,8 @@ export interface ConversationView {
   title: string | null;
   /** When a question was last sent here, or the chat started, in ms: orders the list. */
   lastActivityAt: number;
+  /** What was read out of this chat; absent until something was. */
+  heard?: GolemHeard;
   /** The folder the chat's workspace is in, as the IDE names it; '' when unknown. */
   folderLabel: string;
   /**
@@ -210,6 +212,13 @@ export const GOLEM_CHAT_SURFACES: readonly GolemChatSurface[] = ['quiet', 'ink']
 
 export const isGolemChatSurface = (value: unknown): value is GolemChatSurface =>
   GOLEM_CHAT_SURFACES.includes(value as GolemChatSurface);
+
+/**
+ * The chat lines a screen reader has read out (#732), each by the id it had
+ * then. Kept on the conversation, so either window knows what was heard.
+ */
+export type GolemHeardLine = 'outcome' | 'error' | 'approval' | 'working';
+export type GolemHeard = Partial<Record<GolemHeardLine, string>>;
 
 export interface GolemStoreState {
   conversations: Record<string, ConversationView>;
@@ -300,6 +309,8 @@ export interface GolemStoreState {
    * it, keeping the one it leaves (#684).
    */
   selectConversation(conversationId: string): GolemActionResult;
+  /** Records what the window showing this chat has read out (#732). */
+  markHeard(conversationId: string, heard: GolemHeard): GolemActionResult;
   newChat(conversationId: string): GolemActionResult;
   submitTurn(conversationId: string, text: string): GolemActionResult;
   allowAndSend(conversationId: string, runId: string, challengeId: string): GolemActionResult;

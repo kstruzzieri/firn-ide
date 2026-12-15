@@ -32,6 +32,7 @@ const relayActions = {
   removeQueued: jest.fn(),
   select: jest.fn(),
   clear: jest.fn(),
+  heard: jest.fn(),
   openConfig: jest.fn(),
 };
 

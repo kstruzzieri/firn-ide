@@ -18,6 +18,7 @@ import type {
   GolemActionResult,
   GolemChatSurface,
   GolemEvent,
+  GolemHeard,
   GolemStatus,
   GolemStoreState,
   RunIdentity,
@@ -1386,6 +1387,15 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         lastChatByWorkspace: rememberChat(state, conversationId),
         refusalFocus: undefined,
         composerFocusRevision: state.composerFocusRevision + 1,
+      }));
+      return OK;
+    },
+
+    markHeard(conversationId: string, heard: GolemHeard): GolemActionResult {
+      const conversation = get().conversations[conversationId];
+      if (!conversation) return refuse(NO_CONVERSATION_ERROR);
+      set((state) => ({
+        conversations: { ...state.conversations, [conversationId]: { ...conversation, heard } },
       }));
       return OK;
     },

@@ -49,6 +49,7 @@ const relayActions = {
   removeQueued: jest.fn(),
   select: jest.fn(),
   newChat: jest.fn(),
+  heard: jest.fn(),
   openConfig: jest.fn(),
 };
 
@@ -506,6 +507,74 @@ describe('ownership phases', () => {
     expect(document.activeElement).toBe(composer());
   });
 
+  it.each([true, false])(
+    'waits for main’s final announcement record when ready overtakes it (already read: %s) (#732)',
+    (alreadyRead) => {
+      // The reply reached this window while main could still announce it.
+      // Go's ready event and main's next projection travel independently.
+      const early = { ...armed(answered, 0), announcementsPending: true as const };
+      install(early, {
+        state: { ...readyState, phase: 'bootstrapped', stateRevision: 2, handoff: 1 },
+        frozen: true,
+      });
+      render(<GolemWindowRoot />);
+      act(() => install(early));
+      expect(announcer()?.textContent ?? '').toBe('');
+      expect(relayActions.heard).not.toHaveBeenCalled();
+
+      const final = alreadyRead ? { ...answered, heard: { outcome: 'r1' } } : answered;
+      act(() => install(armed(final)));
+      expect(announcer()?.textContent).toBe(alreadyRead ? '' : 'answered');
+      expect(relayActions.heard).toHaveBeenCalledTimes(alreadyRead ? 0 : 1);
+      expect(document.activeElement).toBe(composer());
+    }
+  );
+
+  it('reads on arrival only what main has not read out (#732)', () => {
+    // Main read the first reply, and said so in the projection it published.
+    const heard = { ...answered, heard: { outcome: 'r1' } };
+    install(armed(heard, 0), {
+      state: { ...readyState, phase: 'bootstrapped', stateRevision: 2, handoff: 1 },
+      frozen: true,
+    });
+    render(<GolemWindowRoot />);
+    act(() => install(armed(heard), { state: { ...readyState, stateRevision: 3, handoff: 1 } }));
+    expect(announcer()).toBeEmptyDOMElement();
+    expect(relayActions.heard).not.toHaveBeenCalled();
+
+    const next = conversation({
+      ...heard,
+      transcript: [
+        ...answered.transcript,
+        { id: 'e2', runId: 'r2', kind: 'assistant', text: 'and again' },
+      ],
+      runs: {
+        ...answered.runs,
+        r2: { identity: { ...identity('conv-a'), runId: 'r2' }, phase: 'done', lastSeq: 2 },
+      },
+    });
+    act(() => install(armed(next), { state: { ...readyState, stateRevision: 3, handoff: 1 } }));
+    expect(announcer()).toHaveTextContent(/^and again$/);
+    // Reported, so main does not read it again on docking.
+    expect(relayActions.heard.mock.calls).toEqual([['conv-a', { outcome: 'r2' }]]);
+  });
+
+  it('reads a reply that came while it was closing, if the dock then aborts (#732)', () => {
+    install(viewOf(), { state: { ...readyState, stateRevision: 3, handoff: 1 } });
+    render(<GolemWindowRoot />);
+    act(() =>
+      install(viewOf(answered), {
+        state: { ...readyState, phase: 'closing', stateRevision: 4, handoff: 2 },
+        frozen: true,
+      })
+    );
+    expect(announcer()).toBeNull();
+    act(() =>
+      install(viewOf(answered), { state: { ...readyState, stateRevision: 5, handoff: 2 } })
+    );
+    expect(announcer()).toHaveTextContent('answered');
+  });
+
   it('recovers the host role when a re-dock aborts back to ready', () => {
     install(armed(), { state: { ...readyState, stateRevision: 3, handoff: 1 } });
     render(<GolemWindowRoot />);
@@ -529,7 +598,7 @@ describe('ownership phases', () => {
     // on a `closing` → `ready` recovery (§5.1); see windowRelay.ts `installState`
     // and its "focuses the satellite composer once when the transition aborts".
     act(() =>
-      install(armed(answered, 2), {
+      install(armed({ ...answered, heard: { outcome: 'r1' } }, 2), {
         state: { ...readyState, stateRevision: 5, handoff: 2 },
         frozen: false,
       })

@@ -1,4 +1,4 @@
-import { boundedGolemMessage, type GolemActionResult } from '../types/golem';
+import { boundedGolemMessage, isRecord, type GolemActionResult } from '../types/golem';
 import {
   GOLEM_WINDOW_MAX_PAYLOAD_BYTES,
   parseGolemAck,
@@ -85,6 +85,9 @@ export function createMainRelayCore(deps: MainRelayDeps): MainRelayCore {
   let admissionTail: Promise<void> = Promise.resolve();
 
   const settledAcks = new Map<number, Promise<GolemWindowMessage>>();
+  // Reports can overtake each other. Only compare them within the same
+  // conversation and window instance, independently of user action ids.
+  const lastHeardId = new Map<string, number>();
   const actionBodies = new Map<number, string>();
   const pendingActions = new Set<number>();
   const inboundClaimed = new Set<string>();
@@ -243,6 +246,19 @@ export function createMainRelayCore(deps: MainRelayDeps): MainRelayCore {
     const { id } = message;
     if (id === 0) {
       report(RELAY_UNEXPECTED_MESSAGE);
+      return;
+    }
+    // Each report replaces the chat's whole record (#732). Ignore an older
+    // copy without waiting for or acknowledging any user action.
+    if (isRecord(message.payload) && message.payload.type === 'heard') {
+      try {
+        const action = parseGolemViewAction(message.payload);
+        if (action.type !== 'heard' || id <= (lastHeardId.get(action.conversationId) ?? 0)) return;
+        lastHeardId.set(action.conversationId, id);
+        await deps.execute(action);
+      } catch (error) {
+        report(error);
+      }
       return;
     }
     const body = JSON.stringify(message.payload);
@@ -471,8 +487,15 @@ export interface SatelliteDeps {
   onError(error: Error): void;
 }
 
+type HeardReport = Extract<GolemViewAction, { type: 'heard' }>;
+
 export interface SatelliteCore {
   send(action: GolemViewAction): Promise<GolemAck>;
+  /**
+   * Posts what this window has read out. Outside the action queue: never
+   * acknowledged or retried, and a failed post is silent.
+   */
+  reportHeard(action: HeardReport): void;
   installBootstrap(view: GolemView | null, revision: number): void;
   receive(envelope: GolemWindowEnvelope): void;
   beginHandoff(handoff: number, readDrafts: () => GolemDraftMap): Promise<void>;
@@ -580,6 +603,20 @@ export function createSatelliteCore(deps: SatelliteDeps): SatelliteCore {
     head.posted = true;
     head.attempts = 1;
     postAction(head);
+  }
+
+  function reportHeard(action: HeardReport): void {
+    if (disposed) return;
+    void deps.transport
+      .post({
+        kind: 'action',
+        instance: deps.instance,
+        id: ++nextId, // Main orders these only against other reports for this chat.
+        revision: viewRevision,
+        handoff: 0,
+        payload: action,
+      })
+      .catch(() => undefined);
   }
 
   function send(action: GolemViewAction): Promise<GolemAck> {
@@ -927,6 +964,7 @@ export function createSatelliteCore(deps: SatelliteDeps): SatelliteCore {
 
   return {
     send,
+    reportHeard,
     installBootstrap,
     receive,
     beginHandoff,

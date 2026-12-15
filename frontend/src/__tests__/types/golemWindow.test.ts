@@ -128,6 +128,11 @@ it('parses every action variant and rejects unknown or malformed ones', () => {
     type: 'newChat',
     conversationId: 'c1',
   });
+  const heard = { type: 'heard', conversationId: 'c1', heard: { outcome: 'r1', working: 'r2|x' } };
+  expect(parseGolemViewAction({ ...heard, heard: { ...heard.heard, other: 1 } })).toEqual(heard);
+  for (const bad of [undefined, 'r1', { outcome: 1 }]) {
+    expect(() => parseGolemViewAction({ ...heard, heard: bad })).toThrow(GolemContractError);
+  }
   expect(() => parseGolemViewAction({ type: 'clear', conversationId: 'c1' })).toThrow(
     GolemContractError
   );

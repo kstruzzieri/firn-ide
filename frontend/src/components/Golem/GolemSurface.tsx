@@ -27,7 +27,13 @@ import {
   turnReceipts,
   workspaceName,
 } from '../../golem/projection';
-import type { ModelPickerIntent, ProviderDestination, RunPhase } from '../../types/golem';
+import type {
+  GolemHeard,
+  GolemHeardLine,
+  ModelPickerIntent,
+  ProviderDestination,
+  RunPhase,
+} from '../../types/golem';
 import type {
   GolemView,
   ProjectedConversation,
@@ -701,6 +707,18 @@ const SURFACE_FOCUSABLE =
 /** Composer auto-grow ceiling, in px, past which the field scrolls. */
 const COMPOSER_MAX_HEIGHT = 160;
 
+/** How long a run must work before the run region says so (#732). */
+const WORKING_HOLD_MS = 500;
+
+/** One line for the run region. The id tells one saying from the next. */
+interface Said {
+  id: string;
+  text: string;
+}
+const SILENT: Said = { id: '', text: '' };
+/** What the run region can say, in the order it says it. */
+const RUN_LINES: readonly GolemHeardLine[] = ['outcome', 'error', 'approval', 'working'];
+
 /**
  * The nine things a user can do to a conversation (#271 spec §5.2) — exactly
  * the `GolemViewAction` vocabulary the relay carries, so a satellite window can
@@ -720,6 +738,8 @@ export interface GolemSurfaceActions {
   removeQueued(conversationId: string, queueId: string): void;
   select(conversationId: string): void;
   newChat(conversationId: string): void;
+  /** Not the user's: what this window has read out of the chat (#732). */
+  heard(conversationId: string, heard: GolemHeard): void;
   openConfig(picker?: ModelPickerIntent): void;
 }
 
@@ -750,6 +770,12 @@ export interface GolemSurfaceProps {
    * announces — otherwise both windows would speak at once.
    */
   visible: boolean;
+  /**
+   * The undocked window shows this view, so a chat it opens is announced there
+   * and not again here (#732). What it read of the chat itself comes back as
+   * the conversation's `heard`.
+   */
+  shownElsewhere?: boolean;
   /** Optional host-level handoff notice shown below the chat band when frozen. */
   frozenNotice?: string;
 }
@@ -763,6 +789,7 @@ export function GolemSurface({
   composerPending,
   focusRevision,
   visible,
+  shownElsewhere = false,
   frozenNotice,
 }: GolemSurfaceProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -912,22 +939,13 @@ export function GolemSurface({
   const canSend = notice === null && !composerLocked && draft.trim() !== '';
 
   /**
-   * The single polite announcement, derived rather than accumulated.
-   *
-   * A live region announces when its content changes, so "announce once" is
-   * exactly "compute a value that only changes on the events worth hearing".
-   * Deltas move the transcript but not a run's phase and not the pending
-   * challenge, so a token stream leaves this string untouched and silent.
+   * How the latest finished run ended, and the newest error that counts, each
+   * derived rather than accumulated and each with an id that only changes on
+   * an event worth hearing. Deltas move the transcript but neither id, so a
+   * token stream stays silent.
    */
-  const announcement = useMemo((): { text: string; key: string } => {
-    if (!conversation) return { text: '', key: '' };
-    const challenge = conversation.pendingConsentTurn?.challenge;
-    if (challenge) {
-      return {
-        text: `Golem needs your approval to send this message to ${challenge.destination.provider}.`,
-        key: 'consent',
-      };
-    }
+  const { outcome, error } = useMemo((): { outcome: Said; error: Said } => {
+    if (!conversation) return { outcome: SILENT, error: SILENT };
     const runs = conversation.runs;
     const terminal = (run: ProjectedRun | undefined): boolean =>
       run?.phase === 'done' || run?.phase === 'failed' || run?.phase === 'canceled';
@@ -937,11 +955,10 @@ export function GolemSurface({
     }
     // An error can arrive without moving any phase — a refused cancel restores
     // the run's previous phase and only appends a row — so the newest error row
-    // is part of the derived string, not just the phases. Deltas never append
-    // one, so a stream still leaves this silent. Error rows stay in the
-    // transcript (#303), so a row counts only by the run that owns it (#395):
-    // the latest terminal run's, or a run still live. A row with no run (a
-    // send that never got a run id) counts only after every terminal run's
+    // speaks too, not just the phases. Deltas never append one. Error rows stay
+    // in the transcript (#303), so a row counts only by the run that owns it
+    // (#395): the latest terminal run's, or a run still live. A row with no run
+    // (a send that never got a run id) counts only after every terminal run's
     // rows. Ownership, not position: a canceled consent turn's only row is
     // retagged to the run that replaces it, so the latest terminal run can own
     // no rows at all.
@@ -959,60 +976,116 @@ export function GolemSurface({
       const counts = entry.runId === latestRunId || (owner ? !terminal(owner) : index > boundary);
       if (counts) lastError = entry;
     }
-    const phase = phaseAnnouncement(conversation, latest);
-    // The key names the run and error row the words came from, so the same
-    // words from a later run remount the node and are spoken again (#395).
-    const key = `${latestRunId ?? ''}:${lastError?.id ?? ''}`;
-    // A terminal that already speaks that text does not say it twice.
-    if (lastError && !phase.includes(lastError.text)) {
-      return { text: `${phase} Golem error. ${lastError.text}`.trim(), key };
-    }
-    return { text: phase, key };
+    const ending = phaseAnnouncement(conversation, latest);
+    // A failure that already speaks its own error row does not say it twice.
+    const told =
+      lastError !== null && lastError.runId === latestRunId && ending.includes(lastError.text);
+    return {
+      // The run and the row as ids let the same words from a later run be
+      // spoken again (#395).
+      outcome: { id: latestRunId ?? '', text: ending },
+      error:
+        lastError && !told ? { id: lastError.id, text: `Golem error. ${lastError.text}` } : SILENT,
+    };
   }, [conversation]);
 
-  const activeAnnouncement =
+  // An approval request's words name only the provider; its run tells one
+  // request from the next.
+  const approval: Said = pending?.challenge
+    ? {
+        id: pending.identity.runId,
+        text: `Golem needs your approval to send this message to ${pending.challenge.destination.provider}.`,
+      }
+    : SILENT;
+
+  // What the run in progress has to say, once it has held for WORKING_HOLD_MS:
+  // a run refused at once then says only how it ended, and a cancel refused at
+  // once only its error. Once "canceling" was read, "working" is news again.
+  const workingWords =
     activeRun && isWorkingPhase(activeRun.phase)
       ? activeRun.phase === 'canceling'
         ? 'Golem is canceling.'
         : 'Golem is working.'
       : '';
+  const workingId = workingWords && `${activeRun?.identity.runId}|${workingWords}`;
+  const [lasted, setLasted] = useState('');
+  if (lasted !== '' && lasted !== workingId) setLasted('');
+  useEffect(() => {
+    if (workingId === '') return;
+    const timer = setTimeout(() => setLasted(workingId), WORKING_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [workingId]);
+  const working: Said = workingId === lasted ? { id: workingId, text: workingWords } : SILENT;
 
-  // The two live regions below are unmounted while this host is hidden, and
-  // WebKit announces a live region that is created with text in it (#724). So
-  // when the host is shown again, each line they held when last shown stays
-  // out until it first changes; a line that changed while hidden is spoken.
-  // Per line, not per region: a new run must not bring back the reply before
-  // it. Once changed, a line speaks again even if it returns to the old words
-  // (a second approval request for the same provider, a resumed run).
-  const said = {
-    // An approval request's key and words name only the provider; its run
-    // tells one request from the next.
-    reply: `${announcement.key}|${pending?.identity.runId ?? ''}|${announcement.text}`,
-    working: `${activeRun?.identity.runId ?? ''}|${activeAnnouncement}`,
-    chat: chatEvent.key,
-  };
-  type Lines = typeof said;
-  const unchanged = (lines: Partial<Lines> | null): Partial<Lines> => ({
-    ...(lines?.reply === said.reply && { reply: said.reply }),
-    ...(lines?.working === said.working && { working: said.working }),
-    ...(lines?.chat === said.chat && { chat: said.chat }),
-  });
+  // macOS reads a live region whole whenever it changes, reads one that is
+  // created with text in it (#724), and reads two changes a few milliseconds
+  // apart as the second one, twice (#732). So the run region changes only when
+  // there is news, and then holds that news alone. A line is news when its id
+  // is not the one last heard of this chat, in either window: shown again, or
+  // opened, the chat says only what nobody has read out yet. An approval
+  // interrupts its run, so that the run works again after it is news.
+  const said: Record<GolemHeardLine, Said> = { outcome, error, approval, working };
+  // Go can make this window ready before main's last 'heard' update arrives.
+  // Only announcements wait for that view. Focus and layout follow visibility.
+  const announcing = visible && !view.announcementsPending;
   const [regions, setRegions] = useState<{
-    visible: boolean;
-    shown: Lines | null;
-    quiet: Partial<Lines>;
-  }>(() => ({ visible, shown: visible ? said : null, quiet: {} }));
-  if (visible !== regions.visible) {
-    setRegions({ visible, shown: regions.shown, quiet: visible ? unchanged(regions.shown) : {} });
-  } else if (
-    visible &&
-    (regions.shown?.reply !== said.reply ||
-      regions.shown.working !== said.working ||
-      regions.shown.chat !== said.chat)
-  ) {
-    setRegions({ visible, shown: said, quiet: unchanged(regions.quiet) });
+    announcing: boolean;
+    conversationId: string | null;
+    heard: GolemHeard;
+    /** This window has read something since it showed the chat: `heard` is its to report. */
+    read: boolean;
+    run: Said;
+    chat: Said;
+    chatHeard: number;
+  }>({
+    announcing: false,
+    conversationId,
+    heard: {},
+    read: false,
+    run: SILENT,
+    chat: SILENT,
+    chatHeard: chatEvent.key,
+  });
+  const switched = regions.conversationId !== conversationId;
+  const opened = announcing && (switched || !regions.announcing);
+  const heard = opened ? (conversation?.heard ?? {}) : regions.heard;
+  const news = announcing
+    ? RUN_LINES.filter((line) => said[line].text !== '' && heard[line] !== said[line].id)
+    : [];
+  const chatMoved = (announcing || shownElsewhere) && regions.chatHeard !== chatEvent.key;
+  if (announcing !== regions.announcing || switched || news.length > 0 || chatMoved) {
+    let nowHeard = heard;
+    if (news.length > 0) {
+      nowHeard = { ...heard };
+      if (news.includes('approval')) delete nowHeard.working;
+      for (const line of news) nowHeard[line] = said[line].id;
+    }
+    let chat = announcing && regions.announcing ? regions.chat : SILENT;
+    if (announcing && chatMoved) chat = { id: String(chatEvent.key), text: chatEvent.text };
+    setRegions({
+      announcing,
+      conversationId,
+      heard: nowHeard,
+      read: news.length > 0 || (regions.read && !opened),
+      run:
+        news.length > 0
+          ? {
+              id: news.map((line) => said[line].id).join(' '),
+              text: news.map((line) => said[line].text).join(' '),
+            }
+          : announcing && !opened
+            ? regions.run
+            : SILENT,
+      chat,
+      chatHeard: chatMoved ? chatEvent.key : regions.chatHeard,
+    });
   }
-  const quiet = (line: keyof Lines): boolean => regions.quiet[line] === said[line];
+  // Commit the record with the live region, before a ready event can arrive
+  // and publish the first view owned by the other window.
+  useLayoutEffect(() => {
+    if (!regions.announcing || !regions.read || regions.conversationId === null) return;
+    actions.heard(regions.conversationId, regions.heard);
+  }, [actions, regions.announcing, regions.read, regions.conversationId, regions.heard]);
 
   // The island stays mounted through collapse now (#271), so focus follows an
   // explicit request rather than a mount: only a *changed* revision arms the
@@ -1528,10 +1601,10 @@ export function GolemSurface({
       {/* Only the visible host announces: two windows sharing one conversation
           would otherwise say the same thing twice. The region is unmounted
           while hidden, and comes back without what it already said (#724):
-          expanding or re-docking must not read the last reply out again. */}
-      {/* Keyed by the open chat (#684): a switch remounts it with that chat's
-          last run already inside. */}
-      {visible && (
+          expanding or docking must not read the last reply out again. */}
+      {/* Keyed by the open chat (#684): a switch creates it again, with only
+          what nobody has heard of that chat. */}
+      {announcing && (
         <div
           key={conversationId ?? ''}
           className={styles.srOnly}
@@ -1539,23 +1612,15 @@ export function GolemSurface({
           aria-live="polite"
           aria-atomic="false"
         >
-          {!quiet('reply') && announcement.text && (
-            <span key={announcement.key}>{announcement.text}</span>
-          )}
-          {!quiet('working') && activeRun && activeAnnouncement && (
-            <span key={activeRun.identity.runId}>
-              {announcement.text && ' '}
-              {activeAnnouncement}
-            </span>
-          )}
+          {regions.run.text && <span key={regions.run.id}>{regions.run.text}</span>}
         </div>
       )}
       {/* Chat events (#684 board G): opening a chat, New chat, a workspace
           switch, a read-only chat. Apart from the run region above, which
           speaks only of runs. */}
-      {visible && (
+      {announcing && (
         <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
-          {!quiet('chat') && chatEvent.text && <span key={chatEvent.key}>{chatEvent.text}</span>}
+          {regions.chat.text && <span key={regions.chat.id}>{regions.chat.text}</span>}
         </div>
       )}
     </>

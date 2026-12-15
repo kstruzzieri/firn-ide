@@ -132,6 +132,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
       lastFailedTurn: c.lastFailedTurn !== null,
       title: c.title,
       lastActivityAt: c.lastActivityAt,
+      ...(c.heard === undefined ? {} : { heard: { ...c.heard } }),
       folderLabel: c.folderLabel,
       repoKey: c.repoKey,
     };

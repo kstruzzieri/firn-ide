@@ -49,6 +49,7 @@ const inertActions = {
   removeQueued: noop,
   select: noop,
   newChat: noop,
+  heard: noop,
   openConfig: noop,
 };
 

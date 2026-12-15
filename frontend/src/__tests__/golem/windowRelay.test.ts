@@ -8,7 +8,12 @@
  * the transport underneath them.
  */
 
-import type { GolemWindowMessage, GolemWindowState } from '../../types/golemWindow';
+import type { GolemHeard } from '../../types/golem';
+import {
+  parseGolemView,
+  type GolemWindowMessage,
+  type GolemWindowState,
+} from '../../types/golemWindow';
 
 const stateMock = jest.fn();
 const openMock = jest.fn();
@@ -328,6 +333,38 @@ describe('lifecycle installation', () => {
 // ── 2 ────────────────────────────────────────────────────────────────────────
 
 describe('undock', () => {
+  it.each([true, false])(
+    'publishes the final heard record after ready even with a view in flight (restore: %s) (#732)',
+    async (restore) => {
+      if (restore)
+        stateMock.mockResolvedValue({ ...closed, mode: 'undocked', restorePending: true });
+      await start();
+      hydrate();
+      const opening = restore ? undefined : undockGolem();
+      const latestView = () => parseGolemView(posted('view').at(-1)?.payload);
+      emit(MODE_EVENT, phase('bootstrapping', 1));
+      await flush();
+      const initial = latestView();
+
+      emit(MODE_EVENT, phase('bootstrapped', 2));
+      await flush();
+      const pending = deferred<void>();
+      postMock.mockReturnValueOnce(pending.promise);
+      useGolemStore.getState().markHeard(CONV, { outcome: 'run-1' });
+      const inFlight = latestView();
+      emit(MODE_EVENT, phase('ready', 3));
+      pending.resolve();
+      await opening;
+      await flush();
+
+      const final = latestView();
+      expect(initial.announcementsPending).toBe(true);
+      expect(inFlight.announcementsPending).toBe(true);
+      expect(final.announcementsPending).toBeUndefined();
+      expect(final.conversations[CONV].heard).toEqual({ outcome: 'run-1' });
+    }
+  );
+
   it('freezes synchronously and answers repeated calls with one attempt', async () => {
     const gate = deferred<undefined>();
     openMock.mockReturnValue(gate.promise);
@@ -573,6 +610,46 @@ describe('satellite actions', () => {
 
     expect(acks()).toEqual([{ id: 1, ok: false, reason: 'This chat is already new.' }]);
     expect(useGolemStore.getState().selectedConversationId).toBe(CONV);
+  });
+
+  it('keeps on the chat what the satellite says it read out (#732)', async () => {
+    await ready();
+    const heard = { outcome: 'run-1' };
+
+    emit(
+      MESSAGE_EVENT,
+      fromSatellite({
+        kind: 'action',
+        id: 1,
+        payload: { type: 'heard', conversationId: CONV, heard },
+      })
+    );
+    await flush();
+
+    expect(acks()).toEqual([]);
+    expect(useGolemStore.getState().conversations[CONV].heard).toEqual(heard);
+  });
+
+  it('keeps the newest heard report per chat even when posts arrive out of order (#732)', async () => {
+    await ready();
+    const other = 'conv-b';
+    useGolemStore.getState().hydrateStatus(golemStatus(other, 'backend'));
+    const working = { working: 'run-1|Golem is working.' };
+    const answer = { ...working, outcome: 'run-1' };
+    const report = (id: number, conversationId: string, heard: GolemHeard) =>
+      emit(MESSAGE_EVENT, fromSatellite({ id, payload: { type: 'heard', conversationId, heard } }));
+
+    // Both posts succeeded. A late working report must not make docking read
+    // the reply again, nor should it suppress a different chat's report.
+    report(3, CONV, answer);
+    report(2, CONV, working);
+    report(1, other, working);
+    await flush();
+
+    const { conversations } = useGolemStore.getState();
+    expect(conversations[CONV].heard).toEqual(answer);
+    expect(conversations[other].heard).toEqual(working);
+    expect(acks()).toEqual([]);
   });
 
   it('routes openConfig to the one app-global configuration tab', async () => {

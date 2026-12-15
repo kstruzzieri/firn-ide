@@ -208,6 +208,20 @@ const flush = async () => {
   });
 };
 
+/**
+ * The run region says "Golem is working." only once a run has lasted this long
+ * (#732). Tests that read those words run on a fake clock.
+ */
+const WORKING_HOLD_MS = 500;
+const holdOver = () =>
+  act(() => {
+    jest.advanceTimersByTime(WORKING_HOLD_MS);
+  });
+
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 const applyGolemStyles = () => {
   const element = document.createElement('style');
   element.textContent = [
@@ -479,6 +493,7 @@ describe('GolemPanel live indicator', () => {
   });
 
   it('announces a stable working state without exposing the ticking elapsed time', async () => {
+    jest.useFakeTimers();
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
@@ -487,6 +502,16 @@ describe('GolemPanel live indicator', () => {
     pressEnter();
     await flush();
 
+    // Only a run that lasts is worth a "working": one that ends at once says
+    // only how it ended (#732). The visible working line does not wait.
+    act(() => {
+      jest.advanceTimersByTime(WORKING_HOLD_MS - 1);
+    });
+    expect(liveRegion()).toBeEmptyDOMElement();
+    expect(screen.getByText('0s')).toBeInTheDocument();
+    act(() => {
+      jest.advanceTimersByTime(1);
+    });
     expect(liveRegion()).toHaveTextContent('Golem is working.');
     expect(liveRegion()).not.toHaveTextContent(/\d+s/);
     expect(liveRegion()).toHaveAttribute('aria-atomic', 'false');
@@ -500,6 +525,8 @@ describe('GolemPanel live indicator', () => {
 
     mockCancelGolemRun.mockReturnValueOnce(new Promise(() => {}));
     fireEvent.click(screen.getByRole('button', { name: /cancel the current golem run/i }));
+    expect(liveRegion()).toHaveTextContent('Golem is working.');
+    holdOver();
 
     expect(liveRegion()).toHaveTextContent('Golem is canceling.');
     expect(liveRegion()).not.toHaveTextContent(/\d+s/);
@@ -678,6 +705,7 @@ describe('GolemPanel live indicator', () => {
   });
 
   it('announces a terminal run before the queued run working state', async () => {
+    jest.useFakeTimers();
     hydrate();
     selectFocused();
     render(<GolemPanel visible />);
@@ -685,6 +713,7 @@ describe('GolemPanel live indicator', () => {
     type('first');
     pressEnter();
     await flush();
+    holdOver();
     const firstWorkingAnnouncement = within(liveRegion()).getByText('Golem is working.');
     type('second');
     pressEnter();
@@ -700,7 +729,9 @@ describe('GolemPanel live indicator', () => {
     });
     await flush();
 
-    expect(liveRegion()).toHaveTextContent('ok Golem is working.');
+    expect(liveRegion()).toHaveTextContent(/^ok$/);
+    holdOver();
+    expect(liveRegion()).toHaveTextContent(/^Golem is working\.$/);
     expect(within(liveRegion()).getByText('Golem is working.')).not.toBe(firstWorkingAnnouncement);
   });
 
@@ -1409,7 +1440,9 @@ describe('GolemPanel transcript', () => {
   });
 
   it('keeps exactly one polite live region stable through deltas', async () => {
+    jest.useFakeTimers();
     await startRun();
+    holdOver();
 
     expect(document.querySelectorAll('[aria-live]')).toHaveLength(2); // runs, chat events (#684)
     const working = liveRegion().textContent;
@@ -1471,7 +1504,9 @@ describe('GolemPanel transcript', () => {
   });
 
   it('announces an error that arrives without moving any phase', async () => {
+    jest.useFakeTimers();
     await startRun();
+    holdOver();
     expect(liveRegion()).toHaveTextContent('Golem is working.');
 
     mockCancelGolemRun.mockRejectedValueOnce('the backend refused the cancel');
@@ -1562,6 +1597,7 @@ describe('GolemPanel live regions when shown again', () => {
     });
 
   it('does not bring back a failure or chat event it already announced', async () => {
+    jest.useFakeTimers();
     const { rerender } = render(<GolemPanel visible />);
     hydrate();
     selectFocused();
@@ -1583,6 +1619,8 @@ describe('GolemPanel live regions when shown again', () => {
     type('again');
     pressEnter();
     await flush();
+    expect(liveRegion()).toBeEmptyDOMElement();
+    holdOver();
     expect(liveRegion().textContent?.trim()).toBe('Golem is working.');
     act(() => {
       store().ingestEvent(
@@ -1613,12 +1651,14 @@ describe('GolemPanel live regions when shown again', () => {
   });
 
   it('announces a run that resumes after an approval asked for while hidden', async () => {
+    jest.useFakeTimers();
     hydrate({ destination: remoteDestination });
     selectFocused();
     mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
     const { rerender } = render(<GolemPanel visible />);
     type('send this remotely');
     pressEnter();
+    holdOver();
     expect(liveRegion()).toHaveTextContent('Golem is working.');
     rerender(<GolemPanel visible={false} />);
     await flush();
@@ -1628,6 +1668,7 @@ describe('GolemPanel live regions when shown again', () => {
     mockRunGolemTurn.mockResolvedValue(acceptedAdmission(RUN_A));
     fireEvent.click(screen.getByRole('button', { name: 'Allow & send' }));
     await flush();
+    holdOver();
     expect(liveRegion()).toHaveTextContent('Golem is working.');
   });
 
@@ -1695,6 +1736,268 @@ describe('GolemPanel live regions when shown again', () => {
     rerender(<GolemPanel visible />);
 
     expect(liveTexts()[1]).toBe('Golem: Backend. New chat.');
+  });
+});
+
+// ── saying a line once (#732) ───────────────────────────────────────────────
+//
+// macOS reads the whole run region whenever it changes, so the region holds
+// only the latest news, and changes only when there is some: two changes a few
+// milliseconds apart are read as the second one, twice.
+
+describe('GolemPanel run region says each line once', () => {
+  const liveTexts = () =>
+    Array.from(document.querySelectorAll('[aria-live]'), (region) => region.textContent ?? '');
+  const runText = () => liveRegion().textContent?.trim();
+
+  const failRun = (runId: string, seq: number, message: string) =>
+    act(() => {
+      store().ingestEvent(eventPayload({ runId, seq, type: 'run.failed', payload: { message } }));
+    });
+
+  /** Every text the run region held after a change, in order. */
+  const recordRunRegion = () => {
+    const texts: string[] = [];
+    const region = liveRegion();
+    const observer = new MutationObserver(() => {
+      texts.push(region.textContent?.trim() ?? '');
+    });
+    observer.observe(region, { childList: true, subtree: true, characterData: true });
+    return { texts, stop: () => observer.disconnect() };
+  };
+
+  it('does not read a refusal again when Retry starts the next run', async () => {
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    type('what is up');
+    pressEnter();
+    await flush();
+    const refusal = 'localmock refused the request (404).';
+    failRun(RUN_A, 2, refusal);
+    expect(runText()).toBe(`Golem run failed. ${refusal}`);
+
+    const record = recordRunRegion();
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await flush();
+    failRun(RUN_B, 2, refusal);
+    await flush();
+    record.stop();
+
+    // One change, the second refusal: the first is not read again, and a run
+    // refused at once never says it is working.
+    expect(record.texts).toEqual([`Golem run failed. ${refusal}`]);
+  });
+
+  it('reads an approved message that is refused at once as one change', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    render(<GolemPanel visible />);
+    type('send this remotely');
+    pressEnter();
+    await flush();
+    expect(runText()).toMatch(/approval/);
+
+    const record = recordRunRegion();
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_A));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow & send' }));
+    await flush();
+    failRun(RUN_A, 2, 'refused (404).');
+    await flush();
+    record.stop();
+
+    expect(record.texts).toEqual(['Golem run failed. refused (404).']);
+  });
+
+  it('drops an answer already read when it says the next run is working', async () => {
+    jest.useFakeTimers();
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    type('first');
+    pressEnter();
+    await flush();
+    act(() => {
+      store().ingestEvent(
+        eventPayload({ seq: 2, type: 'message.delta', payload: { messageId: 'm1', text: 'one' } })
+      );
+      store().ingestEvent(eventPayload({ seq: 3, type: 'run.finished', payload: {} }));
+    });
+    expect(runText()).toBe('one');
+
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    type('second');
+    pressEnter();
+    await flush();
+    holdOver();
+
+    expect(runText()).toBe('Golem is working.');
+  });
+
+  it('reads a refused cancel alone', async () => {
+    jest.useFakeTimers();
+    hydrate();
+    selectFocused();
+    render(<GolemPanel visible />);
+    type('first');
+    pressEnter();
+    await flush();
+    failRun(RUN_A, 2, 'the provider refused');
+    expect(runText()).toBe('Golem run failed. the provider refused');
+
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    type('second');
+    pressEnter();
+    await flush();
+    holdOver();
+    mockCancelGolemRun.mockRejectedValueOnce('the backend refused the cancel');
+    fireEvent.click(screen.getByRole('button', { name: /cancel the current golem run/i }));
+    await flush();
+
+    // Neither the failure before it nor the working state, which was read and
+    // still holds.
+    expect(runText()).toBe('Golem error. the backend refused the cancel');
+    holdOver();
+    expect(runText()).toBe('Golem error. the backend refused the cancel');
+
+    // Nor does the answer that follows bring the error back.
+    act(() => {
+      const event = {
+        runId: RUN_B,
+        type: 'message.delta',
+        payload: { messageId: 'm2', text: 'two' },
+      };
+      store().ingestEvent(eventPayload({ ...event, seq: 2 }));
+      store().ingestEvent(
+        eventPayload({ runId: RUN_B, seq: 3, type: 'run.finished', payload: {} })
+      );
+    });
+    expect(runText()).toBe('two');
+  });
+
+  it('reads why an approved message could not be sent', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_A));
+    render(<GolemPanel visible />);
+    type('send this remotely');
+    pressEnter();
+    await flush();
+
+    mockRunGolemTurn.mockRejectedValueOnce('the backend refused the grant');
+    fireEvent.click(screen.getByRole('button', { name: 'Allow & send' }));
+    await flush();
+
+    // The request stays open and was read already, so only the error is news.
+    expect(screen.getByRole('button', { name: 'Allow & send' })).toBeEnabled();
+    expect(runText()).toBe('Golem error. the backend refused the grant');
+  });
+
+  it('does not bring back an earlier failure once the next message is approved', async () => {
+    hydrate({ destination: remoteDestination });
+    selectFocused();
+    render(<GolemPanel visible />);
+    type('first');
+    pressEnter();
+    await flush();
+    failRun(RUN_A, 2, 'the provider refused');
+    mockRunGolemTurn.mockResolvedValueOnce(consentAdmission(RUN_B));
+    type('second');
+    pressEnter();
+    await flush();
+    expect(runText()).toMatch(/^Golem needs your approval/);
+
+    const record = recordRunRegion();
+    mockRunGolemTurn.mockResolvedValueOnce(acceptedAdmission(RUN_B));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow & send' }));
+    await flush();
+    failRun(RUN_B, 2, 'refused again');
+    await flush();
+    record.stop();
+
+    expect(record.texts).toEqual(['Golem run failed. refused again']);
+  });
+
+  describe('docking', () => {
+    const windowState = (mode: 'docked' | 'undocked', phase: 'closed' | 'ready' | 'closing') =>
+      act(() => {
+        useGolemStore.setState({
+          windowState: {
+            mode,
+            phase,
+            instance: 1,
+            restorePending: false,
+            stateRevision: 1,
+            handoff: 1,
+          },
+        });
+      });
+
+    /** Sends a message, then moves the chat to the undocked window. */
+    const undock = async () => {
+      hydrate();
+      selectFocused();
+      const view = render(<GolemPanel visible />);
+      type('what is up');
+      pressEnter();
+      await flush();
+      windowState('undocked', 'ready');
+      view.rerender(<GolemPanel visible={false} />);
+      return view;
+    };
+
+    it('does not repeat on docking what the undocked window already read', async () => {
+      const { rerender } = await undock();
+      failRun(RUN_A, 2, 'read in the other window');
+      // That window reports what it read through the relay.
+      act(() => {
+        store().markHeard(CONV, { outcome: RUN_A });
+      });
+
+      windowState('undocked', 'closing');
+      windowState('docked', 'closed');
+      rerender(<GolemPanel visible />);
+
+      expect(liveTexts()).toEqual(['', '']);
+    });
+
+    it('reads on docking a result the undocked window never showed', async () => {
+      // Its projection can be dropped as too large, or the window can be slow.
+      const { rerender } = await undock();
+      failRun(RUN_A, 2, 'never shown there');
+      windowState('undocked', 'closing');
+      windowState('docked', 'closed');
+      rerender(<GolemPanel visible />);
+
+      expect(liveTexts()[0]).toBe('Golem run failed. never shown there');
+    });
+
+    it('does not repeat on docking a chat the undocked window opened', async () => {
+      const { rerender } = await undock();
+      hydrate({
+        identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+        workspaceLabel: 'Backend',
+      });
+      windowState('undocked', 'closing');
+      windowState('docked', 'closed');
+      rerender(<GolemPanel visible />);
+
+      expect(liveTexts()).toEqual(['', '']);
+    });
+
+    it('still reads on docking what neither window was showing', async () => {
+      const { rerender } = await undock();
+
+      // The undocked window stops announcing once a dock begins.
+      windowState('undocked', 'closing');
+      failRun(RUN_A, 2, 'failed while docking');
+      windowState('docked', 'closed');
+      rerender(<GolemPanel visible />);
+
+      expect(liveTexts()[0]).toBe('Golem run failed. failed while docking');
+    });
   });
 });
 
@@ -1846,6 +2149,7 @@ describe('GolemPanel conversations', () => {
           [LATER]: {
             ...state.conversations[LATER],
             transcript: [{ id: 'a1', runId: RUN_B, kind: 'assistant', text: 'older answer' }],
+            heard: { outcome: RUN_B },
             runs: {
               [RUN_B]: {
                 identity: { ...runIdentity(RUN_B), conversationId: LATER },
@@ -1866,9 +2170,102 @@ describe('GolemPanel conversations', () => {
     });
 
     expect(chatRegion).toHaveTextContent('Opened Second question');
-    // The run region is remounted with the older chat's answer already in it,
-    // which is not read out; the node it was is gone.
+    // The run region is created again for the opened chat, and empty: a region
+    // created with text in it is read out, and that answer is not news (#732).
     expect(runRegion.isConnected).toBe(false);
+    expect(liveRegion()).toBeEmptyDOMElement();
+  });
+
+  it('says only that a chat opened when its run is still live (#732)', () => {
+    jest.useFakeTimers();
+    withTwoChats();
+    act(() => {
+      useGolemStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [LATER]: {
+            ...state.conversations[LATER],
+            activeRunId: RUN_B,
+            heard: { working: `${RUN_B}|Golem is working.` },
+            runs: {
+              [RUN_B]: {
+                identity: { ...runIdentity(RUN_B), conversationId: LATER },
+                phase: 'running',
+                lastSeq: 3,
+              },
+            },
+          },
+        },
+      }));
+    });
+    render(<GolemPanel visible />);
+    act(() => {
+      store().selectConversation(LATER);
+    });
+    holdOver();
+
+    const [runRegion, chatRegion] = [...document.querySelectorAll('[aria-live="polite"]')];
+    expect(chatRegion).toHaveTextContent('Opened Second question');
+    expect(runRegion).toBeEmptyDOMElement();
+  });
+
+  it('reads on opening a chat only what came while another was open (#732)', async () => {
+    withTwoChats();
+    render(<GolemPanel visible />);
+    const open = (id: string) =>
+      act(() => {
+        store().selectConversation(id);
+      });
+    const runText = () => liveRegion().textContent;
+    type('slow question');
+    pressEnter();
+    await flush();
+    open(LATER);
+    act(() => {
+      const delta = { type: 'message.delta', payload: { messageId: 'm1', text: 'late answer' } };
+      store().ingestEvent(eventPayload({ ...delta, seq: 2 }));
+      store().ingestEvent(eventPayload({ seq: 3, type: 'run.finished', payload: {} }));
+    });
+    expect(runText()).toBe('');
+
+    open(CONV);
+    expect(runText()).toBe('late answer');
+    open(LATER);
+    open(CONV);
+    expect(runText()).toBe('');
+  });
+
+  it('keeps an older chat answer out of the run region when it opens while hidden', () => {
+    withTwoChats();
+    act(() => {
+      useGolemStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [LATER]: {
+            ...state.conversations[LATER],
+            transcript: [{ id: 'a1', runId: RUN_B, kind: 'assistant', text: 'older answer' }],
+            heard: { outcome: RUN_B },
+            runs: {
+              [RUN_B]: {
+                identity: { ...runIdentity(RUN_B), conversationId: LATER },
+                phase: 'done',
+                lastSeq: 3,
+              },
+            },
+          },
+        },
+      }));
+    });
+    const { rerender } = render(<GolemPanel visible />);
+    rerender(<GolemPanel visible={false} />);
+    act(() => {
+      store().selectConversation(LATER);
+    });
+    rerender(<GolemPanel visible />);
+
+    const [runRegion, chatRegion] = [...document.querySelectorAll('[aria-live="polite"]')];
+    expect(chatRegion).toHaveTextContent('Opened Second question');
+    expect(runRegion).toBeEmptyDOMElement();
   });
 
   it('keeps the focused conversation own run out of the background strip', () => {

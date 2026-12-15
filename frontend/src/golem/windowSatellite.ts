@@ -650,6 +650,10 @@ const ACTIONS: GolemSurfaceActions = {
   },
   removeQueued: (conversationId, queueId) => run({ type: 'removeQueued', conversationId, queueId }),
   select: (conversationId) => run({ type: 'select', conversationId }),
+  // Not `run`: the user did not ask for it, and a report that is lost only
+  // means a line may be read again.
+  heard: (conversationId, heard) =>
+    active?.core?.reportHeard({ type: 'heard', conversationId, heard }),
   openConfig: (picker) => run({ type: 'openConfig', ...(picker && { picker }) }),
 };
 
