@@ -323,7 +323,15 @@ function bindCore(own: Owner, next: GolemWindowState): void {
     instance: next.instance,
     transport,
     execute,
-    snapshot: () => buildGolemView(useGolemStore.getState()),
+    snapshot: () => {
+      const view = buildGolemView(useGolemStore.getState());
+      // A reply and the record of main announcing it can travel in separate
+      // views. Neither is final until main itself has seen ready (#732).
+      if (own.state.phase === 'bootstrapping' || own.state.phase === 'bootstrapped') {
+        view.announcementsPending = true;
+      }
+      return view;
+    },
     onDrafts: (map) => {
       // A returned map is only real once the window owned one. Go flips `mode`
       // to undocked on ready alone, so a `closing` that still says `docked` is
@@ -577,7 +585,10 @@ function installState(own: Owner, next: GolemWindowState): void {
       // out with the next projection — once per window, not per state tick.
       // A startup restore is the exception: nobody asked for that window just
       // now, so it appears without taking the caret from where the user is.
-      if (!own.undock?.restore) useGolemStore.getState().requestComposerFocus();
+      // Both paths must publish a view with the final announcement record.
+      // A user undock already publishes one through the focus change.
+      if (own.undock?.restore) own.core?.publish();
+      else useGolemStore.getState().requestComposerFocus();
     }
     if (own.closingInstance === next.instance) {
       // The re-dock was abandoned: the satellite keeps the conversation.

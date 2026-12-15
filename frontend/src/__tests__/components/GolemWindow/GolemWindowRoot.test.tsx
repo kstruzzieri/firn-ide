@@ -507,6 +507,29 @@ describe('ownership phases', () => {
     expect(document.activeElement).toBe(composer());
   });
 
+  it.each([true, false])(
+    'waits for main’s final announcement record when ready overtakes it (already read: %s) (#732)',
+    (alreadyRead) => {
+      // The reply reached this window while main could still announce it.
+      // Go's ready event and main's next projection travel independently.
+      const early = { ...armed(answered, 0), announcementsPending: true as const };
+      install(early, {
+        state: { ...readyState, phase: 'bootstrapped', stateRevision: 2, handoff: 1 },
+        frozen: true,
+      });
+      render(<GolemWindowRoot />);
+      act(() => install(early));
+      expect(announcer()?.textContent ?? '').toBe('');
+      expect(relayActions.heard).not.toHaveBeenCalled();
+
+      const final = alreadyRead ? { ...answered, heard: { outcome: 'r1' } } : answered;
+      act(() => install(armed(final)));
+      expect(announcer()?.textContent).toBe(alreadyRead ? '' : 'answered');
+      expect(relayActions.heard).toHaveBeenCalledTimes(alreadyRead ? 0 : 1);
+      expect(document.activeElement).toBe(composer());
+    }
+  );
+
   it('reads on arrival only what main has not read out (#732)', () => {
     // Main read the first reply, and said so in the projection it published.
     const heard = { ...answered, heard: { outcome: 'r1' } };

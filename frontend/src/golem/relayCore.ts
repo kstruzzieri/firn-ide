@@ -85,6 +85,9 @@ export function createMainRelayCore(deps: MainRelayDeps): MainRelayCore {
   let admissionTail: Promise<void> = Promise.resolve();
 
   const settledAcks = new Map<number, Promise<GolemWindowMessage>>();
+  // Reports can overtake each other. Only compare them within the same
+  // conversation and window instance, independently of user action ids.
+  const lastHeardId = new Map<string, number>();
   const actionBodies = new Map<number, string>();
   const pendingActions = new Set<number>();
   const inboundClaimed = new Set<string>();
@@ -245,12 +248,14 @@ export function createMainRelayCore(deps: MainRelayDeps): MainRelayCore {
       report(RELAY_UNEXPECTED_MESSAGE);
       return;
     }
-    // What the satellite read out is a report, not an admission (#732): applied
-    // on arrival and never acknowledged, outside the id order, so it can
-    // neither hold up nor refuse anything the user does.
+    // Each report replaces the chat's whole record (#732). Ignore an older
+    // copy without waiting for or acknowledging any user action.
     if (isRecord(message.payload) && message.payload.type === 'heard') {
       try {
-        await deps.execute(parseGolemViewAction(message.payload));
+        const action = parseGolemViewAction(message.payload);
+        if (action.type !== 'heard' || id <= (lastHeardId.get(action.conversationId) ?? 0)) return;
+        lastHeardId.set(action.conversationId, id);
+        await deps.execute(action);
       } catch (error) {
         report(error);
       }
@@ -606,7 +611,7 @@ export function createSatelliteCore(deps: SatelliteDeps): SatelliteCore {
       .post({
         kind: 'action',
         instance: deps.instance,
-        id: ++nextId, // Go wants one on every action; main reads none here
+        id: ++nextId, // Main orders these only against other reports for this chat.
         revision: viewRevision,
         handoff: 0,
         payload: action,

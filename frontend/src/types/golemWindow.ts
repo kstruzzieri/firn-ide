@@ -140,6 +140,8 @@ export interface GolemView {
   selectedConversationId: string | null;
   conversations: Record<string, ProjectedConversation>;
   composerFocusRevision: number;
+  /** Main could still announce this snapshot. Wait for its post-handoff view. */
+  announcementsPending?: true;
   refusalFocus?: RefusalFocus;
   processedThrough: number; // highest settled satellite action id in this snapshot
   chatSurface: GolemChatSurface; // the app-wide Quiet or Ink choice (#684)
@@ -423,6 +425,8 @@ export function parseGolemView(value: unknown): GolemView {
   if (!isRecord(value)) return fail();
   if (!oneOf(BRIDGE_PHASES, value.bridgePhase)) return fail();
   if (!isUint(value.composerFocusRevision) || !isUint(value.processedThrough)) return fail();
+  if (value.announcementsPending !== undefined && value.announcementsPending !== true)
+    return fail();
   if (!isGolemChatSurface(value.chatSurface) || !isString(value.folderLabel)) return fail();
   if (!isString(value.repoKey)) return fail();
   if (!isRecord(value.conversations)) return fail();
@@ -453,6 +457,7 @@ export function parseGolemView(value: unknown): GolemView {
     selectedConversationId: readNullableString(value.selectedConversationId),
     conversations,
     composerFocusRevision: value.composerFocusRevision,
+    ...(value.announcementsPending && { announcementsPending: true }),
     ...(refusalFocus && { refusalFocus }),
     processedThrough: value.processedThrough,
     chatSurface: value.chatSurface,

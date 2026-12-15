@@ -1025,8 +1025,11 @@ export function GolemSurface({
   // opened, the chat says only what nobody has read out yet. An approval
   // interrupts its run, so that the run works again after it is news.
   const said: Record<GolemHeardLine, Said> = { outcome, error, approval, working };
+  // Go can make this window ready before main's last 'heard' update arrives.
+  // Only announcements wait for that view. Focus and layout follow visibility.
+  const announcing = visible && !view.announcementsPending;
   const [regions, setRegions] = useState<{
-    visible: boolean;
+    announcing: boolean;
     conversationId: string | null;
     heard: GolemHeard;
     /** This window has read something since it showed the chat: `heard` is its to report. */
@@ -1035,7 +1038,7 @@ export function GolemSurface({
     chat: Said;
     chatHeard: number;
   }>({
-    visible: false,
+    announcing: false,
     conversationId,
     heard: {},
     read: false,
@@ -1044,23 +1047,23 @@ export function GolemSurface({
     chatHeard: chatEvent.key,
   });
   const switched = regions.conversationId !== conversationId;
-  const opened = visible && (switched || !regions.visible);
+  const opened = announcing && (switched || !regions.announcing);
   const heard = opened ? (conversation?.heard ?? {}) : regions.heard;
-  const news = visible
+  const news = announcing
     ? RUN_LINES.filter((line) => said[line].text !== '' && heard[line] !== said[line].id)
     : [];
-  const chatMoved = (visible || shownElsewhere) && regions.chatHeard !== chatEvent.key;
-  if (visible !== regions.visible || switched || news.length > 0 || chatMoved) {
+  const chatMoved = (announcing || shownElsewhere) && regions.chatHeard !== chatEvent.key;
+  if (announcing !== regions.announcing || switched || news.length > 0 || chatMoved) {
     let nowHeard = heard;
     if (news.length > 0) {
       nowHeard = { ...heard };
       if (news.includes('approval')) delete nowHeard.working;
       for (const line of news) nowHeard[line] = said[line].id;
     }
-    let chat = visible && regions.visible ? regions.chat : SILENT;
-    if (visible && chatMoved) chat = { id: String(chatEvent.key), text: chatEvent.text };
+    let chat = announcing && regions.announcing ? regions.chat : SILENT;
+    if (announcing && chatMoved) chat = { id: String(chatEvent.key), text: chatEvent.text };
     setRegions({
-      visible,
+      announcing,
       conversationId,
       heard: nowHeard,
       read: news.length > 0 || (regions.read && !opened),
@@ -1070,17 +1073,19 @@ export function GolemSurface({
               id: news.map((line) => said[line].id).join(' '),
               text: news.map((line) => said[line].text).join(' '),
             }
-          : visible && !opened
+          : announcing && !opened
             ? regions.run
             : SILENT,
       chat,
       chatHeard: chatMoved ? chatEvent.key : regions.chatHeard,
     });
   }
-  useEffect(() => {
-    if (!regions.visible || !regions.read || regions.conversationId === null) return;
+  // Commit the record with the live region, before a ready event can arrive
+  // and publish the first view owned by the other window.
+  useLayoutEffect(() => {
+    if (!regions.announcing || !regions.read || regions.conversationId === null) return;
     actions.heard(regions.conversationId, regions.heard);
-  }, [actions, regions.visible, regions.read, regions.conversationId, regions.heard]);
+  }, [actions, regions.announcing, regions.read, regions.conversationId, regions.heard]);
 
   // The island stays mounted through collapse now (#271), so focus follows an
   // explicit request rather than a mount: only a *changed* revision arms the
@@ -1599,7 +1604,7 @@ export function GolemSurface({
           expanding or docking must not read the last reply out again. */}
       {/* Keyed by the open chat (#684): a switch creates it again, with only
           what nobody has heard of that chat. */}
-      {visible && (
+      {announcing && (
         <div
           key={conversationId ?? ''}
           className={styles.srOnly}
@@ -1613,7 +1618,7 @@ export function GolemSurface({
       {/* Chat events (#684 board G): opening a chat, New chat, a workspace
           switch, a read-only chat. Apart from the run region above, which
           speaks only of runs. */}
-      {visible && (
+      {announcing && (
         <div className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
           {regions.chat.text && <span key={regions.chat.id}>{regions.chat.text}</span>}
         </div>
