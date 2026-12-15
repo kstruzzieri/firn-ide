@@ -244,6 +244,8 @@ Run recency is stored separately:
 
 Run-profile detection reads `package.json` and `Makefile`, and workspace detection reads `package.json` to tell Frontend from Node. Both come from the repository, so both use `filesystem.ReadFileWithin` with the opened folder as the boundary (#735): links are followed while the file they lead to is inside the opened folder, and the file must be a regular one of at most 8 MiB (`filesystem.RepoFileLimit`). The boundary is the opened folder rather than the detected workspace, so a package may link to a manifest at the repository root. A refused or unreadable manifest is skipped, the rest still loads, and the panel names it. Workspace detection stays quiet, because run-profile detection reads the same `package.json` and reports it. Every other recognized file is matched by name only and never opened.
 
+On macOS, fsnotify watches a symlink's target and skips named pipes. Firn also listens for changes to the directories containing those entries with kqueue. It checks the affected names when the directory changes, so replacing a link or removing a pipe refreshes the profiles without polling. If the last warning disappears while its message or Reload button has focus, focus moves to the persistent status region.
+
 Three other kinds of project file share that size limit. Their rules differ because of who else reads them:
 
 | File | Links | Named pipes | When it is refused |
@@ -251,6 +253,8 @@ Three other kinds of project file share that size limit. Their rules differ beca
 | `.gitignore` (file tree) | Followed inside the opened folder (`ReadFileWithin`). Git follows none, and search's ripgrep follows all. | Refused | Its rules do not apply, those of the folders above still do, and the log says why |
 | `.python-version`, `pyproject.toml`, `pyrightconfig.json` (Python detection) | Followed anywhere (`ReadFileLinked`), because the language server opens the same files through the same links | Refused | Detection carries on as if the file were absent, and the log says why |
 | Env files named by a run profile | Followed anywhere; the profile chose the path | Read, because 1Password mounts local `.env` files as pipes. On macOS and Linux, stopping a pipeline ends the wait for the writer | The run does not start, and its error says why |
+
+A cloud placeholder can grow while it downloads. Both regular and cloud reads stop at the limit plus one byte to detect overflow. Ordinary runs use a blocking open for env files. On macOS and Linux, pipeline steps wait for either the env pipe or a private cancellation pipe. Closing the latter wakes only that step. An empty writer closing ends the env file, just as it does for a nonempty writer.
 
 ### Snapshot Hydration Contract
 

@@ -494,6 +494,26 @@ export function RunProfiles() {
     </span>
   );
 
+  // A watcher update can remove both focusable parts of the notice without
+  // a Reload. Capture focus before removal, then focus the empty live region
+  // only if the user was still in the notice and nothing else took focus.
+  const showLoadNotice = !isLoading && loadWarnings.length > 0;
+  const statusRef = useRef<HTMLDivElement>(null);
+  const pendingNoticeFocus = useRef(false);
+  const registerNoticeControl = useCallback((node: HTMLElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node.contains(document.activeElement)) pendingNoticeFocus.current = true;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (pendingNoticeFocus.current && !showLoadNotice && document.activeElement === document.body) {
+      statusRef.current?.focus();
+    }
+    pendingNoticeFocus.current = false;
+  }, [showLoadNotice]);
+
   const handleReload = async () => {
     if (useIDEStore.getState().profilesReloading) return;
     setProfilesReloading(true);
@@ -506,6 +526,7 @@ export function RunProfiles() {
         const active = document.activeElement;
         if (
           region &&
+          active !== region &&
           (!active || active === document.body || region.parentElement?.contains(active))
         ) {
           region.focus();
@@ -544,7 +565,6 @@ export function RunProfiles() {
 
   const isViewEmpty =
     viewMode === 'project' ? workspaceGroups.length === 0 : grouped.sections.length === 0;
-  const showLoadNotice = !isLoading && loadWarnings.length > 0;
   const showListChrome = !runProfileForm && !detailProfile;
 
   const detailData = detailProfile ? profileDataFor(detailProfile) : null;
@@ -591,6 +611,7 @@ export function RunProfiles() {
               when they arrive. Reload stays outside the live region so its
               "Reloading…" label never re-announces unchanged warnings. */}
           <div
+            ref={statusRef}
             data-run-profiles-status=""
             role="status"
             aria-live="polite"
@@ -599,6 +620,7 @@ export function RunProfiles() {
           >
             {showLoadNotice && (
               <div
+                ref={registerNoticeControl}
                 className={styles.loadNoticeMessages}
                 tabIndex={0}
                 role="group"
@@ -614,6 +636,7 @@ export function RunProfiles() {
           </div>
           {showLoadNotice && (
             <button
+              ref={registerNoticeControl}
               type="button"
               className={styles.reloadButton}
               onClick={handleReload}
