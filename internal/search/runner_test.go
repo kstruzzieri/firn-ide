@@ -21,7 +21,7 @@ import (
 func TestBuildArgs(t *testing.T) {
 	// #450: version-control metadata is never searched, and with hidden
 	// folders hidden no dot-folder is, even one an ignore file whitelists.
-	vcs := []string{"--glob", "!.git", "--glob", "!.hg", "--glob", "!.svn", "--glob", "!.firn-search-*"}
+	vcs := []string{"--glob", "!.git", "--glob", "!.hg", "--glob", "!.svn"}
 	head := func(hidden ...string) []string {
 		args := []string{"--no-config", "--no-ignore", "--json", "--line-number", "--column", "--color", "never"}
 		args = append(args, vcs...)
@@ -105,9 +105,10 @@ func TestBuildArgs(t *testing.T) {
 			// #741: ripgrep reads no ignore file but these.
 			name:  "ignore-rules",
 			req:   SearchRequest{Root: "/r", Query: "needle"},
-			rules: []string{"/tmp/rules-0", "/tmp/rules-1"},
+			rules: []string{"/tmp/.firn-search-1/rules-0", "/tmp/.firn-search-1/rules-1"},
 			want: append(append(append([]string{}, head()[:len(head())-2]...),
-				"--ignore-file", "/tmp/rules-0", "--ignore-file", "/tmp/rules-1", "--glob", "!.*/"),
+				"--ignore-file", "/tmp/.firn-search-1/rules-0", "--ignore-file", "/tmp/.firn-search-1/rules-1",
+				"--glob", "!.firn-search-1/", "--glob", "!.*/"),
 				"--fixed-strings", "--ignore-case",
 				"--regexp", "needle",
 				"--", "/r",

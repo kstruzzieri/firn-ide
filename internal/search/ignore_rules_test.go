@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -12,14 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"firn/internal/filesystem"
 )
-
-// ignoreSourcesAre stands in for git's answer about the opened folder.
-func ignoreSourcesAre(sources filesystem.IgnoreSources) func(context.Context, string) filesystem.IgnoreSources {
-	return func(context.Context, string) filesystem.IgnoreSources { return sources }
-}
 
 // Rules from the folders above the opened one apply as ripgrep applied them,
 // and results keep the opened folder's own paths although ripgrep now runs
@@ -33,10 +27,13 @@ func TestManager_ParentRulesAndResultPaths(t *testing.T) {
 		"front/dist/c.txt":     "needle\n",
 		"front/node_modules/d": "needle\n",
 		"back/e.txt":           "needle\n",
+		"excludes":             "/front/src/f.txt\n",
+		"front/src/f.txt":      "needle\n",
+		".git/HEAD":            "",
 	})
 	root := filepath.Join(top, "front")
 	mgr := NewManager()
-	mgr.SetIgnoreSources(ignoreSourcesAre(filesystem.IgnoreSources{Top: top}))
+	mgr.SetExcludeFiles(func(context.Context, string) []string { return []string{filepath.Join(top, "excludes")} })
 
 	resp := mgr.Search(context.Background(), SearchRequest{RequestID: "p", Root: root, Query: "needle"})
 	got := map[string]string{}
@@ -76,21 +73,21 @@ func TestManager_LinkedIgnoreFile(t *testing.T) {
 func TestManager_RulesShareTheSearchesLimits(t *testing.T) {
 	requireRipgrep(t)
 	root := withWorkspace(t, map[string]string{"a.txt": "needle\n"})
-	blocked := func(ctx context.Context, _ string) filesystem.IgnoreSources {
+	blocked := func(ctx context.Context, _ string) []string {
 		<-ctx.Done()
-		return filesystem.IgnoreSources{}
+		return nil
 	}
 
 	mgr := NewManager()
 	mgr.cfg.Timeout = 50 * time.Millisecond
-	mgr.SetIgnoreSources(blocked)
+	mgr.SetExcludeFiles(blocked)
 	resp := mgr.Search(context.Background(), SearchRequest{RequestID: "slow", Root: root, Query: "needle"})
 	if resp.Status != StatusFailed || !strings.Contains(resp.Message, "timed out") {
 		t.Errorf("slow rules: status %s, message %q, want failed and timed out", resp.Status, resp.Message)
 	}
 
 	mgr = NewManager()
-	mgr.SetIgnoreSources(func(ctx context.Context, root string) filesystem.IgnoreSources {
+	mgr.SetExcludeFiles(func(ctx context.Context, root string) []string {
 		mgr.Cancel("canceled")
 		return blocked(ctx, root)
 	})
@@ -103,7 +100,9 @@ func TestManager_RulesShareTheSearchesLimits(t *testing.T) {
 // a search of the folder holding it does not find it.
 func TestManager_RulesLeaveNothingBehind(t *testing.T) {
 	requireRipgrep(t)
-	root := withWorkspace(t, map[string]string{".gitignore": "needle-rule\n", "a.txt": "needle\n"})
+	root := withWorkspace(t, map[string]string{
+		".gitignore": "needle-rule\n", "a.txt": "needle\n", ".firn-search-notes.md": "the user's own needle\n",
+	})
 	temp := filepath.Join(root, "tmp")
 	if err := os.Mkdir(temp, 0o755); err != nil {
 		t.Fatal(err)
@@ -111,12 +110,28 @@ func TestManager_RulesLeaveNothingBehind(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, temp)
 	}
-	if got, want := searchedFiles(t, NewManager(), root, SearchOptions{IncludeHidden: true}), []string{".gitignore", "a.txt"}; !slices.Equal(got, want) {
+	if got, want := searchedFiles(t, NewManager(), root, SearchOptions{IncludeHidden: true}), []string{".firn-search-notes.md", ".gitignore", "a.txt"}; !slices.Equal(got, want) {
 		t.Errorf("files = %v, want %v", got, want)
 	}
 	entries, err := os.ReadDir(temp)
 	if err != nil || len(entries) != 0 {
 		t.Errorf("left behind: %v, %v", entries, err)
+	}
+}
+
+// ripgrep runs in the searched folder, so a temporary folder named relative to
+// Firn's own must not reach it that way: it passes over a rule file it cannot
+// find, and the search would show what the rules hide.
+func TestManager_RelativeTemporaryFolder(t *testing.T) {
+	requireRipgrep(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows always names its temporary folder in full")
+	}
+	root := withWorkspace(t, map[string]string{".gitignore": "b.txt\n", "a.txt": "needle\n", "b.txt": "needle\n"})
+	t.Chdir(t.TempDir())
+	t.Setenv("TMPDIR", ".")
+	if got, want := searchedFiles(t, NewManager(), root, SearchOptions{}), []string{"a.txt"}; !slices.Equal(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
 	}
 }
 
@@ -146,6 +161,10 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 	if _, err := fmt.Sscanf(string(version), "ripgrep %d.", &major); err != nil {
 		t.Fatalf("version %q: %v", version, err)
 	}
+	kinds := []struct {
+		name string
+		odds float64
+	}{{".gitignore", .5}, {".ignore", .15}, {".rgignore", .1}}
 	for seed := range uint64(120) {
 		r := rand.New(rand.NewPCG(seed, 741))
 		pick := func(from []string) string { return from[r.IntN(len(from))] }
@@ -163,18 +182,18 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 		}
 		var planted strings.Builder
 		for _, dir := range dirs {
-			for name, odds := range map[string]float64{".gitignore": .5, ".ignore": .15, ".rgignore": .1} {
-				if r.Float64() >= odds {
+			for _, kind := range kinds {
+				if r.Float64() >= kind.odds {
 					continue
 				}
 				var body strings.Builder
 				for range 1 + r.IntN(5) {
 					body.WriteString(pick(patterns) + "\n")
 				}
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(body.String()), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, kind.name), []byte(body.String()), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				fmt.Fprintf(&planted, "%s: %q\n", filepath.Join(dir, name), body.String())
+				fmt.Fprintf(&planted, "%s: %q\n", filepath.Join(dir, kind.name), body.String())
 			}
 		}
 		root := dirs[r.IntN(min(3, len(dirs)))]
@@ -189,7 +208,10 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 		} else {
 			args = append(args, "--glob", "!.*/")
 		}
-		out, _ := exec.Command(bin, append(args, "needle", root)...).Output() // Exits 1 when nothing matches.
+		out, err := exec.Command(bin, append(args, "needle", root)...).Output()
+		if exit := (*exec.ExitError)(nil); err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) { // 1 is no match.
+			t.Fatalf("seed %d: ripgrep: %v", seed, err)
+		}
 		want := []string{}
 		for path := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
 			if path != "" {
@@ -198,6 +220,9 @@ func TestManager_MatchesRipgrepsOwnIgnoreHandling(t *testing.T) {
 		}
 		got := []string{}
 		resp := NewManager().Search(context.Background(), SearchRequest{RequestID: "r", Root: root, Query: "needle", Options: SearchOptions{IncludeHidden: hidden}})
+		if resp.Status != StatusSuccess && resp.Status != StatusNoMatches {
+			t.Fatalf("seed %d: search %s: %s", seed, resp.Status, resp.Message)
+		}
 		for _, file := range resp.Files {
 			got = append(got, file.Path)
 		}

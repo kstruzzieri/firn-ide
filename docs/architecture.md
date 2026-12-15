@@ -261,13 +261,13 @@ A cloud placeholder can grow while it downloads. Both regular and cloud reads st
 
 ripgrep reads no ignore file itself. It would follow any link, read without a limit and wait on a named pipe, and a repository can hold all three (#741). `filesystem.ReadSearchRules` walks the opened folder instead and `internal/search` runs ripgrep with `--no-ignore` and the rules in `--ignore-file`s:
 
-- **Sources, lowest precedence first:** the user's global excludes and `info/exclude` (`git.Service.IgnoreSources`), then every `.gitignore`, every `.ignore`, every `.rgignore`, outer folders first. Parent folders count too, but no `.gitignore` from above the repository.
+- **Sources, lowest precedence first:** the user's global excludes and `info/exclude` (`git.Service.ExcludeFiles`), then every `.gitignore`, every `.ignore`, every `.rgignore`, outer folders first. Parent folders count too, but no `.gitignore` from above the repository, whose top is the nearest folder holding `.git`.
 - **Each rule carries its folder**, because `--ignore-file` rules apply from the folder ripgrep runs in. That is the highest folder with a rule, so results come back relative and the runner makes them absolute again.
-- **Limits per search:** 512 KiB and 20,000 rules. ripgrep's memory grows with the number of rules, so the tree's 8 MiB is too much here. A file that would pass a limit is left out whole.
-- **At most 1,000 rules share a file.** ripgrep drops a whole file when its rules do not compile.
+- **Limits on the rules of one search:** 512 KiB and 20,000 rules. ripgrep's memory grows with the number of rules, so the tree's 8 MiB is too much here. A file that would pass a limit is left out whole. The walk itself is bounded by the search's 30-second limit.
+- **At most 1,000 rules share a file.** ripgrep passes over a rule it cannot read, but drops a whole file whose rules together compile too large.
 - **The walk passes over a folder only when a plain name ignores it.** The tree's matcher and ripgrep read some wildcards differently, and passing over a folder ripgrep enters would lose its rules.
 
-`TestManager_MatchesRipgrepsOwnIgnoreHandling` compares the result with ripgrep's own ignore handling on random folders.
+`TestManager_MatchesRipgrepsOwnIgnoreHandling` compares the result with ripgrep's own ignore handling on random folders. Git still reads `.gitignore` files itself to list tracked ones (#536), which can hold up a search for git's own 15-second limit (#677).
 
 ### Snapshot Hydration Contract
 

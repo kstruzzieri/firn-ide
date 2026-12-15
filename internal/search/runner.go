@@ -102,11 +102,13 @@ func buildArgs(req SearchRequest, ignoreFiles []string, paths ...string) []strin
 		"--glob", "!.git",
 		"--glob", "!.hg",
 		"--glob", "!.svn",
-		// The rules' own folder, when the user searches the temporary folder.
-		"--glob", "!"+ruleFolder,
 	)
 	for _, file := range ignoreFiles {
 		args = append(args, "--ignore-file", file)
+	}
+	if len(ignoreFiles) > 0 {
+		// The searched folder may hold the temporary one.
+		args = append(args, "--glob", "!"+filepath.Base(filepath.Dir(ignoreFiles[0]))+"/")
 	}
 	if req.Options.IncludeHidden {
 		args = append(args, "--hidden")
@@ -192,16 +194,19 @@ func includeBatches(include []string, budget int) [][]string {
 	return batches
 }
 
-// ruleFolder names the temporary folder holding one search's ignore rules.
-const ruleFolder = ".firn-search-*"
-
 // writeIgnoreFiles stores each group of rules in a file of its own for ripgrep
-// to read, and returns their paths and what removes them.
+// to read, all in one temporary folder, and returns their paths and what
+// removes them.
 func writeIgnoreFiles(groups []string) (files []string, remove func(), err error) {
 	if len(groups) == 0 {
 		return nil, func() {}, nil
 	}
-	dir, err := os.MkdirTemp("", ruleFolder)
+	// In full: ripgrep runs in another folder.
+	temp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp(temp, ".firn-search-*")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -233,13 +238,13 @@ type runOutcome struct {
 // The passes share one MatchCap and one duplicate-line guard, and the first
 // failure ends the run. One timeout covers them and reading the ignore rules.
 //
-// ignoreSources, which may be nil, names what git adds to the ignore files.
+// excludeFiles, which may be nil, names the ignore files git keeps elsewhere.
 //
 // The context owned by the caller controls cancelation. When ctx is canceled
 // before rg finishes, runRipgrep returns errCanceled. Process group
 // cleanup is delegated to exec.CommandContext + Wait; exec.CommandContext
 // already kills the child process on context expiry on all supported OSes.
-func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, ignoreSources func(ctx context.Context, root string) filesystem.IgnoreSources, onMatch func(filePath string, m LineMatch) bool) runOutcome {
+func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, include []string, excludeFiles func(ctx context.Context, root string) []string, onMatch func(filePath string, m LineMatch) bool) runOutcome {
 	// ripgrep is looked up on the user's login PATH (#562).
 	if loginenv.WaitContext(ctx) != nil {
 		return runOutcome{Err: errCanceled}
@@ -252,16 +257,16 @@ func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, includ
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
-	var sources filesystem.IgnoreSources
-	if ignoreSources != nil {
-		sources = ignoreSources(runCtx, req.Root)
+	var userFiles []string
+	if excludeFiles != nil {
+		userFiles = excludeFiles(runCtx, req.Root)
 	}
-	rules, err := filesystem.ReadSearchRules(runCtx, filesystem.NewOS(), req.Root, req.Options.IncludeHidden, sources)
+	rules, err := filesystem.ReadSearchRules(runCtx, filesystem.NewOS(), req.Root, req.Options.IncludeHidden, userFiles)
 	if ctx.Err() != nil {
 		return runOutcome{Err: errCanceled}
 	}
 	if err != nil {
-		return runOutcome{Err: fmt.Errorf("reading ignore rules timed out after %s", cfg.Timeout)}
+		return runOutcome{Err: fmt.Errorf("search timed out after %s while reading ignore rules", cfg.Timeout)}
 	}
 	ignoreFiles, removeIgnoreFiles, err := writeIgnoreFiles(rules.Groups)
 	if err != nil {
@@ -290,6 +295,9 @@ func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, includ
 		// listed, or between passes): exec would report a failed start.
 		if ctx.Err() != nil {
 			return runOutcome{Truncated: run.truncated, Err: errCanceled}
+		}
+		if runCtx.Err() != nil {
+			return runOutcome{Truncated: run.truncated, Err: fmt.Errorf("search timed out after %s", cfg.Timeout)}
 		}
 		outcome := run.pass(buildArgs(req, ignoreFiles, paths...))
 		if outcome.Err != nil || run.canceledAfterCap || i+1 >= len(batches) {

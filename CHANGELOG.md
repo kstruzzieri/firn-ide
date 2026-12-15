@@ -144,8 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Workspace search no longer hangs or fills memory in a folder whose ignore file
-  is a named pipe, links to an endless device or is very large. Firn now reads
+- Workspace search now works in a folder whose `.gitignore` or other ignore file
+  links to an endless device, is very large or is a named pipe. ripgrep used to
+  take gigabytes of memory or run until the search timed out. Firn now reads
   ignore files itself, leaves out one it cannot use and searches the rest of the
   folder as usual. A `.gitignore` that links outside the opened folder no longer
   hides files in search, as in the file tree, and neither does a `.gitignore`
