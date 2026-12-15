@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"firn/internal/filesystem"
+	"firn/internal/workspace"
 	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
 	"github.com/kstruzzieri/go-llm/config"
 	"github.com/kstruzzieri/go-llm/fingerprint"
@@ -835,6 +836,18 @@ func (s *Service) BindRepository(repoPath string) (RepositoryIdentity, string, e
 		}
 	}
 	return identity, next.repoRoot, nil
+}
+
+// RefreshWorkspaces replaces the workspaces the current binding accepts with
+// defs, detected again in the open folder, and reports whether they differ. It
+// keeps the binding, its epoch and its policy, and does nothing when repoPath is
+// not the bound repository.
+func (s *Service) RefreshWorkspaces(repoPath string, defs []workspace.WorkspaceDef) bool {
+	changed, err := s.bindings.Refresh(repoPath, defs)
+	if err != nil {
+		log.Printf("ai: golem workspace refresh: %v", err)
+	}
+	return changed
 }
 
 // UnbindRepository marks the current binding retired without canceling its

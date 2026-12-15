@@ -5,6 +5,10 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "@wailsio/runtime";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as workspace$0 from "../workspace/models.js";
+
 /**
  * EnvVariant represents an alternative environment configuration.
  */
@@ -235,6 +239,11 @@ export class RunProfilesSnapshot {
     "workspaceEpoch": number;
 
     /**
+     * Workspaces are the ones the last Load detected.
+     */
+    "workspaces": workspace$0.WorkspaceDef[];
+
+    /**
      * LoadWarnings are the store-related issues that Reload can clear: those from
      * the last Load (a profiles file that could not be read, a migration that
      * could not be written back, a run-recency sidecar problem, a failed prune),
@@ -257,6 +266,9 @@ export class RunProfilesSnapshot {
         if (!("workspaceEpoch" in $$source)) {
             this["workspaceEpoch"] = 0;
         }
+        if (!("workspaces" in $$source)) {
+            this["workspaces"] = [];
+        }
         if (!("loadWarnings" in $$source)) {
             this["loadWarnings"] = [];
         }
@@ -271,7 +283,8 @@ export class RunProfilesSnapshot {
         const $$createField0_0 = $$createType5;
         const $$createField1_0 = $$createType7;
         const $$createField2_0 = $$createType9;
-        const $$createField4_0 = $$createType5;
+        const $$createField4_0 = $$createType11;
+        const $$createField5_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("pinnedProfileIds" in $$parsedSource) {
             $$parsedSource["pinnedProfileIds"] = $$createField0_0($$parsedSource["pinnedProfileIds"]);
@@ -282,8 +295,11 @@ export class RunProfilesSnapshot {
         if ("profileState" in $$parsedSource) {
             $$parsedSource["profileState"] = $$createField2_0($$parsedSource["profileState"]);
         }
+        if ("workspaces" in $$parsedSource) {
+            $$parsedSource["workspaces"] = $$createField4_0($$parsedSource["workspaces"]);
+        }
         if ("loadWarnings" in $$parsedSource) {
-            $$parsedSource["loadWarnings"] = $$createField4_0($$parsedSource["loadWarnings"]);
+            $$parsedSource["loadWarnings"] = $$createField5_0($$parsedSource["loadWarnings"]);
         }
         return new RunProfilesSnapshot($$parsedSource as Partial<RunProfilesSnapshot>);
     }
@@ -368,7 +384,7 @@ export class RunStatus {
      * Creates a new RunStatus instance from a string or object.
      */
     static createFrom($$source: any = {}): RunStatus {
-        const $$createField6_0 = $$createType10;
+        const $$createField6_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("owner" in $$parsedSource) {
             $$parsedSource["owner"] = $$createField6_0($$parsedSource["owner"]);
@@ -428,7 +444,7 @@ export class ValidationResult {
      * Creates a new ValidationResult instance from a string or object.
      */
     static createFrom($$source: any = {}): ValidationResult {
-        const $$createField1_0 = $$createType12;
+        const $$createField1_0 = $$createType14;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("errors" in $$parsedSource) {
             $$parsedSource["errors"] = $$createField1_0($$parsedSource["errors"]);
@@ -453,6 +469,8 @@ const $$createType6 = RunProfile.createFrom;
 const $$createType7 = $Create.Array($$createType6);
 const $$createType8 = ProfileUIState.createFrom;
 const $$createType9 = $Create.Map($Create.Any, $$createType8);
-const $$createType10 = RunOwner.createFrom;
-const $$createType11 = ValidationError.createFrom;
-const $$createType12 = $Create.Array($$createType11);
+const $$createType10 = workspace$0.WorkspaceDef.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = RunOwner.createFrom;
+const $$createType13 = ValidationError.createFrom;
+const $$createType14 = $Create.Array($$createType13);

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -62,13 +63,9 @@ func NewBindings(fsys filesystem.FileSystem) *Bindings {
 // publish defs out of order (same epoch either way; self-heals on the next
 // refresh).
 func (b *Bindings) Bind(repoPath string) (RepositoryIdentity, error) {
-	abs, err := filepath.Abs(repoPath)
+	root, err := canonicalRoot(repoPath)
 	if err != nil {
-		return RepositoryIdentity{}, fmt.Errorf("%w: resolving %q: %w", ErrWorkspaceUnavailable, repoPath, err)
-	}
-	root, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return RepositoryIdentity{}, fmt.Errorf("%w: canonicalizing %q: %w", ErrWorkspaceUnavailable, repoPath, err)
+		return RepositoryIdentity{}, err
 	}
 	info, err := b.fs.Stat(root)
 	if err != nil {
@@ -81,14 +78,7 @@ func (b *Bindings) Bind(repoPath string) (RepositoryIdentity, error) {
 	if err != nil {
 		return RepositoryIdentity{}, fmt.Errorf("%w: detecting workspaces: %w", ErrWorkspaceUnavailable, err)
 	}
-	byID := make(map[string]workspace.WorkspaceDef, len(defs))
-	for _, def := range defs {
-		// First-wins: DetectWorkspaces emits the synthetic "project" def first,
-		// so a subdirectory literally named "project" cannot shadow it.
-		if _, ok := byID[def.ID]; !ok {
-			byID[def.ID] = def
-		}
-	}
+	byID := defsByID(defs)
 
 	key := sha256.Sum256([]byte(root))
 
@@ -105,6 +95,53 @@ func (b *Bindings) Bind(repoPath string) (RepositoryIdentity, error) {
 	// after unlocking, so a published binding must never be mutated.
 	b.current = &binding{identity: identity, repoRoot: root, defs: byID}
 	return identity, nil
+}
+
+// canonicalRoot resolves repoPath to the absolute, link-free path a binding is
+// keyed by.
+func canonicalRoot(repoPath string) (string, error) {
+	abs, err := filepath.Abs(repoPath)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolving %q: %w", ErrWorkspaceUnavailable, repoPath, err)
+	}
+	root, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("%w: canonicalizing %q: %w", ErrWorkspaceUnavailable, repoPath, err)
+	}
+	return root, nil
+}
+
+// defsByID indexes defs. First-wins: DetectWorkspaces emits the synthetic
+// "project" def first, so a subdirectory literally named "project" cannot
+// shadow it.
+func defsByID(defs []workspace.WorkspaceDef) map[string]workspace.WorkspaceDef {
+	byID := make(map[string]workspace.WorkspaceDef, len(defs))
+	for _, def := range defs {
+		if _, ok := byID[def.ID]; !ok {
+			byID[def.ID] = def
+		}
+	}
+	return byID
+}
+
+// Refresh replaces the current binding's workspaces with defs when repoPath is
+// its repository, and reports whether they differ. It never binds, unbinds or
+// changes the epoch.
+func (b *Bindings) Refresh(repoPath string, defs []workspace.WorkspaceDef) (bool, error) {
+	root, err := canonicalRoot(repoPath)
+	if err != nil {
+		return false, err
+	}
+	byID := defsByID(defs)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.current == nil || b.current.repoRoot != root || maps.Equal(b.current.defs, byID) {
+		return false, nil
+	}
+	// A fresh binding, as in Bind: a published one must never be mutated.
+	b.current = &binding{identity: b.current.identity, repoRoot: root, defs: byID}
+	return true, nil
 }
 
 // Unbind drops the current binding. The next Bind allocates a new epoch.

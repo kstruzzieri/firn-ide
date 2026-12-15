@@ -8,7 +8,11 @@ const defs = [
 
 describe('workspace identity store slice', () => {
   beforeEach(() => {
-    useIDEStore.setState({ workspaces: [], activeWorkspaceId: 'project' });
+    useIDEStore.setState({
+      workspaces: [],
+      activeWorkspaceId: 'project',
+      lastFocusedWorkspaceId: null,
+    });
   });
 
   it('setWorkspaces stores the list', () => {
@@ -33,5 +37,39 @@ describe('workspace identity store slice', () => {
     useIDEStore.getState().setActiveWorkspace('frontend');
     useIDEStore.getState().setWorkspaces([defs[0]]); // frontend gone
     expect(useIDEStore.getState().activeWorkspaceId).toBe('project');
+  });
+
+  // A root workspace's id carries its type, so one saved before the type changed
+  // is not in the list the next time the folder opens.
+  describe('with a root id saved under an earlier type', () => {
+    const root = {
+      id: 'root:frontend',
+      name: 'Frontend',
+      relDir: '',
+      type: 'frontend',
+      accent: 'frontend',
+    };
+    const opened = [defs[0], root, defs[1]] as workspace.WorkspaceDef[];
+
+    it('selects the root when the list arrives after the saved selection', () => {
+      useIDEStore.setState({ activeWorkspaceId: 'root:node' });
+      useIDEStore.getState().setWorkspaces(opened);
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('root:frontend');
+      expect(useIDEStore.getState().lastFocusedWorkspaceId).toBe('root:frontend');
+    });
+
+    it('selects the root when the saved selection arrives after the list', () => {
+      useIDEStore.getState().setWorkspaces(opened);
+      useIDEStore.getState().setActiveWorkspace('root:node');
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('root:frontend');
+    });
+
+    it('falls back to Project when the root is no longer a workspace', () => {
+      const named = { ...defs[1], id: 'root:docs', relDir: 'root:docs' };
+      useIDEStore.setState({ activeWorkspaceId: 'root:node' });
+      useIDEStore.getState().setWorkspaces([...defs, named] as workspace.WorkspaceDef[]);
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('project');
+      expect(useIDEStore.getState().lastFocusedWorkspaceId).toBeNull();
+    });
   });
 });

@@ -490,4 +490,97 @@ describe('useRunProfilesLoader', () => {
     expect(after.latestRunInstanceIdByProfile).toEqual({ [sampleProfiles[0].id]: 'liveRun' });
     expect(mockLoadRunProfiles).toHaveBeenCalledTimes(1);
   });
+
+  // Reload detects workspaces again in the backend, and its snapshot is how the
+  // frontend learns what changed while the folder stayed open.
+  describe('when a reload finds different workspaces', () => {
+    const project = {
+      id: 'project',
+      name: 'Project',
+      relDir: '',
+      type: 'project',
+      accent: 'project',
+    };
+    const root = { id: 'root:node', name: 'Node', relDir: '', type: 'node', accent: 'node' };
+    const retyped = { ...root, name: 'Frontend', type: 'frontend', accent: 'frontend' };
+    const api = { id: 'api', name: 'Go', relDir: 'api', type: 'go', accent: 'go' };
+    const dev = (owner: typeof root): RunProfile => ({
+      id: `detected-${owner.id}-dev`,
+      name: 'dev',
+      type: 'single',
+      source: 'detected',
+      command: 'dev',
+      workspaceId: owner.id,
+      workspaceName: owner.name,
+      workspaceRelDir: owner.relDir,
+    });
+    const snapshot = (...owners: (typeof root)[]) => ({
+      profiles: owners.map(dev),
+      profileState: {},
+      workspaceEpoch: 1,
+      loadWarnings: [],
+      workspaces: [project, ...owners],
+    });
+
+    const openFolder = async () => {
+      let emit: (snap: unknown) => void = () => {};
+      mockEventsOn.mockImplementationOnce((_event, cb) => {
+        emit = cb;
+        return jest.fn();
+      });
+      mockGetRunProfilesSnapshot.mockResolvedValueOnce(snapshot(root));
+      useIDEStore.setState({ workspaces: [], activeWorkspaceId: 'root:node' });
+      renderHook(() => useRunProfilesLoader('/workspace'));
+      await waitFor(() => expect(useIDEStore.getState().runEventsPaused).toBe(false));
+      expect(useIDEStore.getState().workspaces).toEqual([project, root]);
+      return (snap: unknown) => act(() => emit(snap));
+    };
+
+    it('updates the list in the same store update as the profiles', async () => {
+      const emit = await openFolder();
+      const seen: string[] = [];
+      const unsubscribe = useIDEStore.subscribe(({ workspaces, runProfiles }) => {
+        const owners = new Set(runProfiles.map((p) => p.workspaceName));
+        seen.push(`${workspaces.slice(1).map((w) => w.name)} / ${[...owners]}`);
+      });
+
+      emit(snapshot(retyped, api));
+      unsubscribe();
+
+      expect(new Set(seen)).toEqual(new Set(['Frontend,Go / Frontend,Go']));
+      expect(useIDEStore.getState().workspaces).toEqual([project, retyped, api]);
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('root:node');
+    });
+
+    it('falls back to Project when the selected workspace is gone', async () => {
+      const emit = await openFolder();
+
+      emit(snapshot(api));
+
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('project');
+    });
+
+    // Every recorded run emits a snapshot, and most carry the list unchanged.
+    it('keeps the same list object when the workspaces did not change', async () => {
+      const emit = await openFolder();
+      const before = useIDEStore.getState().workspaces;
+
+      emit(snapshot(root));
+
+      expect(useIDEStore.getState().workspaces).toBe(before);
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['empty', []],
+      ['malformed', [null, { name: 'no id' }]],
+    ])('leaves the list alone when the snapshot list is %s', async (_name, workspaces) => {
+      const emit = await openFolder();
+
+      emit({ ...snapshot(root), workspaces });
+
+      expect(useIDEStore.getState().workspaces).toEqual([project, root]);
+      expect(useIDEStore.getState().activeWorkspaceId).toBe('root:node');
+    });
+  });
 });

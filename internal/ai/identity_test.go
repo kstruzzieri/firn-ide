@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"firn/internal/filesystem"
+	"firn/internal/workspace"
 
 	"github.com/google/uuid"
 )
@@ -492,5 +493,68 @@ func TestConversationIDStableAcrossEpochs(t *testing.T) {
 	}
 	if _, err := b.Resolve(idA1.RepoEpoch, "project"); !errors.Is(err, ErrRequestRejected) {
 		t.Errorf("stale epoch error = %v, want ErrRequestRejected", err)
+	}
+}
+
+// Detecting an open folder again changes which workspaces the binding accepts,
+// never which repository is bound.
+func TestBindingsRefreshReplacesWorkspacesWithoutRebinding(t *testing.T) {
+	repo := newRepo(t)
+	b := NewBindings(filesystem.NewOS())
+	id, err := b.Bind(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := func(path string, defs []workspace.WorkspaceDef) bool {
+		t.Helper()
+		changed, err := b.Refresh(path, defs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changed
+	}
+	relabeled, err := workspace.DetectWorkspaces(filesystem.NewOS(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relabeled[1].Name = "Rust"
+	defs := []workspace.WorkspaceDef{
+		relabeled[0],
+		relabeled[1],
+		{ID: "project", Name: "Shadow", RelDir: "project"},
+	}
+
+	if refresh(newRepo(t), defs) {
+		t.Error("refreshing another repository reported a change")
+	}
+	if rw, err := b.Resolve(id.RepoEpoch, "root:go"); err != nil || rw.WorkspaceName != "Go" {
+		t.Fatalf("after refreshing another repository: %+v, %v", rw, err)
+	}
+
+	if !refresh(repo, relabeled) {
+		t.Error("a new label alone did not report a change")
+	}
+	if !refresh(repo, defs) {
+		t.Error("a workspace that went did not report a change")
+	}
+	if refresh(repo, defs) {
+		t.Error("the same workspaces reported a change")
+	}
+	for workspaceID, wantName := range map[string]string{"root:go": "Rust", "project": "Project"} {
+		rw, err := b.Resolve(id.RepoEpoch, workspaceID)
+		if err != nil || rw.WorkspaceName != wantName || rw.RepositoryIdentity != id {
+			t.Errorf("Resolve(%q) = %+v, %v, want %q under the same binding", workspaceID, rw, err, wantName)
+		}
+	}
+	if _, err := b.Resolve(id.RepoEpoch, "frontend"); !errors.Is(err, ErrRequestRejected) {
+		t.Errorf("a workspace that is gone: error = %v, want ErrRequestRejected", err)
+	}
+
+	b.Unbind()
+	if refresh(repo, defs) {
+		t.Error("refreshing with nothing bound reported a change")
+	}
+	if got, ok := b.Current(); ok {
+		t.Errorf("Refresh bound a repository: %+v", got)
 	}
 }

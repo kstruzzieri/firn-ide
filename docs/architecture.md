@@ -263,6 +263,10 @@ A cloud placeholder can grow while it downloads. Both regular and cloud reads st
 - Returned by `App.GetRunProfilesSnapshot()` for the initial load.
 - Emitted on the `runprofiles:changed` Wails event after every state change — initial load, pin/unpin, variant change, adopt/unadopt, the panel's Reload (`App.ReloadRunProfiles`, an in-place re-read that leaves running profiles and language servers alone), file-watcher re-detection of a changed config file (`handleWatchEvent` → `HandleFileChange`), and a successful run.
 
+The snapshot also carries `workspaces`, the definitions the last load detected, and `setRunProfilesSnapshot` stores them in the same update as the profiles. `App.DetectWorkspaces` fills the list when a folder opens, unless a snapshot got there first. Each load hands the same definitions to Golem (`Bindings.Refresh`), which refuses a workspace ID it was not given.
+
+A root workspace's ID contains its type (`root:node`, `root:frontend`), and profile IDs, live runs, open forms and Golem chats all hold it. The ID is therefore fixed while the folder is open (`ProjectRunProfileManager.rootID`): a reload that finds another type changes the name, type and accent only. The next open takes the ID of the new type. A selection saved under the old one then resolves to the root (`resolveWorkspaceId` in `ideStore`), and so does the owner of a profile in the root's own store (`normalizeOwner`). Detected profile IDs do change at that point: an adopted profile leaves the Working Set, a pinned one is listed beside its detected twin, and a pipeline step that names one no longer resolves.
+
 The frontend re-validates the payload with `normalizeSnapshot` (`hooks/useRunProfiles.ts`) before storing it via `setRunProfilesSnapshot`, so `runProfiles`, `runProfileState` and `profilesLoadWarnings` in `ideStore` always come from a validated snapshot rather than ad-hoc updates. Adopt/unadopt apply an optimistic local change first (`adoptProfileLocal`/`unadoptProfileLocal`) and revert it if the backend call rejects; the next snapshot reconciles the authoritative state.
 
 ### Section Model

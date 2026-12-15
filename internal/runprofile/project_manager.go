@@ -35,6 +35,8 @@ type ProjectRunProfileManager struct {
 	mu          sync.RWMutex
 	units       map[string]*storeUnit             // keyed by relDir
 	order       []string                          // relDirs in display order
+	defs        []workspace.WorkspaceDef          // the last Load's workspaces, in detection order
+	rootID      string                            // the typed root's ID since the first Load that found one; "" before
 	ownerRelDir map[string]string                 // workspaceId -> relDir
 	ownerDefs   map[string]workspace.WorkspaceDef // workspaceId -> def
 	warnings    []string                          // non-fatal store issues from the last Load; detector issues are read live (panelWarningsLocked, warningsLocked)
@@ -74,9 +76,19 @@ func (m *ProjectRunProfileManager) Load() error {
 
 	// Repo-root owner: the typed root-marker def if present, else project.
 	rootOwner := workspace.WorkspaceDef{ID: "project", Name: "Project", RelDir: ""}
-	for _, d := range defs {
-		if d.RelDir == "" && d.ID != "project" {
-			rootOwner = d // "root:<type>"
+	// "root:<type>" carries the type the folder had when it was opened. Profile
+	// IDs, live runs, open forms and chats hold the ID, so it stays the same
+	// until the folder is opened again, whatever type a later Load finds.
+	m.mu.RLock()
+	rootID := m.rootID
+	m.mu.RUnlock()
+	for i := range defs {
+		if defs[i].RelDir == "" && workspace.IsRootID(defs[i].ID) {
+			if rootID == "" {
+				rootID = defs[i].ID
+			}
+			defs[i].ID = rootID
+			rootOwner = defs[i]
 			break
 		}
 	}
@@ -166,6 +178,8 @@ func (m *ProjectRunProfileManager) Load() error {
 	m.order = order
 	m.ownerRelDir = ownerRelDir
 	m.ownerDefs = ownerDefs
+	m.defs = defs
+	m.rootID = rootID
 	m.warnings = warnings
 	m.mu.Unlock()
 	return nil
@@ -281,13 +295,19 @@ func (m *ProjectRunProfileManager) combineUnitLocked(u *storeUnit) ([]RunProfile
 	return out, pinned
 }
 
-// normalizeOwner fills missing ownership on a saved profile from its unit owner.
+// normalizeOwner presents a saved profile under its owner as last detected. The
+// unit's owner stands in for a missing one and, in the root's own store, for the
+// root under an earlier type. A nested store keeps a root ID: the folder is
+// opened by itself too, and there that ID is right.
 func (m *ProjectRunProfileManager) normalizeOwner(p RunProfile, u *storeUnit) RunProfile {
-	if p.WorkspaceID == "" {
-		def := m.ownerDefs[u.ownerID]
+	owner, known := m.ownerDefs[p.WorkspaceID]
+	earlierRoot := !known && u.relDir == "" && workspace.IsRootID(p.WorkspaceID)
+	if p.WorkspaceID == "" || earlierRoot {
 		p.WorkspaceID = u.ownerID
-		p.WorkspaceName = def.Name
+		p.WorkspaceName = u.ownerName
 		p.WorkspaceRelDir = u.relDir
+	} else if known && owner.RelDir == u.relDir {
+		p.WorkspaceName = owner.Name
 	}
 	if p.WorkingDir == "" && u.relDir != "" {
 		p.WorkingDir = u.relDir
@@ -579,6 +599,8 @@ type RunProfilesSnapshot struct {
 	Profiles         []RunProfile              `json:"profiles"`
 	ProfileState     map[string]ProfileUIState `json:"profileState"`
 	WorkspaceEpoch   uint64                    `json:"workspaceEpoch"`
+	// Workspaces are the ones the last Load detected.
+	Workspaces []workspace.WorkspaceDef `json:"workspaces"`
 	// LoadWarnings are the store-related issues that Reload can clear: those from
 	// the last Load (a profiles file that could not be read, a migration that
 	// could not be written back, a run-recency sidecar problem, a failed prune),
@@ -619,6 +641,8 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 		merged = []RunProfile{}
 	}
 	return RunProfilesSnapshot{
+		Workspaces: append([]workspace.WorkspaceDef{}, m.defs...),
+
 		Profiles: merged, ProfileState: state, PinnedProfileIDs: pinned,
 		LoadWarnings: m.panelWarningsLocked(),
 	}

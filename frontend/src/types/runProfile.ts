@@ -1,3 +1,5 @@
+import type { workspace } from '../wails/bindings';
+
 export type ProfileType = 'single' | 'compound';
 export type ProfileSource = 'user' | 'detected';
 export type ProfileTag = 'build' | 'test' | 'dev' | 'deploy' | 'lint';
@@ -40,6 +42,8 @@ export interface RunProfilesSnapshot {
   /** Absent when the payload carried no positive epoch. */
   workspaceEpoch?: number;
   loadWarnings: string[];
+  /** As the load that found `profiles` detected them. Empty when the payload carried none. */
+  workspaces: workspace.WorkspaceDef[];
 }
 
 export interface ValidationError {
