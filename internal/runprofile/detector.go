@@ -34,11 +34,13 @@ type Detector struct {
 	// workspaces below the opened folder, says otherwise.
 	openedRoot string
 	scope      MigrationScope // zero value = unscoped (legacy single-workspace path)
-	// Warnings are the latest detection's parse problems. They are logged, not
-	// shown: a manifest fails to parse on every save while it is half typed.
+	// Warnings are the latest detection's other problems. They are logged, not
+	// shown: a manifest fails to parse on every save while it is half typed, and
+	// a folder that cannot be searched fails for every name in ConfigFiles,
+	// whether or not such a file exists.
 	Warnings []string
-	// readFailures are the manifests the latest detection could not read or
-	// refused to. They are shown in the panel.
+	// readFailures are the manifests the latest detection found but could not
+	// read or refused to. They are shown in the panel.
 	readFailures []string
 }
 
@@ -79,7 +81,7 @@ func (d *Detector) DetectAll() []RunProfile {
 		path := filepath.Join(d.workspaceRoot, configFile)
 		if _, err := d.fs.Stat(path); err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				d.readFailures = append(d.readFailures, fmt.Sprintf("cannot access %s: %v", configFile, err))
+				d.Warnings = append(d.Warnings, fmt.Sprintf("cannot access %s: %v", configFile, err))
 			}
 			continue
 		}

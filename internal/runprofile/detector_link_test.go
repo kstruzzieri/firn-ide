@@ -125,6 +125,24 @@ func TestDetectionLinkReplacingWorkspaceFolderIsRefused(t *testing.T) {
 	}
 }
 
+// When the folder itself is the problem, every manifest name fails alike, whether
+// or not such a file was ever there. Naming them all would bury the panel.
+func TestDetectionFolderReplacedByFileIsOnlyLogged(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "web", "package.json")
+	writeDetectFile(t, pkg, `{"scripts":{"dev":"x"}}`)
+	m := loadRealProject(t, root)
+	if err := os.RemoveAll(filepath.Join(root, "web")); err != nil {
+		t.Fatal(err)
+	}
+	writeDetectFile(t, filepath.Join(root, "web"), "now a file")
+	m.HandleFileChange(pkg)
+
+	if w := m.Snapshot().LoadWarnings; len(w) != 0 {
+		t.Errorf("want no notice, got %q", w)
+	}
+}
+
 // A link to nothing is a missing manifest, as before.
 func TestDetectionLinkToNothingIsSilent(t *testing.T) {
 	root := t.TempDir()

@@ -171,8 +171,8 @@ func (m *ProjectRunProfileManager) Load() error {
 }
 
 // Warnings returns the non-fatal issues currently known, for the log: everything
-// the panel shows (panelWarningsLocked), then the manifests each workspace's
-// latest detection could not parse. The combined profile list is otherwise
+// the panel shows (panelWarningsLocked), then each workspace detector's other
+// warnings from its latest detection. The combined profile list is otherwise
 // complete and usable.
 func (m *ProjectRunProfileManager) Warnings() []string {
 	m.mu.RLock()
@@ -181,8 +181,8 @@ func (m *ProjectRunProfileManager) Warnings() []string {
 }
 
 // panelWarningsLocked returns a fresh, never-nil slice: the store warnings, then
-// each manifest a unit's latest detection could not read or refused to, in
-// display order. Those are read live because HandleFileChange and ReDetect
+// each manifest a unit's latest detection found but did not read, in display
+// order. Those are read live because HandleFileChange and ReDetect
 // re-run detection (which resets them) without a Load, so fixing the file clears
 // its notice. The caller holds m.mu (read or write).
 func (m *ProjectRunProfileManager) panelWarningsLocked() []string {
@@ -198,7 +198,7 @@ func (m *ProjectRunProfileManager) panelWarningsLocked() []string {
 }
 
 // warningsLocked returns a fresh slice: panelWarningsLocked, then each unit's
-// current parse warnings, read live for the same reason. The caller holds m.mu
+// current detector.Warnings, read live for the same reason. The caller holds m.mu
 // (read or write).
 func (m *ProjectRunProfileManager) warningsLocked() []string {
 	out := m.panelWarningsLocked()
