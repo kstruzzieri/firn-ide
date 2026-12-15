@@ -67,7 +67,7 @@ func DetectWorkspaces(fsys filesystem.FileSystem, repoPath string) ([]WorkspaceD
 	var detected []WorkspaceDef
 
 	// Repo-root markers -> a typed entry at relDir "" with a namespaced ID.
-	if typ, accent, ok := classifyDir(fsys, repoPath); ok {
+	if typ, accent, ok := classifyDir(fsys, repoPath, repoPath); ok {
 		detected = append(detected, WorkspaceDef{
 			ID:     rootWorkspaceID(typ),
 			Name:   typeLabel(typ),
@@ -80,7 +80,7 @@ func DetectWorkspaces(fsys filesystem.FileSystem, repoPath string) ([]WorkspaceD
 	// Depth 1 + depth 2 subdirectories.
 	for _, child := range subDirs(fsys, repoPath) {
 		childAbs := filepath.Join(repoPath, child)
-		if typ, accent, ok := classifyDir(fsys, childAbs); ok {
+		if typ, accent, ok := classifyDir(fsys, repoPath, childAbs); ok {
 			detected = append(detected, workspaceForDir(child, typ, accent))
 		}
 		for _, grand := range subDirs(fsys, childAbs) {
@@ -88,7 +88,7 @@ func DetectWorkspaces(fsys filesystem.FileSystem, repoPath string) ([]WorkspaceD
 			// OSes; do not switch to filepath.Join here.
 			grandRel := path.Join(child, grand)
 			grandAbs := filepath.Join(childAbs, grand)
-			if typ, accent, ok := classifyDir(fsys, grandAbs); ok {
+			if typ, accent, ok := classifyDir(fsys, repoPath, grandAbs); ok {
 				detected = append(detected, workspaceForDir(grandRel, typ, accent))
 			}
 		}
@@ -152,8 +152,9 @@ func subDirs(fsys filesystem.FileSystem, dir string) []string {
 }
 
 // classifyDir returns the workspace type + accent for a directory based on its
-// marker files, or ok=false if it contains no recognized marker.
-func classifyDir(fsys filesystem.FileSystem, dir string) (WorkspaceType, string, bool) {
+// marker files, or ok=false if it contains no recognized marker. repoPath is the
+// opened folder, which bounds where a linked manifest may lead.
+func classifyDir(fsys filesystem.FileSystem, repoPath, dir string) (WorkspaceType, string, bool) {
 	entries, err := fsys.ReadDir(dir)
 	if err != nil {
 		return "", "", false
@@ -167,7 +168,7 @@ func classifyDir(fsys filesystem.FileSystem, dir string) (WorkspaceType, string,
 	for _, rule := range markerRules {
 		for _, f := range rule.files {
 			if names[f] {
-				if f == "package.json" && packageHasFrontendDependency(fsys, filepath.Join(dir, f)) {
+				if f == "package.json" && packageHasFrontendDependency(fsys, repoPath, filepath.Join(dir, f)) {
 					return TypeFrontend, "frontend", true
 				}
 				return rule.typ, rule.accent, true
@@ -184,8 +185,11 @@ func classifyDir(fsys filesystem.FileSystem, dir string) (WorkspaceType, string,
 	return "", "", false
 }
 
-func packageHasFrontendDependency(fsys filesystem.FileSystem, manifestPath string) bool {
-	data, err := fsys.ReadFile(manifestPath)
+// packageHasFrontendDependency reports false for a manifest it cannot read. That
+// is not silent: run-profile detection reads the same file under the same rule
+// and shows why (Detector.readManifest).
+func packageHasFrontendDependency(fsys filesystem.FileSystem, repoPath, manifestPath string) bool {
+	data, err := filesystem.ReadFileWithin(fsys, repoPath, manifestPath, filesystem.RepoFileLimit)
 	if err != nil {
 		return false
 	}

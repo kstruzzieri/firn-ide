@@ -704,6 +704,49 @@ describe('RunProfiles panel — load warnings notice', () => {
     }
   });
 
+  it.each(['Reload', 'Run profile load problems'])(
+    'returns focus from %s to the status region when the watcher clears the last warning',
+    (name) => {
+      useIDEStore.setState({
+        profilesLoadWarnings: ['Makefile was not read', 'package.json was not read'],
+      });
+      render(<RunProfiles />);
+      const region = screen.getByRole('status');
+      const control = screen.getByRole(name === 'Reload' ? 'button' : 'group', { name });
+      control.focus();
+
+      act(() => useIDEStore.setState({ profilesLoadWarnings: ['Makefile was not read'] }));
+      expect(control).toHaveFocus();
+      act(() => useIDEStore.setState({ profilesLoadWarnings: [] }));
+
+      expect(region).toHaveFocus();
+      expect(region).toBeEmptyDOMElement();
+      expect(mockReloadRunProfiles).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps focus elsewhere when the watcher clears a warning', () => {
+    useIDEStore.setState({ profilesLoadWarnings: ['Makefile was not read'] });
+    render(<RunProfiles />);
+    screen.getByRole('button', { name: 'Reload' }).focus();
+    const filter = screen.getByRole('searchbox', { name: 'Filter run profiles' });
+    filter.focus();
+
+    act(() => useIDEStore.setState({ profilesLoadWarnings: [] }));
+
+    expect(filter).toHaveFocus();
+  });
+
+  it('does not take focus when the watcher clears an unfocused notice', () => {
+    useIDEStore.setState({ profilesLoadWarnings: ['Makefile was not read'] });
+    render(<RunProfiles />);
+    expect(document.body).toHaveFocus();
+
+    act(() => useIDEStore.setState({ profilesLoadWarnings: [] }));
+
+    expect(document.body).toHaveFocus();
+  });
+
   // The runprofiles:changed event and the call result arrive in either order.
   it('moves focus to the status region when the clean snapshot lands before the reload result', async () => {
     const user = userEvent.setup();
@@ -713,19 +756,23 @@ describe('RunProfiles panel — load warnings notice', () => {
 
     render(<RunProfiles />);
     await user.click(screen.getByRole('button', { name: 'Reload' }));
+    const region = screen.getByRole('status');
+    const focus = jest.spyOn(region, 'focus');
 
     // The event applies the clean snapshot first, unmounting the focused button.
     act(() => {
       useIDEStore.setState({ profilesLoadWarnings: [] });
     });
     expect(screen.queryByRole('button', { name: /Reload/ })).toBeNull();
+    expect(region).toHaveFocus();
 
     await act(async () => {
       pending.resolve(reloadSnapshot([]));
     });
 
     await waitFor(() => expect(useIDEStore.getState().profilesReloading).toBe(false));
-    expect(document.activeElement).toBe(screen.getByRole('status'));
+    expect(region).toHaveFocus();
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 
   it('moves focus to the remounted status region after a clean Reload', async () => {
@@ -776,7 +823,7 @@ describe('RunProfiles panel — load warnings notice', () => {
 
     await waitFor(() =>
       expect(useIDEStore.getState().toast).toEqual({
-        message: 'Run profiles reloaded, but a problem with the saved profiles remains',
+        message: 'Run profiles reloaded, but a problem remains',
         type: 'error',
       })
     );

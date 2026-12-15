@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 )
 
 // OS implements FileSystem using the real OS filesystem.
@@ -22,6 +23,10 @@ func (o *OS) ReadDir(path string) ([]fs.DirEntry, error) {
 
 func (o *OS) ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
+}
+
+func (o *OS) openCloudFile(path string) (io.ReadCloser, error) {
+	return os.Open(path)
 }
 
 func (o *OS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error) {
@@ -45,14 +50,11 @@ func (o *OS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, err
 		return nil, info, fmt.Errorf("%w: %s changed before open", ErrPathChanged, path)
 	}
 	if info.Size() > limit {
-		return nil, info, fmt.Errorf("file exceeds %d bytes", limit)
+		return nil, info, fmt.Errorf("%w: %d bytes", ErrFileTooLarge, limit)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	data, err := readLimited(file, limit)
 	if err != nil {
 		return nil, info, err
-	}
-	if int64(len(data)) > limit {
-		return nil, info, fmt.Errorf("file exceeds %d bytes", limit)
 	}
 	if int64(len(data)) != info.Size() {
 		return nil, info, fmt.Errorf("file changed during bounded read")
@@ -129,6 +131,11 @@ func (o *OS) Stat(path string) (fs.FileInfo, error) {
 
 func (o *OS) Lstat(path string) (fs.FileInfo, error) {
 	return os.Lstat(path)
+}
+
+// EvalSymlinks returns path with every symbolic link in it resolved.
+func (o *OS) EvalSymlinks(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
 }
 
 func (o *OS) MkdirAll(path string, perm fs.FileMode) error {

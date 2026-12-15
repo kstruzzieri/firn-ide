@@ -419,8 +419,9 @@ func hasWarningContaining(warnings []string, substr string) bool {
 	return false
 }
 
-// Detector warnings follow re-detection in Warnings() (logged), and never reach
-// the snapshot: the panel notice carries store-related load issues only.
+// Parse warnings follow re-detection in Warnings() (logged), and never reach the
+// snapshot: a manifest fails to parse on every save while it is half typed. A
+// manifest that could not be read does reach it (detector_link_test.go).
 func TestProjectManagerWarningsDropDetectorWarningAfterRedetect(t *testing.T) {
 	files := monorepoFixture()
 	valid := files["/repo/frontend/package.json"]

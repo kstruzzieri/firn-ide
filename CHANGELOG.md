@@ -306,6 +306,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the workspace chip is tinted and an open Connection chip has its accent
   border. (#694)
 
+- On macOS and Linux, stopping a pipeline now works while one of its steps waits
+  for an env file that is a named pipe. Stop used to wait until something wrote to
+  the pipe. (#735)
+
 ### Security
 
 - Firn keeps a workspace's saved run profiles and last-run times inside the
@@ -319,6 +323,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `govulncheck` in Go 1.27.4 (GO-2026-7037, GO-2026-7038, GO-2026-7039,
   GO-2026-7049, GO-2026-7051, and GO-2026-7052 in `net/http`, `mime/multipart`,
   and `encoding/json`).
+
+- Opening a folder no longer stalls on a `package.json` or `Makefile` that is a
+  named pipe or links to an endless device, and Firn no longer lists run
+  profiles from one that links outside the opened folder. Links within the
+  folder still work. Firn skips a manifest that leads outside, is not a regular
+  file, is larger than 8 MiB or cannot be opened, and names it in the Run
+  Profiles panel, where an unreadable manifest used to go unmentioned. (#735)
+
+- The file tree and Python setup no longer wait forever on a `.gitignore` or
+  Python config file that is a named pipe or links to an endless device. Firn now
+  reads at most 8 MiB of those files and of env files. The file tree ignores a
+  `.gitignore` that links outside the opened folder; Git does not follow such
+  links either. Env files can still be links or named pipes, such as the ones
+  1Password mounts. (#735)
 
 - API keys added in Golem settings are stored in the system credential store
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On

@@ -267,7 +267,7 @@ func TestReloadRunProfilesLoadErrorReturnsErrorAndEmitsNothing(t *testing.T) {
 	}
 }
 
-// Detector warnings never reach the panel, so a watcher re-detection logs them
+// Parse warnings never reach the panel, so a watcher re-detection logs them
 // to leave a trace of a config file that stopped parsing.
 func TestHandleWatchEventLogsDetectorWarnings(t *testing.T) {
 	root := t.TempDir()

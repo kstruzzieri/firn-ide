@@ -255,9 +255,10 @@ func (e *Executor) runCompound(ctx context.Context, workspaceRoot string, cr *co
 		e.mu.Unlock()
 		e.emitCompound(runningSnap)
 
-		rp, err := e.startProcess(stepIdentity, profile, workspaceRoot)
+		rp, err := e.startProcess(ctx, stepIdentity, profile, workspaceRoot)
 		if err != nil {
-			if errors.Is(err, errRunAdmissionInvalidated) {
+			// Stop ends the wait for an env file with context.Canceled.
+			if errors.Is(err, errRunAdmissionInvalidated) || errors.Is(err, context.Canceled) {
 				e.mu.Lock()
 				step := &cr.plan[i].step
 				step.State = CompoundStepStopped

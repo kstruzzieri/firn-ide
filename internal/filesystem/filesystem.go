@@ -34,7 +34,15 @@ var (
 	// ErrNoFollowUnsupported: this platform has no no-follow open primitive, so
 	// the read is refused rather than performed unsafely.
 	ErrNoFollowUnsupported = fmt.Errorf("%w: secure no-follow open is unsupported", ErrUnsafePath)
+
+	// ErrOutsideRoot: following the links in the path leads out of the folder
+	// the read must stay inside.
+	ErrOutsideRoot = fmt.Errorf("%w: path leads outside the folder", ErrUnsafePath)
 )
+
+// ErrFileTooLarge: a bounded read found more than its limit. The path itself is
+// safe, so this does not wrap ErrUnsafePath.
+var ErrFileTooLarge = errors.New("file exceeds the size limit")
 
 // FileSystem defines the interface for file system operations.
 // This allows for easy mocking in tests.
