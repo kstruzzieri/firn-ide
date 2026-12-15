@@ -54,6 +54,50 @@ func TestParseEnvFile_ReadsNamedPipes(t *testing.T) {
 	}
 }
 
+// A writer can connect and close without sending any variables. Its close ends
+// this run's file even if the reader never saw the writer connected. The next
+// writer's data belongs to a new run.
+func TestParseEnvFile_EmptyPipeThenNextDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"ordinary", context.Background()},
+		{"pipeline", t.Context()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".env")
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range []string{"", "second"} {
+				done := make(chan error, 1)
+				var env map[string]string
+				go func() {
+					var err error
+					env, err = ParseEnvFile(tc.ctx, path)
+					done <- err
+				}()
+				w := openPipeWriter(t, path)
+				if value != "" {
+					sendToPipe(t, w, "TOKEN="+value+"\n")
+				}
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case err := <-done:
+					if err != nil || env["TOKEN"] != value || (value == "" && len(env) != 0) {
+						t.Fatalf("ParseEnvFile = %v, %v; want TOKEN=%q", env, err, value)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("still waiting after the writer closed")
+				}
+			}
+		})
+	}
+}
+
 func TestParseEnvFile_StopsAtTheLimit(t *testing.T) {
 	_, err := pipeEnv(t, func(w *os.File) {
 		for line := strings.Repeat("A=1\n", 1<<10); ; {
