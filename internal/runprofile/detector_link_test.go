@@ -5,6 +5,7 @@ import (
 	"firn/internal/workspace"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -136,10 +137,30 @@ func TestDetectionFolderReplacedByFileIsOnlyLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDetectFile(t, filepath.Join(root, "web"), "now a file")
-	m.HandleFileChange(pkg)
+	if !m.HandleFileChange(pkg) {
+		t.Fatal("the change was not handled")
+	}
 
 	if w := m.Snapshot().LoadWarnings; len(w) != 0 {
 		t.Errorf("want no notice, got %q", w)
+	}
+	if names := loadedNames(m); names != "" {
+		t.Errorf("profiles outlived their folder: %s", names)
+	}
+	// Windows reports the file in the way as a missing path, like any absent
+	// manifest, so there is nothing to log there.
+	if w := m.Warnings(); runtime.GOOS != "windows" && !hasWarningContaining(w, "cannot access package.json") {
+		t.Errorf("log = %q, want the failure in it", w)
+	}
+}
+
+// A link that cannot be followed at all is still a manifest the user can see in
+// the folder, so it is named like any other refusal.
+func TestDetectionLinkToItselfIsShown(t *testing.T) {
+	root := t.TempDir()
+	linkDetectFile(t, "Makefile", filepath.Join(root, "Makefile"))
+	if w := loadRealProject(t, root).Snapshot().LoadWarnings; len(w) != 1 || !strings.Contains(w[0], "cannot access Makefile") {
+		t.Errorf("notice = %q, want one naming Makefile", w)
 	}
 }
 

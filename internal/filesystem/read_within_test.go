@@ -69,6 +69,14 @@ func TestReadFileWithinReadsFilesInsideRoot(t *testing.T) {
 			linkWithin(t, root, opened)
 			return opened, filepath.Join(opened, "Makefile")
 		}},
+		{"absolute link that spells root in another case", func(t *testing.T, root string) (string, string) {
+			writeWithin(t, filepath.Join(root, "Repo", "base"), "body")
+			if _, err := os.Stat(filepath.Join(root, "rEPO")); err != nil {
+				t.Skip("this volume is case-sensitive")
+			}
+			linkWithin(t, filepath.Join(root, "rEPO", "base"), filepath.Join(root, "Repo", "Makefile"))
+			return filepath.Join(root, "Repo"), filepath.Join(root, "Repo", "Makefile")
+		}},
 		{"name that starts with two dots", func(t *testing.T, root string) (string, string) {
 			writeWithin(t, filepath.Join(root, "..shared", "Makefile"), "body")
 			linkWithin(t, filepath.Join("..shared", "Makefile"), filepath.Join(root, "Makefile"))

@@ -80,8 +80,15 @@ func (d *Detector) DetectAll() []RunProfile {
 	for _, configFile := range ConfigFiles {
 		path := filepath.Join(d.workspaceRoot, configFile)
 		if _, err := d.fs.Stat(path); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				d.Warnings = append(d.Warnings, fmt.Sprintf("cannot access %s: %v", configFile, err))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			failure := fmt.Sprintf("cannot access %s: %v", configFile, err)
+			if _, lerr := filesystem.Lstat(d.fs, path); lerr == nil {
+				// The manifest is there, as a link that cannot be followed.
+				d.readFailures = append(d.readFailures, failure)
+			} else {
+				d.Warnings = append(d.Warnings, failure)
 			}
 			continue
 		}

@@ -213,8 +213,8 @@ func (m *ProjectRunProfileManager) warningsLocked() []string {
 // storeWarningsLocked returns a fresh, never-nil slice: the last Load's store
 // warnings, then a notice for each store that has refused a write, during that
 // Load or since, because its profiles file changed on disk (#397). That refusal names Reload, and the
-// panel offers Reload only while this list is non-empty. The caller holds m.mu
-// (read or write).
+// panel offers Reload only while it has a warning to show, which this list always
+// reaches (panelWarningsLocked). The caller holds m.mu (read or write).
 func (m *ProjectRunProfileManager) storeWarningsLocked() []string {
 	out := append([]string{}, m.warnings...)
 	for _, relDir := range m.order {
