@@ -217,9 +217,10 @@ func loadRemedy(err error) string {
 // containmentDirs returns the folders between the folder the user opened and the
 // store files, outermost first: each folder of the workspace's path relative to
 // the opened folder, then .firn. The opened folder itself is trusted as given,
-// so opening a folder through a link keeps working; everything below it comes
-// from the repository and may have been replaced by a link since detection,
-// for example by a branch checkout.
+// so opening a folder through a link keeps working, and one replaced by a link
+// after it was opened is followed too (#733). Everything below it comes from the
+// repository and may have been replaced by a link since detection, for example
+// by a branch checkout.
 func (s *Store) containmentDirs() []string {
 	var parts []string
 	if rel := s.scope.WorkspaceRelDir; rel != "" && rel != "." {
