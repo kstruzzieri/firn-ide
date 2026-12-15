@@ -21,7 +21,7 @@ func writeTempEnv(t *testing.T, content string) string {
 
 func TestParseEnvFile_BasicPairs(t *testing.T) {
 	path := writeTempEnv(t, "KEY=VALUE\nFOO=BAR\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestParseEnvFile_BasicPairs(t *testing.T) {
 
 func TestParseEnvFile_Comments(t *testing.T) {
 	path := writeTempEnv(t, "# this is a comment\nKEY=VALUE\n  # indented comment\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestParseEnvFile_Comments(t *testing.T) {
 
 func TestParseEnvFile_BlankLines(t *testing.T) {
 	path := writeTempEnv(t, "\n\nKEY=VALUE\n\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestParseEnvFile_BlankLines(t *testing.T) {
 
 func TestParseEnvFile_DoubleQuoted(t *testing.T) {
 	path := writeTempEnv(t, `KEY="hello world"`)
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestParseEnvFile_DoubleQuoted(t *testing.T) {
 
 func TestParseEnvFile_SingleQuoted(t *testing.T) {
 	path := writeTempEnv(t, `KEY='hello'`)
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestParseEnvFile_SingleQuoted(t *testing.T) {
 
 func TestParseEnvFile_NoEqualsSkipped(t *testing.T) {
 	path := writeTempEnv(t, "INVALID LINE\nKEY=VALUE\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestParseEnvFile_NoEqualsSkipped(t *testing.T) {
 
 func TestParseEnvFile_Whitespace(t *testing.T) {
 	path := writeTempEnv(t, "  KEY = VALUE  \n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestParseEnvFile_Whitespace(t *testing.T) {
 
 func TestParseEnvFile_ExportPrefix(t *testing.T) {
 	path := writeTempEnv(t, "export KEY=VALUE\nexport FOO=\"bar\"\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestParseEnvFile_ExportPrefix(t *testing.T) {
 }
 
 func TestParseEnvFile_MissingFile(t *testing.T) {
-	_, err := ParseEnvFile("/nonexistent/.env")
+	_, err := ParseEnvFile(t.Context(), "/nonexistent/.env")
 	if err == nil {
 		t.Fatal("expected error for missing file")
 	}
@@ -128,7 +128,7 @@ func TestParseEnvFile_MissingFile(t *testing.T) {
 
 func TestParseEnvFile_EmptyFile(t *testing.T) {
 	path := writeTempEnv(t, "")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestParseEnvFile_EmptyFile(t *testing.T) {
 
 func TestParseEnvFile_ValueWithEquals(t *testing.T) {
 	path := writeTempEnv(t, "DATABASE_URL=postgres://user:pass@host/db?sslmode=require\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestParseEnvFile_ValueWithEquals(t *testing.T) {
 
 func TestParseEnvFile_EmptyValue(t *testing.T) {
 	path := writeTempEnv(t, "KEY=\n")
-	env, err := ParseEnvFile(path)
+	env, err := ParseEnvFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,10 +165,10 @@ func TestParseEnvFile_AcceptsAFileAtTheLimit(t *testing.T) {
 	body := "KEY=VALUE\n" + strings.Repeat(line, int(filesystem.RepoFileLimit)/len(line))
 	body = body[:filesystem.RepoFileLimit]
 
-	if env, err := ParseEnvFile(writeTempEnv(t, body)); err != nil || env["KEY"] != "VALUE" {
+	if env, err := ParseEnvFile(t.Context(), writeTempEnv(t, body)); err != nil || env["KEY"] != "VALUE" {
 		t.Errorf("file at the limit = %v, %v; want KEY=VALUE", env, err)
 	}
-	if env, err := ParseEnvFile(writeTempEnv(t, body+"\n")); err == nil || env != nil {
+	if env, err := ParseEnvFile(t.Context(), writeTempEnv(t, body+"\n")); err == nil || env != nil {
 		t.Errorf("file over the limit = %v, %v; want an error", env, err)
 	}
 }
@@ -179,7 +179,7 @@ func TestParseEnvFile_FollowsLinks(t *testing.T) {
 	if err := os.Symlink(writeTempEnv(t, "KEY=VALUE\n"), link); err != nil {
 		t.Skipf("cannot create links here: %v", err)
 	}
-	if env, err := ParseEnvFile(link); err != nil || env["KEY"] != "VALUE" {
+	if env, err := ParseEnvFile(t.Context(), link); err != nil || env["KEY"] != "VALUE" {
 		t.Errorf("linked env file = %v, %v; want KEY=VALUE", env, err)
 	}
 }

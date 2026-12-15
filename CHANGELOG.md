@@ -299,6 +299,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the workspace chip is tinted and an open Connection chip has its accent
   border. (#694)
 
+- Stopping a pipeline now works while one of its steps waits for an env file that
+  is a named pipe. Stop used to wait until something wrote to the pipe. (#735)
+
 ### Security
 
 - Every build, test, lint and release job now runs on Go 1.27.5, the `toolchain`

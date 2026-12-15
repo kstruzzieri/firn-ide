@@ -3,6 +3,7 @@
 package runprofile
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -262,7 +263,7 @@ func TestExecutor_SignalStopEscalatesToSIGKILL(t *testing.T) {
 	// Trap SIGTERM so the child can only be ended by a SIGKILL escalation.
 	profile := newTestProfile("stubborn", "trap '' TERM; sleep 30")
 
-	rp, err := exec.startProcess(RunIdentity{RunInstanceID: "stubborn", ProfileID: "stubborn"}, profile, dir)
+	rp, err := exec.startProcess(context.Background(), RunIdentity{RunInstanceID: "stubborn", ProfileID: "stubborn"}, profile, dir)
 	if err != nil {
 		t.Fatalf("startProcess returned error: %v", err)
 	}

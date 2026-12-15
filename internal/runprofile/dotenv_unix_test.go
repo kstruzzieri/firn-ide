@@ -33,7 +33,7 @@ func pipeEnv(t *testing.T, write func(*os.File)) (map[string]string, error) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		env, err := ParseEnvFile(path)
+		env, err := ParseEnvFile(t.Context(), path)
 		done <- result{env, err}
 	}()
 	select {

@@ -213,7 +213,7 @@ func (e *Executor) StartAtEpoch(epoch uint64, workspaceRoot string, profile RunP
 		return err
 	}
 	identity := RunIdentity{ProfileID: profile.ID, WorkspaceEpoch: epoch}
-	rp, err := e.startProcess(identity, profile, workspaceRoot)
+	rp, err := e.startProcess(context.Background(), identity, profile, workspaceRoot)
 	if err != nil {
 		return err
 	}
@@ -250,12 +250,13 @@ type preparedProcess struct {
 // startProcess launches one execution. identity.RunInstanceID is the unique key
 // under which the process is registered. For single runs identity is built by
 // Start; for compound steps it is preassigned by StartCompound and carries
-// ParentRunInstanceID + StepIdx.
-func (e *Executor) startProcess(identity RunIdentity, profile RunProfile, workspaceRoot string) (*runningProcess, error) {
+// ParentRunInstanceID + StepIdx. Ending ctx ends a wait for the env file; it does
+// not stop a process that has started.
+func (e *Executor) startProcess(ctx context.Context, identity RunIdentity, profile RunProfile, workspaceRoot string) (*runningProcess, error) {
 	if err := e.checkAdmission(identity.WorkspaceEpoch); err != nil {
 		return nil, err
 	}
-	prepared, err := prepareProcess(profile, workspaceRoot)
+	prepared, err := prepareProcess(ctx, profile, workspaceRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +343,7 @@ func (e *Executor) startReservedProcess(prepared *preparedProcess, reservation *
 	return rp, nil
 }
 
-func prepareProcess(profile RunProfile, workspaceRoot string) (*preparedProcess, error) {
+func prepareProcess(ctx context.Context, profile RunProfile, workspaceRoot string) (*preparedProcess, error) {
 	// buildEnv starts from the user's login environment (#562). No lock is
 	// held here, and callers check admission again after.
 	loginenv.Wait()
@@ -358,7 +359,7 @@ func prepareProcess(profile RunProfile, workspaceRoot string) (*preparedProcess,
 		return nil, err
 	}
 
-	env, err := buildEnv(profile, effectiveDir)
+	env, err := buildEnv(ctx, profile, effectiveDir)
 	if err != nil {
 		return nil, err
 	}
@@ -715,7 +716,7 @@ func (e *Executor) RestartAtEpoch(epoch uint64, workspaceRoot string, profile Ru
 	if profile.Type == ProfileTypeCompound {
 		return fmt.Errorf("exact restart requires an ordinary run: %s", runInstanceID)
 	}
-	prepared, err := prepareProcess(profile, workspaceRoot)
+	prepared, err := prepareProcess(context.Background(), profile, workspaceRoot)
 	if err != nil {
 		return err
 	}
@@ -1006,7 +1007,7 @@ func resolveWorkingDir(workspaceRoot, workingDir string) (string, error) {
 // buildEnv merges environment sources in precedence order:
 // os.Environ() → profile.Env → profile.EnvFile → active variant env file.
 // Relative env file paths are resolved against effectiveWorkingDir.
-func buildEnv(profile RunProfile, effectiveWorkingDir string) ([]string, error) {
+func buildEnv(ctx context.Context, profile RunProfile, effectiveWorkingDir string) ([]string, error) {
 	// Start with current environment
 	envMap := make(map[string]string)
 	for _, entry := range os.Environ() {
@@ -1021,7 +1022,7 @@ func buildEnv(profile RunProfile, effectiveWorkingDir string) ([]string, error) 
 	}
 
 	// Layer 3: base env file
-	if err := mergeEnvFile(envMap, profile.EnvFile, effectiveWorkingDir); err != nil {
+	if err := mergeEnvFile(ctx, envMap, profile.EnvFile, effectiveWorkingDir); err != nil {
 		return nil, err
 	}
 
@@ -1030,7 +1031,7 @@ func buildEnv(profile RunProfile, effectiveWorkingDir string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := mergeEnvFile(envMap, variantEnvFile, effectiveWorkingDir); err != nil {
+	if err := mergeEnvFile(ctx, envMap, variantEnvFile, effectiveWorkingDir); err != nil {
 		return nil, err
 	}
 
@@ -1042,7 +1043,7 @@ func buildEnv(profile RunProfile, effectiveWorkingDir string) ([]string, error) 
 	return result, nil
 }
 
-func mergeEnvFile(envMap map[string]string, envFilePath string, effectiveWorkingDir string) error {
+func mergeEnvFile(ctx context.Context, envMap map[string]string, envFilePath string, effectiveWorkingDir string) error {
 	if strings.TrimSpace(envFilePath) == "" {
 		return nil
 	}
@@ -1050,7 +1051,7 @@ func mergeEnvFile(envMap map[string]string, envFilePath string, effectiveWorking
 	if !filepath.IsAbs(resolved) {
 		resolved = filepath.Join(effectiveWorkingDir, resolved)
 	}
-	fileEnv, err := ParseEnvFile(resolved)
+	fileEnv, err := ParseEnvFile(ctx, resolved)
 	if err != nil {
 		return err
 	}
