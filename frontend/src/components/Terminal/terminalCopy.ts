@@ -11,9 +11,10 @@ export interface TerminalCopy {
   cols: number;
   // Draws the history and the normal screen.
   normal: string;
-  // Draws what comes after: a full-screen program's own screen, the modes, and
-  // the start of a sequence the output was cut in.
+  // Draws what comes after: a full-screen program's own screen, and the modes.
   rest: string;
+  // The start of the escape sequence the output was cut in, if it was.
+  tail: string;
   savedCursor: SavedCursor | null;
   marks: SavedMarks;
   // How many lines of history it has, when it could not have them all.
@@ -137,8 +138,8 @@ export function copyTerminal(
       rows: term.rows,
       cols: term.cols,
       normal,
-      rest:
-        reset + serializer.serialize({ scrollback }).slice(normal.length) + extraState(term) + tail,
+      rest: reset + serializer.serialize({ scrollback }).slice(normal.length) + extraState(term),
+      tail,
       savedCursor: savedCursor(term),
       marks: shell.save(),
     };
@@ -158,7 +159,7 @@ export async function drawCopy(term: XTerm, shell: ShellIntegration, copy: Termi
   // The marks belong to the normal screen, and xterm puts a new one on the
   // screen that is showing.
   term.write(copy.normal, () => shell.restore(copy.marks));
-  await new Promise<void>((resolve) => term.write(copy.rest, resolve));
+  await new Promise<void>((resolve) => term.write(copy.rest + copy.tail, resolve));
   if (!copy.savedCursor) return;
   const { buffer } = coreOf(term);
   const { x, row, fg, bg } = copy.savedCursor;
