@@ -362,9 +362,10 @@ describe('the end of a shell (#562 D2)', () => {
   it('lets Tab leave an ended terminal, and only then', async () => {
     const { container } = await startSession('tab-out');
     const input = container.querySelector('.xterm-helper-textarea')!;
-    const tab = () => {
+    // WebKitGTK names Shift+Tab "Unidentified"; its keyCode is still Tab's.
+    const tab = (init: KeyboardEventInit = { key: 'Tab' }) => {
       const event = new KeyboardEvent('keydown', {
-        key: 'Tab',
+        ...init,
         keyCode: 9,
         bubbles: true,
         cancelable: true,
@@ -375,6 +376,7 @@ describe('the end of a shell (#562 D2)', () => {
     expect(tab().defaultPrevented).toBe(true);
     emit('terminal:exit', { termId: 'tab-out', exitCode: 0, signal: '' });
     expect(tab().defaultPrevented).toBe(false);
+    expect(tab({ key: 'Unidentified', shiftKey: true }).defaultPrevented).toBe(false);
   });
 
   it('prints the exit below output that the cursor was left above', async () => {

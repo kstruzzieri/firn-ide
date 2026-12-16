@@ -260,6 +260,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] PTY backend — shell sessions with bidirectional I/O and ANSI support
 - [x] xterm.js frontend — themed terminal with Firn Glacier colors
 - [x] Multiple terminal sessions — create, switch, close, rename, drag-to-reorder
+- [x] Keyboard exit — Control+Tab and Control+Shift+Tab leave a terminal, Tab stays with the shell
 - [x] Graceful process termination — SIGHUP via PTY close with SIGKILL fallback
 - [x] Shell integration — OSC 133 command separators and exit-status error markers (zsh/bash; see [what bash setups are supported](docs/shell-integration-bash.md))
 

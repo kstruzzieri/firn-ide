@@ -826,6 +826,16 @@ Contents adapt to workspace type (Python workspace shows Python files first, etc
 | Quick fix | `⌥Enter` |
 | Format file | `⌥⌘L` |
 
+### Terminal
+
+Tab and Shift+Tab go to the shell. The panel's tab bar names these keys while a
+terminal has focus.
+
+| Action | Shortcut |
+|--------|----------|
+| Leave the terminal | `⌃Tab` |
+| Leave the terminal backward | `⌃⇧Tab` |
+
 ### Navigation
 
 | Action | Shortcut |
