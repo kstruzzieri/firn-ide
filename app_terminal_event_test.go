@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestEmitTerminalOutputSinglePayload(t *testing.T) {
 		gotData = data
 	}
 
-	a.emitTerminalOutput("term-1", "hello")
+	a.emitTerminalOutput("term-1", 7, "hello")
 
 	if gotEvent != "terminal:output" {
 		t.Fatalf("event = %q, want terminal:output", gotEvent)
@@ -61,13 +62,13 @@ func TestEmitTerminalOutputSinglePayload(t *testing.T) {
 	if !ok {
 		t.Fatalf("payload type = %T, want TerminalOutputEvent", gotData)
 	}
-	if ev.TermID != "term-1" || ev.Data != "hello" {
+	if ev.TermID != "term-1" || ev.Seq != 7 || ev.Data != "hello" {
 		t.Fatalf("payload = %+v", ev)
 	}
 
 	b, err := json.Marshal(gotData)
-	if err != nil || string(b) != `{"termId":"term-1","data":"hello"}` {
-		t.Fatalf("wire shape = %s (err %v), want exact keys termId/data - Terminal.tsx depends on them", b, err)
+	if err != nil || string(b) != `{"termId":"term-1","seq":7,"data":"hello"}` {
+		t.Fatalf("wire shape = %s (err %v), want exact keys termId/seq/data - terminalRegistry.ts depends on them", b, err)
 	}
 }
 
@@ -100,7 +101,9 @@ func TestCreateTerminalReportsTheShellsEnd(t *testing.T) {
 		t.Fatalf("CreateTerminal() returned error: %v", err)
 	}
 	var output strings.Builder
+	var seq uint64 // 1 for the first chunk, and one more for each event after it
 	for {
+		seq++
 		var ev event
 		select {
 		case ev = <-events:
@@ -108,10 +111,13 @@ func TestCreateTerminalReportsTheShellsEnd(t *testing.T) {
 			t.Fatalf("no terminal:exit; the terminal showed %q", output.String())
 		}
 		if out, ok := ev.data.(TerminalOutputEvent); ok {
+			if out.Seq != seq {
+				t.Fatalf("chunk %d is numbered %d", seq, out.Seq)
+			}
 			output.WriteString(out.Data)
 			continue
 		}
-		if want := (TerminalExitEvent{TermID: id, ExitCode: 3}); ev.name != "terminal:exit" || ev.data != want {
+		if want := (TerminalExitEvent{TermID: id, Seq: seq, ExitCode: 3}); ev.name != "terminal:exit" || ev.data != want {
 			t.Fatalf("event %q = %+v, want terminal:exit with %+v", ev.name, ev.data, want)
 		}
 		break
@@ -119,7 +125,11 @@ func TestCreateTerminalReportsTheShellsEnd(t *testing.T) {
 	if got := strings.TrimSpace(output.String()); got != "31 133" {
 		t.Errorf("the shell started at size %q, want \"31 133\"", got)
 	}
-	// The tab is still open, so closing it works, and reports nothing more.
+	// The tab is still open, so it is listed, and closing it works and reports
+	// nothing more.
+	if got, want := a.ListTerminals(), []TerminalInfo{{TermID: id, Ended: true, ExitCode: 3}}; !slices.Equal(got, want) {
+		t.Errorf("ListTerminals() = %+v, want %+v", got, want)
+	}
 	if err := a.CloseTerminal(id); err != nil {
 		t.Errorf("CloseTerminal() after the exit returned error: %v", err)
 	}
@@ -131,8 +141,8 @@ func TestCreateTerminalReportsTheShellsEnd(t *testing.T) {
 }
 
 func TestTerminalExitEventWireShape(t *testing.T) {
-	b, err := json.Marshal(TerminalExitEvent{TermID: "term-1", ExitCode: -1, Signal: "killed"})
-	if want := `{"termId":"term-1","exitCode":-1,"signal":"killed"}`; err != nil || string(b) != want {
+	b, err := json.Marshal(TerminalExitEvent{TermID: "term-1", Seq: 9, ExitCode: -1, Signal: "killed"})
+	if want := `{"termId":"term-1","seq":9,"exitCode":-1,"signal":"killed"}`; err != nil || string(b) != want {
 		t.Fatalf("wire shape = %s (err %v), want %s - terminalRegistry.ts depends on it", b, err, want)
 	}
 }

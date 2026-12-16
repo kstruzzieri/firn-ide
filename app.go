@@ -1076,8 +1076,14 @@ func (a *App) ToggleMaximize() {
 // TerminalOutputEvent is the single payload for "terminal:output". The v2
 // two-argument emit (id, data) was retired in #273 Task 0 so every event
 // carries at most one payload (the v3 event bridge relies on this).
+//
+// Seq numbers a terminal's events from 1, its exit included. When the terminals
+// move to another window, it tells that window which output its copy already has,
+// and shows a chunk that went missing: Wails drops a large event in silence if
+// the page cannot fetch it (#606).
 type TerminalOutputEvent struct {
 	TermID string `json:"termId"`
+	Seq    uint64 `json:"seq"`
 	Data   string `json:"data"`
 }
 
@@ -1086,12 +1092,35 @@ type TerminalOutputEvent struct {
 // Signal names the signal that ended it, and is empty when it exited.
 type TerminalExitEvent struct {
 	TermID   string `json:"termId"`
+	Seq      uint64 `json:"seq"`
 	ExitCode int    `json:"exitCode"`
 	Signal   string `json:"signal"`
 }
 
-func (a *App) emitTerminalOutput(id, data string) {
-	a.emit("terminal:output", TerminalOutputEvent{TermID: id, Data: data})
+func (a *App) emitTerminalOutput(id string, seq uint64, data string) {
+	a.emit("terminal:output", TerminalOutputEvent{TermID: id, Seq: seq, Data: data})
+}
+
+// TerminalInfo is one open terminal. ExitCode and Signal are its exit, once it
+// has ended.
+type TerminalInfo struct {
+	TermID   string `json:"termId"`
+	Ended    bool   `json:"ended"`
+	ExitCode int    `json:"exitCode"`
+	Signal   string `json:"signal"`
+}
+
+// ListTerminals returns every terminal that has not been closed, the oldest
+// first. The main window brings them back with it when the undocked terminal
+// window is lost (#606).
+// This is exposed to the frontend via Wails bindings.
+func (a *App) ListTerminals() []TerminalInfo {
+	sessions := a.termManager.List()
+	list := make([]TerminalInfo, 0, len(sessions))
+	for _, s := range sessions {
+		list = append(list, TerminalInfo{TermID: s.ID, Ended: s.Ended, ExitCode: s.Exit.Code, Signal: s.Exit.Signal})
+	}
+	return list
 }
 
 // CreateTerminal creates a new terminal whose shell starts in dir — the loaded
@@ -1110,8 +1139,12 @@ func (a *App) CreateTerminal(dir string, rows, cols uint16) (string, error) {
 	// means there is no output to stream — never a nil-deref in the goroutine.
 	if session, ok := a.termManager.Get(id); ok {
 		go func() {
-			exit := session.Stream(func(data string) { a.emitTerminalOutput(id, data) })
-			a.emit("terminal:exit", TerminalExitEvent{TermID: id, ExitCode: exit.Code, Signal: exit.Signal})
+			var seq uint64
+			exit := session.Stream(func(data string) {
+				seq++
+				a.emitTerminalOutput(id, seq, data)
+			})
+			a.emit("terminal:exit", TerminalExitEvent{TermID: id, Seq: seq + 1, ExitCode: exit.Code, Signal: exit.Signal})
 		}()
 	}
 

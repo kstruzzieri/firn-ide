@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +33,8 @@ type Session struct {
 	pty *os.File
 	// exited closes once the shell is reaped; cmd.ProcessState is set by then.
 	exited chan struct{}
+	// exit is set once Stream has delivered all output.
+	exit atomic.Pointer[Exit]
 }
 
 // Exit says how a terminal's shell ended. A signal leaves Code at -1 and is
@@ -228,7 +231,12 @@ func (s *Session) Stream(onOutput func(data string)) Exit {
 	<-s.exited
 	_ = s.pty.Close()
 
-	state := s.cmd.ProcessState
+	exit := exitOf(s.cmd.ProcessState)
+	s.exit.Store(&exit)
+	return exit
+}
+
+func exitOf(state *os.ProcessState) Exit {
 	if state == nil { // the wait itself failed, so the status is unknown
 		return Exit{Code: -1}
 	}
