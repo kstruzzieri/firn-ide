@@ -7,6 +7,7 @@ import {
   isLiveRunState,
   orderedRunIds,
   useIDEStore,
+  type TerminalSession,
   TerminalTab,
   useTerminalSessions,
   useActiveTerminalSessionId,
@@ -37,10 +38,14 @@ import { getVisualState } from '../../utils/visualState';
 import '@xterm/xterm/css/xterm.css';
 import {
   acquireTerminal,
+  adoptTerminal,
   cleanupSessionBuffers,
-  ensureGlobalOutputListener,
+  describeExit,
+  disposeTerminal,
+  ensureGlobalTerminalListener,
   fitToContainer,
   focusTerminal,
+  openTerminal,
 } from './terminalRegistry';
 import { CreateTerminal, CloseTerminal } from '../../wails/bindings';
 
@@ -70,6 +75,11 @@ function getNextTerminalTitle(sessions: Array<{ title: string }>) {
   }
 
   return `Terminal ${nextNumber}`;
+}
+
+// The title, and once the shell has ended, how.
+function sessionLabel({ title, ended }: TerminalSession) {
+  return ended ? `${title}. ${describeExit(ended).sentence}.` : title;
 }
 
 function moveTabFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -108,7 +118,9 @@ export function Terminal() {
   const problemCount = problems.count;
   const terminalSessions = useTerminalSessions();
   const activeSessionId = useActiveTerminalSessionId();
-  const addSession = useIDEStore((state) => state.addTerminalSession);
+  const lastEndedSession = useIDEStore((state) =>
+    state.terminalSessions.find((session) => session.id === state.lastEndedTerminalSessionId)
+  );
   const removeSession = useIDEStore((state) => state.removeTerminalSession);
   const setActiveSession = useIDEStore((state) => state.setActiveTerminalSession);
   const renameSession = useIDEStore((state) => state.renameTerminalSession);
@@ -149,15 +161,16 @@ export function Terminal() {
   const renameCancelledRef = useRef(false);
   const sessionTabRefs = useRef(new Map<string, HTMLDivElement>());
   const newSessionButtonRef = useRef<HTMLButtonElement>(null);
+  const startingBoxRef = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     x: number;
     y: number;
   } | null>(null);
 
-  // Ensure the global output listener is active so no output is lost
+  // Listen for output from the start so none is lost
   useEffect(() => {
-    ensureGlobalOutputListener();
+    ensureGlobalTerminalListener();
   }, []);
 
   // Sessions are created only on explicit user request (the + button): a shell
@@ -165,15 +178,21 @@ export function Terminal() {
   // sat in whatever directory the app started from, inviting wrong-repo
   // commands before the workspace cwd fix could apply.
   const createNewSession = useCallback(async () => {
-    if (isCreatingRef.current) return;
+    if (isCreatingRef.current || !startingBoxRef.current) return;
     isCreatingRef.current = true;
+    let opened: ReturnType<typeof openTerminal> | undefined;
     try {
       // Register global listener before creating the PTY so early output is buffered
-      ensureGlobalOutputListener();
+      ensureGlobalTerminalListener();
       const focusAtRequest = document.activeElement;
+      opened = openTerminal(startingBoxRef.current);
       // Start the shell in the loaded workspace root (not the app process's
       // cwd, which under wails dev is the firn checkout itself).
-      const id = await CreateTerminal(useIDEStore.getState().workspace?.path ?? '');
+      const id = await CreateTerminal(
+        useIDEStore.getState().workspace?.path ?? '',
+        opened.term.rows,
+        opened.term.cols
+      );
       const title = getNextTerminalTitle(useIDEStore.getState().terminalSessions);
       // Focus the new shell only if the panel is still open and focus has not
       // moved while it started; a late request would land on a later expand or
@@ -182,15 +201,16 @@ export function Terminal() {
         newSessionButtonRef.current !== null &&
         document.hasFocus() &&
         document.activeElement === focusAtRequest;
-      addSession({ id, title });
+      adoptTerminal(opened, { id, title });
       if (stillWanted) focusTerminal(id);
     } catch (err) {
+      if (opened) disposeTerminal(opened);
       const message = err instanceof Error ? err.message : String(err ?? 'Unknown error');
       showToast(`Failed to create terminal: ${message}`, 'error');
     } finally {
       isCreatingRef.current = false;
     }
-  }, [addSession, showToast]);
+  }, [showToast]);
 
   const focusSessionOrNew = useCallback((sessionId: string | null) => {
     requestAnimationFrame(() => {
@@ -306,6 +326,12 @@ export function Terminal() {
 
   return (
     <div className={styles.terminal} data-accent="project">
+      {/* Keyed, so two ends that read the same are still two announcements. */}
+      <div role="status" className={styles.srOnly}>
+        {lastEndedSession && (
+          <span key={lastEndedSession.id}>{sessionLabel(lastEndedSession)}</span>
+        )}
+      </div>
       <div className={styles.tabBar}>
         <span className={`${barStyles.tile} ${styles.tileSlot}`} aria-hidden="true">
           <TerminalIcon />
@@ -376,7 +402,7 @@ export function Terminal() {
                       onClick={() => setActiveSession(session.id)}
                       onDoubleClick={() => startRename(session)}
                       onContextMenu={(e) => handleContextMenu(e, session.id)}
-                      title={session.title}
+                      title={sessionLabel(session)}
                     >
                       <div
                         ref={(node) => {
@@ -387,7 +413,7 @@ export function Terminal() {
                         className={styles.sessionTabTarget}
                         role="tab"
                         tabIndex={isActive ? 0 : -1}
-                        aria-label={session.title}
+                        aria-label={sessionLabel(session)}
                         aria-selected={isActive}
                         aria-controls={sessionPanelId}
                         aria-haspopup="menu"
@@ -405,6 +431,11 @@ export function Terminal() {
                         <TerminalIcon aria-hidden="true" />
                         {!isRenaming && (
                           <span className={styles.sessionTabLabel}>{session.title}</span>
+                        )}
+                        {!isRenaming && session.ended && (
+                          <span className={styles.sessionTabEnded}>
+                            {describeExit(session.ended).word}
+                          </span>
                         )}
                       </div>
                       {isRenaming && (
@@ -573,6 +604,12 @@ export function Terminal() {
           style={{ display: activeTab === 'terminal' ? 'flex' : 'none' }}
         >
           <div className={styles.sessionsContainer}>
+            {/* A new session's xterm opens here, at its panel's size, while its
+                shell starts. React renders nothing inside. */}
+            <div
+              ref={startingBoxRef}
+              className={`${styles.terminalContent} ${styles.startingTerminal}`}
+            />
             {terminalSessions.map((session) => (
               <TerminalContent
                 key={session.id}

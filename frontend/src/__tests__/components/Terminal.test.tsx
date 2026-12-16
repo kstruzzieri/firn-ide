@@ -31,6 +31,7 @@ jest.mock('../../wails/bindings', () => {
     ...actual,
     CreateTerminal: (...args: unknown[]) => mockCreateTerminal(...args),
     WriteTerminal: jest.fn(),
+    WriteTerminalBinary: jest.fn(),
     CloseTerminal: (...args: unknown[]) => mockCloseTerminal(...args),
     ResizeTerminal: jest.fn(),
     GetRunHistoryRecord: (...args: unknown[]) => mockGetRunHistoryRecord(...args),
@@ -180,7 +181,8 @@ describe('Terminal component', () => {
     expect(await screen.findByText('Terminal 1')).toBeInTheDocument();
     // The PTY must spawn in the workspace, not the app process's cwd (which
     // under wails dev is the firn checkout itself).
-    expect(mockCreateTerminal).toHaveBeenCalledWith('/repo/flux-ml');
+    // jsdom lays nothing out, so the size is the one xterm starts with.
+    expect(mockCreateTerminal).toHaveBeenCalledWith('/repo/flux-ml', 24, 80);
   });
 
   it('routes a terminal:output event only to the xterm session matching its termId', async () => {
@@ -857,12 +859,10 @@ describe('Terminal component', () => {
     ['Shift+Tab', true],
   ])('dismisses the session menu while %s moves focus onward', async (_label, shift) => {
     const user = userEvent.setup();
-    useIDEStore.setState({
-      terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
-      activeTerminalSessionId: 'term-1',
-    });
-
     render(<Terminal />);
+    // Opened with +, so the session has an xterm to move focus to.
+    fireEvent.click(screen.getByLabelText('New terminal session'));
+    expect(await screen.findByText('Terminal 1')).toBeInTheDocument();
 
     const tab = within(screen.getByRole('tablist', { name: 'Terminal sessions' })).getByRole(
       'tab',
@@ -1528,7 +1528,7 @@ describe('Terminal — a session outlives the bottom panel (#275)', () => {
     observer!.callback();
 
     expect(fit).toHaveBeenCalledTimes(1);
-    expect(ResizeTerminal).toHaveBeenCalledWith('term-1', 24, 80);
+    await waitFor(() => expect(ResizeTerminal).toHaveBeenCalledWith('term-1', 24, 80));
   });
 });
 
@@ -1717,5 +1717,117 @@ describe('Terminal — xterm measures the bundled mono face (#656)', () => {
       'JetBrains Mono Variable',
       expect.any(Error)
     );
+  });
+});
+
+describe('Terminal — a shell has a size from the start and an end that shows (#562)', () => {
+  beforeEach(() => {
+    mockCreateTerminal.mockReset();
+    mockCloseTerminal.mockReset();
+    mockCloseTerminal.mockResolvedValue(undefined);
+    mockCreateTerminal.mockResolvedValueOnce('term-1').mockResolvedValueOnce('term-2');
+    useIDEStore.setState({
+      activeTerminalTab: 'terminal',
+      terminalSessions: [],
+      activeTerminalSessionId: null,
+      lastEndedTerminalSessionId: null,
+      toast: null,
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function openSessions(count: number) {
+    for (let n = 1; n <= count; n += 1) {
+      fireEvent.click(screen.getByLabelText('New terminal session'));
+      expect(await screen.findByText(`Terminal ${n}`)).toBeInTheDocument();
+    }
+  }
+
+  function endShell(termId: string, exitCode: number, signal = '') {
+    const registration = jest
+      .mocked(EventsOn)
+      .mock.calls.find(([event]) => event === 'terminal:exit');
+    if (!registration) throw new Error('terminal:exit listener not registered');
+    act(() => (registration[1] as (evt: object) => void)({ termId, exitCode, signal }));
+  }
+
+  it('starts the shell at the size its xterm fits to', async () => {
+    jest.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(960);
+    jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480);
+    jest.spyOn(FitAddon.prototype, 'fit').mockImplementation(function (this: FitAddon) {
+      const term = open.mock.contexts.at(-1) as unknown as { rows: number; cols: number };
+      term.rows = 31;
+      term.cols = 133;
+    });
+    const open = jest.spyOn(XTerm.prototype, 'open');
+    render(<Terminal />);
+    await openSessions(1);
+
+    expect(mockCreateTerminal).toHaveBeenCalledWith(expect.any(String), 31, 133);
+    // The xterm that was measured is the one that is shown.
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(document.getElementById('terminal-session-panel-term-1')).toContainElement(
+      (open.mock.contexts[0] as XTerm).element as HTMLElement
+    );
+  });
+
+  it('disposes the xterm of a shell that did not start', async () => {
+    mockCreateTerminal.mockReset().mockRejectedValueOnce(new Error('pty unavailable'));
+    const dispose = jest.spyOn(XTerm.prototype, 'dispose');
+    render(<Terminal />);
+    fireEvent.click(screen.getByLabelText('New terminal session'));
+
+    await waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
+    expect(useIDEStore.getState().toast?.message).toContain('pty unavailable');
+    expect(document.querySelector('.xterm')).toBeNull();
+  });
+
+  it('says on the tab, in words, how the shell ended, and leaves the tab open', async () => {
+    render(<Terminal />);
+    await openSessions(2);
+    endShell('term-2', 3);
+
+    const ended = screen.getByRole('tab', {
+      name: 'Terminal 2. The shell exited with code 3.',
+    });
+    expect(ended).toHaveTextContent('Terminal 2exit 3');
+    expect(ended.parentElement).toHaveAttribute(
+      'title',
+      'Terminal 2. The shell exited with code 3.'
+    );
+    expect(screen.getByRole('tab', { name: 'Terminal 1' })).toHaveTextContent(/^Terminal 1$/);
+
+    // Closing it still closes the backend's session.
+    fireEvent.click(screen.getByLabelText('Close Terminal 2'));
+    expect(mockCloseTerminal).toHaveBeenCalledWith('term-2');
+    expect(screen.queryByText('Terminal 2')).not.toBeInTheDocument();
+    expect(screen.getByText('Terminal 1')).toBeInTheDocument();
+  });
+
+  it('announces each end, also when the one before it is still open', async () => {
+    render(<Terminal />);
+    const region = screen.getByRole('status');
+    expect(region).toBeEmptyDOMElement();
+    await openSessions(2);
+
+    endShell('term-2', -1, 'killed');
+    expect(region).toHaveTextContent('Terminal 2. The shell was ended by a signal: killed.');
+    endShell('term-1', 0);
+    expect(region).toHaveTextContent('Terminal 1. The shell exited.');
+
+    fireEvent.click(screen.getByLabelText('Close Terminal 1'));
+    expect(region).toBeEmptyDOMElement();
+  });
+
+  it('shows an end that came while the panel was collapsed', async () => {
+    const expanded = render(<Terminal />);
+    await openSessions(1);
+    expanded.unmount();
+    endShell('term-1', 0);
+    render(<Terminal />);
+    expect(screen.getByRole('tab', { name: 'Terminal 1. The shell exited.' })).toBeInTheDocument();
   });
 });

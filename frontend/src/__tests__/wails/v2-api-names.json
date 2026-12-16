@@ -111,5 +111,6 @@
   "UnpinRunProfile",
   "ValidateRunProfile",
   "WriteFile",
-  "WriteTerminal"
+  "WriteTerminal",
+  "WriteTerminalBinary"
 ]

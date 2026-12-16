@@ -217,6 +217,12 @@
   min-width: 0;
 }
 
+.sessionTabEnded {
+  flex-shrink: 0;
+  margin-left: 4px;
+  color: var(--text-muted);
+}
+
 .sessionTabClose {
   display: none;
   align-items: center;
@@ -292,6 +298,14 @@
   background: #040406; /* Glacier glow — near-black void */
 }
 
+/* Laid out but not drawn: an xterm can be measured here, and nothing in it can
+   take focus or a click. */
+.startingTerminal {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
 /* Pad the .xterm root, not .xterm-screen. xterm places command markers and the
    selection highlight against the screen's edge, so padding the screen shifted
    the text but drew markers 4px above their line and the selection 8px left and
@@ -299,6 +313,18 @@
    is the gutter the command marker bar sits in (shellIntegration.ts). */
 .terminalContent :global(.xterm) {
   padding: 4px 0 0 8px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* ── Empty states ────────────────────────────────────────────── */

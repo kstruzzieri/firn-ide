@@ -6,8 +6,8 @@
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { useGitStore } from '../../stores/gitStore';
-import { useIDEStore } from '../../stores/ideStore';
-import { WriteTerminal, ResizeTerminal } from '../../wails/bindings';
+import { useIDEStore, type TerminalExit } from '../../stores/ideStore';
+import { ResizeTerminal, WriteTerminal, WriteTerminalBinary } from '../../wails/bindings';
 import { EventsOn } from '../../wails/runtime';
 import { createShellIntegration, type ShellIntegration } from './shellIntegration';
 import { XTERM_OPTIONS } from './xtermConfig';
@@ -20,71 +20,85 @@ const SHELL_INTEGRATION_COLORS = {
   separator: 'rgba(148, 163, 184, 0.18)', // slate-400 @ low alpha
 };
 
-// Buffers terminal output per session until TerminalContent mounts and attaches.
-// This prevents losing early output (shell prompt, rc output) that the backend
-// emits before the React component has subscribed.
-const outputBuffers = new Map<string, string[]>();
-const outputListeners = new Map<string, (data: string) => void>();
-// Sessions the user closed. The shell's final bytes can still arrive after the
-// close (the backend reads the PTY until EOF), and with no listener left to
-// drain them a buffer would sit under an ID the backend never reuses. An ID
-// not yet in the store is not here, so pre-attach output still buffers.
-// ponytail: one short ID per closed session for the app's lifetime; a backend
-// exit event would let this shrink.
+type TerminalEvent = { data: string } | { exit: TerminalExit };
+
+// Holds a session's events until its xterm takes them. The backend sends the
+// first ones (the shell's prompt, rc output) before CreateTerminal has returned
+// the session's ID.
+const earlyEvents = new Map<string, TerminalEvent[]>();
+const eventListeners = new Map<string, (event: TerminalEvent) => void>();
+// Sessions the user closed whose shell is still ending. Its final bytes can
+// arrive after the close, and with no listener left to drain them a buffer
+// would sit under an ID the backend never reuses. An ID not yet in the store is
+// not here, so early events still buffer. The exit is a session's last event
+// and takes its ID out again.
 const closedSessionIds = new Set<string>();
 
-let globalOutputCleanup: (() => void) | null = null;
+let listening = false;
 
-export function ensureGlobalOutputListener() {
-  if (globalOutputCleanup) return;
-  globalOutputCleanup = EventsOn('terminal:output', (evt: { termId: string; data: string }) => {
+export function ensureGlobalTerminalListener() {
+  if (listening) return;
+  listening = true;
+  EventsOn('terminal:output', (evt: { termId: string; data: string }) => {
+    if (evt?.termId) deliver(evt.termId, { data: evt.data ?? '' });
+  });
+  EventsOn('terminal:exit', (evt: { termId: string } & TerminalExit) => {
     if (!evt?.termId) return;
-    const listener = outputListeners.get(evt.termId);
-    if (listener) {
-      listener(evt.data ?? '');
-    } else if (!closedSessionIds.has(evt.termId)) {
-      // Buffer output until a listener attaches
-      let buf = outputBuffers.get(evt.termId);
-      if (!buf) {
-        buf = [];
-        outputBuffers.set(evt.termId, buf);
-      }
-      buf.push(evt.data ?? '');
-    }
+    deliver(evt.termId, { exit: { exitCode: evt.exitCode, signal: evt.signal } });
+    closedSessionIds.delete(evt.termId);
   });
 }
 
-function attachSessionListener(sessionId: string, onData: (data: string) => void) {
-  outputListeners.set(sessionId, onData);
-  // Replay any buffered output
-  const buf = outputBuffers.get(sessionId);
-  if (buf) {
-    for (const chunk of buf) {
-      onData(chunk);
-    }
-    outputBuffers.delete(sessionId);
+function deliver(sessionId: string, event: TerminalEvent) {
+  const listener = eventListeners.get(sessionId);
+  if (listener) {
+    listener(event);
+  } else if (!closedSessionIds.has(sessionId)) {
+    const early = earlyEvents.get(sessionId);
+    if (early) early.push(event);
+    else earlyEvents.set(sessionId, [event]);
   }
 }
 
-export function cleanupSessionBuffers(sessionId: string) {
-  closedSessionIds.add(sessionId);
-  outputBuffers.delete(sessionId);
-  outputListeners.delete(sessionId);
+function attachSessionListener(sessionId: string, listener: (event: TerminalEvent) => void) {
+  eventListeners.set(sessionId, listener);
+  earlyEvents.get(sessionId)?.forEach(listener);
+  earlyEvents.delete(sessionId);
 }
 
-interface RetainedTerminal {
+const findSession = (sessionId: string) =>
+  useIDEStore.getState().terminalSessions.find((session) => session.id === sessionId);
+
+export function cleanupSessionBuffers(sessionId: string) {
+  if (!findSession(sessionId)?.ended) closedSessionIds.add(sessionId);
+  earlyEvents.delete(sessionId);
+  eventListeners.delete(sessionId);
+}
+
+interface OpenedTerminal {
   term: XTerm;
   fitAddon: FitAddon;
   shellIntegration: ShellIntegration;
+  // Null until the backend has started the shell and named its session.
+  sessionId: string | null;
+  // True once the xterm is in its session's panel rather than the box it was
+  // opened in.
+  shown: boolean;
+  disposed: boolean;
+  // Calls to the backend still to be made, in order; see sendInOrder.
+  queues: Record<CallKind, Promise<void>>;
+  failing: Set<CallKind>;
 }
+
+type CallKind = 'input' | 'resize';
 
 // Each session's xterm lives here rather than in TerminalContent: IDEShell
 // unmounts the whole bottom panel on collapse, and disposing the xterm there
 // threw away its scrollback (#275). Its lifetime follows the session's place
 // in the store, so it is disposed when the session leaves terminalSessions.
-const retainedTerminals = new Map<string, RetainedTerminal>();
+const retainedTerminals = new Map<string, OpenedTerminal>();
 let pruningRetainedTerminals = false;
-// Sessions whose xterm takes keyboard focus once it opens: only one the user
+// Sessions whose xterm takes keyboard focus once it is shown: only one the user
 // just created, never one remounted by a panel expand or shown by a tab switch
 // (#276).
 const pendingFocus = new Set<string>();
@@ -96,26 +110,19 @@ function ensureRetainedTerminalPruning() {
     if (state.terminalSessions === prev.terminalSessions) return;
     for (const [sessionId, retained] of retainedTerminals) {
       if (state.terminalSessions.some((session) => session.id === sessionId)) continue;
-      outputListeners.delete(sessionId);
-      retained.shellIntegration.dispose();
-      retained.term.dispose();
+      eventListeners.delete(sessionId);
+      disposeTerminal(retained);
       retainedTerminals.delete(sessionId);
     }
   });
 }
 
-export function acquireTerminal(sessionId: string, container: HTMLElement) {
-  const retained = retainedTerminals.get(sessionId);
-  if (retained) {
-    // open() on an opened xterm is a no-op, so move its element by hand. Not
-    // within the same container: StrictMode replays this on mount, and the
-    // move would blur the input a new session just focused (#276).
-    const element = retained.term.element;
-    if (element && element.parentElement !== container) container.appendChild(element);
-    fitToContainer(sessionId);
-    return;
-  }
-
+// Opens the xterm for a session whose shell has yet to start, in a box laid out
+// like the session's panel. The shell is then started at this xterm's size, so
+// its first prompt fits (#562 C2), and output that arrives before the session is
+// shown is laid out at that size too. Pass it to adoptTerminal, or to
+// disposeTerminal if the shell does not start.
+export function openTerminal(box: HTMLElement): OpenedTerminal {
   // xterm measures its cell size once, from whatever font is drawable at open.
   // Opened before the bundled mono face has loaded (#656), it would lay every
   // cell out with the fallback's metrics, so open on the fallback outright and
@@ -127,14 +134,31 @@ export function acquireTerminal(sessionId: string, container: HTMLElement) {
   );
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
-  term.open(container);
+  term.open(box);
+  // Register the OSC 133 handler before any output, so early shell-integration
+  // sequences (prompt/exit markers) are parsed, not printed.
+  // A finished command may have changed only the index or HEAD (git rm
+  // --cached, commit, checkout), which no watched file reports (#602).
+  const shellIntegration = createShellIntegration(term, SHELL_INTEGRATION_COLORS, () =>
+    useGitStore.getState().scheduleRefresh()
+  );
+  const opened: OpenedTerminal = {
+    term,
+    fitAddon,
+    shellIntegration,
+    sessionId: null,
+    shown: false,
+    disposed: false,
+    queues: { input: Promise.resolve(), resize: Promise.resolve() },
+    failing: new Set(),
+  };
   if (!monoReady) {
     document.fonts.load(monoFont).then(
       () => {
-        // The session may have closed, or been replaced, while the face loaded.
-        if (retainedTerminals.get(sessionId)?.term !== term) return;
+        // The session may have closed while the face loaded.
+        if (opened.disposed) return;
         term.options.fontFamily = MONO_FONT_STACK;
-        fitToContainer(sessionId);
+        fit(opened);
       },
       (error: unknown) => {
         // The terminal stays usable on the system monospace face.
@@ -142,43 +166,133 @@ export function acquireTerminal(sessionId: string, container: HTMLElement) {
       }
     );
   }
-  // Register the OSC 133 handler before replaying buffered output, so early
-  // shell-integration sequences (prompt/exit markers) are parsed, not printed.
-  // A finished command may have changed only the index or HEAD (git rm
-  // --cached, commit, checkout), which no watched file reports (#602).
-  const shellIntegration = createShellIntegration(term, SHELL_INTEGRATION_COLORS, () =>
-    useGitStore.getState().scheduleRefresh()
-  );
-  retainedTerminals.set(sessionId, { term, fitAddon, shellIntegration });
-  ensureRetainedTerminalPruning();
-  // Size before the replay below, so early output lays out at the real width.
-  fitToContainer(sessionId);
-  // Output keeps flowing into the xterm while the panel is collapsed.
-  attachSessionListener(sessionId, (data: string) => {
-    term.write(data);
-  });
-  term.onData((data) => {
-    void WriteTerminal(sessionId, data);
-  });
-  if (pendingFocus.delete(sessionId)) term.focus();
+  fit(opened);
+  return opened;
 }
 
-// Focus a session's shell, now or as soon as its xterm opens.
+export function disposeTerminal(opened: OpenedTerminal) {
+  opened.disposed = true;
+  opened.shellIntegration.dispose();
+  opened.term.dispose();
+}
+
+// Gives an opened xterm the session the backend started for it, and the session
+// its tab. The session goes into the store before its early events are replayed,
+// because one of them can be the exit of a shell that ended at once.
+export function adoptTerminal(opened: OpenedTerminal, session: { id: string; title: string }) {
+  const { term } = opened;
+  opened.sessionId = session.id;
+  retainedTerminals.set(session.id, opened);
+  ensureRetainedTerminalPruning();
+  useIDEStore.getState().addTerminalSession(session);
+  // Output keeps flowing into the xterm while the panel is collapsed.
+  attachSessionListener(session.id, (event) => {
+    if ('exit' in event) endTerminal(term, session.id, event.exit);
+    else term.write(event.data);
+  });
+  term.onData((data) => sendInOrder(opened, 'input', () => WriteTerminal(session.id, data)));
+  // Mouse reports in the original encoding are bytes, one per character of
+  // data. Wails carries bytes as base64.
+  term.onBinary((data) =>
+    sendInOrder(opened, 'input', () => WriteTerminalBinary(session.id, btoa(data)))
+  );
+}
+
+// Shows a session's xterm in container, its panel.
+export function acquireTerminal(sessionId: string, container: HTMLElement) {
+  const retained = retainedTerminals.get(sessionId);
+  if (!retained) return;
+  // open() on an opened xterm is a no-op, so move its element by hand. Not
+  // within the same container: StrictMode replays this on mount, and the
+  // move would blur the input a new session just focused (#276).
+  const element = retained.term.element;
+  if (element && element.parentElement !== container) container.appendChild(element);
+  retained.shown = true;
+  fit(retained);
+  if (pendingFocus.delete(sessionId)) retained.term.focus();
+}
+
+// Focus a session's shell, now or as soon as it is shown.
 export function focusTerminal(sessionId: string) {
   const retained = retainedTerminals.get(sessionId);
-  if (retained) retained.term.focus();
+  if (retained?.shown) retained.term.focus();
   else pendingFocus.add(sessionId);
+}
+
+export function fitToContainer(sessionId: string) {
+  const retained = retainedTerminals.get(sessionId);
+  if (retained) fit(retained);
 }
 
 // A container outside the layout (display: none on it or an ancestor) has no
 // size to fit to, and FitAddon would then shrink the xterm and, through
 // ResizeTerminal, the PTY to a sliver that reflows the shell (#275).
-export function fitToContainer(sessionId: string) {
-  const retained = retainedTerminals.get(sessionId);
-  const container = retained?.term.element?.parentElement;
-  if (!retained || !container || container.clientWidth === 0 || container.clientHeight === 0) {
-    return;
+function fit(opened: OpenedTerminal) {
+  const { term, fitAddon, sessionId } = opened;
+  const container = term.element?.parentElement;
+  if (!container || container.clientWidth === 0 || container.clientHeight === 0) return;
+  fitAddon.fit();
+  if (!sessionId) return;
+  // Reads the size when the call is made, so a queued one sends the latest.
+  sendInOrder(opened, 'resize', () => ResizeTerminal(sessionId, term.rows, term.cols));
+}
+
+const FAILURE_TEXT: Record<CallKind, string> = {
+  input: 'did not receive your input',
+  resize: 'could not be resized',
+};
+
+// Makes a session's calls to the backend one at a time. Wails runs every call
+// in its own goroutine, so two made together can reach the shell in either
+// order, and a program that sends several queries at once tells the replies
+// apart by their order. Resizes queue apart from input, which can wait on a
+// program that is not reading.
+//
+// A failure is said once, then not again until a call has worked (#562 C4).
+// Calls for a session that has ended or closed are dropped.
+function sendInOrder(opened: OpenedTerminal, kind: CallKind, call: () => Promise<void>) {
+  const liveSession = () => {
+    const session = opened.sessionId ? findSession(opened.sessionId) : undefined;
+    return session?.ended ? undefined : session;
+  };
+  opened.queues[kind] = opened.queues[kind].then(async () => {
+    if (!liveSession()) return;
+    try {
+      await call();
+      opened.failing.delete(kind);
+    } catch (err) {
+      const session = liveSession();
+      if (!session || opened.failing.has(kind)) return;
+      opened.failing.add(kind);
+      const message = err instanceof Error ? err.message : String(err);
+      useIDEStore
+        .getState()
+        .showToast(`${session.title} ${FAILURE_TEXT[kind]}: ${message}`, 'error');
+    }
+  });
+}
+
+// What a terminal's end is called on its tab, and in full.
+export function describeExit({ exitCode, signal }: TerminalExit) {
+  if (signal) return { word: signal, sentence: `The shell was ended by a signal: ${signal}` };
+  if (exitCode !== 0) {
+    return { word: `exit ${exitCode}`, sentence: `The shell exited with code ${exitCode}` };
   }
-  retained.fitAddon.fit();
-  void ResizeTerminal(sessionId, retained.term.rows, retained.term.cols);
+  return { word: 'exited', sentence: 'The shell exited' };
+}
+
+function endTerminal(term: XTerm, sessionId: string, exit: TerminalExit) {
+  term.options.disableStdin = true;
+  // No shell is left to want Tab, so it moves focus again.
+  term.attachCustomKeyEventHandler((event) => event.key !== 'Tab');
+  // Runs once xterm has shown the output before it.
+  term.write('', () => {
+    // A full-screen program that went with the shell leaves its own screen up,
+    // where this line would push that program's output away.
+    const normalScreen = term.buffer.active.type === 'alternate' ? '\x1b[?1049l' : '';
+    // Undo what the shell left set: colours, margins and character set, then
+    // mouse reporting, which keeps a drag from selecting text. Hide the cursor.
+    term.write(`${normalScreen}\x1b[!p\x1b[?1000l\x1b[?25l\r\n[${describeExit(exit).sentence}]`);
+  });
+  useIDEStore.getState().endTerminalSession(sessionId, exit);
 }
