@@ -7,6 +7,20 @@
 
 .spacer {
   flex: 1;
+  min-width: 0;
+}
+
+/* Shown while a terminal has focus. It sits in the spacer, so it takes only the
+   room its neighbours leave. */
+.terminalExitHint {
+  display: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(body):has(:global(.xterm-helper-textarea):focus) .terminalExitHint {
+  display: block;
 }
 
 .item {

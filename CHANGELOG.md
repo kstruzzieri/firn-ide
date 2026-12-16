@@ -46,6 +46,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panel and the undocked window, and is kept for the whole app. The command
   palette has "Golem: Use darker chat" and "Golem: Use default chat". (#684)
 
+- You can leave a terminal with the keyboard. Control+Tab moves focus on from
+  it and Control+Shift+Tab moves back, to the + button. Tab and Shift+Tab still
+  go to the shell. While a terminal has focus, the status bar shows the two
+  keys, and a screen reader reads them after the terminal's name, which is now
+  the name on its tab instead of "Terminal input" for every terminal. One habit
+  changes: pressing Tab with Control still held, as after Control+E, now leaves
+  the terminal instead of completing. (#429)
+
 - ArcGIS Python toolboxes (`.pyt` files) open as Python: they get Python
   syntax highlighting, the Python language server's diagnostics, hover and
   navigation, a "Python" label in the status bar, and their own toolbox icon in
@@ -313,7 +321,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A terminal whose shell ends by itself now says so. After `exit`, Ctrl+D or a
   crash, the terminal prints how the shell ended, such as `[The shell exited
   with code 1]`, and its tab shows `exited`, `exit 1` or the signal. While the
-  bottom panel is open, a screen reader announces it. The tab stays open, with
+  bottom panel is open, a screen reader announces it once. The tab stays open, with
   its output, until you close it, and Tab moves focus out of it. Before, the tab
   looked alive but ignored everything you typed, and the ended process stayed
   behind until you closed the tab. (#562)
@@ -328,6 +336,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   programs do when they start, could get the answers back in a different order.
   Mouse clicks and scrolling also reach programs that use the original mouse
   reporting, which received nothing before. (#562)
+
+- Tab and Shift+Tab in a terminal tab's menu now move on from that tab. They
+  could skip the next control, land in the shell or lose keyboard focus. A
+  panel's collapse button, drawn only under the pointer, now also shows when it
+  has keyboard focus. (#429)
 
 - If the terminal cannot pass on what you type, or cannot be resized, Firn now
   says so once instead of ignoring the failure. (#562)

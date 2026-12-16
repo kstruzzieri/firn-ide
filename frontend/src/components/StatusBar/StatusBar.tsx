@@ -8,6 +8,7 @@ import { chatWorkspaceKey } from '../../golem/projection';
 import { computeProblemsSeverityTotals } from '../../stores/lspStore';
 import { useProblemsProjection } from '../../hooks/useProblemsProjection';
 import { showGolem } from '../../utils/commands';
+import { EXIT_HINT_ID } from '../Terminal/terminalRegistry';
 import { AppearanceMenu } from './AppearanceMenu';
 
 export function StatusBar() {
@@ -71,7 +72,12 @@ export function StatusBar() {
         )}
         <DiagnosticsIndicator errors={errorCount} warnings={warningCount} info={infoCount} />
       </div>
-      <div className={styles.spacer} />
+      <div className={styles.spacer}>
+        {/* Always here, shown by CSS: a terminal's input points at it. */}
+        <span id={EXIT_HINT_ID} className={styles.terminalExitHint}>
+          Control+Tab or Control+Shift+Tab to leave the terminal
+        </span>
+      </div>
       <div className={styles.right}>
         <GolemIndicator />
         <AppearanceMenu />

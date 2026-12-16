@@ -13,6 +13,9 @@ import { createShellIntegration, type ShellIntegration } from './shellIntegratio
 import { XTERM_OPTIONS } from './xtermConfig';
 import { MONO_FALLBACK_STACK, MONO_FONT_FACE, MONO_FONT_STACK } from '../../utils/fonts';
 
+// The line in the status bar that says which keys leave a terminal.
+export const EXIT_HINT_ID = 'terminal-exit-hint';
+
 // Gutter marker / separator colors for shell-integration decorations.
 const SHELL_INTEGRATION_COLORS = {
   fail: '#F87171', // red-400 — failed command
@@ -101,19 +104,25 @@ type CallKind = 'input' | 'resize';
 // threw away its scrollback (#275). Its lifetime follows the session's place
 // in the store, so it is disposed when the session leaves terminalSessions.
 const retainedTerminals = new Map<string, OpenedTerminal>();
-let pruningRetainedTerminals = false;
+let followingSessions = false;
 // Sessions whose xterm takes keyboard focus once it is shown: only one the user
 // just created, never one remounted by a panel expand or shown by a tab switch
 // (#276).
 const pendingFocus = new Set<string>();
 
-function ensureRetainedTerminalPruning() {
-  if (pruningRetainedTerminals) return;
-  pruningRetainedTerminals = true;
+// Keeps each xterm in step with its session in the store: the input is named
+// after the session's title, and the xterm goes when the session does.
+function followSessions() {
+  if (followingSessions) return;
+  followingSessions = true;
   useIDEStore.subscribe((state, prev) => {
     if (state.terminalSessions === prev.terminalSessions) return;
     for (const [sessionId, retained] of retainedTerminals) {
-      if (state.terminalSessions.some((session) => session.id === sessionId)) continue;
+      const session = state.terminalSessions.find(({ id }) => id === sessionId);
+      if (session) {
+        retained.term.textarea?.setAttribute('aria-label', `${session.title} input`);
+        continue;
+      }
       eventListeners.delete(sessionId);
       disposeTerminal(retained);
       retainedTerminals.delete(sessionId);
@@ -139,6 +148,7 @@ export function openTerminal(box: HTMLElement): OpenedTerminal {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(box);
+  term.textarea?.setAttribute('aria-describedby', EXIT_HINT_ID);
   // Register the OSC 133 handler before any output, so early shell-integration
   // sequences (prompt/exit markers) are parsed, not printed.
   // A finished command may have changed only the index or HEAD (git rm
@@ -188,7 +198,7 @@ export function adoptTerminal(opened: OpenedTerminal, session: { id: string; tit
   const { term } = opened;
   opened.sessionId = session.id;
   retainedTerminals.set(session.id, opened);
-  ensureRetainedTerminalPruning();
+  followSessions();
   useIDEStore.getState().addTerminalSession(session);
   // Output keeps flowing into the xterm while the panel is collapsed.
   attachSessionListener(session.id, (event) => {
@@ -307,8 +317,9 @@ function endTerminal(opened: OpenedTerminal, sessionId: string, exit: TerminalEx
   // xterm cuts the cursor's line when the terminal narrows and leaves it to the
   // shell to draw again, so from here on it has to wrap that line too.
   term.options.reflowCursorLine = true;
-  // No shell is left to want Tab, so it moves focus again.
-  term.attachCustomKeyEventHandler((event) => event.key !== 'Tab');
+  // No shell is left to want Tab, so it moves focus again. By keyCode, as
+  // WebKitGTK names Shift+Tab "Unidentified".
+  term.attachCustomKeyEventHandler((event) => event.keyCode !== 9);
   // Each step runs once xterm has drawn what came before it.
   term.write('', () => {
     if (opened.disposed) return; // the tab closed first

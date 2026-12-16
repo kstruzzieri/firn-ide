@@ -118,9 +118,7 @@ export function Terminal() {
   const problemCount = problems.count;
   const terminalSessions = useTerminalSessions();
   const activeSessionId = useActiveTerminalSessionId();
-  const lastEndedSession = useIDEStore((state) =>
-    state.terminalSessions.find((session) => session.id === state.lastEndedTerminalSessionId)
-  );
+  const [lastExit, setLastExit] = useState<{ id: string; text: string } | null>(null);
   const removeSession = useIDEStore((state) => state.removeTerminalSession);
   const setActiveSession = useIDEStore((state) => state.setActiveTerminalSession);
   const renameSession = useIDEStore((state) => state.renameTerminalSession);
@@ -172,6 +170,19 @@ export function Terminal() {
   useEffect(() => {
     ensureGlobalTerminalListener();
   }, []);
+
+  // Said once, in the words of the moment: not again when the terminal is
+  // renamed or the panel reopens, when its tab has it.
+  useEffect(
+    () =>
+      useIDEStore.subscribe((state, prev) => {
+        const id = state.lastEndedTerminalSessionId;
+        if (id === prev.lastEndedTerminalSessionId) return;
+        const session = state.terminalSessions.find((candidate) => candidate.id === id);
+        setLastExit(session ? { id: session.id, text: sessionLabel(session) } : null);
+      }),
+    []
+  );
 
   // Sessions are created only on explicit user request (the + button): a shell
   // process is a side effect the user should opt into, and an auto-spawned one
@@ -328,8 +339,8 @@ export function Terminal() {
     <div className={styles.terminal} data-accent="project">
       {/* Keyed, so two ends that read the same are still two announcements. */}
       <div role="status" className={styles.srOnly}>
-        {lastEndedSession && (
-          <span key={lastEndedSession.id}>{sessionLabel(lastEndedSession)}</span>
+        {lastExit && terminalSessions.some(({ id }) => id === lastExit.id) && (
+          <span key={lastExit.id}>{lastExit.text}</span>
         )}
       </div>
       <div className={styles.tabBar}>
@@ -588,7 +599,9 @@ export function Terminal() {
         className={styles.content}
         role="tabpanel"
         aria-labelledby={`terminal-panel-tab-${activeTab}`}
-        tabIndex={0}
+        // Output and Problems can hold nothing to focus; the Terminal tab always
+        // has a shell or the prompt to open one.
+        tabIndex={activeTab === 'terminal' ? undefined : 0}
         onBlur={(event) => {
           // Leaving the terminal is the only signal that an embedded `git add`
           // happened: it touches no watched file, and .git is not watched. Only
@@ -647,6 +660,15 @@ export function Terminal() {
             setContextMenu(null);
             closeSession(sessionId, true);
           }}
+          onTab={(reverse) => {
+            // The session's tab is gone if the panel was switched to Output from
+            // elsewhere while the menu was open.
+            const tab =
+              sessionTabRefs.current.get(contextMenu.sessionId) ??
+              document.getElementById(`terminal-panel-tab-${activeTab}`);
+            if (tab) focusRelativeTabStop(tab, reverse);
+            setContextMenu(null);
+          }}
           onDismiss={(restoreFocus) => {
             const sessionId = contextMenu.sessionId;
             if (restoreFocus) sessionTabRefs.current.get(sessionId)?.focus();
@@ -664,27 +686,34 @@ interface SessionContextMenuProps {
   sessionTitle: string;
   onRename: () => void;
   onClose: () => void;
+  onTab: (reverse: boolean) => void;
   onDismiss: (restoreFocus: boolean) => void;
 }
 
+function isTabStop(element: HTMLElement) {
+  if (element.tabIndex < 0 || element.matches(':disabled')) return false;
+  if (element.closest('[hidden], [inert]')) return false;
+  if (window.getComputedStyle(element).visibility === 'hidden') return false;
+  // Unlike visibility, display: none on an ancestor does not show in the
+  // element's own computed style.
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (window.getComputedStyle(node).display === 'none') return false;
+  }
+  return true;
+}
+
+// Moves focus where Tab, or Shift+Tab, would from origin. Cancel the key's own
+// action, or the browser moves focus once more.
 function focusRelativeTabStop(origin: HTMLElement, reverse: boolean) {
-  const tabStops = Array.from(
+  const elements = Array.from(
     document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')
-  ).filter((element) => {
-    const style = window.getComputedStyle(element);
-    return (
-      element.tabIndex >= 0 &&
-      !element.matches(':disabled') &&
-      !element.closest('[hidden], [inert]') &&
-      style.display !== 'none' &&
-      style.visibility !== 'hidden'
-    );
-  });
-  const ordered = reverse ? [...tabStops].reverse() : tabStops;
+  );
+  if (reverse) elements.reverse();
   const relation = reverse ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
   const target =
-    ordered.find((element) => (origin.compareDocumentPosition(element) & relation) !== 0) ??
-    ordered[0];
+    elements.find(
+      (element) => (origin.compareDocumentPosition(element) & relation) !== 0 && isTabStop(element)
+    ) ?? elements.find(isTabStop);
   target?.focus();
 }
 
@@ -694,6 +723,7 @@ function SessionContextMenu({
   sessionTitle,
   onRename,
   onClose,
+  onTab,
   onDismiss,
 }: SessionContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -718,18 +748,8 @@ function SessionContextMenu({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Tab') {
-      // Let the browser complete its native forward/reverse focus movement
-      // while the focused item is still mounted, then close without restoring
-      // the invoker over the destination it chose.
-      const reverse = event.shiftKey;
-      queueMicrotask(() => {
-        const menu = menuRef.current;
-        const active = document.activeElement;
-        if (menu && (!active || active === document.body || menu.contains(active))) {
-          focusRelativeTabStop(menu, reverse);
-        }
-        onDismiss(false);
-      });
+      event.preventDefault();
+      onTab(event.shiftKey);
       return;
     }
 
@@ -858,9 +878,21 @@ function TerminalContent({ sessionId, isVisible, tabId, panelId }: TerminalConte
     requestAnimationFrame(() => fitToContainer(sessionId));
   }, [isVisible, sessionId]);
 
+  // The shell takes Tab and Shift+Tab, so Control with either leaves (#429).
+  // Captured, so xterm never sees the key. An input method that is composing
+  // keeps its own.
+  const handleKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Tab' || !event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    focusRelativeTabStop(event.target as HTMLElement, event.shiftKey);
+  };
+
   return (
     <div
       ref={containerDiv}
+      onKeyDownCapture={handleKeyDownCapture}
       id={panelId}
       className={styles.terminalContent}
       role="tabpanel"

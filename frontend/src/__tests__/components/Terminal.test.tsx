@@ -9,6 +9,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StatusBar } from '../../components/StatusBar';
 import { Terminal } from '../../components/Terminal';
 import { useConflictProjectionSync } from '../../hooks/useProblemsProjection';
 import { useIDEStore } from '../../stores/ideStore';
@@ -855,36 +856,47 @@ describe('Terminal component', () => {
   });
 
   it.each([
-    ['Tab', false],
-    ['Shift+Tab', true],
-  ])('dismisses the session menu while %s moves focus onward', async (_label, shift) => {
+    ['Tab', false, () => screen.getByRole('button', { name: 'Close Terminal 1' })],
+    ['Shift+Tab', true, () => screen.getByRole('tab', { name: 'Terminal' })],
+  ])(
+    'leaves the session menu on %s as if from the tab it was opened on',
+    async (_label, shift, destination) => {
+      const user = userEvent.setup();
+      render(<Terminal />);
+      // Opened with +, so both sessions have an xterm that focus could land in.
+      fireEvent.click(screen.getByLabelText('New terminal session'));
+      expect(await screen.findByText('Terminal 1')).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText('New terminal session'));
+      expect(await screen.findByText('Terminal 2')).toBeInTheDocument();
+
+      const tab = screen.getByRole('tab', { name: 'Terminal 1' });
+      fireEvent.click(tab);
+      fireEvent.keyDown(tab, { key: 'ContextMenu' });
+      expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus();
+
+      await user.tab({ shift });
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(destination()).toHaveFocus();
+    }
+  );
+
+  // The panel can be switched from elsewhere while the menu is open.
+  it('keeps focus in the panel when Tab leaves a session menu whose tab is gone', async () => {
     const user = userEvent.setup();
+    useIDEStore.setState({
+      terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
+      activeTerminalSessionId: 'term-1',
+    });
     render(<Terminal />);
-    // Opened with +, so the session has an xterm to move focus to.
-    fireEvent.click(screen.getByLabelText('New terminal session'));
-    expect(await screen.findByText('Terminal 1')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Terminal 1' }), { key: 'ContextMenu' });
+    act(() => useIDEStore.getState().setTerminalTab('problems'));
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus();
 
-    const tab = within(screen.getByRole('tablist', { name: 'Terminal sessions' })).getByRole(
-      'tab',
-      { name: /Terminal 1/ }
-    );
-    fireEvent.keyDown(tab, { key: 'ContextMenu' });
-    const menu = screen.getByRole('menu');
-    const rename = within(menu).getByRole('menuitem', { name: 'Rename' });
-    expect(rename).toHaveFocus();
-
-    await user.tab({ shift });
+    await user.tab();
 
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(rename).not.toHaveFocus();
-    // Reverse order reaches the last tab stop before the menu in document
-    // order: the session's xterm input.
-    const destination = shift
-      ? screen.getByRole('textbox', { name: 'Terminal input' })
-      : within(screen.getByRole('tablist', { name: 'Terminal panels' })).getByRole('tab', {
-          name: 'Terminal',
-        });
-    expect(destination).toHaveFocus();
+    expect(screen.getByRole('tabpanel', { name: 'Problems' })).toHaveFocus();
   });
 
   it('does not steal focus when the session menu is dismissed with the pointer', async () => {
@@ -1834,12 +1846,147 @@ describe('Terminal — a shell has a size from the start and an end that shows (
     expect(region).toBeEmptyDOMElement();
   });
 
-  it('shows an end that came while the panel was collapsed', async () => {
-    const expanded = render(<Terminal />);
-    await openSessions(1);
-    expanded.unmount();
-    endShell('term-1', 0);
+  it('announces two ends that read the same as two', async () => {
     render(<Terminal />);
-    expect(screen.getByRole('tab', { name: 'Terminal 1. The shell exited.' })).toBeInTheDocument();
+    await openSessions(2);
+    act(() => {
+      useIDEStore.getState().renameTerminalSession('term-1', 'build');
+      useIDEStore.getState().renameTerminalSession('term-2', 'build');
+    });
+    endShell('term-1', 0);
+    const first = screen.getByRole('status').firstElementChild;
+    endShell('term-2', 0);
+    expect(screen.getByRole('status')).toHaveTextContent('build. The shell exited.');
+    expect(screen.getByRole('status').firstElementChild).not.toBe(first);
+  });
+
+  it('does not announce an end again when its terminal is renamed', async () => {
+    render(<Terminal />);
+    await openSessions(1);
+    endShell('term-1', 0);
+    act(() => useIDEStore.getState().renameTerminalSession('term-1', 'build'));
+
+    expect(screen.getByRole('tab', { name: 'build. The shell exited.' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Terminal 1. The shell exited.');
+  });
+
+  it.each(['before', 'while'])(
+    'says nothing on reopening of an end that came %s the panel was collapsed',
+    async (when) => {
+      const expanded = render(<Terminal />);
+      await openSessions(1);
+      if (when === 'before') endShell('term-1', 0);
+      expanded.unmount();
+      if (when === 'while') endShell('term-1', 0);
+      render(<Terminal />);
+      expect(
+        screen.getByRole('tab', { name: 'Terminal 1. The shell exited.' })
+      ).toBeInTheDocument();
+      expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    }
+  );
+});
+
+describe('Terminal — a keyboard way out of the terminal (#429)', () => {
+  beforeEach(() => {
+    // jsdom cannot model OS window focus.
+    jest.spyOn(document, 'hasFocus').mockReturnValue(true);
+    mockCreateTerminal.mockReset().mockResolvedValueOnce('term-1').mockResolvedValueOnce('term-2');
+    useIDEStore.setState({
+      activeTerminalTab: 'terminal',
+      terminalSessions: [],
+      activeTerminalSessionId: null,
+      lastEndedTerminalSessionId: null,
+      toast: null,
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  // Firn's panels after the terminal, the first of them collapsed.
+  async function openShell() {
+    render(
+      <>
+        <Terminal />
+        <div style={{ display: 'none' }}>
+          <button type="button">In a collapsed panel</button>
+        </div>
+        <button type="button">After the terminal</button>
+        <StatusBar />
+      </>
+    );
+    fireEvent.click(screen.getByLabelText('New terminal session'));
+    expect(await screen.findByText('Terminal 1')).toBeInTheDocument();
+    const input = document.querySelector<HTMLElement>('.xterm-helper-textarea')!;
+    expect(input).toHaveFocus();
+    const reachedXterm = jest.fn();
+    input.addEventListener('keydown', reachedXterm);
+    return { input, reachedXterm };
+  }
+
+  // WebKitGTK names Shift+Tab "Unidentified"; its keyCode is still Tab's.
+  it.each([
+    ['Ctrl+Tab', { key: 'Tab' }, 'After the terminal'],
+    ['Ctrl+Shift+Tab', { key: 'Tab', shiftKey: true }, 'New terminal session'],
+    ['Ctrl+Shift+Tab on Linux', { key: 'Unidentified', shiftKey: true }, 'New terminal session'],
+  ])('leaves a running terminal on %s', async (_label, init, destination) => {
+    const { input, reachedXterm } = await openShell();
+
+    // False: the browser must not move focus a second time.
+    expect(fireEvent.keyDown(input, { keyCode: 9, ctrlKey: true, ...init })).toBe(false);
+
+    expect(screen.getByRole('button', { name: destination })).toHaveFocus();
+    expect(reachedXterm).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Tab', {}],
+    ['Shift+Tab', { shiftKey: true }],
+    ['Ctrl+Alt+Tab', { ctrlKey: true, altKey: true }],
+    ['Ctrl+Meta+Tab', { ctrlKey: true, metaKey: true }],
+    ['Ctrl+Tab while an input method composes', { ctrlKey: true, isComposing: true }],
+    ['Ctrl+Tab an input method took', { ctrlKey: true, keyCode: 229 }],
+    ['Ctrl+E', { key: 'e', keyCode: 69, ctrlKey: true }],
+  ])('leaves %s to the shell', async (_label, init) => {
+    const { input, reachedXterm } = await openShell();
+
+    expect(fireEvent.keyDown(input, { key: 'Tab', keyCode: 9, ...init })).toBe(true);
+
+    expect(reachedXterm).toHaveBeenCalledTimes(1);
+    expect(input).toHaveFocus();
+  });
+
+  it('names the input after its session and says how to leave, from its first focus', async () => {
+    const heard: Array<string | null | undefined> = [];
+    const onFocus = ({ target }: FocusEvent) => {
+      const input = target as HTMLElement;
+      heard.push(
+        input.getAttribute('aria-label'),
+        document.getElementById(input.getAttribute('aria-describedby') ?? '')?.textContent
+      );
+    };
+    document.addEventListener('focusin', onFocus);
+    const { input } = await openShell();
+    document.removeEventListener('focusin', onFocus);
+    expect(heard).toEqual([
+      'Terminal 1 input',
+      'Control+Tab or Control+Shift+Tab to leave the terminal',
+    ]);
+
+    act(() => useIDEStore.getState().renameTerminalSession('term-1', 'build'));
+    expect(input).toHaveAccessibleName('build input');
+  });
+
+  // The shell, or the prompt to open one, is the stop on the Terminal tab.
+  it.each([
+    ['terminal', -1],
+    ['output', 0],
+    ['problems', 0],
+  ] as const)('on the %s tab the panel around the content has tabIndex %i', (tab, tabIndex) => {
+    useIDEStore.setState({ activeTerminalTab: tab });
+    render(<Terminal />);
+    expect(document.getElementById('terminal-panel-content')!.tabIndex).toBe(tabIndex);
   });
 });
