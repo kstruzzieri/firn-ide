@@ -1,6 +1,8 @@
 import { waitFor } from '@testing-library/react';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import { useIDEStore } from '../../stores/ideStore';
+import { useTerminalStore } from '../../stores/terminalStore';
+import { mainTerminalHost } from '../../terminalWindow/mainHost';
 import { ResizeTerminal, WriteTerminal, WriteTerminalBinary } from '../../wails/bindings';
 import { EventsOn } from '../../wails/runtime';
 
@@ -22,7 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  useIDEStore.setState({ terminalSessions: [], activeTerminalSessionId: null });
+  useTerminalStore.setState({ terminalSessions: [], activeTerminalSessionId: null });
   document.body.replaceChildren();
   jest.restoreAllMocks();
 });
@@ -34,6 +36,7 @@ async function startSession(sessionId: string, container = newContainer()) {
   const { Terminal } = await import('@xterm/xterm');
   const registry = await import('./terminalRegistry');
   const open = jest.spyOn(Terminal.prototype, 'open');
+  registry.setTerminalHost(mainTerminalHost);
   registry.ensureGlobalTerminalListener();
   const opened = registry.openTerminal(newContainer());
   registry.adoptTerminal(opened, { id: sessionId, title: `Title of ${sessionId}` });
@@ -107,7 +110,7 @@ it('preserves real scrollback, viewport and OSC markers while detached, until se
   expect(term.markers).toEqual([firstMarker, secondMarker]);
   expect(firstMarker.isDisposed).toBe(false);
 
-  useIDEStore.getState().removeTerminalSession(sessionId);
+  useTerminalStore.getState().removeTerminalSession(sessionId);
   expect(firstMarker.isDisposed).toBe(true);
   expect(secondMarker.isDisposed).toBe(true);
   expect(element.isConnected).toBe(false);
@@ -312,7 +315,7 @@ describe('input and resizes (#562 C3, C4)', () => {
     term.input('typed behind it');
     await settle();
 
-    useIDEStore.getState().removeTerminalSession('closed-mid-paste');
+    useTerminalStore.getState().removeTerminalSession('closed-mid-paste');
     paste.reject(new Error('file already closed'));
     await settle();
 
@@ -343,7 +346,10 @@ describe('the end of a shell (#562 D2)', () => {
     expect(term.buffer.active.getLine(1)!.getCell(0)!.isFgDefault()).toBe(true);
     // With mouse reporting still on, a drag would not select text.
     expect(term.modes.mouseTrackingMode).toBe('none');
-    expect(useIDEStore.getState().terminalSessions[0].ended).toEqual({ exitCode: 3, signal: '' });
+    expect(useTerminalStore.getState().terminalSessions[0].ended).toEqual({
+      exitCode: 3,
+      signal: '',
+    });
 
     term.input('still typing');
     await settle();
@@ -452,7 +458,7 @@ describe('the end of a shell (#562 D2)', () => {
     emit('terminal:output', { termId: 'closed-at-the-end', data: 'last words' });
     emit('terminal:exit', { termId: 'closed-at-the-end', exitCode: 0, signal: '' });
     registry.cleanupSessionBuffers('closed-at-the-end');
-    useIDEStore.getState().removeTerminalSession('closed-at-the-end');
+    useTerminalStore.getState().removeTerminalSession('closed-at-the-end');
     write.mockClear();
     await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -475,13 +481,13 @@ describe('the end of a shell (#562 D2)', () => {
         '[The shell exited with code 127]',
       ])
     );
-    expect(useIDEStore.getState().terminalSessions[0].ended?.exitCode).toBe(127);
+    expect(useTerminalStore.getState().terminalSessions[0].ended?.exitCode).toBe(127);
   });
 
   it('keeps nothing for a tab that closed before its shell ended', async () => {
     const { registry } = await startSession('closed-first');
     registry.cleanupSessionBuffers('closed-first');
-    useIDEStore.getState().removeTerminalSession('closed-first');
+    useTerminalStore.getState().removeTerminalSession('closed-first');
     emit('terminal:output', { termId: 'closed-first', data: 'logout' });
     emit('terminal:exit', { termId: 'closed-first', exitCode: -1, signal: 'hangup' });
 
@@ -492,6 +498,6 @@ describe('the end of a shell (#562 D2)', () => {
     const { term, flush } = await startSession('closed-first');
     await flush();
     expect(lines(term)[0]).toBe('fresh');
-    expect(useIDEStore.getState().terminalSessions[0].ended).toBeUndefined();
+    expect(useTerminalStore.getState().terminalSessions[0].ended).toBeUndefined();
   });
 });

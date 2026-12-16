@@ -13,6 +13,7 @@ import { StatusBar } from '../../components/StatusBar';
 import { Terminal } from '../../components/Terminal';
 import { useConflictProjectionSync } from '../../hooks/useProblemsProjection';
 import { useIDEStore } from '../../stores/ideStore';
+import { useTerminalStore } from '../../stores/terminalStore';
 import { useGitStore, type MergeSession } from '../../stores/gitStore';
 import { useLSPStore, type LSPDiagnostic } from '../../stores/lspStore';
 import { git, ResizeTerminal, runhistory } from '../../wails/bindings';
@@ -148,8 +149,6 @@ describe('Terminal component', () => {
     });
     useIDEStore.setState({
       activeTerminalTab: 'terminal',
-      terminalSessions: [],
-      activeTerminalSessionId: null,
       runOutputs: {},
       runInstanceIdsByProfile: {},
       latestRunInstanceIdByProfile: {},
@@ -157,6 +156,10 @@ describe('Terminal component', () => {
       compoundIdByRunInstance: {},
       activeRunOutputId: null,
       toast: null,
+    });
+    useTerminalStore.setState({
+      terminalSessions: [],
+      activeTerminalSessionId: null,
     });
   });
 
@@ -610,7 +613,7 @@ describe('Terminal component', () => {
   });
 
   it('keeps session tabs in a separate manual-activation tablist', () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [
         { id: 'term-1', title: 'Terminal 1' },
         { id: 'term-2', title: 'Terminal 2' },
@@ -628,18 +631,18 @@ describe('Terminal component', () => {
     terminalOne.focus();
     fireEvent.keyDown(terminalOne, { key: 'ArrowRight' });
     expect(terminalTwo).toHaveFocus();
-    expect(useIDEStore.getState().activeTerminalSessionId).toBe('term-1');
+    expect(useTerminalStore.getState().activeTerminalSessionId).toBe('term-1');
 
     fireEvent.keyDown(terminalTwo, { key: 'Home' });
     expect(terminalOne).toHaveFocus();
     fireEvent.keyDown(terminalOne, { key: 'ArrowLeft' });
     expect(terminalTwo).toHaveFocus();
     fireEvent.keyDown(terminalTwo, { key: 'Enter' });
-    expect(useIDEStore.getState().activeTerminalSessionId).toBe('term-2');
+    expect(useTerminalStore.getState().activeTerminalSessionId).toBe('term-2');
   });
 
   it('draws the drop caret on the side the dragged tab will land (#697)', () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [
         { id: 'term-1', title: 'Terminal 1' },
         { id: 'term-2', title: 'Terminal 2' },
@@ -670,7 +673,7 @@ describe('Terminal component', () => {
   });
 
   it('associates each session tab with its terminal panel', () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [
         { id: 'term-1', title: 'Terminal 1' },
         { id: 'term-2', title: 'Terminal 2' },
@@ -690,7 +693,7 @@ describe('Terminal component', () => {
   });
 
   it('keeps rename and close controls outside session-tab semantics', () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -711,7 +714,7 @@ describe('Terminal component', () => {
   });
 
   it('keeps the entire visual session tab interactive', () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [
         { id: 'term-1', title: 'Terminal 1' },
         { id: 'term-2', title: 'Terminal 2' },
@@ -728,7 +731,7 @@ describe('Terminal component', () => {
     const visualTab = tab.parentElement as HTMLElement;
 
     fireEvent.click(visualTab);
-    expect(useIDEStore.getState().activeTerminalSessionId).toBe('term-2');
+    expect(useTerminalStore.getState().activeTerminalSessionId).toBe('term-2');
 
     fireEvent.contextMenu(visualTab, { clientX: 10, clientY: 20 });
     const menu = screen.getByRole('menu', { name: 'Actions for Terminal 2' });
@@ -739,7 +742,7 @@ describe('Terminal component', () => {
   });
 
   it('does not route a close-button context menu to the session tab', () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -754,7 +757,7 @@ describe('Terminal component', () => {
   });
 
   it('leaves rename inputs and close buttons in control of their own keys', async () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -786,11 +789,11 @@ describe('Terminal component', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     await waitFor(() => expect(tab).toHaveFocus());
     expect(screen.queryByRole('textbox', { name: /^Rename / })).not.toBeInTheDocument();
-    expect(useIDEStore.getState().terminalSessions[0].title).toBe('Terminal 1');
+    expect(useTerminalStore.getState().terminalSessions[0].title).toBe('Terminal 1');
   });
 
   it('returns focus to the session tab after committing a rename with Enter', async () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -806,7 +809,7 @@ describe('Terminal component', () => {
     fireEvent.change(input, { target: { value: 'Committed session' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
-    expect(useIDEStore.getState().terminalSessions[0].title).toBe('Committed session');
+    expect(useTerminalStore.getState().terminalSessions[0].title).toBe('Committed session');
     await waitFor(() => expect(tab).toHaveFocus());
   });
 
@@ -814,7 +817,7 @@ describe('Terminal component', () => {
     ['ContextMenu', false],
     ['F10', true],
   ])('opens an accessible session menu with %s', (key, shiftKey) => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -884,7 +887,7 @@ describe('Terminal component', () => {
   // The panel can be switched from elsewhere while the menu is open.
   it('keeps focus in the panel when Tab leaves a session menu whose tab is gone', async () => {
     const user = userEvent.setup();
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -901,7 +904,7 @@ describe('Terminal component', () => {
 
   it('does not steal focus when the session menu is dismissed with the pointer', async () => {
     const user = userEvent.setup();
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -926,7 +929,7 @@ describe('Terminal component', () => {
 
   it('restores the invoking tab when overlay dismissal has no new focus destination', async () => {
     const user = userEvent.setup();
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
       activeTerminalSessionId: 'term-1',
     });
@@ -948,7 +951,7 @@ describe('Terminal component', () => {
   });
 
   it('restores focus after cancelling rename and closing sessions from the menu', async () => {
-    useIDEStore.setState({
+    useTerminalStore.setState({
       terminalSessions: [
         { id: 'term-1', title: 'Terminal 1' },
         { id: 'term-2', title: 'Terminal 2' },
@@ -966,7 +969,7 @@ describe('Terminal component', () => {
     fireEvent.change(input, { target: { value: 'Discard me' } });
     fireEvent.keyDown(input, { key: 'Escape' });
     await waitFor(() => expect(first).toHaveFocus());
-    expect(useIDEStore.getState().terminalSessions[0].title).toBe('Terminal 1');
+    expect(useTerminalStore.getState().terminalSessions[0].title).toBe('Terminal 1');
 
     fireEvent.keyDown(first, { key: 'ContextMenu' });
     fireEvent.click(screen.getByRole('menuitem', { name: 'Close Terminal' }));
@@ -1449,9 +1452,11 @@ describe('Terminal — a session outlives the bottom panel (#275)', () => {
     jest.mocked(ResizeTerminal).mockClear();
     useIDEStore.setState({
       activeTerminalTab: 'terminal',
+      toast: null,
+    });
+    useTerminalStore.setState({
       terminalSessions: [],
       activeTerminalSessionId: null,
-      toast: null,
     });
   });
 
@@ -1554,9 +1559,11 @@ describe('Terminal — a session the user opens takes keyboard focus (#276)', ()
     mockCreateTerminal.mockResolvedValueOnce('term-1').mockResolvedValueOnce('term-2');
     useIDEStore.setState({
       activeTerminalTab: 'terminal',
+      toast: null,
+    });
+    useTerminalStore.setState({
       terminalSessions: [],
       activeTerminalSessionId: null,
-      toast: null,
     });
   });
 
@@ -1652,7 +1659,7 @@ describe('Terminal — a session the user opens takes keyboard focus (#276)', ()
     // The session tablist activates manually; focus stays on the tab.
     const tabOne = screen.getByRole('tab', { name: /Terminal 1/ });
     await user.click(tabOne);
-    expect(useIDEStore.getState().activeTerminalSessionId).toBe('term-1');
+    expect(useTerminalStore.getState().activeTerminalSessionId).toBe('term-1');
     expect(tabOne).toHaveFocus();
 
     // Re-expanding the bottom panel while the user works elsewhere.
@@ -1674,9 +1681,11 @@ describe('Terminal — xterm measures the bundled mono face (#656)', () => {
     mockCreateTerminal.mockResolvedValueOnce('term-1');
     useIDEStore.setState({
       activeTerminalTab: 'terminal',
+      toast: null,
+    });
+    useTerminalStore.setState({
       terminalSessions: [],
       activeTerminalSessionId: null,
-      toast: null,
     });
   });
 
@@ -1740,10 +1749,12 @@ describe('Terminal — a shell has a size from the start and an end that shows (
     mockCreateTerminal.mockResolvedValueOnce('term-1').mockResolvedValueOnce('term-2');
     useIDEStore.setState({
       activeTerminalTab: 'terminal',
+      toast: null,
+    });
+    useTerminalStore.setState({
       terminalSessions: [],
       activeTerminalSessionId: null,
       lastEndedTerminalSessionId: null,
-      toast: null,
     });
   });
 
@@ -1850,8 +1861,8 @@ describe('Terminal — a shell has a size from the start and an end that shows (
     render(<Terminal />);
     await openSessions(2);
     act(() => {
-      useIDEStore.getState().renameTerminalSession('term-1', 'build');
-      useIDEStore.getState().renameTerminalSession('term-2', 'build');
+      useTerminalStore.getState().renameTerminalSession('term-1', 'build');
+      useTerminalStore.getState().renameTerminalSession('term-2', 'build');
     });
     endShell('term-1', 0);
     const first = screen.getByRole('status').firstElementChild;
@@ -1864,7 +1875,7 @@ describe('Terminal — a shell has a size from the start and an end that shows (
     render(<Terminal />);
     await openSessions(1);
     endShell('term-1', 0);
-    act(() => useIDEStore.getState().renameTerminalSession('term-1', 'build'));
+    act(() => useTerminalStore.getState().renameTerminalSession('term-1', 'build'));
 
     expect(screen.getByRole('tab', { name: 'build. The shell exited.' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Terminal 1. The shell exited.');
@@ -1894,10 +1905,12 @@ describe('Terminal — a keyboard way out of the terminal (#429)', () => {
     mockCreateTerminal.mockReset().mockResolvedValueOnce('term-1').mockResolvedValueOnce('term-2');
     useIDEStore.setState({
       activeTerminalTab: 'terminal',
+      toast: null,
+    });
+    useTerminalStore.setState({
       terminalSessions: [],
       activeTerminalSessionId: null,
       lastEndedTerminalSessionId: null,
-      toast: null,
     });
   });
 
@@ -1975,7 +1988,7 @@ describe('Terminal — a keyboard way out of the terminal (#429)', () => {
       'Control+Tab or Control+Shift+Tab to leave the terminal',
     ]);
 
-    act(() => useIDEStore.getState().renameTerminalSession('term-1', 'build'));
+    act(() => useTerminalStore.getState().renameTerminalSession('term-1', 'build'));
     expect(input).toHaveAccessibleName('build input');
   });
 

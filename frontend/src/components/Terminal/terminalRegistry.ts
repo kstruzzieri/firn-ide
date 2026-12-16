@@ -5,9 +5,14 @@
 
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { useGitStore } from '../../stores/gitStore';
-import { useIDEStore, type TerminalExit } from '../../stores/ideStore';
-import { ResizeTerminal, WriteTerminal, WriteTerminalBinary } from '../../wails/bindings';
+import { useTerminalStore, type TerminalExit } from '../../stores/terminalStore';
+import {
+  CloseTerminal,
+  CreateTerminal,
+  ResizeTerminal,
+  WriteTerminal,
+  WriteTerminalBinary,
+} from '../../wails/bindings';
 import { EventsOn } from '../../wails/runtime';
 import { createShellIntegration, type ShellIntegration } from './shellIntegration';
 import { XTERM_OPTIONS } from './xtermConfig';
@@ -22,6 +27,29 @@ const SHELL_INTEGRATION_COLORS = {
   ok: '#334155', // slate-700 — succeeded command (neutral)
   separator: 'rgba(148, 163, 184, 0.18)', // slate-400 @ low alpha
 };
+
+// What the terminals need from the window they are in. The main window answers
+// from its own stores. The undocked terminal window has none of those, and
+// passes the rest on to the main window (#606).
+export interface TerminalHost {
+  // Shows a failure to the user.
+  say(message: string): void;
+  // A command finished in a terminal.
+  commandFinished(): void;
+  // Focus left the terminals.
+  left(): void;
+  // The folder a new shell starts in.
+  workspacePath(): string;
+}
+
+let host: TerminalHost | null = null;
+
+export function setTerminalHost(next: TerminalHost) {
+  host = next;
+}
+
+const errorText = (err: unknown) =>
+  err instanceof Error ? err.message : String(err ?? 'Unknown error');
 
 type TerminalEvent = { data: string } | { exit: TerminalExit };
 
@@ -70,7 +98,7 @@ function attachSessionListener(sessionId: string, listener: (event: TerminalEven
 }
 
 const findSession = (sessionId: string) =>
-  useIDEStore.getState().terminalSessions.find((session) => session.id === sessionId);
+  useTerminalStore.getState().terminalSessions.find((session) => session.id === sessionId);
 
 export function cleanupSessionBuffers(sessionId: string) {
   if (!findSession(sessionId)?.ended) closedSessionIds.add(sessionId);
@@ -115,7 +143,7 @@ const pendingFocus = new Set<string>();
 function followSessions() {
   if (followingSessions) return;
   followingSessions = true;
-  useIDEStore.subscribe((state, prev) => {
+  useTerminalStore.subscribe((state, prev) => {
     if (state.terminalSessions === prev.terminalSessions) return;
     for (const [sessionId, retained] of retainedTerminals) {
       const session = state.terminalSessions.find(({ id }) => id === sessionId);
@@ -154,7 +182,7 @@ export function openTerminal(box: HTMLElement): OpenedTerminal {
   // A finished command may have changed only the index or HEAD (git rm
   // --cached, commit, checkout), which no watched file reports (#602).
   const shellIntegration = createShellIntegration(term, SHELL_INTEGRATION_COLORS, () =>
-    useGitStore.getState().scheduleRefresh()
+    host?.commandFinished()
   );
   const opened: OpenedTerminal = {
     term,
@@ -199,7 +227,7 @@ export function adoptTerminal(opened: OpenedTerminal, session: { id: string; tit
   opened.sessionId = session.id;
   retainedTerminals.set(session.id, opened);
   followSessions();
-  useIDEStore.getState().addTerminalSession(session);
+  useTerminalStore.getState().addTerminalSession(session);
   // Output keeps flowing into the xterm while the panel is collapsed.
   attachSessionListener(session.id, (event) => {
     if ('exit' in event) endTerminal(opened, session.id, event.exit);
@@ -231,6 +259,68 @@ export function acquireTerminal(sessionId: string, container: HTMLElement) {
   retained.shown = true;
   fitSession(retained);
   if (pendingFocus.delete(sessionId)) retained.term.focus();
+}
+
+function nextTerminalTitle() {
+  const usedNumbers = new Set<number>();
+  for (const { title } of useTerminalStore.getState().terminalSessions) {
+    const match = /^Terminal (\d+)$/.exec(title);
+    if (match) usedNumbers.add(Number(match[1]));
+  }
+  let nextNumber = 1;
+  while (usedNumbers.has(nextNumber)) nextNumber += 1;
+  return `Terminal ${nextNumber}`;
+}
+
+// The new terminal being started, if any: one at a time. It is kept here
+// because the panel that asked for it can be gone before the shell is up.
+let creating: Promise<void> | null = null;
+
+// Starts a shell for an xterm opened in box, and gives it focus if that is still
+// wanted once the shell is up.
+export function createSession(box: HTMLElement, focusWanted: () => boolean): Promise<void> {
+  creating ??= startSession(box, focusWanted).finally(() => {
+    creating = null;
+  });
+  return creating;
+}
+
+async function startSession(box: HTMLElement, focusWanted: () => boolean) {
+  let opened: OpenedTerminal | undefined;
+  try {
+    // Listen before creating the PTY so early output is buffered.
+    ensureGlobalTerminalListener();
+    opened = openTerminal(box);
+    // Start the shell in the loaded workspace root (not the app process's
+    // cwd, which under wails dev is the firn checkout itself).
+    const id = await CreateTerminal(
+      host?.workspacePath() ?? '',
+      opened.term.rows,
+      opened.term.cols
+    );
+    const focus = focusWanted();
+    adoptTerminal(opened, { id, title: nextTerminalTitle() });
+    if (focus) focusTerminal(id);
+  } catch (err) {
+    if (opened) disposeTerminal(opened);
+    host?.say(`Failed to create terminal: ${errorText(err)}`);
+  }
+}
+
+// Ends a session at the user's request, its shell with it.
+export function closeSession(sessionId: string) {
+  cleanupSessionBuffers(sessionId);
+  // The frontend row goes at once; a failed backend close would orphan the PTY
+  // invisibly, so at least say so.
+  CloseTerminal(sessionId).catch((err: unknown) =>
+    host?.say(`Failed to close terminal: ${errorText(err)}`)
+  );
+  useTerminalStore.getState().removeTerminalSession(sessionId);
+}
+
+// Focus left the terminals.
+export function leaveTerminals() {
+  host?.left();
 }
 
 // Focus a session's shell, now or as soon as it is shown.
@@ -290,10 +380,7 @@ function sendInOrder(opened: OpenedTerminal, kind: CallKind, call: () => Promise
       const session = liveSession();
       if (!session || opened.failing.has(kind)) return;
       opened.failing.add(kind);
-      const message = err instanceof Error ? err.message : String(err);
-      useIDEStore
-        .getState()
-        .showToast(`${session.title} ${FAILURE_TEXT[kind]}: ${message}`, 'error');
+      host?.say(`${session.title} ${FAILURE_TEXT[kind]}: ${errorText(err)}`);
     }
   });
 }
@@ -338,5 +425,5 @@ function endTerminal(opened: OpenedTerminal, sessionId: string, exit: TerminalEx
       term.write(`\x1b[${last - active.baseY + 1}H\r\n[${describeExit(exit).sentence}]`);
     });
   });
-  useIDEStore.getState().endTerminalSession(sessionId, exit);
+  useTerminalStore.getState().endTerminalSession(sessionId, exit);
 }
