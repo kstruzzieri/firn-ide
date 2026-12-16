@@ -355,6 +355,23 @@ describe('the end of a shell (#562 D2)', () => {
     expect(lines(term)).toContain('[The shell was ended by a signal: killed]');
   });
 
+  it('prints nothing into a tab closed just as its shell ended', async () => {
+    const error = jest.spyOn(console, 'error');
+    const warn = jest.spyOn(console, 'warn');
+    const { registry, term } = await startSession('closed-at-the-end');
+    const write = jest.spyOn(term, 'write');
+    emit('terminal:output', { termId: 'closed-at-the-end', data: 'last words' });
+    emit('terminal:exit', { termId: 'closed-at-the-end', exitCode: 0, signal: '' });
+    registry.cleanupSessionBuffers('closed-at-the-end');
+    useIDEStore.getState().removeTerminalSession('closed-at-the-end');
+    write.mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(write).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('keeps an exit that comes before the session has a tab', async () => {
     const registry = await import('./terminalRegistry');
     registry.ensureGlobalTerminalListener();

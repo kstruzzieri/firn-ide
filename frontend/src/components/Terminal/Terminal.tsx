@@ -393,7 +393,7 @@ export function Terminal() {
                   return (
                     <div
                       key={session.id}
-                      className={`${styles.sessionTab} ${isActive ? styles.active : ''} ${isDragging ? styles.dragging : ''} ${isDragOver ? styles.dragOver : ''} ${landsAfter ? styles.dragOverAfter : ''}`}
+                      className={`${styles.sessionTab} ${isActive ? styles.active : ''} ${isDragging ? styles.dragging : ''} ${isDragOver ? styles.dragOver : ''} ${landsAfter ? styles.dragOverAfter : ''} ${session.ended ? styles.ended : ''}`}
                       draggable={!isRenaming}
                       onDragStart={(e) => handleDragStart(e, index)}
                       onDragOver={(e) => handleDragOver(e, index)}

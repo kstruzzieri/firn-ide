@@ -183,11 +183,13 @@ func (s *Session) Stream(onOutput func(data string)) Exit {
 	<-s.exited
 	_ = s.pty.Close()
 
-	exit := Exit{Code: s.cmd.ProcessState.ExitCode()}
-	if s.cmd.ProcessState != nil {
-		if status, ok := s.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			exit.Signal = status.Signal().String()
-		}
+	state := s.cmd.ProcessState
+	if state == nil { // the wait itself failed, so the status is unknown
+		return Exit{Code: -1}
+	}
+	exit := Exit{Code: state.ExitCode()}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		exit.Signal = status.Signal().String()
 	}
 	return exit
 }

@@ -187,7 +187,7 @@ export function adoptTerminal(opened: OpenedTerminal, session: { id: string; tit
   useIDEStore.getState().addTerminalSession(session);
   // Output keeps flowing into the xterm while the panel is collapsed.
   attachSessionListener(session.id, (event) => {
-    if ('exit' in event) endTerminal(term, session.id, event.exit);
+    if ('exit' in event) endTerminal(opened, session.id, event.exit);
     else term.write(event.data);
   });
   term.onData((data) => sendInOrder(opened, 'input', () => WriteTerminal(session.id, data)));
@@ -200,6 +200,8 @@ export function adoptTerminal(opened: OpenedTerminal, session: { id: string; tit
 
 // Shows a session's xterm in container, its panel.
 export function acquireTerminal(sessionId: string, container: HTMLElement) {
+  // Every session in the store came through adoptTerminal; only a hot reload of
+  // this module in development forgets them.
   const retained = retainedTerminals.get(sessionId);
   if (!retained) return;
   // open() on an opened xterm is a no-op, so move its element by hand. Not
@@ -281,12 +283,14 @@ export function describeExit({ exitCode, signal }: TerminalExit) {
   return { word: 'exited', sentence: 'The shell exited' };
 }
 
-function endTerminal(term: XTerm, sessionId: string, exit: TerminalExit) {
+function endTerminal(opened: OpenedTerminal, sessionId: string, exit: TerminalExit) {
+  const { term } = opened;
   term.options.disableStdin = true;
   // No shell is left to want Tab, so it moves focus again.
   term.attachCustomKeyEventHandler((event) => event.key !== 'Tab');
   // Runs once xterm has shown the output before it.
   term.write('', () => {
+    if (opened.disposed) return; // the tab closed first
     // A full-screen program that went with the shell leaves its own screen up,
     // where this line would push that program's output away.
     const normalScreen = term.buffer.active.type === 'alternate' ? '\x1b[?1049l' : '';

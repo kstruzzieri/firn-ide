@@ -217,6 +217,11 @@
   min-width: 0;
 }
 
+/* Room for the word beside the title: a signal's name can be long. */
+.sessionTab.ended {
+  max-width: 260px;
+}
+
 .sessionTabEnded {
   flex-shrink: 0;
   margin-left: 4px;
