@@ -282,25 +282,6 @@
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
-/* Which keys leave a terminal, while one has focus. Takes only the room the
-   tabs leave. */
-.exitHint {
-  display: none;
-  flex: 0 1 auto;
-  min-width: 0;
-  margin-left: auto;
-  align-self: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.terminal:has(.terminalContent:focus-within) .exitHint {
-  display: block;
-}
-
 .sessionTabInput {
   background: var(--surface-panel);
   border: 1px solid var(--accent);

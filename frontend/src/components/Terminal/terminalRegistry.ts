@@ -13,7 +13,7 @@ import { createShellIntegration, type ShellIntegration } from './shellIntegratio
 import { XTERM_OPTIONS } from './xtermConfig';
 import { MONO_FALLBACK_STACK, MONO_FONT_FACE, MONO_FONT_STACK } from '../../utils/fonts';
 
-// The line in the panel's tab bar that says which keys leave a terminal.
+// The line in the status bar that says which keys leave a terminal.
 export const EXIT_HINT_ID = 'terminal-exit-hint';
 
 // Gutter marker / separator colors for shell-integration decorations.

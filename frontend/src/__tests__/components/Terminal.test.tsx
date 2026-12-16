@@ -9,6 +9,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StatusBar } from '../../components/StatusBar';
 import { Terminal } from '../../components/Terminal';
 import { useConflictProjectionSync } from '../../hooks/useProblemsProjection';
 import { useIDEStore } from '../../stores/ideStore';
@@ -1913,6 +1914,7 @@ describe('Terminal — a keyboard way out of the terminal (#429)', () => {
           <button type="button">In a collapsed panel</button>
         </div>
         <button type="button">After the terminal</button>
+        <StatusBar />
       </>
     );
     fireEvent.click(screen.getByLabelText('New terminal session'));
@@ -1968,7 +1970,10 @@ describe('Terminal — a keyboard way out of the terminal (#429)', () => {
     document.addEventListener('focusin', onFocus);
     const { input } = await openShell();
     document.removeEventListener('focusin', onFocus);
-    expect(heard).toEqual(['Terminal 1 input', 'Control+Tab or Control+Shift+Tab to leave']);
+    expect(heard).toEqual([
+      'Terminal 1 input',
+      'Control+Tab or Control+Shift+Tab to leave the terminal',
+    ]);
 
     act(() => useIDEStore.getState().renameTerminalSession('term-1', 'build'));
     expect(input).toHaveAccessibleName('build input');

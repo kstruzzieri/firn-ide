@@ -9,6 +9,21 @@
   flex: 1;
 }
 
+/* Shown while a terminal has focus. When room is short it shrinks before its
+   neighbours wrap. */
+.terminalExitHint {
+  display: none;
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:global(body):has(:global(.xterm-helper-textarea):focus) .terminalExitHint {
+  display: block;
+}
+
 .item {
   display: flex;
   align-items: center;

@@ -48,9 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - You can leave a terminal with the keyboard. Control+Tab moves focus on from
   it and Control+Shift+Tab moves back, to the + button. Tab and Shift+Tab still
-  go to the shell. While a terminal has focus, its tab bar shows the two keys,
-  and a screen reader reads them after the terminal's name, which is now the
-  name on its tab instead of "Terminal input" for every terminal. One habit
+  go to the shell. While a terminal has focus, the status bar shows the two
+  keys, and a screen reader reads them after the terminal's name, which is now
+  the name on its tab instead of "Terminal input" for every terminal. One habit
   changes: pressing Tab with Control still held, as after Control+E, now leaves
   the terminal instead of completing. (#429)
 

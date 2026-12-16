@@ -43,7 +43,6 @@ import {
   describeExit,
   disposeTerminal,
   ensureGlobalTerminalListener,
-  EXIT_HINT_ID,
   fitToContainer,
   focusTerminal,
   openTerminal,
@@ -500,9 +499,6 @@ export function Terminal() {
             >
               <PlusIcon aria-hidden="true" />
             </button>
-            <span id={EXIT_HINT_ID} className={styles.exitHint}>
-              Control+Tab or Control+Shift+Tab to leave
-            </span>
           </>
         )}
         {activeTab === 'output' && outputIds.length > 0 && (

@@ -828,7 +828,7 @@ Contents adapt to workspace type (Python workspace shows Python files first, etc
 
 ### Terminal
 
-Tab and Shift+Tab go to the shell. The panel's tab bar names these keys while a
+Tab and Shift+Tab go to the shell. The status bar names these keys while a
 terminal has focus.
 
 | Action | Shortcut |
@@ -923,7 +923,7 @@ Every panel opens with the same bar: the #271 command bar (`PanelCommandBar.modu
 
 - Height: 24px
 - Background: Frame color (`#0A0E14`)
-- Contains: Language mode, encoding, line/col, git branch, running profiles
+- Contains: Language mode, encoding, line/col, git branch, running profiles, and the keys that leave a terminal while one has focus
 
 ---
 
