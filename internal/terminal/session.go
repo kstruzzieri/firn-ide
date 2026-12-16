@@ -98,11 +98,13 @@ func NewSession(dir string, rows, cols uint16) (*Session, error) {
 //
 // The end of a terminal is the end of its shell, not of its output. On Linux a
 // background job that outlives the shell keeps the other end open, and reads
-// would go on waiting for it, so they get a deadline here. If pollableMaster had
-// to keep the blocking original there is no deadline to set, and Stream returns
-// when that job ends.
+// would go on waiting for it, so they get a deadline here. A write that is
+// waiting for room ends at once: what is left of it was meant for the shell, not
+// for that job. If pollableMaster had to keep the blocking original there is no
+// deadline to set, and Stream returns when that job ends.
 func (s *Session) reap() {
 	_ = s.cmd.Wait() // the status is in cmd.ProcessState
+	_ = s.pty.SetWriteDeadline(time.Now())
 	_ = s.pty.SetReadDeadline(time.Now().Add(exitGrace))
 	close(s.exited)
 }

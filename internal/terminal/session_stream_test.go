@@ -253,6 +253,45 @@ func TestInputAfterTheExitReachesNobody(t *testing.T) {
 	}
 }
 
+// TestABlockedPasteEndsWithTheShell: a paste can wait on a program that is not
+// reading. When the shell leaves, the rest of it must not wait for a background
+// job to read it, which on Linux can still hold the terminal.
+func TestABlockedPasteEndsWithTheShell(t *testing.T) {
+	dir := t.TempDir()
+	keepRunning, started := filepath.Join(dir, "keep-running"), filepath.Join(dir, "started")
+	if err := os.WriteFile(keepRunning, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile() returned error: %v", err)
+	}
+	t.Setenv("FIRN_TEST_KEEP_RUNNING", keepRunning)
+	t.Setenv("FIRN_TEST_STARTED", started)
+	session := startScript(t, `stty raw -echo
+(trap '' HUP; i=0; while [ -e "$FIRN_TEST_KEEP_RUNNING" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done) &
+echo ok > "$FIRN_TEST_STARTED"; sleep 0.5; exit 0`, 0, 0)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the shell did not start")
+		}
+	}
+
+	// Nothing streams here, so only the exit can end the write.
+	written := make(chan error, 1)
+	go func() { written <- session.Write(make([]byte, 1<<20)) }()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Errorf("Write() cut short by the exit returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Write() was still waiting after the shell left")
+	}
+	if err := os.Remove(keepRunning); err != nil {
+		t.Fatalf("Remove() returned error: %v", err)
+	}
+}
+
 // TestWriteWhileTheShellIsLeaving: macOS refuses input the moment the shell is
 // gone, a little before its exit has been collected, so a write can fail in
 // between. Writing without a pause across the exit must never report that.

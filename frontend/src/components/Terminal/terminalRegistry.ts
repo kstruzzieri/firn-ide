@@ -300,6 +300,9 @@ export function describeExit({ exitCode, signal }: TerminalExit) {
 function endTerminal(opened: OpenedTerminal, sessionId: string, exit: TerminalExit) {
   const { term } = opened;
   term.options.disableStdin = true;
+  // xterm cuts the cursor's line when the terminal narrows and leaves it to the
+  // shell to draw again, so from here on it has to wrap that line too.
+  term.options.reflowCursorLine = true;
   // No shell is left to want Tab, so it moves focus again.
   term.attachCustomKeyEventHandler((event) => event.key !== 'Tab');
   // Each step runs once xterm has drawn what came before it.

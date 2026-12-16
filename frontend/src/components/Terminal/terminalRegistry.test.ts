@@ -423,6 +423,16 @@ describe('the end of a shell (#562 D2)', () => {
     }
   );
 
+  it('keeps the last line whole when the panel narrows after the end', async () => {
+    const { term } = await startSession('narrowed');
+    emit('terminal:exit', { termId: 'narrowed', exitCode: 3, signal: '' });
+    await waitFor(() => expect(lines(term)).toContain('[The shell exited with code 3]'));
+
+    // A live shell redraws its own line after a resize; an ended one cannot.
+    term.resize(20, 24);
+    expect(lines(term).join('')).toContain('[The shell exited with code 3]');
+  });
+
   it('prints nothing into a tab closed just as its shell ended', async () => {
     const error = jest.spyOn(console, 'error');
     const warn = jest.spyOn(console, 'warn');
