@@ -6,6 +6,7 @@ class Terminal {
     this.cols = 80;
     this.element = undefined;
     this.textarea = undefined;
+    this.buffer = { active: { type: 'normal' } };
   }
   loadAddon() {}
   // Like xterm, open() creates the element once; a second call is a no-op.
@@ -23,11 +24,18 @@ class Terminal {
   focus() {
     this.textarea?.focus();
   }
-  write() {}
+  // xterm runs the callback once it has parsed the data.
+  write(_data, done) {
+    done?.();
+  }
   clear() {}
   onData() {
     return { dispose: jest.fn() };
   }
+  onBinary() {
+    return { dispose: jest.fn() };
+  }
+  attachCustomKeyEventHandler() {}
   dispose() {
     this.element?.remove();
   }

@@ -142,7 +142,10 @@ func ptyOutput(t *testing.T, cmd *exec.Cmd, input string, want ...string) string
 		t.Fatalf("pty.Start: %v", err)
 	}
 	// Pollable, so Close ends a blocked Read (#558).
-	ptmx := pollableMaster(started)
+	ptmx, err := prepareMaster(cmd, started)
+	if err != nil {
+		t.Fatalf("prepareMaster: %v", err)
+	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
 	t.Cleanup(func() {
@@ -178,8 +181,7 @@ func ptyOutput(t *testing.T, cmd *exec.Cmd, input string, want ...string) string
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		// A master that could not be made pollable ignores Close while a
-		// Read is pending, so end the shell too, and do not wait for ever.
+		// End the shell and release the pending read on timeout.
 		_ = cmd.Process.Kill()
 		_ = ptmx.Close()
 		select {

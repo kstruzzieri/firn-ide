@@ -18,9 +18,10 @@ func NewManager() *Manager {
 }
 
 // Create creates a new terminal session starting in dir (empty inherits the
-// app process working directory) and returns its ID.
-func (m *Manager) Create(dir string) (string, error) {
-	session, err := NewSession(dir)
+// app process working directory), rows by cols in size, and returns its ID. The
+// session keeps its ID until Close, also after its shell has exited.
+func (m *Manager) Create(dir string, rows, cols uint16) (string, error) {
+	session, err := NewSession(dir, rows, cols)
 	if err != nil {
 		return "", err
 	}
@@ -50,8 +51,7 @@ func (m *Manager) Write(id string, data []byte) error {
 		return fmt.Errorf("session not found: %s", id)
 	}
 
-	_, err := session.Write(data)
-	return err
+	return session.Write(data)
 }
 
 // Resize updates the terminal dimensions for the given ID.

@@ -1,13 +1,25 @@
+import { waitFor } from '@testing-library/react';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import { useIDEStore } from '../../stores/ideStore';
+import { ResizeTerminal, WriteTerminal, WriteTerminalBinary } from '../../wails/bindings';
 import { EventsOn } from '../../wails/runtime';
 
 jest.unmock('@xterm/xterm');
 jest.unmock('@xterm/addon-fit');
 jest.mock('../../wails/bindings', () => ({
-  WriteTerminal: jest.fn().mockResolvedValue(undefined),
-  ResizeTerminal: jest.fn().mockResolvedValue(undefined),
+  WriteTerminal: jest.fn(),
+  WriteTerminalBinary: jest.fn(),
+  ResizeTerminal: jest.fn(),
 }));
+
+beforeEach(() => {
+  // xterm probes canvas at import; jsdom supports only its DOM rendering fallback.
+  jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  jest.mocked(WriteTerminal).mockReset().mockResolvedValue(undefined);
+  jest.mocked(WriteTerminalBinary).mockReset().mockResolvedValue(undefined);
+  jest.mocked(ResizeTerminal).mockReset().mockResolvedValue(undefined);
+  useIDEStore.setState({ toast: null });
+});
 
 afterEach(() => {
   useIDEStore.setState({ terminalSessions: [], activeTerminalSessionId: null });
@@ -15,30 +27,48 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it('preserves real scrollback, viewport and OSC markers while detached, until session close', async () => {
-  // xterm probes canvas at import; jsdom supports only its DOM rendering fallback.
-  jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+const newContainer = () => document.body.appendChild(document.createElement('div'));
+
+// What + does: open the xterm, start the shell, show the session.
+async function startSession(sessionId: string, container = newContainer()) {
   const { Terminal } = await import('@xterm/xterm');
-  const { acquireTerminal, ensureGlobalOutputListener } = await import('./terminalRegistry');
+  const registry = await import('./terminalRegistry');
+  const open = jest.spyOn(Terminal.prototype, 'open');
+  registry.ensureGlobalTerminalListener();
+  const opened = registry.openTerminal(newContainer());
+  registry.adoptTerminal(opened, { id: sessionId, title: `Title of ${sessionId}` });
+  registry.acquireTerminal(sessionId, container);
+  const term = open.mock.contexts.at(-1) as XTerm;
+  const flush = () => new Promise<void>((resolve) => term.write('', resolve));
+  return { registry, open, term, flush, container };
+}
+
+// Sends a backend event through the handler the registry registered for it.
+function emit(event: 'terminal:output' | 'terminal:exit', payload: object) {
+  const registration = jest.mocked(EventsOn).mock.calls.find(([name]) => name === event);
+  if (!registration) throw new Error(`${event} listener not registered`);
+  (registration[1] as (evt: object) => void)(payload);
+}
+
+const lines = (term: XTerm) => {
+  const { active } = term.buffer;
+  return Array.from({ length: active.length }, (_, i) =>
+    active.getLine(i)!.translateToString(true)
+  );
+};
+
+// Lets queued calls to the backend run.
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+it('preserves real scrollback, viewport and OSC markers while detached, until session close', async () => {
   // jsdom has no font geometry; the container still measures 0x0, so fitting is skipped.
   jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(256);
   jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(16);
-  const open = jest.spyOn(Terminal.prototype, 'open');
   const sessionId = 'retained-real-xterm';
-  useIDEStore.getState().addTerminalSession({ id: sessionId, title: 'Terminal 1' });
-  ensureGlobalOutputListener();
-  const registration = jest
-    .mocked(EventsOn)
-    .mock.calls.find(([event]) => event === 'terminal:output');
-  if (!registration) throw new Error('terminal:output listener not registered');
-  const output = registration[1] as (evt: { termId: string; data: string }) => void;
-  const firstContainer = document.createElement('div');
-  document.body.appendChild(firstContainer);
-  acquireTerminal(sessionId, firstContainer);
-  const term = open.mock.contexts[0] as XTerm;
+  const { registry, open, term, flush, container: firstContainer } = await startSession(sessionId);
+  const output = (evt: object) => emit('terminal:output', evt);
   const buffer = term.buffer.active;
   const element = term.element!;
-  const flush = () => new Promise<void>((resolve) => term.write('', resolve));
 
   output({
     termId: sessionId,
@@ -66,9 +96,8 @@ it('preserves real scrollback, viewport and OSC markers while detached, until se
   expect(secondMarker).toBeDefined();
   expect(secondMarker.line).toBe(41);
 
-  const nextContainer = document.createElement('div');
-  document.body.appendChild(nextContainer);
-  acquireTerminal(sessionId, nextContainer);
+  const nextContainer = newContainer();
+  registry.acquireTerminal(sessionId, nextContainer);
   expect(open).toHaveBeenCalledTimes(1);
   expect(nextContainer).toContainElement(element);
   expect(term.buffer.active).toBe(buffer);
@@ -85,49 +114,41 @@ it('preserves real scrollback, viewport and OSC markers while detached, until se
   expect(nextContainer).toBeEmptyDOMElement();
 });
 
-it('focuses a shell whether focus is requested before or after its xterm opens (#276)', async () => {
-  jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-  const { acquireTerminal, focusTerminal } = await import('./terminalRegistry');
-  const open = (sessionId: string) => {
-    useIDEStore.getState().addTerminalSession({ id: sessionId, title: sessionId });
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    acquireTerminal(sessionId, container);
-    return container.querySelector('.xterm-helper-textarea');
+it('focuses a shell whether focus is requested before or after it is shown (#276)', async () => {
+  const { openTerminal, adoptTerminal, acquireTerminal, focusTerminal } =
+    await import('./terminalRegistry');
+  const start = (sessionId: string) => {
+    const starting = newContainer();
+    adoptTerminal(openTerminal(starting), { id: sessionId, title: sessionId });
+    const input = starting.querySelector('.xterm-helper-textarea');
+    expect(input).not.toBeNull();
+    return { input, show: () => acquireTerminal(sessionId, newContainer()) };
   };
 
+  // Before: the xterm is still in the hidden box it was opened in, which
+  // cannot hold focus in a browser, so focus waits for the move.
+  const first = start('focus-requested-first');
   focusTerminal('focus-requested-first');
-  expect(open('focus-requested-first')).toHaveFocus();
+  expect(first.input).not.toHaveFocus();
+  first.show();
+  expect(first.input).toHaveFocus();
 
-  const input = open('focus-requested-later');
-  expect(input).not.toHaveFocus();
+  const later = start('focus-requested-later');
+  later.show();
+  expect(later.input).not.toHaveFocus();
   focusTerminal('focus-requested-later');
-  expect(input).toHaveFocus();
+  expect(later.input).toHaveFocus();
 });
 
 it('refreshes git status when a command finishes in a terminal (#602)', async () => {
-  jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const { useGitStore } = await import('../../stores/gitStore');
   const original = useGitStore.getState().scheduleRefresh;
   const scheduleRefresh = jest.fn();
   useGitStore.setState({ scheduleRefresh });
   try {
-    const { Terminal } = await import('@xterm/xterm');
-    const { acquireTerminal, ensureGlobalOutputListener } = await import('./terminalRegistry');
-    const open = jest.spyOn(Terminal.prototype, 'open');
     const sessionId = 'git-refresh-on-command';
-    useIDEStore.getState().addTerminalSession({ id: sessionId, title: 'Terminal 1' });
-    ensureGlobalOutputListener();
-    const registration = jest
-      .mocked(EventsOn)
-      .mock.calls.find(([event]) => event === 'terminal:output');
-    if (!registration) throw new Error('terminal:output listener not registered');
-    const output = registration[1] as (evt: { termId: string; data: string }) => void;
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    acquireTerminal(sessionId, container);
-    const term = open.mock.contexts.at(-1) as XTerm;
-    const flush = () => new Promise<void>((resolve) => term.write('', resolve));
+    const { flush } = await startSession(sessionId);
+    const output = (evt: object) => emit('terminal:output', evt);
 
     output({ termId: sessionId, data: '\x1b]133;A\x07% \x1b]133;C\x07' });
     await flush();
@@ -138,4 +159,337 @@ it('refreshes git status when a command finishes in a terminal (#602)', async ()
   } finally {
     useGitStore.setState({ scheduleRefresh: original });
   }
+});
+
+describe('the size a shell starts at (#562 C2)', () => {
+  it('lays out early output at the size the xterm was opened at, wherever it is shown', async () => {
+    const { FitAddon } = await import('@xterm/addon-fit');
+    jest.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({ cols: 120, rows: 30 });
+    const { openTerminal, adoptTerminal, acquireTerminal, ensureGlobalTerminalListener } =
+      await import('./terminalRegistry');
+    ensureGlobalTerminalListener();
+    const box = newContainer();
+    Object.defineProperty(box, 'clientWidth', { value: 960 });
+    Object.defineProperty(box, 'clientHeight', { value: 480 });
+
+    const { term } = openTerminal(box);
+    expect([term.cols, term.rows]).toEqual([120, 30]);
+
+    // The shell prints before its ID is known, and the user has moved to
+    // another panel tab by then, so the container has no size to fit to.
+    const opened = openTerminal(box);
+    emit('terminal:output', { termId: 'early-wide', data: '\x1b[110Gright' });
+    adoptTerminal(opened, { id: 'early-wide', title: 'Terminal 1' });
+    acquireTerminal('early-wide', newContainer());
+    await new Promise<void>((resolve) => opened.term.write('', resolve));
+
+    expect(lines(opened.term)[0]).toBe(`${' '.repeat(109)}right`);
+  });
+
+  it('draws early output before it fits to a panel that shrank meanwhile', async () => {
+    const { FitAddon } = await import('@xterm/addon-fit');
+    const propose = jest
+      .spyOn(FitAddon.prototype, 'proposeDimensions')
+      .mockReturnValue({ cols: 120, rows: 30 });
+    const registry = await import('./terminalRegistry');
+    registry.ensureGlobalTerminalListener();
+    const sized = () => {
+      const element = newContainer();
+      Object.defineProperty(element, 'clientWidth', { value: 960 });
+      Object.defineProperty(element, 'clientHeight', { value: 480 });
+      return element;
+    };
+    const opened = registry.openTerminal(sized());
+    emit('terminal:output', { termId: 'shrank', data: '\x1b[110Gright\r\n% ' });
+    propose.mockReturnValue({ cols: 80, rows: 30 });
+    registry.adoptTerminal(opened, { id: 'shrank', title: 'Terminal 1' });
+    registry.acquireTerminal('shrank', sized());
+    registry.fitToContainer('shrank');
+
+    await waitFor(() => expect(ResizeTerminal).toHaveBeenCalledWith('shrank', 30, 80));
+    expect(opened.term.cols).toBe(80);
+    // Drawn at 80 columns it would have been clamped there and split in two.
+    expect(lines(opened.term).join('|')).toContain('right|');
+  });
+});
+
+describe('input and resizes (#562 C3, C4)', () => {
+  function deferred() {
+    let resolve!: () => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+  const cancellable = (promise: Promise<void>) => promise as ReturnType<typeof WriteTerminal>;
+
+  it('sends input one call at a time, text and bytes in the order they came', async () => {
+    const { term } = await startSession('ordered');
+    const slow = deferred();
+    jest.mocked(WriteTerminal).mockReturnValueOnce(cancellable(slow.promise));
+
+    term.input('a');
+    // A click at column 110 in the original mouse encoding: 0x20 + 110 = 0x8e.
+    const core = (
+      term as unknown as { _core: { coreService: { triggerBinaryEvent(d: string): void } } }
+    )._core;
+    core.coreService.triggerBinaryEvent('\x1b[M \x8e!');
+    term.input('b');
+    await settle();
+    expect(WriteTerminal).toHaveBeenCalledTimes(1);
+    expect(WriteTerminalBinary).not.toHaveBeenCalled();
+
+    slow.resolve();
+    await settle();
+    expect(WriteTerminalBinary).toHaveBeenCalledWith('ordered', btoa('\x1b[M \x8e!'));
+    expect(jest.mocked(WriteTerminal).mock.calls).toEqual([
+      ['ordered', 'a'],
+      ['ordered', 'b'],
+    ]);
+    expect(jest.mocked(WriteTerminalBinary).mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(WriteTerminal).mock.invocationCallOrder[1]
+    );
+  });
+
+  it('resizes while input waits on a program that is not reading', async () => {
+    const container = newContainer();
+    const { registry, term, flush } = await startSession('blocked-paste', container);
+    await flush();
+    jest.mocked(WriteTerminal).mockReturnValueOnce(cancellable(new Promise(() => {})));
+    term.input('a long paste');
+    await settle();
+
+    Object.defineProperty(container, 'clientWidth', { value: 640 });
+    Object.defineProperty(container, 'clientHeight', { value: 320 });
+    registry.fitToContainer('blocked-paste');
+    await settle();
+
+    expect(ResizeTerminal).toHaveBeenCalledWith('blocked-paste', term.rows, term.cols);
+  });
+
+  it('says once that input is failing, and again only after it has worked', async () => {
+    const { term } = await startSession('failing');
+    const toast = () => useIDEStore.getState().toast?.message;
+    const type = async (data: string) => {
+      term.input(data);
+      await settle();
+    };
+
+    jest.mocked(WriteTerminal).mockRejectedValue(new Error('session not found: failing'));
+    await type('a');
+    expect(toast()).toBe('Title of failing did not receive your input: session not found: failing');
+    useIDEStore.getState().clearToast();
+    await type('b');
+    expect(toast()).toBeUndefined();
+
+    jest.mocked(WriteTerminal).mockResolvedValueOnce(undefined);
+    await type('c');
+    await type('d');
+    expect(toast()).toContain('did not receive your input');
+  });
+
+  it('says that a resize failed', async () => {
+    const container = newContainer();
+    const { registry, flush } = await startSession('unsized', container);
+    await flush();
+    jest.mocked(ResizeTerminal).mockRejectedValue(new Error('bad ioctl'));
+    Object.defineProperty(container, 'clientWidth', { value: 640 });
+    Object.defineProperty(container, 'clientHeight', { value: 320 });
+    registry.fitToContainer('unsized');
+    await settle();
+    expect(useIDEStore.getState().toast?.message).toBe(
+      'Title of unsized could not be resized: bad ioctl'
+    );
+  });
+
+  it('drops queued input, silently, when the tab closes', async () => {
+    const { term } = await startSession('closed-mid-paste');
+    const paste = deferred();
+    jest.mocked(WriteTerminal).mockReturnValueOnce(cancellable(paste.promise));
+    term.input('a long paste');
+    term.input('typed behind it');
+    await settle();
+
+    useIDEStore.getState().removeTerminalSession('closed-mid-paste');
+    paste.reject(new Error('file already closed'));
+    await settle();
+
+    expect(WriteTerminal).toHaveBeenCalledTimes(1);
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+});
+
+describe('the end of a shell (#562 D2)', () => {
+  it.each([
+    [{ exitCode: 0, signal: '' }, 'exited', 'The shell exited'],
+    [{ exitCode: 3, signal: '' }, 'exit 3', 'The shell exited with code 3'],
+    [{ exitCode: -1, signal: 'killed' }, 'killed', 'The shell was ended by a signal: killed'],
+  ])('describes %j', async (exit, word, sentence) => {
+    const { describeExit } = await import('./terminalRegistry');
+    expect(describeExit(exit)).toEqual({ word, sentence });
+  });
+
+  it('prints the exit after the last output and takes no more input', async () => {
+    const { term } = await startSession('ends');
+    emit('terminal:output', { termId: 'ends', data: '\x1b[?1003h\x1b[31m% exit 3' });
+    emit('terminal:exit', { termId: 'ends', exitCode: 3, signal: '' });
+
+    await waitFor(() =>
+      expect(lines(term).slice(0, 2)).toEqual(['% exit 3', '[The shell exited with code 3]'])
+    );
+    // Not in the red the shell left behind.
+    expect(term.buffer.active.getLine(1)!.getCell(0)!.isFgDefault()).toBe(true);
+    // With mouse reporting still on, a drag would not select text.
+    expect(term.modes.mouseTrackingMode).toBe('none');
+    expect(useIDEStore.getState().terminalSessions[0].ended).toEqual({ exitCode: 3, signal: '' });
+
+    term.input('still typing');
+    await settle();
+    expect(WriteTerminal).not.toHaveBeenCalled();
+  });
+
+  it('prints that the exit status is unavailable when the wait failed', async () => {
+    const { term } = await startSession('unknown-status');
+    emit('terminal:exit', { termId: 'unknown-status', exitCode: -1, signal: '' });
+
+    await waitFor(() =>
+      expect(lines(term)).toContain('[The shell ended. Its exit status is unavailable]')
+    );
+  });
+
+  it('lets Tab leave an ended terminal, and only then', async () => {
+    const { container } = await startSession('tab-out');
+    const input = container.querySelector('.xterm-helper-textarea')!;
+    const tab = () => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        keyCode: 9,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(event);
+      return event;
+    };
+    expect(tab().defaultPrevented).toBe(true);
+    emit('terminal:exit', { termId: 'tab-out', exitCode: 0, signal: '' });
+    expect(tab().defaultPrevented).toBe(false);
+  });
+
+  it('prints the exit below output that the cursor was left above', async () => {
+    const { term } = await startSession('progress');
+    // A progress display redraws its lines from the top, so a program killed
+    // while it does leaves the cursor there.
+    emit('terminal:output', {
+      termId: 'progress',
+      data: 'building 1/3\r\nbuilding 2/3\r\nimportant error message here\x1b[2A\r',
+    });
+    emit('terminal:exit', { termId: 'progress', exitCode: 1, signal: '' });
+
+    await waitFor(() =>
+      expect(lines(term).slice(0, 4)).toEqual([
+        'building 1/3',
+        'building 2/3',
+        'important error message here',
+        '[The shell exited with code 1]',
+      ])
+    );
+  });
+
+  it('prints the exit below a screen full of output', async () => {
+    const { term } = await startSession('full');
+    const output = Array.from({ length: term.rows + 5 }, (_, i) => `line ${i}`);
+    emit('terminal:output', { termId: 'full', data: `${output.join('\r\n')}\x1b[H` });
+    emit('terminal:exit', { termId: 'full', exitCode: 0, signal: '' });
+
+    await waitFor(() => expect(lines(term)).toEqual([...output, '[The shell exited]']));
+  });
+
+  // 1049 saves the cursor on the way in; the older 47 does not.
+  it.each(['1049', '47'])(
+    'returns to the normal screen when a full-screen program (mode %s) went with the shell',
+    async (mode) => {
+      const termId = `full-screen-${mode}`;
+      const { term, flush } = await startSession(termId);
+      emit('terminal:output', {
+        termId,
+        data: `% ls\r\nfile\r\n% vim\r\n\x1b[?${mode}h\x1b[Hfull screen`,
+      });
+      await flush();
+      expect(term.buffer.active.type).toBe('alternate');
+      emit('terminal:exit', { termId, exitCode: -1, signal: 'killed' });
+
+      await waitFor(() =>
+        expect(lines(term).filter(Boolean)).toEqual([
+          '% ls',
+          'file',
+          '% vim',
+          '[The shell was ended by a signal: killed]',
+        ])
+      );
+      expect(term.buffer.active.type).toBe('normal');
+    }
+  );
+
+  it('keeps the last line whole when the panel narrows after the end', async () => {
+    const { term } = await startSession('narrowed');
+    emit('terminal:exit', { termId: 'narrowed', exitCode: 3, signal: '' });
+    await waitFor(() => expect(lines(term)).toContain('[The shell exited with code 3]'));
+
+    // A live shell redraws its own line after a resize; an ended one cannot.
+    term.resize(20, 24);
+    expect(lines(term).join('')).toContain('[The shell exited with code 3]');
+  });
+
+  it('prints nothing into a tab closed just as its shell ended', async () => {
+    const error = jest.spyOn(console, 'error');
+    const warn = jest.spyOn(console, 'warn');
+    const { registry, term } = await startSession('closed-at-the-end');
+    const write = jest.spyOn(term, 'write');
+    emit('terminal:output', { termId: 'closed-at-the-end', data: 'last words' });
+    emit('terminal:exit', { termId: 'closed-at-the-end', exitCode: 0, signal: '' });
+    registry.cleanupSessionBuffers('closed-at-the-end');
+    useIDEStore.getState().removeTerminalSession('closed-at-the-end');
+    write.mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(write).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps an exit that comes before the session has a tab', async () => {
+    const registry = await import('./terminalRegistry');
+    registry.ensureGlobalTerminalListener();
+    const opened = registry.openTerminal(newContainer());
+    emit('terminal:output', { termId: 'dead-on-arrival', data: 'no such shell' });
+    emit('terminal:exit', { termId: 'dead-on-arrival', exitCode: 127, signal: '' });
+    registry.adoptTerminal(opened, { id: 'dead-on-arrival', title: 'Terminal 1' });
+
+    await waitFor(() =>
+      expect(lines(opened.term).slice(0, 2)).toEqual([
+        'no such shell',
+        '[The shell exited with code 127]',
+      ])
+    );
+    expect(useIDEStore.getState().terminalSessions[0].ended?.exitCode).toBe(127);
+  });
+
+  it('keeps nothing for a tab that closed before its shell ended', async () => {
+    const { registry } = await startSession('closed-first');
+    registry.cleanupSessionBuffers('closed-first');
+    useIDEStore.getState().removeTerminalSession('closed-first');
+    emit('terminal:output', { termId: 'closed-first', data: 'logout' });
+    emit('terminal:exit', { termId: 'closed-first', exitCode: -1, signal: 'hangup' });
+
+    // The backend never reuses an ID. Reusing it here shows what was kept for
+    // it: neither its last output nor, once its exit has come, its ID, which
+    // would hold back this output.
+    emit('terminal:output', { termId: 'closed-first', data: 'fresh' });
+    const { term, flush } = await startSession('closed-first');
+    await flush();
+    expect(lines(term)[0]).toBe('fresh');
+    expect(useIDEStore.getState().terminalSessions[0].ended).toBeUndefined();
+  });
 });

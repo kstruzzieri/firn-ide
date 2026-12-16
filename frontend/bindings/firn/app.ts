@@ -231,11 +231,12 @@ export function CreateGolemSettings(req: ai$0.SettingsApplyRequest): $Cancellabl
 /**
  * CreateTerminal creates a new terminal whose shell starts in dir — the loaded
  * workspace root — instead of the app process's own working directory. An
- * empty or missing dir inherits the process default.
+ * empty or missing dir inherits the process default. The shell starts at rows
+ * by cols, the size of the xterm that will show it.
  * This is exposed to the frontend via Wails bindings.
  */
-export function CreateTerminal(dir: string): $CancellablePromise<string> {
-    return $Call.ByID(2206554641, dir);
+export function CreateTerminal(dir: string, rows: number, cols: number): $CancellablePromise<string> {
+    return $Call.ByID(2206554641, dir, rows, cols);
 }
 
 /**
@@ -1184,6 +1185,16 @@ export function WriteFile(path: string, content: string, encoding: string, lineE
  */
 export function WriteTerminal(id: string, data: string): $CancellablePromise<void> {
     return $Call.ByID(146795716, id, data);
+}
+
+/**
+ * WriteTerminalBinary passes input that is bytes, not text, which a string
+ * would carry as UTF-8: xterm.js reports the mouse that way to programs that
+ * ask for the original encoding (#562 C3). JS sends data as base64.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function WriteTerminalBinary(id: string, data: string): $CancellablePromise<void> {
+    return $Call.ByID(856131633, id, data);
 }
 
 // Private type creation functions

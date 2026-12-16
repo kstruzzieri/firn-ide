@@ -7,10 +7,14 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/creack/pty"
 )
 
 // TestAppEmitIsNotVariadic and TestAppEmitFnIsNotVariadic make the "emit is a
@@ -64,6 +68,78 @@ func TestEmitTerminalOutputSinglePayload(t *testing.T) {
 	b, err := json.Marshal(gotData)
 	if err != nil || string(b) != `{"termId":"term-1","data":"hello"}` {
 		t.Fatalf("wire shape = %s (err %v), want exact keys termId/data - Terminal.tsx depends on them", b, err)
+	}
+}
+
+// TestCreateTerminalReportsTheShellsEnd runs a real shell through the app: its
+// output comes first, then exactly one terminal:exit with its status (#562 D2).
+// The shell prints the size it starts with, so the size reaches it too (C2).
+func TestCreateTerminalReportsTheShellsEnd(t *testing.T) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pseudo-terminal available in this environment: %v", err)
+	}
+	_ = slave.Close()
+	_ = master.Close()
+	shell := filepath.Join(t.TempDir(), "shell")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nstty size\nexit 3\n"), 0o700); err != nil {
+		t.Fatalf("WriteFile() returned error: %v", err)
+	}
+	t.Setenv("SHELL", shell)
+
+	type event struct {
+		name string
+		data any
+	}
+	events := make(chan event, 64)
+	a := NewApp()
+	a.emitFn = func(name string, data any) { events <- event{name, data} }
+
+	id, err := a.CreateTerminal("", 31, 133)
+	if err != nil {
+		t.Fatalf("CreateTerminal() returned error: %v", err)
+	}
+	var output strings.Builder
+	for {
+		var ev event
+		select {
+		case ev = <-events:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no terminal:exit; the terminal showed %q", output.String())
+		}
+		if out, ok := ev.data.(TerminalOutputEvent); ok {
+			output.WriteString(out.Data)
+			continue
+		}
+		if want := (TerminalExitEvent{TermID: id, ExitCode: 3}); ev.name != "terminal:exit" || ev.data != want {
+			t.Fatalf("event %q = %+v, want terminal:exit with %+v", ev.name, ev.data, want)
+		}
+		break
+	}
+	if got := strings.TrimSpace(output.String()); got != "31 133" {
+		t.Errorf("the shell started at size %q, want \"31 133\"", got)
+	}
+	// The tab is still open, so closing it works, and reports nothing more.
+	if err := a.CloseTerminal(id); err != nil {
+		t.Errorf("CloseTerminal() after the exit returned error: %v", err)
+	}
+	select {
+	case ev := <-events:
+		t.Errorf("unexpected event after the exit: %q %+v", ev.name, ev.data)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestTerminalExitEventWireShape(t *testing.T) {
+	b, err := json.Marshal(TerminalExitEvent{TermID: "term-1", ExitCode: -1, Signal: "killed"})
+	if want := `{"termId":"term-1","exitCode":-1,"signal":"killed"}`; err != nil || string(b) != want {
+		t.Fatalf("wire shape = %s (err %v), want %s - terminalRegistry.ts depends on it", b, err, want)
+	}
+}
+
+func TestWriteTerminalBinaryNeedsAKnownTerminal(t *testing.T) {
+	if err := NewApp().WriteTerminalBinary("term-unknown", []byte{0x1b, 0xff}); err == nil {
+		t.Fatal("WriteTerminalBinary() to an unknown terminal returned no error")
 	}
 }
 

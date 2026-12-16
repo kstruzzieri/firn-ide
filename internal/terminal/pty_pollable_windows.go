@@ -1,7 +1,13 @@
 package terminal
 
-import "os"
+import (
+	"os"
 
-// pollableMaster does nothing on Windows: creack/pty cannot start a terminal
-// there, so no master ever reaches it.
-func pollableMaster(ptmx *os.File) *os.File { return ptmx }
+	"github.com/creack/pty"
+)
+
+// creack/pty cannot start a terminal on Windows.
+func pollableMaster(*os.File) (*os.File, error) { return nil, pty.ErrUnsupported }
+
+// setSize has no terminal to resize on Windows either.
+func setSize(*os.File, uint16, uint16) error { return pty.ErrUnsupported }

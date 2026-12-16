@@ -10,7 +10,7 @@ import (
 
 func TestNewSession(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -18,9 +18,6 @@ func TestNewSession(t *testing.T) {
 
 	if session.pty == nil {
 		t.Fatal("expected pty to be set")
-	}
-	if !session.running {
-		t.Fatal("expected session to be true")
 	}
 }
 
@@ -31,7 +28,7 @@ func TestNewSession(t *testing.T) {
 func TestNewSession_StartsInDir(t *testing.T) {
 	requirePTY(t)
 	dir := t.TempDir()
-	session, err := NewSession(dir)
+	session, err := NewSession(dir, 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession(dir) returned error: %v", err)
 	}
@@ -46,7 +43,7 @@ func TestNewSession_StartsInDir(t *testing.T) {
 // not break terminal creation — fall back to the process default.
 func TestNewSession_MissingDirFallsBack(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("/nonexistent/definitely/gone")
+	session, err := NewSession("/nonexistent/definitely/gone", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession(missing dir) returned error: %v", err)
 	}
@@ -59,13 +56,13 @@ func TestNewSession_MissingDirFallsBack(t *testing.T) {
 
 func TestSessionWriteRead(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
 	defer func() { _ = session.Close() }()
 
-	_, err = session.Write([]byte("echo hello\n"))
+	err = session.Write([]byte("echo hello\n"))
 	if err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
@@ -105,7 +102,7 @@ func TestSessionWriteRead(t *testing.T) {
 
 func TestSessionCloseGraceful(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -117,8 +114,8 @@ func TestSessionCloseGraceful(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Close() returned error: %v", err)
 	}
-	if session.running {
-		t.Fatal("expected running to be false after Close()")
+	if session.cmd.ProcessState == nil {
+		t.Fatal("the shell was not reaped by Close()")
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("graceful Close() took too long: %v", elapsed)
@@ -127,13 +124,13 @@ func TestSessionCloseGraceful(t *testing.T) {
 
 func TestSessionCloseTerminatesStubbornProcess(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
 
 	// Launch a process that traps SIGHUP and ignores it.
-	_, err = session.Write([]byte("trap '' HUP; sleep 300 &\n"))
+	err = session.Write([]byte("trap '' HUP; sleep 300 &\n"))
 	if err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
@@ -169,7 +166,7 @@ func TestNewSession_ZshBackspaceErasesWithoutParentTERM(t *testing.T) {
 	t.Setenv("SHELL", zsh)
 	unsetenv(t, "TERM", "COLORTERM", "ZDOTDIR", "USER_ZDOTDIR", "XDG_CACHE_HOME")
 
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -215,16 +212,16 @@ func TestNewSession_ZshBackspaceErasesWithoutParentTERM(t *testing.T) {
 	// earlier is echoed by the kernel's line discipline, which erases with
 	// "\b \b" whatever TERM says, so the test would pass for the wrong reason.
 	ready := waitFor("\x1b[?2004h", 0)
-	if _, err := session.Write([]byte("a")); err != nil {
+	if err := session.Write([]byte("a")); err != nil {
 		t.Fatalf("Write(a): %v", err)
 	}
 	typed := waitFor("a", ready)
-	if _, err := session.Write([]byte("\x7f")); err != nil {
+	if err := session.Write([]byte("\x7f")); err != nil {
 		t.Fatalf("Write(DEL): %v", err)
 	}
 	waitFor("\b", typed)
 
 	// Let zsh exit on its own: Close cannot hang up a PTY that the reader
 	// goroutine is still blocked on, and would wait out its 3s grace period.
-	_, _ = session.Write([]byte("exit\n"))
+	_ = session.Write([]byte("exit\n"))
 }

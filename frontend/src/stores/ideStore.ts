@@ -103,9 +103,18 @@ export interface CursorPosition {
   column: number;
 }
 
+// How a terminal's shell ended, as the backend's terminal:exit reports it.
+// signal is empty when the shell exited by itself.
+export interface TerminalExit {
+  exitCode: number;
+  signal: string;
+}
+
 export interface TerminalSession {
   id: string;
   title: string;
+  // Set once the shell has ended. The tab stays until the user closes it.
+  ended?: TerminalExit;
 }
 
 export interface EditorNavigationRequest {
@@ -231,6 +240,7 @@ interface IDEState {
   activeTerminalTab: TerminalTab;
   terminalSessions: TerminalSession[];
   activeTerminalSessionId: string | null;
+  lastEndedTerminalSessionId: string | null;
   workingDirectory: string;
 
   // Run Profiles
@@ -370,6 +380,7 @@ interface IDEActions {
   // Terminal actions
   setTerminalTab: (tab: TerminalTab) => void;
   addTerminalSession: (session: TerminalSession) => void;
+  endTerminalSession: (sessionId: string, ended: TerminalExit) => void;
   removeTerminalSession: (sessionId: string) => void;
   setActiveTerminalSession: (sessionId: string) => void;
   renameTerminalSession: (sessionId: string, title: string) => void;
@@ -1068,6 +1079,7 @@ export const useIDEStore = create<IDEStore>()(
       activeTerminalTab: 'terminal',
       terminalSessions: [],
       activeTerminalSessionId: null,
+      lastEndedTerminalSessionId: null,
       workingDirectory: '',
       runProfiles: [],
       runProfileState: {},
@@ -1460,6 +1472,18 @@ export const useIDEStore = create<IDEStore>()(
           }),
           false,
           'addTerminalSession'
+        ),
+
+      endTerminalSession: (sessionId, ended) =>
+        set(
+          (state) => ({
+            terminalSessions: state.terminalSessions.map((s) =>
+              s.id === sessionId ? { ...s, ended } : s
+            ),
+            lastEndedTerminalSessionId: sessionId,
+          }),
+          false,
+          'endTerminalSession'
         ),
 
       removeTerminalSession: (sessionId) =>
