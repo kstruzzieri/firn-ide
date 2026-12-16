@@ -310,6 +310,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the two halves were drawn as `�`, which took up the wrong number of
   columns. (#562)
 
+- A terminal whose shell ends by itself now says so. After `exit`, Ctrl+D or a
+  crash, the terminal prints how the shell ended, such as `[The shell exited
+  with code 1]`, its tab shows `exited`, `exit 1` or the signal, and a screen
+  reader announces it. The tab stays open, with its output, until you close it,
+  and Tab moves focus out of it. Before, the tab looked alive but ignored
+  everything you typed, and the ended process stayed behind until you closed
+  the tab. (#562)
+
+- A new terminal's shell starts at the size of its panel, so a right-aligned
+  prompt or a banner from your startup files is laid out correctly from the
+  first line. Before, the shell started with no size and learned it a moment
+  later. (#562)
+
+- Input always reaches a terminal's program in the order it was sent. A
+  program that asks the terminal several questions at once, as full-screen
+  programs do when they start, could get the answers back in a different order.
+  Mouse clicks and scrolling also reach programs that use the original mouse
+  reporting, which received nothing before. (#562)
+
+- If the terminal cannot pass on what you type, or cannot be resized, Firn now
+  says so once instead of ignoring the failure. (#562)
+
 - A Python interpreter picked on the setup card for a project inside the
   opened folder is now remembered after a restart, and that sub-folder no
   longer adds a blank entry to recent workspaces. A choice no longer carries
