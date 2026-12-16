@@ -828,8 +828,8 @@ Contents adapt to workspace type (Python workspace shows Python files first, etc
 
 ### Terminal
 
-Tab and Shift+Tab go to the shell. The status bar names these keys while a
-terminal has focus.
+Tab and Shift+Tab go to the shell. While a terminal has focus, the status bar
+names the two keys below.
 
 | Action | Shortcut |
 |--------|----------|
