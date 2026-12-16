@@ -8,7 +8,24 @@ export interface ShellIntegrationColors {
   separator: string;
 }
 
+// The commands of a terminal and how they ended, for a copy of it in another
+// window (#606): decorations are not output, so a copy of the screen has none.
+export interface SavedMarks {
+  commandRunning: boolean;
+  decoratedCount: number;
+  // line counts from the cursor's, which is the same in a shorter copy.
+  blocks: Array<{
+    line: number;
+    current: boolean;
+    executed: boolean;
+    result?: { failed: boolean; separator: boolean };
+  }>;
+}
+
 export interface ShellIntegration {
+  save(): SavedMarks;
+  // Puts marks into a terminal that shows the normal screen they came from.
+  restore(saved: SavedMarks): void;
   dispose(): void;
 }
 
@@ -17,6 +34,7 @@ interface Disposable {
 }
 
 interface Marker extends Disposable {
+  readonly line: number;
   dispose(): void;
   // Fired when xterm disposes the marker (e.g. its line scrolls out of the
   // scrollback buffer). Optional: absent on minimal/test doubles.
@@ -34,7 +52,8 @@ export interface IntegrationTerminal {
   parser: {
     registerOscHandler(ident: number, cb: (data: string) => boolean): Disposable;
   };
-  registerMarker(): Marker | undefined;
+  readonly buffer: { readonly normal: { readonly baseY: number; readonly cursorY: number } };
+  registerMarker(lineFromCursor?: number): Marker | undefined;
   registerDecoration(opts: { marker: Marker; x?: number; width?: number }): Decoration | undefined;
 }
 
@@ -42,6 +61,8 @@ interface PromptBlock {
   marker: Marker;
   executed: boolean;
   decorated: boolean;
+  // What decorated it, set with decorated.
+  result?: { failed: boolean; separator: boolean };
   decorations: Decoration[];
 }
 
@@ -65,7 +86,11 @@ export function createShellIntegration(
   // nothing to integrate, so degrade to a no-op rather than crash the mount.
   const parser = term.parser as IntegrationTerminal['parser'] | undefined;
   if (!parser || typeof parser.registerOscHandler !== 'function') {
-    return { dispose() {} };
+    return {
+      save: () => ({ commandRunning: false, decoratedCount: 0, blocks: [] }),
+      restore() {},
+      dispose() {},
+    };
   }
 
   let warned = false;
@@ -103,16 +128,7 @@ export function createShellIntegration(
         if (current && !current.executed && !current.decorated) {
           discard(current);
         }
-        const marker = term.registerMarker();
-        if (marker) {
-          const block: PromptBlock = { marker, executed: false, decorated: false, decorations: [] };
-          blocks.add(block);
-          // When xterm disposes the marker, drop our reference so blocks stays bounded.
-          marker.onDispose?.(() => blocks.delete(block));
-          current = block;
-        } else {
-          current = null;
-        }
+        current = addBlock(0);
         break;
       }
       case 'C':
@@ -125,12 +141,27 @@ export function createShellIntegration(
           // Mark before decorating: if decorate() throws mid-way, a duplicate
           // 'D' must not stack a second set of decorations on the same block.
           current.decorated = true;
-          const withSeparator = decoratedCount > 0;
+          current.result = { failed, separator: decoratedCount > 0 };
           decoratedCount += 1;
-          decorate(current, failed, withSeparator);
+          decorate(current, current.result);
         }
         break;
     }
+  }
+
+  function addBlock(lineFromCursor: number): PromptBlock | null {
+    const marker = term.registerMarker(lineFromCursor);
+    if (!marker) return null;
+    const block: PromptBlock = { marker, executed: false, decorated: false, decorations: [] };
+    blocks.add(block);
+    // When xterm disposes the marker, drop our reference so blocks stays bounded.
+    marker.onDispose?.(() => blocks.delete(block));
+    return block;
+  }
+
+  function cursorLine(): number {
+    const { baseY, cursorY } = term.buffer.normal;
+    return baseY + cursorY;
   }
 
   function discard(block: PromptBlock): void {
@@ -139,7 +170,10 @@ export function createShellIntegration(
     blocks.delete(block);
   }
 
-  function decorate(block: PromptBlock, failed: boolean, withSeparator: boolean): void {
+  function decorate(
+    block: PromptBlock,
+    { failed, separator }: { failed: boolean; separator: boolean }
+  ): void {
     const bar = term.registerDecoration({ marker: block.marker, x: 0, width: 1 });
     if (bar) {
       bar.onRender((el) => {
@@ -152,7 +186,7 @@ export function createShellIntegration(
       });
       block.decorations.push(bar);
     }
-    if (withSeparator) {
+    if (separator) {
       // ponytail: separator width is fixed at the column count when drawn; it
       // does not re-flow if the terminal is later resized wider. Fine for a hairline.
       const sep = term.registerDecoration({ marker: block.marker, x: 0, width: term.cols });
@@ -167,6 +201,36 @@ export function createShellIntegration(
   }
 
   return {
+    save(): SavedMarks {
+      const cursor = cursorLine();
+      return {
+        commandRunning,
+        decoratedCount,
+        blocks: [...blocks].map((block) => ({
+          line: block.marker.line - cursor,
+          current: block === current,
+          executed: block.executed,
+          result: block.result,
+        })),
+      };
+    },
+    restore(saved: SavedMarks): void {
+      commandRunning = saved.commandRunning;
+      decoratedCount = saved.decoratedCount;
+      const cursor = cursorLine();
+      for (const { line, current: isCurrent, executed, result } of saved.blocks) {
+        // Above the history the copy has.
+        if (cursor + line < 0) continue;
+        const block = addBlock(line);
+        if (!block) continue;
+        block.executed = executed;
+        if (isCurrent) current = block;
+        if (!result) continue;
+        block.decorated = true;
+        block.result = result;
+        decorate(block, result);
+      }
+    },
     dispose(): void {
       handler.dispose();
       for (const block of blocks) {
