@@ -665,7 +665,11 @@ export function Terminal() {
             closeSession(sessionId, true);
           }}
           onTab={(reverse) => {
-            const tab = sessionTabRefs.current.get(contextMenu.sessionId);
+            // The session's tab is gone if the panel was switched to Output from
+            // elsewhere while the menu was open.
+            const tab =
+              sessionTabRefs.current.get(contextMenu.sessionId) ??
+              document.getElementById(`terminal-panel-tab-${activeTab}`);
             if (tab) focusRelativeTabStop(tab, reverse);
             setContextMenu(null);
           }}

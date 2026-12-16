@@ -880,6 +880,24 @@ describe('Terminal component', () => {
     }
   );
 
+  // The panel can be switched from elsewhere while the menu is open.
+  it('keeps focus in the panel when Tab leaves a session menu whose tab is gone', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({
+      terminalSessions: [{ id: 'term-1', title: 'Terminal 1' }],
+      activeTerminalSessionId: 'term-1',
+    });
+    render(<Terminal />);
+    fireEvent.keyDown(screen.getByRole('tab', { name: 'Terminal 1' }), { key: 'ContextMenu' });
+    act(() => useIDEStore.getState().setTerminalTab('problems'));
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveFocus();
+
+    await user.tab();
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: 'Problems' })).toHaveFocus();
+  });
+
   it('does not steal focus when the session menu is dismissed with the pointer', async () => {
     const user = userEvent.setup();
     useIDEStore.setState({
