@@ -88,7 +88,7 @@ func TestSessionCloseHangsUpShellWhileReaderIsBlocked(t *testing.T) {
 	// kernel. Both are a clean exit, so the hook is installed for both.
 	// The "" splits the word so the echoed command line cannot match it.
 	command := `trap 'echo ran > "$FIRN_TEST_HOOK_RAN"; exit 0' HUP EXIT; echo re""ady` + "\n"
-	if _, err := session.Write([]byte(command)); err != nil {
+	if err := session.Write([]byte(command)); err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
 	out.waitFor(t, "ready")
@@ -145,7 +145,7 @@ func TestSessionCloseReleasesReaderWhileBackgroundJobHoldsTerminal(t *testing.T)
 	command := `(trap '' HUP; echo re""ady; i=0; ` +
 		`while [ -e "$FIRN_TEST_KEEP_RUNNING" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; ` +
 		`echo gone > "$FIRN_TEST_JOB_EXITED") &` + "\n"
-	if _, err := session.Write([]byte(command)); err != nil {
+	if err := session.Write([]byte(command)); err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
 	out.waitFor(t, "ready")

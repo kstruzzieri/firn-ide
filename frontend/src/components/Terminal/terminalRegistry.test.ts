@@ -1,3 +1,4 @@
+import { waitFor } from '@testing-library/react';
 import type { Terminal as XTerm } from '@xterm/xterm';
 import { useIDEStore } from '../../stores/ideStore';
 import { ResizeTerminal, WriteTerminal, WriteTerminalBinary } from '../../wails/bindings';
@@ -184,6 +185,32 @@ describe('the size a shell starts at (#562 C2)', () => {
 
     expect(lines(opened.term)[0]).toBe(`${' '.repeat(109)}right`);
   });
+
+  it('draws early output before it fits to a panel that shrank meanwhile', async () => {
+    const { FitAddon } = await import('@xterm/addon-fit');
+    const propose = jest
+      .spyOn(FitAddon.prototype, 'proposeDimensions')
+      .mockReturnValue({ cols: 120, rows: 30 });
+    const registry = await import('./terminalRegistry');
+    registry.ensureGlobalTerminalListener();
+    const sized = () => {
+      const element = newContainer();
+      Object.defineProperty(element, 'clientWidth', { value: 960 });
+      Object.defineProperty(element, 'clientHeight', { value: 480 });
+      return element;
+    };
+    const opened = registry.openTerminal(sized());
+    emit('terminal:output', { termId: 'shrank', data: '\x1b[110Gright\r\n% ' });
+    propose.mockReturnValue({ cols: 80, rows: 30 });
+    registry.adoptTerminal(opened, { id: 'shrank', title: 'Terminal 1' });
+    registry.acquireTerminal('shrank', sized());
+    registry.fitToContainer('shrank');
+
+    await waitFor(() => expect(ResizeTerminal).toHaveBeenCalledWith('shrank', 30, 80));
+    expect(opened.term.cols).toBe(80);
+    // Drawn at 80 columns it would have been clamped there and split in two.
+    expect(lines(opened.term).join('|')).toContain('right|');
+  });
 });
 
 describe('input and resizes (#562 C3, C4)', () => {
@@ -228,7 +255,8 @@ describe('input and resizes (#562 C3, C4)', () => {
 
   it('resizes while input waits on a program that is not reading', async () => {
     const container = newContainer();
-    const { registry, term } = await startSession('blocked-paste', container);
+    const { registry, term, flush } = await startSession('blocked-paste', container);
+    await flush();
     jest.mocked(WriteTerminal).mockReturnValueOnce(cancellable(new Promise(() => {})));
     term.input('a long paste');
     await settle();
@@ -264,7 +292,8 @@ describe('input and resizes (#562 C3, C4)', () => {
 
   it('says that a resize failed', async () => {
     const container = newContainer();
-    const { registry } = await startSession('unsized', container);
+    const { registry, flush } = await startSession('unsized', container);
+    await flush();
     jest.mocked(ResizeTerminal).mockRejectedValue(new Error('bad ioctl'));
     Object.defineProperty(container, 'clientWidth', { value: 640 });
     Object.defineProperty(container, 'clientHeight', { value: 320 });
@@ -303,12 +332,13 @@ describe('the end of a shell (#562 D2)', () => {
   });
 
   it('prints the exit after the last output and takes no more input', async () => {
-    const { term, flush } = await startSession('ends');
+    const { term } = await startSession('ends');
     emit('terminal:output', { termId: 'ends', data: '\x1b[?1003h\x1b[31m% exit 3' });
     emit('terminal:exit', { termId: 'ends', exitCode: 3, signal: '' });
-    await flush();
 
-    expect(lines(term).slice(0, 2)).toEqual(['% exit 3', '[The shell exited with code 3]']);
+    await waitFor(() =>
+      expect(lines(term).slice(0, 2)).toEqual(['% exit 3', '[The shell exited with code 3]'])
+    );
     // Not in the red the shell left behind.
     expect(term.buffer.active.getLine(1)!.getCell(0)!.isFgDefault()).toBe(true);
     // With mouse reporting still on, a drag would not select text.
@@ -338,22 +368,60 @@ describe('the end of a shell (#562 D2)', () => {
     expect(tab().defaultPrevented).toBe(false);
   });
 
-  it('returns to the normal screen when a full-screen program went with the shell', async () => {
-    const { term, flush } = await startSession('full-screen');
+  it('prints the exit below output that the cursor was left above', async () => {
+    const { term } = await startSession('progress');
+    // A progress display redraws its lines from the top, so a program killed
+    // while it does leaves the cursor there.
     emit('terminal:output', {
-      termId: 'full-screen',
-      data: '% vim\r\n\x1b[?1049h\x1b[Hfull screen',
+      termId: 'progress',
+      data: 'building 1/3\r\nbuilding 2/3\r\nimportant error message here\x1b[2A\r',
     });
-    await flush();
-    expect(term.buffer.active.type).toBe('alternate');
-    emit('terminal:exit', { termId: 'full-screen', exitCode: -1, signal: 'killed' });
-    await flush();
-    await flush();
+    emit('terminal:exit', { termId: 'progress', exitCode: 1, signal: '' });
 
-    expect(term.buffer.active.type).toBe('normal');
-    expect(lines(term)[0]).toBe('% vim');
-    expect(lines(term)).toContain('[The shell was ended by a signal: killed]');
+    await waitFor(() =>
+      expect(lines(term).slice(0, 4)).toEqual([
+        'building 1/3',
+        'building 2/3',
+        'important error message here',
+        '[The shell exited with code 1]',
+      ])
+    );
   });
+
+  it('prints the exit below a screen full of output', async () => {
+    const { term } = await startSession('full');
+    const output = Array.from({ length: term.rows + 5 }, (_, i) => `line ${i}`);
+    emit('terminal:output', { termId: 'full', data: `${output.join('\r\n')}\x1b[H` });
+    emit('terminal:exit', { termId: 'full', exitCode: 0, signal: '' });
+
+    await waitFor(() => expect(lines(term)).toEqual([...output, '[The shell exited]']));
+  });
+
+  // 1049 saves the cursor on the way in; the older 47 does not.
+  it.each(['1049', '47'])(
+    'returns to the normal screen when a full-screen program (mode %s) went with the shell',
+    async (mode) => {
+      const termId = `full-screen-${mode}`;
+      const { term, flush } = await startSession(termId);
+      emit('terminal:output', {
+        termId,
+        data: `% ls\r\nfile\r\n% vim\r\n\x1b[?${mode}h\x1b[Hfull screen`,
+      });
+      await flush();
+      expect(term.buffer.active.type).toBe('alternate');
+      emit('terminal:exit', { termId, exitCode: -1, signal: 'killed' });
+
+      await waitFor(() =>
+        expect(lines(term).filter(Boolean)).toEqual([
+          '% ls',
+          'file',
+          '% vim',
+          '[The shell was ended by a signal: killed]',
+        ])
+      );
+      expect(term.buffer.active.type).toBe('normal');
+    }
+  );
 
   it('prints nothing into a tab closed just as its shell ended', async () => {
     const error = jest.spyOn(console, 'error');
@@ -379,12 +447,13 @@ describe('the end of a shell (#562 D2)', () => {
     emit('terminal:output', { termId: 'dead-on-arrival', data: 'no such shell' });
     emit('terminal:exit', { termId: 'dead-on-arrival', exitCode: 127, signal: '' });
     registry.adoptTerminal(opened, { id: 'dead-on-arrival', title: 'Terminal 1' });
-    await new Promise<void>((resolve) => opened.term.write('', resolve));
 
-    expect(lines(opened.term).slice(0, 2)).toEqual([
-      'no such shell',
-      '[The shell exited with code 127]',
-    ]);
+    await waitFor(() =>
+      expect(lines(opened.term).slice(0, 2)).toEqual([
+        'no such shell',
+        '[The shell exited with code 127]',
+      ])
+    );
     expect(useIDEStore.getState().terminalSessions[0].ended?.exitCode).toBe(127);
   });
 
@@ -395,10 +464,13 @@ describe('the end of a shell (#562 D2)', () => {
     emit('terminal:output', { termId: 'closed-first', data: 'logout' });
     emit('terminal:exit', { termId: 'closed-first', exitCode: -1, signal: 'hangup' });
 
-    // Reusing the ID shows anything that was kept for it.
+    // The backend never reuses an ID. Reusing it here shows what was kept for
+    // it: neither its last output nor, once its exit has come, its ID, which
+    // would hold back this output.
+    emit('terminal:output', { termId: 'closed-first', data: 'fresh' });
     const { term, flush } = await startSession('closed-first');
     await flush();
-    expect(lines(term)[0]).toBe('');
+    expect(lines(term)[0]).toBe('fresh');
     expect(useIDEStore.getState().terminalSessions[0].ended).toBeUndefined();
   });
 });

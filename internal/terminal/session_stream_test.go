@@ -3,10 +3,12 @@
 package terminal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,6 +117,32 @@ func TestStreamDeliversEverythingPrintedBeforeTheExit(t *testing.T) {
 	}
 }
 
+// TestStreamDeliversOutputItWasLateToRead: a busy machine can leave the last
+// output unread until after the time allowed for it. It was printed, so it is
+// shown. This can only go wrong on Linux: macOS does not let a shell finish
+// exiting until its output has been read.
+func TestStreamDeliversOutputItWasLateToRead(t *testing.T) {
+	session := startScript(t, "echo first; sleep 0.3; echo last", 0, 0)
+	out := &terminalOutput{}
+	var once sync.Once
+	exit := session.Stream(func(data string) {
+		out.add(data)
+		once.Do(func() {
+			select {
+			case <-session.exited:
+				time.Sleep(exitGrace + 100*time.Millisecond)
+			case <-time.After(2 * time.Second): // macOS
+			}
+		})
+	})
+	if !strings.Contains(out.String(), "last") {
+		t.Errorf("output = %q, want the shell's last line", out.String())
+	}
+	if exit != (Exit{}) {
+		t.Errorf("Stream() = %+v, want a clean exit", exit)
+	}
+}
+
 // TestStreamEndsWithTheShellNotItsBackgroundJobs: on Linux a job that outlives
 // the shell keeps the terminal's other end open, so the end of the output says
 // nothing about the shell. macOS takes the terminal away from the job.
@@ -179,7 +207,11 @@ func TestAnEndedSessionTakesCallsQuietly(t *testing.T) {
 	session := startScript(t, "exit 0", 0, 0)
 	streamAll(t, session)
 
-	if _, err := session.Write([]byte("late\n")); err != nil {
+	// An ended tab can stay open for days, so it must not hold a PTY.
+	if _, err := session.pty.Write([]byte("x")); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("the PTY is still open after Stream() returned: %v", err)
+	}
+	if err := session.Write([]byte("late\n")); err != nil {
 		t.Errorf("Write() after the exit returned error: %v", err)
 	}
 	if err := session.Resize(40, 120); err != nil {
@@ -194,6 +226,33 @@ func TestAnEndedSessionTakesCallsQuietly(t *testing.T) {
 	}
 }
 
+// TestInputAfterTheExitReachesNobody: on Linux a background job can hold the
+// terminal open a little longer than its shell, and would be sent what the
+// user typed for the shell.
+func TestInputAfterTheExitReachesNobody(t *testing.T) {
+	session := startScript(t, "exit 0", 0, 0)
+	// Nothing is streaming yet, so the PTY is still open after the exit, as it
+	// is while such a job holds it.
+	select {
+	case <-session.exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shell did not exit")
+	}
+	if err := session.Write([]byte("typed late\n")); err != nil {
+		t.Errorf("Write() after the exit returned error: %v", err)
+	}
+	if err := session.Resize(40, 120); err != nil {
+		t.Errorf("Resize() after the exit returned error: %v", err)
+	}
+	if rows, cols, err := pty.Getsize(session.pty); err != nil || rows != 24 || cols != 80 {
+		t.Errorf("size after a resize past the exit = %dx%d (err %v), want 24x80 unchanged", rows, cols, err)
+	}
+	// The line discipline echoes input that gets through.
+	if got := streamAll(t, session).output; strings.Contains(got, "typed late") {
+		t.Errorf("input typed after the exit reached the terminal: %q", got)
+	}
+}
+
 // TestWriteWhileTheShellIsLeaving: macOS refuses input the moment the shell is
 // gone, a little before its exit has been collected, so a write can fail in
 // between. Writing without a pause across the exit must never report that.
@@ -205,7 +264,7 @@ func TestWriteWhileTheShellIsLeaving(t *testing.T) {
 	out.waitFor(t, "ready")
 
 	for {
-		if _, err := session.Write([]byte("x")); err != nil {
+		if err := session.Write([]byte("x")); err != nil {
 			t.Fatalf("Write() as the shell left returned error: %v", err)
 		}
 		select {
@@ -232,7 +291,7 @@ func TestWriteCarriesEveryByte(t *testing.T) {
 		sent = append(sent, byte(b))
 		want = append(want, fmt.Sprintf("%02x", b))
 	}
-	if _, err := session.Write(sent); err != nil {
+	if err := session.Write(sent); err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
 	select {
@@ -246,10 +305,24 @@ func TestWriteCarriesEveryByte(t *testing.T) {
 	}
 }
 
+// TestResizeReachesTheShell: the shell is told the new size.
+func TestResizeReachesTheShell(t *testing.T) {
+	session := startScript(t, `trap 'stty size; exit 0' WINCH; echo ready; while :; do sleep 0.05; done`, 0, 0)
+	out := &terminalOutput{}
+	done := make(chan struct{})
+	go func() { defer close(done); session.Stream(out.add) }()
+	out.waitFor(t, "ready")
+	if err := session.Resize(31, 133); err != nil {
+		t.Fatalf("Resize() returned error: %v", err)
+	}
+	out.waitFor(t, "31 133")
+	<-done
+}
+
 // TestResizeRacingCloseLeavesOtherTerminalsAlone: a closed terminal's
 // descriptor number goes to the next file opened, so a resize still under way
-// must not reach it (#562 D3). The window is a few instructions wide; the race
-// detector (go test -race) sees it every time.
+// must not reach it (#562 D3). The window is a few instructions wide, so run
+// this with -race, which reports the unguarded descriptor, to trust a pass.
 func TestResizeRacingCloseLeavesOtherTerminalsAlone(t *testing.T) {
 	requirePTY(t)
 	t.Setenv("SHELL", "/bin/sh")

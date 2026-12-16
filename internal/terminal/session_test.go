@@ -62,7 +62,7 @@ func TestSessionWriteRead(t *testing.T) {
 	}
 	defer func() { _ = session.Close() }()
 
-	_, err = session.Write([]byte("echo hello\n"))
+	err = session.Write([]byte("echo hello\n"))
 	if err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestSessionCloseTerminatesStubbornProcess(t *testing.T) {
 	}
 
 	// Launch a process that traps SIGHUP and ignores it.
-	_, err = session.Write([]byte("trap '' HUP; sleep 300 &\n"))
+	err = session.Write([]byte("trap '' HUP; sleep 300 &\n"))
 	if err != nil {
 		t.Fatalf("Write() returned error: %v", err)
 	}
@@ -212,16 +212,16 @@ func TestNewSession_ZshBackspaceErasesWithoutParentTERM(t *testing.T) {
 	// earlier is echoed by the kernel's line discipline, which erases with
 	// "\b \b" whatever TERM says, so the test would pass for the wrong reason.
 	ready := waitFor("\x1b[?2004h", 0)
-	if _, err := session.Write([]byte("a")); err != nil {
+	if err := session.Write([]byte("a")); err != nil {
 		t.Fatalf("Write(a): %v", err)
 	}
 	typed := waitFor("a", ready)
-	if _, err := session.Write([]byte("\x7f")); err != nil {
+	if err := session.Write([]byte("\x7f")); err != nil {
 		t.Fatalf("Write(DEL): %v", err)
 	}
 	waitFor("\b", typed)
 
 	// Let zsh exit on its own: Close cannot hang up a PTY that the reader
 	// goroutine is still blocked on, and would wait out its 3s grace period.
-	_, _ = session.Write([]byte("exit\n"))
+	_ = session.Write([]byte("exit\n"))
 }

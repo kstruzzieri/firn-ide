@@ -19,7 +19,7 @@ const (
 	// save its history before Close kills it.
 	closeGrace = 3 * time.Second
 	// exitGrace is how long after the shell is gone its terminal is still
-	// read, and how long a failed write or resize waits to learn that the
+	// read, and how long a failed write or resize waits to see whether the
 	// shell was leaving.
 	exitGrace = 500 * time.Millisecond
 
@@ -107,15 +107,27 @@ func (s *Session) reap() {
 	close(s.exited)
 }
 
-// left reports whether the shell is gone, after something the terminal was
-// asked to do has failed. macOS refuses input the moment the shell leaves,
-// shortly before the wait for it returns, hence the grace period.
-func (s *Session) left() bool {
+// untilExit does what the user asked of the shell, unless the shell is gone:
+// that is not an error, since Stream reports the exit. On Linux the terminal
+// can outlast the shell, held open by a background job, which must not be sent
+// what was meant for the shell. macOS refuses input the moment the shell
+// leaves, shortly before the wait for it returns, so after a failure the exit
+// gets a moment to show.
+func (s *Session) untilExit(do func() error) error {
 	select {
 	case <-s.exited:
-		return true
+		return nil
+	default:
+	}
+	err := do()
+	if err == nil {
+		return nil
+	}
+	select {
+	case <-s.exited:
+		return nil
 	case <-time.After(exitGrace):
-		return false
+		return err
 	}
 }
 
@@ -125,14 +137,12 @@ func (s *Session) Read(buf []byte) (int, error) {
 	return s.pty.Read(buf)
 }
 
-// Write sends input to the shell. Input that arrives as the shell leaves goes
-// nowhere and is not an error: Stream reports the exit.
-func (s *Session) Write(data []byte) (int, error) {
-	n, err := s.pty.Write(data)
-	if err != nil && s.left() {
-		return len(data), nil
-	}
-	return n, err
+// Write sends input to the shell. Once the shell has left, input goes nowhere.
+func (s *Session) Write(data []byte) error {
+	return s.untilExit(func() error {
+		_, err := s.pty.Write(data)
+		return err
+	})
 }
 
 // Close terminates the PTY session gracefully. Closing the PTY master fd
@@ -163,21 +173,37 @@ func (s *Session) Close() error {
 	return closeErr
 }
 
-// Resize updates the PTY dimensions so the shell reflows text properly. Like
-// Write, it is not an error once the shell has left.
+// Resize updates the PTY dimensions so the shell reflows text properly. Once
+// the shell has left it does nothing.
 func (s *Session) Resize(rows uint16, cols uint16) error {
-	err := setSize(s.pty, rows, cols)
-	if err != nil && s.left() {
-		return nil
+	return s.untilExit(func() error { return setSize(s.pty, rows, cols) })
+}
+
+// shellOutput is the PTY as Stream reads it.
+type shellOutput struct {
+	pty  *os.File
+	late bool
+}
+
+// Read gives the last output a second chance. Past its deadline a read fails
+// without looking, so on a machine too busy to read within exitGrace, output
+// that is already waiting would be lost. Once the deadline has passed it is set
+// again, once and briefly, for what is there.
+func (o *shellOutput) Read(p []byte) (int, error) {
+	n, err := o.pty.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) && !o.late {
+		o.late = true
+		_ = o.pty.SetReadDeadline(time.Now().Add(exitGrace / 10))
+		n, err = o.pty.Read(p)
 	}
-	return err
+	return n, err
 }
 
 // Stream passes the shell's output to onOutput until the shell ends, by itself
 // or through Close, then closes the PTY and says how it ended. All output is
 // delivered before it returns. Call it once.
 func (s *Session) Stream(onOutput func(data string)) Exit {
-	textstream.ReadLoop(s.pty, onOutput)
+	textstream.ReadLoop(&shellOutput{pty: s.pty}, onOutput)
 	// The output can also end first, if the shell gives up its terminal and
 	// runs on. Closing the PTY would hang that shell up, so wait for it.
 	<-s.exited

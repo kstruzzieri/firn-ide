@@ -17,7 +17,7 @@ func sessionOutput(t *testing.T, line, want string) string {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	if _, err := session.Write([]byte(line + "\n")); err != nil {
+	if err := session.Write([]byte(line + "\n")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	out := make(chan string, 1)

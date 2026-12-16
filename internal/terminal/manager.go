@@ -51,8 +51,7 @@ func (m *Manager) Write(id string, data []byte) error {
 		return fmt.Errorf("session not found: %s", id)
 	}
 
-	_, err := session.Write(data)
-	return err
+	return session.Write(data)
 }
 
 // Resize updates the terminal dimensions for the given ID.

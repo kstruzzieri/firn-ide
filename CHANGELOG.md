@@ -312,11 +312,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A terminal whose shell ends by itself now says so. After `exit`, Ctrl+D or a
   crash, the terminal prints how the shell ended, such as `[The shell exited
-  with code 1]`, its tab shows `exited`, `exit 1` or the signal, and a screen
-  reader announces it. The tab stays open, with its output, until you close it,
-  and Tab moves focus out of it. Before, the tab looked alive but ignored
-  everything you typed, and the ended process stayed behind until you closed
-  the tab. (#562)
+  with code 1]`, and its tab shows `exited`, `exit 1` or the signal. While the
+  bottom panel is open, a screen reader announces it. The tab stays open, with
+  its output, until you close it, and Tab moves focus out of it. Before, the tab
+  looked alive but ignored everything you typed, and the ended process stayed
+  behind until you closed the tab. (#562)
 
 - A new terminal's shell starts at the size of its panel, so a right-aligned
   prompt or a banner from your startup files is laid out correctly from the

@@ -84,6 +84,10 @@ interface OpenedTerminal {
   // True once the xterm is in its session's panel rather than the box it was
   // opened in.
   shown: boolean;
+  // True once the output that came before the session had its ID is drawn. The
+  // shell wrote it for the size it started at, so the xterm keeps that size
+  // until then.
+  ready: boolean;
   disposed: boolean;
   // Calls to the backend still to be made, in order; see sendInOrder.
   queues: Record<CallKind, Promise<void>>;
@@ -148,6 +152,7 @@ export function openTerminal(box: HTMLElement): OpenedTerminal {
     shellIntegration,
     sessionId: null,
     shown: false,
+    ready: false,
     disposed: false,
     queues: { input: Promise.resolve(), resize: Promise.resolve() },
     failing: new Set(),
@@ -158,7 +163,7 @@ export function openTerminal(box: HTMLElement): OpenedTerminal {
         // The session may have closed while the face loaded.
         if (opened.disposed) return;
         term.options.fontFamily = MONO_FONT_STACK;
-        fit(opened);
+        fitSession(opened);
       },
       (error: unknown) => {
         // The terminal stays usable on the system monospace face.
@@ -166,7 +171,7 @@ export function openTerminal(box: HTMLElement): OpenedTerminal {
       }
     );
   }
-  fit(opened);
+  fitXterm(opened);
   return opened;
 }
 
@@ -196,6 +201,10 @@ export function adoptTerminal(opened: OpenedTerminal, session: { id: string; tit
   term.onBinary((data) =>
     sendInOrder(opened, 'input', () => WriteTerminalBinary(session.id, btoa(data)))
   );
+  term.write('', () => {
+    opened.ready = true;
+    fitSession(opened);
+  });
 }
 
 // Shows a session's xterm in container, its panel.
@@ -210,7 +219,7 @@ export function acquireTerminal(sessionId: string, container: HTMLElement) {
   const element = retained.term.element;
   if (element && element.parentElement !== container) container.appendChild(element);
   retained.shown = true;
-  fit(retained);
+  fitSession(retained);
   if (pendingFocus.delete(sessionId)) retained.term.focus();
 }
 
@@ -223,20 +232,25 @@ export function focusTerminal(sessionId: string) {
 
 export function fitToContainer(sessionId: string) {
   const retained = retainedTerminals.get(sessionId);
-  if (retained) fit(retained);
+  if (retained) fitSession(retained);
+}
+
+// Fits a session's xterm to where it is shown, and the PTY to the xterm.
+function fitSession(opened: OpenedTerminal) {
+  const { term, sessionId } = opened;
+  if (!sessionId || !opened.ready || opened.disposed || !fitXterm(opened)) return;
+  // Reads the size when the call is made, so a queued one sends the latest.
+  sendInOrder(opened, 'resize', () => ResizeTerminal(sessionId, term.rows, term.cols));
 }
 
 // A container outside the layout (display: none on it or an ancestor) has no
 // size to fit to, and FitAddon would then shrink the xterm and, through
 // ResizeTerminal, the PTY to a sliver that reflows the shell (#275).
-function fit(opened: OpenedTerminal) {
-  const { term, fitAddon, sessionId } = opened;
+function fitXterm({ term, fitAddon }: OpenedTerminal): boolean {
   const container = term.element?.parentElement;
-  if (!container || container.clientWidth === 0 || container.clientHeight === 0) return;
+  if (!container || container.clientWidth === 0 || container.clientHeight === 0) return false;
   fitAddon.fit();
-  if (!sessionId) return;
-  // Reads the size when the call is made, so a queued one sends the latest.
-  sendInOrder(opened, 'resize', () => ResizeTerminal(sessionId, term.rows, term.cols));
+  return true;
 }
 
 const FAILURE_TEXT: Record<CallKind, string> = {
@@ -288,15 +302,23 @@ function endTerminal(opened: OpenedTerminal, sessionId: string, exit: TerminalEx
   term.options.disableStdin = true;
   // No shell is left to want Tab, so it moves focus again.
   term.attachCustomKeyEventHandler((event) => event.key !== 'Tab');
-  // Runs once xterm has shown the output before it.
+  // Each step runs once xterm has drawn what came before it.
   term.write('', () => {
     if (opened.disposed) return; // the tab closed first
-    // A full-screen program that went with the shell leaves its own screen up,
-    // where this line would push that program's output away.
+    // A full-screen program that went with the shell leaves its own screen up.
     const normalScreen = term.buffer.active.type === 'alternate' ? '\x1b[?1049l' : '';
     // Undo what the shell left set: colours, margins and character set, then
     // mouse reporting, which keeps a drag from selecting text. Hide the cursor.
-    term.write(`${normalScreen}\x1b[!p\x1b[?1000l\x1b[?25l\r\n[${describeExit(exit).sentence}]`);
+    term.write(`${normalScreen}\x1b[!p\x1b[?1000l\x1b[?25l`, () => {
+      if (opened.disposed) return;
+      // Below all output: a progress display that was redrawing itself, for
+      // one, leaves the cursor above its last lines.
+      const { active } = term.buffer;
+      const cursor = active.baseY + active.cursorY;
+      let last = active.length - 1;
+      while (last > cursor && !active.getLine(last)?.translateToString(true)) last -= 1;
+      term.write(`\x1b[${last - active.baseY + 1}H\r\n[${describeExit(exit).sentence}]`);
+    });
   });
   useIDEStore.getState().endTerminalSession(sessionId, exit);
 }
