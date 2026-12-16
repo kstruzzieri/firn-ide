@@ -35,7 +35,8 @@ type Session struct {
 }
 
 // Exit says how a terminal's shell ended. A signal leaves Code at -1 and is
-// named as the system names it ("killed", "hangup").
+// named as the system names it ("killed", "hangup"). Without a signal, -1
+// means the exit status was unavailable.
 type Exit struct {
 	Code   int
 	Signal string
@@ -88,9 +89,29 @@ func NewSession(dir string, rows, cols uint16) (*Session, error) {
 		}
 		return nil, fmt.Errorf("starting shell %q: %w", shell, err)
 	}
-	s := &Session{cmd: cmd, pty: pollableMaster(ptmx), exited: make(chan struct{})}
+	master, err := prepareMaster(cmd, ptmx)
+	if err != nil {
+		return nil, fmt.Errorf("starting shell %q: %w", shell, err)
+	}
+	s := &Session{cmd: cmd, pty: master, exited: make(chan struct{})}
 	go s.reap()
 	return s, nil
+}
+
+// prepareMaster takes ownership of the original master after pty.StartWithSize.
+// A blocking master could leave Stream waiting forever on a background job
+// after the shell exits. Fail creation before publishing such a session.
+func prepareMaster(cmd *exec.Cmd, ptmx *os.File) (*os.File, error) {
+	master, err := pollableMaster(ptmx)
+	_ = ptmx.Close()
+	if err != nil {
+		// The shell has already started, but no reaper owns it yet. Close
+		// the master before waiting so unread output cannot hold up exit.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return nil, err
+	}
+	return master, nil
 }
 
 // reap waits for the shell, however it ends, and is the only wait for it: left
@@ -100,8 +121,7 @@ func NewSession(dir string, rows, cols uint16) (*Session, error) {
 // background job that outlives the shell keeps the other end open, and reads
 // would go on waiting for it, so they get a deadline here. A write that is
 // waiting for room ends at once: what is left of it was meant for the shell, not
-// for that job. If pollableMaster had to keep the blocking original there is no
-// deadline to set, and Stream returns when that job ends.
+// for that job. prepareMaster checks deadline support before the session starts.
 func (s *Session) reap() {
 	_ = s.cmd.Wait() // the status is in cmd.ProcessState
 	_ = s.pty.SetWriteDeadline(time.Now())
@@ -148,14 +168,11 @@ func (s *Session) Write(data []byte) error {
 }
 
 // Close terminates the PTY session gracefully. Closing the PTY master fd
-// makes the kernel hang up the terminal and send the shell SIGHUP. While the
-// master is pollable (see pollableMaster) that close reaches the kernel even
-// with Stream in a read; if pollableMaster had to keep the blocking
-// original, it waits for the read, as it did before #558. We wait
-// briefly for the process to exit, then force-kill as a fallback. A failed
-// pty close is reported but never skips the kill/wait — the manager has
-// already dropped its handle, so bailing here would leak the shell process
-// permanently.
+// makes the kernel hang up the terminal and send the shell SIGHUP. The
+// pollable master lets that close reach the kernel even with Stream in a
+// read (#558). We wait briefly for the process to exit, then force-kill
+// it if needed. Report a failed PTY close but still kill and wait, since
+// the manager has already dropped its handle to the session.
 func (s *Session) Close() error {
 	var closeErr error
 	if err := s.pty.Close(); err != nil && !errors.Is(err, os.ErrClosed) {

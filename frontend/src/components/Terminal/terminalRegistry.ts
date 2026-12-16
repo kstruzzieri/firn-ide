@@ -291,6 +291,10 @@ function sendInOrder(opened: OpenedTerminal, kind: CallKind, call: () => Promise
 // What a terminal's end is called on its tab, and in full.
 export function describeExit({ exitCode, signal }: TerminalExit) {
   if (signal) return { word: signal, sentence: `The shell was ended by a signal: ${signal}` };
+  // Without a signal, -1 means the backend could not collect the exit status.
+  if (exitCode < 0) {
+    return { word: 'status unknown', sentence: 'The shell ended. Its exit status is unavailable' };
+  }
   if (exitCode !== 0) {
     return { word: `exit ${exitCode}`, sentence: `The shell exited with code ${exitCode}` };
   }

@@ -350,6 +350,15 @@ describe('the end of a shell (#562 D2)', () => {
     expect(WriteTerminal).not.toHaveBeenCalled();
   });
 
+  it('prints that the exit status is unavailable when the wait failed', async () => {
+    const { term } = await startSession('unknown-status');
+    emit('terminal:exit', { termId: 'unknown-status', exitCode: -1, signal: '' });
+
+    await waitFor(() =>
+      expect(lines(term)).toContain('[The shell ended. Its exit status is unavailable]')
+    );
+  });
+
   it('lets Tab leave an ended terminal, and only then', async () => {
     const { container } = await startSession('tab-out');
     const input = container.querySelector('.xterm-helper-textarea')!;

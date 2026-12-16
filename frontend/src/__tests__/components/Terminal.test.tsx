@@ -1807,6 +1807,18 @@ describe('Terminal — a shell has a size from the start and an end that shows (
     expect(screen.getByText('Terminal 1')).toBeInTheDocument();
   });
 
+  it('labels and announces an unavailable exit status when the wait failed', async () => {
+    render(<Terminal />);
+    await openSessions(1);
+    endShell('term-1', -1);
+
+    const name = 'Terminal 1. The shell ended. Its exit status is unavailable.';
+    const tab = screen.getByRole('tab', { name });
+    expect(tab).toHaveTextContent('Terminal 1status unknown');
+    expect(tab.parentElement).toHaveAttribute('title', name);
+    expect(screen.getByRole('status')).toHaveTextContent(name);
+  });
+
   it('announces each end, also when the one before it is still open', async () => {
     render(<Terminal />);
     const region = screen.getByRole('status');
