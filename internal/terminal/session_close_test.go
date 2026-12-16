@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// terminalOutput collects what ReadLoop delivers, for tests that have to wait
+// terminalOutput collects what Stream delivers, for tests that have to wait
 // on the shell.
 type terminalOutput struct {
 	mu  sync.Mutex
@@ -41,9 +41,9 @@ func (o *terminalOutput) waitFor(t *testing.T, want string) {
 }
 
 // startStreamingSession starts a session the way App.CreateTerminal does: a
-// goroutine sits in ReadLoop for the terminal's whole life, and the frontend
-// sizes the terminal as soon as it mounts. The returned channel closes when
-// ReadLoop returns.
+// goroutine sits in Stream for the terminal's whole life, and the frontend
+// fits the terminal as soon as it mounts. The returned channel closes when
+// Stream returns.
 //
 // The tests type sh commands into the shell. A path those commands need goes
 // in through the environment, set before this call, and is used as "$NAME",
@@ -53,7 +53,7 @@ func startStreamingSession(t *testing.T) (*Session, *terminalOutput, <-chan stru
 	requirePTY(t)
 	t.Setenv("SHELL", "/bin/sh")
 
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -65,7 +65,7 @@ func startStreamingSession(t *testing.T) (*Session, *terminalOutput, <-chan stru
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
-		session.ReadLoop(out.add)
+		session.Stream(out.add)
 	}()
 
 	if err := session.Resize(30, 100); err != nil {
@@ -75,7 +75,7 @@ func startStreamingSession(t *testing.T) (*Session, *terminalOutput, <-chan stru
 }
 
 // TestSessionCloseHangsUpShellWhileReaderIsBlocked: every real terminal has a
-// goroutine blocked in ReadLoop. Close must still hang the shell up at once,
+// goroutine blocked in Stream. Close must still hang the shell up at once,
 // so the shell runs its exit hooks and writes its history, instead of waiting
 // out the grace period and killing it (#558).
 func TestSessionCloseHangsUpShellWhileReaderIsBlocked(t *testing.T) {
@@ -156,7 +156,7 @@ func TestSessionCloseReleasesReaderWhileBackgroundJobHoldsTerminal(t *testing.T)
 	select {
 	case <-readerDone:
 	case <-time.After(2 * time.Second):
-		t.Error("ReadLoop was still blocked 2s after Close() started")
+		t.Error("Stream was still blocked 2s after Close() started")
 	}
 	// Always wait for this Close, so the cleanup's Close never runs beside it.
 	if err := <-closed; err != nil {

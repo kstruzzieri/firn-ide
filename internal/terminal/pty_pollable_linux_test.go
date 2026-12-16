@@ -9,7 +9,7 @@ import (
 
 // TestPollableMasterKeepsOriginalWhenPollerRefuses: a non-blocking file the
 // poller does not manage fails a read that would have to wait with EAGAIN.
-// For a terminal that ends ReadLoop at once and leaves the tab dead, so when
+// For a terminal that ends Stream's reading at once and leaves the tab dead, so when
 // the poller turns the descriptor down the blocking original must come back.
 //
 // Linux only: the case needs a descriptor the poller refuses. epoll refuses a

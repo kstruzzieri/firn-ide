@@ -1081,16 +1081,26 @@ type TerminalOutputEvent struct {
 	Data   string `json:"data"`
 }
 
+// TerminalExitEvent is the single payload for "terminal:exit", the last event
+// for its terminal. It is sent however the shell ends, a closed tab included.
+// Signal names the signal that ended it, and is empty when it exited.
+type TerminalExitEvent struct {
+	TermID   string `json:"termId"`
+	ExitCode int    `json:"exitCode"`
+	Signal   string `json:"signal"`
+}
+
 func (a *App) emitTerminalOutput(id, data string) {
 	a.emit("terminal:output", TerminalOutputEvent{TermID: id, Data: data})
 }
 
 // CreateTerminal creates a new terminal whose shell starts in dir — the loaded
 // workspace root — instead of the app process's own working directory. An
-// empty or missing dir inherits the process default.
+// empty or missing dir inherits the process default. The shell starts at rows
+// by cols, the size of the xterm that will show it.
 // This is exposed to the frontend via Wails bindings.
-func (a *App) CreateTerminal(dir string) (string, error) {
-	id, err := a.termManager.Create(dir)
+func (a *App) CreateTerminal(dir string, rows, cols uint16) (string, error) {
+	id, err := a.termManager.Create(dir, rows, cols)
 	if err != nil {
 		log.Printf("CreateTerminal failed: %v", err)
 		return "", err
@@ -1099,9 +1109,10 @@ func (a *App) CreateTerminal(dir string) (string, error) {
 	// Re-lookup can race a concurrent CloseTerminal; a vanished session just
 	// means there is no output to stream — never a nil-deref in the goroutine.
 	if session, ok := a.termManager.Get(id); ok {
-		go session.ReadLoop(func(data string) {
-			a.emitTerminalOutput(id, data)
-		})
+		go func() {
+			exit := session.Stream(func(data string) { a.emitTerminalOutput(id, data) })
+			a.emit("terminal:exit", TerminalExitEvent{TermID: id, ExitCode: exit.Code, Signal: exit.Signal})
+		}()
 	}
 
 	return id, nil
@@ -1111,6 +1122,14 @@ func (a *App) CreateTerminal(dir string) (string, error) {
 // This is exposed to the frontend via Wails bindings.
 func (a *App) WriteTerminal(id string, data string) error {
 	return a.termManager.Write(id, []byte(data))
+}
+
+// WriteTerminalBinary passes input that is bytes, not text, which a string
+// would carry as UTF-8: xterm.js reports the mouse that way to programs that
+// ask for the original encoding (#562 C3). JS sends data as base64.
+// This is exposed to the frontend via Wails bindings.
+func (a *App) WriteTerminalBinary(id string, data []byte) error {
+	return a.termManager.Write(id, data)
 }
 
 // ResizeTerminal passes the new dimensions of the terminal window

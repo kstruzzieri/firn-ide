@@ -10,12 +10,12 @@ import (
 )
 
 // TestNewSessionMasterStaysPollableAfterResize is the check for #558 that does
-// not depend on timing. Session.Close can only interrupt ReadLoop when the PTY
+// not depend on timing. Session.Close can only interrupt Stream when the PTY
 // master is non-blocking and in Go's poller, and it has to stay that way
-// through Resize, whose ioctl reaches the descriptor through (*os.File).Fd().
+// through Resize.
 func TestNewSessionMasterStaysPollableAfterResize(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}

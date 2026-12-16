@@ -1,0 +1,300 @@
+//go:build !windows
+
+package terminal
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+// startScript starts a session whose shell is script, so a test decides what
+// the terminal's shell does from its first instruction to its last.
+func startScript(t *testing.T, script string, rows, cols uint16) *Session {
+	t.Helper()
+	requirePTY(t)
+	shell := filepath.Join(t.TempDir(), "shell")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatalf("WriteFile() returned error: %v", err)
+	}
+	t.Setenv("SHELL", shell)
+	session, err := NewSession("", rows, cols)
+	if err != nil {
+		t.Fatalf("NewSession() returned error: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+// streamed is everything a terminal showed and how its shell ended.
+type streamed struct {
+	output string
+	exit   Exit
+}
+
+// streamAll runs Stream to its end.
+func streamAll(t *testing.T, session *Session) streamed {
+	t.Helper()
+	done := make(chan streamed, 1)
+	go func() {
+		out := &terminalOutput{}
+		exit := session.Stream(out.add)
+		done <- streamed{out.String(), exit}
+	}()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stream() did not return after the shell left")
+		return streamed{}
+	}
+}
+
+// TestShellStartsAtTheTerminalsSize: a shell lays out its first prompt, and
+// whatever its startup files print, for the size it finds (#562 C2).
+func TestShellStartsAtTheTerminalsSize(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		rows, cols uint16
+		want       string
+	}{
+		{"the size it was given", 31, 133, "31 133"},
+		{"a usable size when none was given", 0, 0, "24 80"},
+		{"a usable size when half of one was given", 31, 0, "24 80"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := streamAll(t, startScript(t, "stty size", tt.rows, tt.cols))
+			if strings.TrimSpace(got.output) != tt.want {
+				t.Errorf("stty size at startup = %q, want %q", got.output, tt.want)
+			}
+		})
+	}
+}
+
+// TestStreamReportsHowTheShellEnded: a shell that leaves by itself is noticed,
+// reaped, and its status known (#562 D2).
+func TestStreamReportsHowTheShellEnded(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		script string
+		want   Exit
+	}{
+		{"a clean exit", "exit 0", Exit{}},
+		{"a failing exit", "exit 7", Exit{Code: 7}},
+		{"a signal", "kill -KILL $$", Exit{Code: -1, Signal: "killed"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			session := startScript(t, tt.script, 0, 0)
+			if got := streamAll(t, session).exit; got != tt.want {
+				t.Errorf("Stream() = %+v, want %+v", got, tt.want)
+			}
+			if session.cmd.ProcessState == nil {
+				t.Error("the shell was not reaped")
+			}
+		})
+	}
+}
+
+// TestStreamDeliversEverythingPrintedBeforeTheExit: the last output of a shell
+// that leaves at once still arrives, down to a character it never finished.
+func TestStreamDeliversEverythingPrintedBeforeTheExit(t *testing.T) {
+	const lines = 3000
+	got := streamAll(t, startScript(t,
+		fmt.Sprintf(`i=0; while [ $i -lt %d ]; do echo "line $i"; i=$((i+1)); done; printf 'end\342\224'`, lines), 0, 0))
+
+	if n := strings.Count(got.output, "line "); n != lines {
+		t.Errorf("got %d lines of output, want %d", n, lines)
+	}
+	if !strings.HasSuffix(got.output, "end\xe2\x94") {
+		t.Errorf("output ends in %q, want the unfinished character after \"end\"", got.output[max(0, len(got.output)-12):])
+	}
+}
+
+// TestStreamEndsWithTheShellNotItsBackgroundJobs: on Linux a job that outlives
+// the shell keeps the terminal's other end open, so the end of the output says
+// nothing about the shell. macOS takes the terminal away from the job.
+func TestStreamEndsWithTheShellNotItsBackgroundJobs(t *testing.T) {
+	keepRunning := filepath.Join(t.TempDir(), "keep-running")
+	if err := os.WriteFile(keepRunning, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile() returned error: %v", err)
+	}
+	t.Setenv("FIRN_TEST_KEEP_RUNNING", keepRunning)
+	// The job says "job" once it ignores the hangup, and the shell waits for
+	// that. It runs while keepRunning exists, for ten seconds at most.
+	started := filepath.Join(t.TempDir(), "started")
+	t.Setenv("FIRN_TEST_STARTED", started)
+	session := startScript(t, `(trap '' HUP; echo job > "$FIRN_TEST_STARTED"; i=0
+while [ -e "$FIRN_TEST_KEEP_RUNNING" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done) &
+while [ ! -s "$FIRN_TEST_STARTED" ]; do sleep 0.05; done
+echo bye; exit 3`, 0, 0)
+
+	start := time.Now()
+	got := streamAll(t, session)
+	elapsed := time.Since(start)
+	if err := os.Remove(keepRunning); err != nil {
+		t.Fatalf("Remove() returned error: %v", err)
+	}
+
+	if got.exit != (Exit{Code: 3}) {
+		t.Errorf("Stream() = %+v, want exit code 3", got.exit)
+	}
+	if !strings.Contains(got.output, "bye") {
+		t.Errorf("output = %q, want the shell's last line", got.output)
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("Stream() took %v: it waited for the background job", elapsed)
+	}
+}
+
+// TestStreamReportsAShellEndedByClose: closing a terminal ends its stream too,
+// and the sole wait for the process serves both.
+func TestStreamReportsAShellEndedByClose(t *testing.T) {
+	session := startScript(t, "echo ready; exec sleep 30", 0, 0)
+	out := &terminalOutput{}
+	exited := make(chan Exit, 1)
+	go func() { exited <- session.Stream(out.add) }()
+	out.waitFor(t, "ready")
+
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close() returned error: %v", err)
+	}
+	select {
+	case got := <-exited:
+		if got.Signal != "hangup" {
+			t.Errorf("Stream() = %+v, want the hangup", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stream() did not return after Close()")
+	}
+}
+
+// TestAnEndedSessionTakesCallsQuietly: the user can still be typing, or the
+// panel resizing, as the shell leaves. The exit is what gets reported.
+func TestAnEndedSessionTakesCallsQuietly(t *testing.T) {
+	session := startScript(t, "exit 0", 0, 0)
+	streamAll(t, session)
+
+	if _, err := session.Write([]byte("late\n")); err != nil {
+		t.Errorf("Write() after the exit returned error: %v", err)
+	}
+	if err := session.Resize(40, 120); err != nil {
+		t.Errorf("Resize() after the exit returned error: %v", err)
+	}
+	start := time.Now()
+	if err := session.Close(); err != nil {
+		t.Errorf("Close() after the exit returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Close() after the exit took %v", elapsed)
+	}
+}
+
+// TestWriteWhileTheShellIsLeaving: macOS refuses input the moment the shell is
+// gone, a little before its exit has been collected, so a write can fail in
+// between. Writing without a pause across the exit must never report that.
+func TestWriteWhileTheShellIsLeaving(t *testing.T) {
+	session := startScript(t, "stty -echo -icanon; echo ready; sleep 0.2; exit 0", 0, 0)
+	out := &terminalOutput{}
+	exited := make(chan Exit, 1)
+	go func() { exited <- session.Stream(out.add) }()
+	out.waitFor(t, "ready")
+
+	for {
+		if _, err := session.Write([]byte("x")); err != nil {
+			t.Fatalf("Write() as the shell left returned error: %v", err)
+		}
+		select {
+		case <-exited:
+			return
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+// TestWriteCarriesEveryByte: xterm.js reports the mouse in the original
+// encoding as raw bytes, up to 0xFF (#562 C3).
+func TestWriteCarriesEveryByte(t *testing.T) {
+	session := startScript(t, `stty raw -echo; echo ready; dd bs=1 count=128 2>/dev/null | od -An -v -tx1`, 0, 0)
+	out := &terminalOutput{}
+	done := make(chan struct{})
+	go func() { defer close(done); session.Stream(out.add) }()
+	out.waitFor(t, "ready")
+
+	var sent []byte
+	var want []string
+	for b := 0x80; b <= 0xff; b++ {
+		sent = append(sent, byte(b))
+		want = append(want, fmt.Sprintf("%02x", b))
+	}
+	if _, err := session.Write(sent); err != nil {
+		t.Fatalf("Write() returned error: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the program did not receive all 128 bytes; terminal shows %q", out.String())
+	}
+	_, dump, _ := strings.Cut(out.String(), "ready")
+	if got := strings.Join(strings.Fields(dump), " "); got != strings.Join(want, " ") {
+		t.Errorf("the program received %q, want %q", got, strings.Join(want, " "))
+	}
+}
+
+// TestResizeRacingCloseLeavesOtherTerminalsAlone: a closed terminal's
+// descriptor number goes to the next file opened, so a resize still under way
+// must not reach it (#562 D3). The window is a few instructions wide; the race
+// detector (go test -race) sees it every time.
+func TestResizeRacingCloseLeavesOtherTerminalsAlone(t *testing.T) {
+	requirePTY(t)
+	t.Setenv("SHELL", "/bin/sh")
+	for range 20 {
+		session, err := NewSession("", 0, 0)
+		if err != nil {
+			t.Fatalf("NewSession() returned error: %v", err)
+		}
+		resizing := make(chan struct{})
+		stop := make(chan struct{})
+		resized := make(chan struct{})
+		go func() {
+			defer close(resized)
+			_ = session.Resize(7, 7)
+			close(resizing)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = session.Resize(7, 7)
+				}
+			}
+		}()
+		<-resizing
+		if err := session.Close(); err != nil {
+			t.Fatalf("Close() returned error: %v", err)
+		}
+		master, slave, err := pty.Open()
+		if err != nil {
+			t.Fatalf("pty.Open() returned error: %v", err)
+		}
+		if err := setSize(master, 50, 60); err != nil {
+			t.Fatalf("setSize() returned error: %v", err)
+		}
+		close(stop)
+		<-resized
+		rows, cols, err := pty.Getsize(slave)
+		if err != nil {
+			t.Fatalf("Getsize() returned error: %v", err)
+		}
+		_ = slave.Close()
+		_ = master.Close()
+		if rows != 50 || cols != 60 {
+			t.Fatalf("a closed terminal's resize changed another one to %dx%d", rows, cols)
+		}
+	}
+}

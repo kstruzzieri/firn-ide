@@ -10,7 +10,7 @@ import (
 
 func TestNewSession(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -18,9 +18,6 @@ func TestNewSession(t *testing.T) {
 
 	if session.pty == nil {
 		t.Fatal("expected pty to be set")
-	}
-	if !session.running {
-		t.Fatal("expected session to be true")
 	}
 }
 
@@ -31,7 +28,7 @@ func TestNewSession(t *testing.T) {
 func TestNewSession_StartsInDir(t *testing.T) {
 	requirePTY(t)
 	dir := t.TempDir()
-	session, err := NewSession(dir)
+	session, err := NewSession(dir, 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession(dir) returned error: %v", err)
 	}
@@ -46,7 +43,7 @@ func TestNewSession_StartsInDir(t *testing.T) {
 // not break terminal creation — fall back to the process default.
 func TestNewSession_MissingDirFallsBack(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("/nonexistent/definitely/gone")
+	session, err := NewSession("/nonexistent/definitely/gone", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession(missing dir) returned error: %v", err)
 	}
@@ -59,7 +56,7 @@ func TestNewSession_MissingDirFallsBack(t *testing.T) {
 
 func TestSessionWriteRead(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -105,7 +102,7 @@ func TestSessionWriteRead(t *testing.T) {
 
 func TestSessionCloseGraceful(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -117,8 +114,8 @@ func TestSessionCloseGraceful(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Close() returned error: %v", err)
 	}
-	if session.running {
-		t.Fatal("expected running to be false after Close()")
+	if session.cmd.ProcessState == nil {
+		t.Fatal("the shell was not reaped by Close()")
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("graceful Close() took too long: %v", elapsed)
@@ -127,7 +124,7 @@ func TestSessionCloseGraceful(t *testing.T) {
 
 func TestSessionCloseTerminatesStubbornProcess(t *testing.T) {
 	requirePTY(t)
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
@@ -169,7 +166,7 @@ func TestNewSession_ZshBackspaceErasesWithoutParentTERM(t *testing.T) {
 	t.Setenv("SHELL", zsh)
 	unsetenv(t, "TERM", "COLORTERM", "ZDOTDIR", "USER_ZDOTDIR", "XDG_CACHE_HOME")
 
-	session, err := NewSession("")
+	session, err := NewSession("", 0, 0)
 	if err != nil {
 		t.Fatalf("NewSession() returned error: %v", err)
 	}
