@@ -7,14 +7,13 @@
 
 .spacer {
   flex: 1;
+  min-width: 0;
 }
 
-/* Shown while a terminal has focus. When room is short it shrinks before its
-   neighbours wrap. */
+/* Shown while a terminal has focus. It sits in the spacer, so it takes only the
+   room its neighbours leave. */
 .terminalExitHint {
   display: none;
-  flex: 0 1000 auto;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
