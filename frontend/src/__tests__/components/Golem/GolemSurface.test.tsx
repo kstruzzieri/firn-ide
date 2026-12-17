@@ -7,7 +7,7 @@
  * string with a host callback, and the nine explicit actions.
  */
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState, type ComponentType, type SVGProps } from 'react';
 import { GolemSurface, type GolemSurfaceActions } from '../../../components/Golem/GolemSurface';
 import { AlertCircleIcon, AlertTriangleIcon, WrenchIcon } from '../../../components/icons';
@@ -1004,5 +1004,197 @@ describe('GolemSurface chats', () => {
     });
     rerender(<Harness view={withAdopted} actions={actionsMock()} />);
     expect(chatRegion()).toHaveTextContent('Opened Background question');
+  });
+});
+
+describe('GolemSurface buttons that go away while focused (#747)', () => {
+  const chat = (over: Record<string, unknown> = {}) =>
+    baseView({
+      conversations: {
+        [identity.conversationId]: {
+          ...baseView().conversations[identity.conversationId],
+          ...over,
+        },
+      },
+    });
+  const run = (phase: string) => ({
+    activeRunId: RUN_A,
+    runs: { [RUN_A]: { identity: { ...identity, runId: RUN_A }, phase, lastSeq: 1 } },
+  });
+  const approval = (phase: string) => ({
+    ...run(phase),
+    pendingConsentTurn: {
+      identity: { ...identity, runId: RUN_A },
+      challenge: {
+        id: 'challenge-1',
+        identity: { ...identity, runId: RUN_A },
+        destination,
+        destinationDigest: destination.digest,
+        expiresAt: Date.now() + 60_000,
+      },
+    },
+  });
+  const background = (phase: string) =>
+    baseView({
+      conversations: {
+        ...baseView().conversations,
+        [other.conversationId]: {
+          ...baseView().conversations[identity.conversationId],
+          identity: other,
+          workspaceLabel: 'Backend',
+          activeRunId: RUN_BG,
+          runs: { [RUN_BG]: { identity: { ...other, runId: RUN_BG }, phase, lastSeq: 1 } },
+        },
+      },
+    });
+  const queued = (...ids: string[]) =>
+    chat({
+      queuedTurns: ids.map((queueId) => ({
+        queueId,
+        state: 'queued',
+        message: queueId,
+        contextRefs: [],
+      })),
+    });
+
+  const cases: [string, RegExp, GolemView, GolemView][] = [
+    ['Cancel', /cancel the current/i, chat(run('running')), chat(run('canceling'))],
+    // The request stays, disabled, while either answer is on its way.
+    ['Not now', /not now/i, chat(approval('needs-consent')), chat(approval('canceling'))],
+    ['Allow & send', /allow & send/i, chat(approval('needs-consent')), chat(approval('admitting'))],
+    ['Retry', /^retry$/i, chat({ lastFailedTurn: true }), chat(run('admitting'))],
+    ['Remove', /remove queued message 1/i, queued('q1'), queued()],
+    [
+      'a background Cancel',
+      /cancel the golem run in/i,
+      background('running'),
+      background('canceling'),
+    ],
+    ['a background run', /show the golem run in/i, background('running'), background('done')],
+  ];
+
+  it.each(cases)('%s hands focus to the message box', (_name, name, before, after) => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={before} actions={actions} />);
+    act(() => screen.getByRole('button', { name }).focus());
+    rerender(<Harness view={after} actions={actions} />);
+
+    expect(composer()).toHaveFocus();
+  });
+
+  it.each(cases)('%s leaves focus the user has moved alone', (_name, name, before, after) => {
+    const actions = actionsMock();
+    const shown = (view: GolemView) => (
+      <>
+        <button type="button">Editor</button>
+        <Harness view={view} actions={actions} />
+      </>
+    );
+    const { rerender } = render(shown(before));
+    act(() => screen.getByRole('button', { name }).focus());
+    const editor = screen.getByRole('button', { name: 'Editor' });
+    act(() => editor.focus());
+    rerender(shown(after));
+
+    expect(editor).toHaveFocus();
+  });
+
+  it('still hands focus on when the run ends while another app is in front', () => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={chat(run('running'))} actions={actions} />);
+    const cancel = screen.getByRole('button', { name: /cancel the current/i });
+    act(() => cancel.focus());
+    // The window losing focus blurs the button but leaves it the active element.
+    fireEvent.blur(cancel);
+    expect(cancel).toHaveFocus();
+    rerender(<Harness view={chat()} actions={actions} />);
+
+    expect(composer()).toHaveFocus();
+  });
+
+  it('leaves focus alone when the same update focuses something else', () => {
+    const actions = actionsMock();
+    const shown = (view: GolemView, dialog: boolean) => (
+      <>
+        {dialog && <input autoFocus aria-label="Dialog" />}
+        <Harness view={view} actions={actions} />
+      </>
+    );
+    const { rerender } = render(shown(chat(run('running')), false));
+    act(() => screen.getByRole('button', { name: /cancel the current/i }).focus());
+    rerender(shown(chat(), true));
+
+    expect(screen.getByRole('textbox', { name: 'Dialog' })).toHaveFocus();
+  });
+
+  it('leaves focus on the page when the user put it there', () => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={chat(run('running'))} actions={actions} />);
+    const cancel = screen.getByRole('button', { name: /cancel the current/i });
+    act(() => cancel.focus());
+    act(() => cancel.blur());
+    rerender(<Harness view={chat()} actions={actions} />);
+
+    expect(document.body).toHaveFocus();
+  });
+
+  it('leaves focus alone when the button that went away never had it', () => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={chat(run('running'))} actions={actions} />);
+    fireEvent.click(screen.getByRole('button', { name: /cancel the current/i }));
+    rerender(<Harness view={chat(run('canceling'))} actions={actions} />);
+
+    expect(document.body).toHaveFocus();
+  });
+
+  it('keeps focus on a Cancel that is still there', () => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={chat(run('running'))} actions={actions} />);
+    const cancel = screen.getByRole('button', { name: /cancel the current/i });
+    act(() => cancel.focus());
+    rerender(<Harness view={chat({ ...run('running'), queuedTurns: [] })} actions={actions} />);
+
+    expect(cancel).toHaveFocus();
+  });
+
+  it('hands focus to the transcript when the chat is read-only', () => {
+    const homeId = 'conv-home';
+    const home = {
+      ...baseView().conversations[identity.conversationId],
+      identity: { repoEpoch: 8, workspaceId: 'frontend', conversationId: homeId },
+    };
+    const readOnly = (phase: string) =>
+      baseView({
+        hydratedIdentity: home.identity,
+        homeConversationId: homeId,
+        conversations: {
+          ...chat(run(phase)).conversations,
+          [homeId]: home,
+        },
+      });
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={readOnly('running')} actions={actions} />);
+    act(() => screen.getByRole('button', { name: /cancel the current/i }).focus());
+    rerender(<Harness view={readOnly('canceling')} actions={actions} />);
+
+    expect(composer()).toBeDisabled();
+    expect(screen.getByRole('region', { name: 'Golem transcript' })).toHaveFocus();
+  });
+
+  // The message box takes focus while Enter may still be down from the press.
+  it('does not send the draft on a held Enter', () => {
+    const actions = actionsMock();
+    render(
+      <Harness
+        view={chat(run('canceling'))}
+        actions={actions}
+        initialDrafts={{ [identity.conversationId]: 'mid-thought' }}
+      />
+    );
+    fireEvent.keyDown(composer(), { key: 'Enter', repeat: true });
+    expect(actions.send).not.toHaveBeenCalled();
+    expect(composer()).toHaveValue('mid-thought');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(actions.send).toHaveBeenCalledWith(identity.conversationId, 'mid-thought');
   });
 });
