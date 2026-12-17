@@ -288,7 +288,9 @@ func (a *App) commitTerminalMove(move uint64) error {
 	a.saveTerminalPreference()
 	switch {
 	case docked:
-		if handle = asLiveWindow(handle); handle != nil {
+		// Out of sight at once, for it closes a moment later. A full-screen one
+		// would leave its space behind.
+		if handle = asLiveWindow(handle); handle != nil && !handle.IsFullscreen() {
 			handle.Hide()
 		}
 		a.focusMainWindow()

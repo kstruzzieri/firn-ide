@@ -85,6 +85,8 @@ let move: Move | null = null;
 const early: Message[] = [];
 // The last list the terminal window reported, for a window that is lost.
 let known: SessionList = { sessions: [], activeId: null, closing: [] };
+// Done once the shells of a lost window have their terminals again.
+let recovered: Promise<void> = Promise.resolve();
 
 const stateNow = () => useTerminalStore.getState().windowState;
 const isCurrent = (candidate: Move) => move === candidate && !candidate.done;
@@ -129,7 +131,7 @@ export function applyState(
     if (move.sending === away) void finishMove(move, state);
     else callOffMove(move);
   } else if (state.lost && !page.satellite) {
-    void recover(state);
+    recovered = recover(state);
   } else if (last.revision < 0 && away) {
     // The main window's page started over, in development, with the terminals
     // in their own window.
@@ -168,7 +170,7 @@ async function send(current: Move) {
   useTerminalStore.setState({ locked: true });
   try {
     await Promise.race([
-      newSessionSettled(),
+      Promise.all([recovered, newSessionSettled()]),
       new Promise((_, reject) =>
         setTimeout(() => reject(new Error('A new terminal is still starting.')), NEW_SESSION_WAIT)
       ),
@@ -292,9 +294,7 @@ async function recover(state: TerminalWindowState) {
   dropReceived();
   holdOutput();
   try {
-    const shells = await ListTerminals();
-    if (stateNow().revision !== state.revision) return;
-    recoverSessions(shells ?? [], known);
+    recoverSessions((await ListTerminals()) ?? [], known);
     page.arrived(state);
   } catch (err) {
     resumeOutput();

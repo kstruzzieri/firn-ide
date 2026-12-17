@@ -410,6 +410,21 @@ func TestTerminalHandoverDoesNotWaitForever(t *testing.T) {
 	}
 }
 
+// Hiding a full-screen window leaves its space behind, black.
+func TestFullScreenTerminalWindowIsClosedWithoutHidingIt(t *testing.T) {
+	h := newTerminalHarness(t)
+	h.docking()
+	satellite := h.satellite()
+	satellite.mu.Lock()
+	satellite.fullscreen = true
+	satellite.mu.Unlock()
+	h.must(h.post(h.mainCtx(), "installed", `null`))
+	h.must(h.post(ctxForWindow(satellite), "rest", `{}`))
+	if satellite.countOf("hide") != 0 || satellite.countOf("close") != 1 {
+		t.Fatalf("native calls = %v, want it closed and never hidden", satellite.recorded())
+	}
+}
+
 func TestTerminalWindowThatCannotOpen(t *testing.T) {
 	h := newTerminalHarness(t)
 	h.failFactoryOnce()

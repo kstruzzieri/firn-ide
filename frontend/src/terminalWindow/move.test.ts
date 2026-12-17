@@ -269,6 +269,30 @@ it('brings the shells back under their names when the window is lost', async () 
   expect(ide.getState().toast?.message).toContain('The terminal window was lost');
 });
 
+it('takes along the shells it is still bringing back when the terminals move again', async () => {
+  const { id } = await newTerminal();
+  await undock();
+  // Go's list waits for a shell that was being started in the lost window.
+  const list = main.calls.ListTerminals.getMockImplementation()!;
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  main.calls.ListTerminals.mockImplementation(async () => {
+    await held;
+    return list();
+  });
+  go.lost();
+  await waitFor(() => expect(main.calls.ListTerminals).toHaveBeenCalled());
+  mainPage.undockTerminals();
+  await waitFor(() => expect(phaseOf(main)).toBe('moving'));
+  go.posted = [];
+  answer();
+  const window = await arrivedIn(() => go.satellite, 'main: rest');
+  expect(titlesOf(window)).toEqual(['Terminal 1']);
+  go.print(id, 'still running');
+  await settle();
+  expect(linesOf(window.show(id, window.panel()))).toContain('still running');
+});
+
 it('refreshes Git in the main window for a command that ends in the other', async () => {
   const scheduleRefresh = jest.fn();
   git.setState({ scheduleRefresh });
