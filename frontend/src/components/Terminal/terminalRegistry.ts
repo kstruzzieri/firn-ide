@@ -688,13 +688,15 @@ export async function giveUpSessions(): Promise<Record<string, TerminalInput[]>>
   output = 'ignore';
   held = [];
   const opened = [...retainedTerminals];
-  const rest = await Promise.all(
+  const rest = Promise.all(
     opened.map(async ([id, { input }]) => [id, await input.stop()] as const)
   );
+  // Retire these views before waiting for writes. If the other window crashes
+  // meanwhile, recovery can already have installed new views for the same IDs.
   earlyEvents.clear();
   closedSessionIds.clear();
   useTerminalStore.setState({ terminalSessions: [], activeTerminalSessionId: null });
-  return Object.fromEntries(rest);
+  return Object.fromEntries(await rest);
 }
 
 /**

@@ -340,6 +340,47 @@ it('brings the shells back under their names when the window is lost', async () 
   expect(ide.getState().toast?.message).toContain('The terminal window was lost');
 });
 
+it.each(['during', 'after'] as const)(
+  'ignores a write from the old move that finishes %s crash recovery',
+  async (when) => {
+    const { id, term } = await newTerminal();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    main.calls.WriteTerminal.mockReturnValueOnce(pending);
+    term.input('blocked write');
+    mainPage.undockTerminals();
+    await waitFor(() => expect(phaseOf(main)).toBe('undocked'));
+    expect(go.posted).not.toContain('main: rest');
+
+    const list = main.calls.ListTerminals.getMockImplementation()!;
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    main.calls.ListTerminals.mockImplementationOnce(async () => {
+      await held;
+      return list();
+    });
+    go.lost();
+    await waitFor(() => expect(main.calls.ListTerminals).toHaveBeenCalled());
+    if (when === 'during') {
+      finish();
+      await settle();
+      expect(stateOf(main).locked).toBe(true);
+    }
+    answer();
+    await waitFor(() => expect(stateOf(main).locked).toBe(false));
+    if (when === 'after') {
+      finish();
+      await settle();
+    }
+
+    expect(stateOf(main).activeTerminalSessionId).toBe(id);
+    expect(go.posted).not.toContain('main: rest');
+    main.show(id, main.panel()).input('after recovery');
+    await settle();
+    expect(main.typed(id)).toBe('after recovery');
+  }
+);
+
 it('keeps asking for the shells of a lost window until it gets them', async () => {
   const { id } = await newTerminal();
   await undock();

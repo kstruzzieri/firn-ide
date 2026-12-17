@@ -310,7 +310,9 @@ async function finishMove(current: Move, state: TerminalWindowState) {
   if (current.sending) {
     page.left(state);
     const rest = await giveUpSessions();
-    if (move === current) move = null;
+    // A lost window may already have started recovery or another move.
+    if (move !== current) return;
+    move = null;
     useTerminalStore.setState({ locked: false });
     // Go tells the other window itself if this does not reach it.
     await post('rest', rest).catch(() => {});
