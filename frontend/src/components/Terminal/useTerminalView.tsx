@@ -65,6 +65,12 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
   useEffect(
     () =>
       useTerminalStore.subscribe((state, prev) => {
+        // Forgotten with its terminal, which can come back from another window.
+        if (state.terminalSessions !== prev.terminalSessions) {
+          setLastExit((last) =>
+            last && state.terminalSessions.some(({ id }) => id === last.id) ? last : null
+          );
+        }
         const id = state.lastEndedTerminalSessionId;
         if (id === prev.lastEndedTerminalSessionId) return;
         const session = state.terminalSessions.find((candidate) => candidate.id === id);
@@ -206,9 +212,7 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
   // Keyed, so two ends that read the same are still two announcements.
   const status = (
     <div role="status" className={styles.srOnly}>
-      {lastExit && terminalSessions.some(({ id }) => id === lastExit.id) && (
-        <span key={lastExit.id}>{lastExit.text}</span>
-      )}
+      {lastExit && <span key={lastExit.id}>{lastExit.text}</span>}
     </div>
   );
 

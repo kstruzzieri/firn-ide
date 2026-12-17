@@ -312,7 +312,8 @@ function listen(opened: OpenedTerminal, sessionId: string) {
     }
     opened.through = event.seq;
     if ('exit' in event) {
-      endTerminal(opened, sessionId, event.exit);
+      // It can be known already, for a terminal that was brought back.
+      if (!findSession(sessionId)?.ended) endTerminal(opened, sessionId, event.exit);
     } else {
       opened.tail.add(event.data);
       opened.term.write(event.data);
@@ -565,8 +566,9 @@ export interface SessionList {
 export interface MovedSession {
   id: string;
   title: string;
-  // The last event the copy has.
-  through: number;
+  // The last event the copy has. Null if it has none, and cannot tell which were
+  // before it: the terminal was brought back without its output.
+  through: number | null;
   copy: TerminalCopy;
 }
 
@@ -609,7 +611,7 @@ export async function copySession(id: string): Promise<MovedSession> {
   return {
     id,
     title: session.title,
-    through: opened.through ?? 0,
+    through: opened.through,
     copy: copyTerminal(term, serializer, shellIntegration, opened.tail.toString()),
   };
 }
@@ -630,9 +632,11 @@ export async function receiveSession({ id, through, copy }: MovedSession) {
 /** Names a received terminal that misses output between its copy and what was held. */
 export function findHole(titles: SessionList['sessions']): string | null {
   for (const [id, { through }] of received) {
-    let next = (through ?? 0) + 1;
+    let next = through === null ? null : through + 1;
     for (const [sessionId, { seq }] of held) {
-      if (sessionId !== id || seq < next) continue;
+      if (sessionId !== id) continue;
+      next ??= seq;
+      if (seq < next) continue;
       if (seq > next) return titles.find((session) => session.id === id)?.title ?? id;
       next += 1;
     }

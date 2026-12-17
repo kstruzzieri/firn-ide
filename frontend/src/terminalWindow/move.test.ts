@@ -226,6 +226,72 @@ it('stays where it is when output goes missing on the way, and says so', async (
   expect(stateOf(main).locked).toBe(false);
 });
 
+it('fetches a copy again that did not come through, and gives up when it never does', async () => {
+  const { id, term } = await newTerminal();
+  go.print(id, 'one\r\n');
+  let failures = 2;
+  go.failFetch = (kind) => kind === 'copy' && failures-- > 0;
+  const window = await undock();
+  expect(linesOf(window.show(id, window.panel()))[0]).toBe('one');
+  await dock();
+
+  go.failFetch = (kind) => kind === 'copy';
+  mainPage.undockTerminals();
+  await waitFor(() => expect(ide.getState().toast?.message).toContain('Load failed'));
+  await settle();
+  expect(phaseOf(main)).toBe('docked');
+  expect(titlesOf(main)).toEqual(['Terminal 1']);
+  expect(stateOf(main).locked).toBe(false);
+  expect(term).toBeDefined();
+});
+
+it('takes input again when what was still waiting to be sent does not come through', async () => {
+  const { id } = await newTerminal();
+  go.failFetch = (kind) => kind === 'rest';
+  const window = await undock();
+  const term = window.show(id, window.panel());
+  await waitFor(() => expect(stateOf(window).notice).toContain('Input typed during the move'));
+  term.input('typed there');
+  await settle();
+  expect(window.typed(id)).toBe('typed there');
+  expect(window.calls.ResizeTerminal).toHaveBeenCalled();
+});
+
+it('says how much history it kept, when that was not all', async () => {
+  await newTerminal();
+  const passOn = main.calls.PostTerminalWindowMessage.getMockImplementation()!;
+  main.calls.PostTerminalWindowMessage.mockImplementation(async (message) => {
+    if (message.kind === 'copy') message.payload.copy.kept = 250;
+    return passOn(message);
+  });
+  const window = await undock();
+  expect(stateOf(window).notice).toBe(
+    'Terminal 1 was too large to move whole. It kept its last 250 lines of history.'
+  );
+});
+
+it('stops saying that it is busy when a move gets nowhere', async () => {
+  jest.useFakeTimers();
+  try {
+    // A page that never gets the list of what is coming.
+    const stuck = loadPage((require) => {
+      satellitePage = require('../../terminalWindow/satellitePage');
+    });
+    pages.push(stuck);
+    const moving = { ...go.state, phase: 'moving', move: 1, revision: 5 };
+    stuck.calls.AttachTerminalWindow.mockResolvedValue({ state: moving, workspace: null });
+    satellitePage.startSatellitePage();
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    const beats = stuck.calls.PostTerminalWindowMessage.mock.calls.filter(
+      ([{ kind }]) => kind === 'alive'
+    );
+    expect(beats.length).toBeGreaterThan(10);
+    expect(beats.length).toBeLessThan(40); // then Go's deadline runs out
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('goes on in its own window when docking is called off', async () => {
   const { id } = await newTerminal();
   const window = await undock();
@@ -267,6 +333,48 @@ it('brings the shells back under their names when the window is lost', async () 
   expect(stateOf(main).terminalSessions[1].ended?.exitCode).toBe(3);
   expect(ide.getState().activeTerminalTab).toBe('terminal');
   expect(ide.getState().toast?.message).toContain('The terminal window was lost');
+});
+
+it('keeps asking for the shells of a lost window until it gets them', async () => {
+  const { id } = await newTerminal();
+  await undock();
+  let failures = 2;
+  const list = main.calls.ListTerminals.getMockImplementation()!;
+  main.calls.ListTerminals.mockImplementation(async () => {
+    if (failures-- > 0) throw new Error('Load failed');
+    return list();
+  });
+  go.lost();
+  await waitFor(() => expect(ide.getState().toast?.message).toContain('Load failed'));
+  // A new terminal now would be lost when the others come back.
+  main.registry.createSession(main.panel(), () => false);
+  expect(main.calls.CreateTerminal).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(titlesOf(main)).toEqual(['Terminal 1']), { timeout: 5000 });
+  expect(stateOf(main)).toMatchObject({ locked: false, focusWanted: false });
+  expect(id).toBe('term-1');
+}, 10_000);
+
+it('gives focus to the terminal when the user docks it without its window', async () => {
+  await newTerminal();
+  await undock();
+  mainPage.dockTerminalsAnyway();
+  await waitFor(() => expect(titlesOf(main)).toEqual(['Terminal 1']));
+  expect(stateOf(main).focusWanted).toBe(true);
+});
+
+it('moves a quiet shell it brought back without inventing a gap', async () => {
+  const { id } = await newTerminal();
+  await undock();
+  for (const line of ['a', 'b', 'c']) go.print(id, `${line}\r\n`);
+  await settle();
+  go.lost();
+  await waitFor(() => expect(titlesOf(main)).toEqual(['Terminal 1']));
+  await settle();
+  const window = await undock();
+  go.print(id, 'and then this');
+  await settle();
+  const lines = linesOf(window.show(id, window.panel())).filter(Boolean);
+  expect(lines).toEqual(['[Earlier output was lost with the terminal window]', 'and then this']);
 });
 
 it('takes along the shells it is still bringing back when the terminals move again', async () => {

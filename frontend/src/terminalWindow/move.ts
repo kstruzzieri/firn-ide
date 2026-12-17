@@ -18,6 +18,7 @@ import {
 import type { TerminalInput } from '../components/Terminal/inputQueue';
 import { useTerminalStore, type TerminalWindowState } from '../stores/terminalStore';
 import {
+  FetchTerminalWindowPayload,
   GetTerminalWindowState,
   ListTerminals,
   PostTerminalWindowMessage,
@@ -38,8 +39,13 @@ import { EventsOn } from '../wails/runtime';
 const STATE_EVENT = 'terminal:window-state';
 const MESSAGE_EVENT = 'terminal:window-message';
 
-// Go gives up on a terminal window it has not heard from for 10 seconds.
+// Go gives up on a terminal window it has not heard from for 10 seconds. A move
+// that gets nowhere in a minute is given up too.
 const ALIVE_INTERVAL = 2000;
+const ALIVE_LIMIT = 30;
+// A call can fail on its way to Go or back.
+const FETCH_TRIES = 3;
+const RETRY_WAIT = 1000;
 // A terminal can be asked for just before a move, and its shell waits for the
 // user's login environment.
 const NEW_SESSION_WAIT = 8000;
@@ -74,9 +80,13 @@ interface Move {
   done: boolean;
   // The input the other window had not sent, if it came before Go's word that
   // the move happened.
-  rest: Record<string, TerminalInput[]> | null;
+  rest: Rest | null;
+  // What to say about copies that do not have all of their history.
+  shortened: string[];
   alive: ReturnType<typeof setInterval> | undefined;
 }
+
+type Rest = Record<string, TerminalInput[]>;
 
 let page: MovePage;
 let move: Move | null = null;
@@ -90,6 +100,7 @@ let recovered: Promise<void> = Promise.resolve();
 
 const stateNow = () => useTerminalStore.getState().windowState;
 const isCurrent = (candidate: Move) => move === candidate && !candidate.done;
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Sends a message of the move this page is in. */
 export function post(kind: string, payload: unknown = null): Promise<void> {
@@ -153,12 +164,21 @@ function beginMove(number: number, sending: boolean) {
     drawing: Promise.resolve(),
     done: false,
     rest: null,
-    alive: page.satellite
-      ? setInterval(() => void post('alive').catch(() => {}), ALIVE_INTERVAL)
-      : undefined,
+    shortened: [],
+    alive: page.satellite ? keepAlive() : undefined,
   };
   if (sending) void send(move);
   else holdOutput();
+}
+
+function keepAlive() {
+  let beats = 0;
+  const alive = setInterval(() => {
+    beats += 1;
+    if (beats > ALIVE_LIMIT) clearInterval(alive);
+    else void post('alive').catch(() => {});
+  }, ALIVE_INTERVAL);
+  return alive;
 }
 
 function endMove() {
@@ -200,6 +220,17 @@ async function abort(current: Move, err: unknown) {
   }
 }
 
+// Go sends the number of a payload that may be large, and keeps it to be fetched.
+async function fetchPayload<T>(number: unknown): Promise<T> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return (await FetchTerminalWindowPayload(number as number)) as T;
+    } catch (err) {
+      if (tries === FETCH_TRIES) throw err;
+    }
+  }
+}
+
 function receiveMessage(message: Message) {
   const state = stateNow();
   if (!isMoveKind(message.kind)) {
@@ -210,32 +241,48 @@ function receiveMessage(message: Message) {
   if (message.move > state.move) early.push(message);
   if (message.move !== state.move || !move || move.sending) return;
   const current = move;
-  switch (message.kind) {
-    case 'list':
-      current.list = message.payload as SessionList;
+  // One at a time, in the order they came.
+  current.drawing = current.drawing.then(() =>
+    message.kind === 'rest'
+      ? receiveRest(current, message.payload)
+      : receivePart(current, message.kind, message.payload)
+  );
+}
+
+async function receivePart(current: Move, kind: string, number: unknown) {
+  if (!isCurrent(current)) return;
+  try {
+    if (kind === 'list') {
+      current.list = await fetchPayload<SessionList>(number);
       current.missing = new Set(current.list.sessions.map(({ id }) => id));
-      void confirmArrival(current);
-      break;
-    case 'copy': {
-      const copied = message.payload as MovedSession;
-      // One at a time, in the order they came.
-      current.drawing = current.drawing.then(async () => {
-        if (!isCurrent(current)) return;
-        try {
-          await receiveSession(copied);
-          current.missing.delete(copied.id);
-          await confirmArrival(current);
-        } catch (err) {
-          await abort(current, err);
-        }
-      });
-      break;
+    } else {
+      const moved = await fetchPayload<MovedSession>(number);
+      if (!isCurrent(current)) return;
+      await receiveSession(moved);
+      current.missing.delete(moved.id);
+      const { kept } = moved.copy;
+      if (kept !== undefined) {
+        current.shortened.push(
+          `${moved.title} was too large to move whole. It kept its last ${kept} lines of history.`
+        );
+      }
     }
-    case 'rest':
-      current.rest = message.payload as Record<string, TerminalInput[]>;
-      if (current.done) releaseRest(current);
-      break;
+    await confirmArrival(current);
+  } catch (err) {
+    await abort(current, err);
   }
+}
+
+// The terminals take input either way: what was waiting may be lost, and what
+// comes next must not be.
+async function receiveRest(current: Move, number: unknown) {
+  try {
+    current.rest = await fetchPayload<Rest>(number);
+  } catch (err) {
+    current.rest = {};
+    page.say(`Input typed during the move may be lost: ${errorText(err)}`);
+  }
+  if (current.done) releaseRest(current);
 }
 
 const isMoveKind = (kind: string) => kind === 'list' || kind === 'copy' || kind === 'rest';
@@ -269,6 +316,7 @@ async function finishMove(current: Move, state: TerminalWindowState) {
   }
   installSessions(current.list ?? { sessions: [], activeId: null, closing: [] });
   page.arrived(state);
+  if (current.shortened.length > 0) page.say(current.shortened.join(' '));
   if (current.rest) releaseRest(current);
 }
 
@@ -293,11 +341,21 @@ async function recover(state: TerminalWindowState) {
   endMove();
   dropReceived();
   holdOutput();
-  try {
-    recoverSessions((await ListTerminals()) ?? [], known);
-    page.arrived(state);
-  } catch (err) {
-    resumeOutput();
-    page.say(`The terminals could not be brought back: ${errorText(err)}`);
+  // A terminal made now would be lost when the others come back.
+  useTerminalStore.setState({ locked: true });
+  let shells: Awaited<ReturnType<typeof ListTerminals>> | null = null;
+  for (let tries = 1; shells === null; tries += 1) {
+    try {
+      shells = (await ListTerminals()) ?? [];
+    } catch (err) {
+      if (tries === 1) {
+        page.say(`The terminals are not back yet. Firn is still trying: ${errorText(err)}`);
+      }
+      await wait(RETRY_WAIT);
+    }
   }
+  recoverSessions(shells, known);
+  // A move that is waiting for this has its own lock.
+  if (!move) useTerminalStore.setState({ locked: false });
+  page.arrived(state);
 }

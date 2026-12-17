@@ -25,6 +25,7 @@
   "DetectWorkspaces",
   "DockTerminalWindow",
   "FocusGolemWindow",
+  "FetchTerminalWindowPayload",
   "FocusTerminalWindow",
   "GetAllRunProfiles",
   "GetGolemSettings",

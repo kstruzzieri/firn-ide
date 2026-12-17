@@ -324,6 +324,21 @@ it('moves a window with no terminals', async () => {
   expect(to.store.getState().terminalSessions).toEqual([]);
 });
 
+it('draws the end of a shell once when it ends while its terminal is brought back', async () => {
+  to.registry.recoverSessions([{ termId: 'term-1', ended: true, exitCode: 3, signal: '' }], {
+    sessions: [],
+    activeId: null,
+    closing: [],
+  });
+  const term = to.show('term-1', to.panel());
+  await settle();
+  // Go lists the exit a moment before it sends it.
+  to.receive('terminal:exit', { termId: 'term-1', seq: 9, exitCode: 3, signal: '' });
+  await settle();
+  expect(linesOf(term).filter((line) => line.includes('exited'))).toHaveLength(1);
+  expect(to.store.getState().lastEndedTerminalSessionId).toBeNull();
+});
+
 it('brings terminals back without their output when their window is lost', async () => {
   const info = (termId: string, ended = false, exitCode = 0) => ({
     termId,

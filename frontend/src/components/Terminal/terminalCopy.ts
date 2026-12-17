@@ -15,16 +15,21 @@ export interface TerminalCopy {
   rest: string;
   // The start of the escape sequence the output was cut in, if it was.
   tail: string;
-  savedCursor: SavedCursor | null;
+  // Of the normal screen and the full-screen program's.
+  cursors: { normal: Cursor; alt: Cursor };
   marks: SavedMarks;
   // How many lines of history it has, when it could not have them all.
   kept?: number;
 }
 
-// From the bottom screen's first line, because a copy can have less history.
-interface SavedCursor {
+// Where a screen's cursor is, and the place and colors saved for a program to
+// return to. savedRow counts from the screen's first line, because a copy can
+// have less history.
+interface Cursor {
   x: number;
-  row: number;
+  y: number;
+  savedX: number;
+  savedRow: number;
   fg: number;
   bg: number;
 }
@@ -41,17 +46,19 @@ interface Core {
     decPrivateModes: { cursorStyle?: 'block' | 'underline' | 'bar'; cursorBlink?: boolean };
   };
   coreMouseService: { activeEncoding: string };
-  buffer: {
-    x: number;
-    y: number;
-    ybase: number;
-    scrollTop: number;
-    scrollBottom: number;
-    savedX: number;
-    savedY: number;
-    savedCurAttrData: { fg: number; bg: number };
-  };
+  buffers: { normal: CoreBuffer; alt: CoreBuffer; active: CoreBuffer };
   _charsetService: { glevel: number; _charsets: (Record<string, string> | undefined)[] };
+}
+
+interface CoreBuffer {
+  x: number;
+  y: number;
+  ybase: number;
+  scrollTop: number;
+  scrollBottom: number;
+  savedX: number;
+  savedY: number;
+  savedCurAttrData: { fg: number; bg: number };
 }
 
 const coreOf = (term: XTerm) => (term as unknown as { _core: Core })._core;
@@ -95,17 +102,12 @@ export class OutputTail {
 
 // The state the add-on leaves out, as sequences that set it.
 function extraState(term: XTerm): string {
-  const { coreService, coreMouseService, buffer, _charsetService: charsets } = coreOf(term);
+  const { coreService, coreMouseService, buffers, _charsetService: charsets } = coreOf(term);
   let state = '';
 
-  const { scrollTop, scrollBottom } = buffer;
-  const { originMode } = term.modes;
-  const margins = scrollTop !== 0 || scrollBottom !== term.rows - 1;
-  if (margins) state += `\x1b[${scrollTop + 1};${scrollBottom + 1}r`;
-  // Setting the margins, or origin mode as the add-on does, moves the cursor.
-  if (margins || originMode) {
-    const row = buffer.y - (originMode ? scrollTop : 0);
-    state += `\x1b[${row + 1};${buffer.x + 1}H`;
+  const { scrollTop, scrollBottom } = buffers.active;
+  if (scrollTop !== 0 || scrollBottom !== term.rows - 1) {
+    state += `\x1b[${scrollTop + 1};${scrollBottom + 1}r`;
   }
 
   const encoding = { SGR: 1006, SGR_PIXELS: 1016 }[coreMouseService.activeEncoding];
@@ -127,11 +129,18 @@ function extraState(term: XTerm): string {
   return state;
 }
 
-function savedCursor(term: XTerm): SavedCursor | null {
-  const { savedX, savedY, savedCurAttrData, ybase } = coreOf(term).buffer;
-  if (savedX === 0 && savedY === 0) return null;
+function cursorOf({ x, y, ybase, savedX, savedY, savedCurAttrData }: CoreBuffer): Cursor {
   const { fg, bg } = savedCurAttrData;
-  return { x: savedX, row: savedY - ybase, fg, bg };
+  return { x, y, savedX, savedRow: savedY - ybase, fg, bg };
+}
+
+function placeCursor(buffer: CoreBuffer, { x, y, savedX, savedRow, fg, bg }: Cursor) {
+  buffer.x = x;
+  buffer.y = y;
+  buffer.savedX = savedX;
+  buffer.savedY = buffer.ybase + savedRow;
+  buffer.savedCurAttrData.fg = fg;
+  buffer.savedCurAttrData.bg = bg;
 }
 
 /**
@@ -155,13 +164,14 @@ export function copyTerminal(
     // here it would color the start of the full-screen program's screen, and
     // come back when that program ends.
     const reset = term.buffer.active.type === 'alternate' ? '\x1b[0m' : '';
+    const { normal: normalScreen, alt } = coreOf(term).buffers;
     return {
       rows: term.rows,
       cols: term.cols,
       normal,
       rest: reset + serializer.serialize({ scrollback }).slice(normal.length) + extraState(term),
       tail,
-      savedCursor: savedCursor(term),
+      cursors: { normal: cursorOf(normalScreen), alt: cursorOf(alt) },
       marks: shell.save(),
     };
   };
@@ -181,13 +191,10 @@ export async function drawCopy(term: XTerm, shell: ShellIntegration, copy: Termi
   // screen that is showing.
   term.write(copy.normal, () => shell.restore(copy.marks));
   await new Promise<void>((resolve) => term.write(copy.rest + copy.tail, resolve));
-  if (!copy.savedCursor) return;
-  const { buffer } = coreOf(term);
-  const { x, row, fg, bg } = copy.savedCursor;
-  buffer.savedX = x;
-  buffer.savedY = buffer.ybase + row;
-  // Set by hand: the sequence that saves a cursor saves it with the style in
-  // force now.
-  buffer.savedCurAttrData.fg = fg;
-  buffer.savedCurAttrData.bg = bg;
+  // By hand. The add-on moves the cursor there step by step, and is one column off
+  // after a line as wide as the screen; margins and origin mode move it too. And
+  // the sequence that saves a cursor saves it with the style in force now.
+  const { normal, alt } = coreOf(term).buffers;
+  placeCursor(normal, copy.cursors.normal);
+  placeCursor(alt, copy.cursors.alt);
 }

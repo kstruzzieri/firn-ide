@@ -32,6 +32,9 @@ export class FakeGo {
   lose: (page: Page, name: string) => boolean = () => false;
   /** How far each window is behind, in milliseconds. */
   lag = { main: 4, satellite: 0 };
+  /** Fails a page's fetch of a payload, as many times as it says so. */
+  failFetch: (kind: string) => boolean = () => false;
+  private payloads: Array<{ kind: string; data: unknown }> = [];
   private nextId = 1;
 
   constructor(
@@ -47,6 +50,11 @@ export class FakeGo {
     calls.PostTerminalWindowMessage.mockImplementation(async (message: Message) =>
       this.post(satellite, JSON.parse(JSON.stringify(message)))
     );
+    calls.FetchTerminalWindowPayload.mockImplementation(async (number: number) => {
+      const { kind, data } = this.payloads[number];
+      if (this.failFetch(kind)) throw new Error('Load failed');
+      return data;
+    });
     calls.DockTerminalWindow.mockImplementation(async (force: boolean) => {
       if (force) this.lost();
       else if (this.state.phase === 'undocked') this.begin('docking');
@@ -156,6 +164,12 @@ export class FakeGo {
     if (['list', 'copy', 'installed', 'abort'].includes(kind) && !moving) {
       throw new Error(`${kind} in phase ${phase}`);
     }
-    (satellite ? this.main : this.satellite)?.receive('terminal:window-message', message);
+    const to = satellite ? this.main : this.satellite;
+    if (!['list', 'copy', 'rest'].includes(kind)) {
+      to?.receive('terminal:window-message', message);
+      return;
+    }
+    const number = this.payloads.push({ kind, data: payload }) - 1;
+    to?.receive('terminal:window-message', { ...message, payload: number });
   }
 }

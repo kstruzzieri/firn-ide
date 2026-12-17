@@ -13,6 +13,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as json$0 from "../encoding/json/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as ai$0 from "./internal/ai/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -291,6 +294,15 @@ export function DetectWorkspaces(repoPath: string): $CancellablePromise<workspac
  */
 export function DockTerminalWindow(force: boolean): $CancellablePromise<void> {
     return $Call.ByID(265291382, force);
+}
+
+/**
+ * FetchTerminalWindowPayload returns a payload one of the pages was sent the
+ * number of. It can be fetched again, if it was lost on its way.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function FetchTerminalWindowPayload($number: number): $CancellablePromise<json$0.RawMessage> {
+    return $Call.ByID(2591766855, $number);
 }
 
 /**

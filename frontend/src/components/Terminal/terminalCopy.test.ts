@@ -129,7 +129,12 @@ it('keeps up with a sequence that goes on and on', () => {
 // visual selection, then back to the prompt. Moved at any point, it has to look
 // and go on as if it had never moved.
 it('moves a session at any point without a trace', async () => {
-  const { output } = recording;
+  const bar = '#'.repeat(recording.cols);
+  const output =
+    recording.output +
+    // Lines as wide as the screen, written over as a progress display does, on
+    // the normal screen and on a full-screen program's.
+    `\r\n${bar}\r50%\r\n${bar}\x1b[?1049h\x1b[H${bar}\rback${bar}\x1b[?1049l\r\n${bar}\x1b[31mred\r\n$ `;
   const stayed = open();
   write(stayed, output);
   const end = look(stayed);
@@ -168,6 +173,20 @@ it.each([
   ['line drawing', '\x1b(0lqq', 'qk\x1b(B ok', ['┌───┐ ok']],
   ['line drawing in the second set', '\x1b)0\x0eqq', 'q\x0fq', ['───q']],
   ['a saved cursor', 'ab\x1b7\r\n\r\nzz', '\x1b8CD', ['abCD', 'zz']],
+  // A line as wide as the screen leaves the cursor past its end.
+  [
+    'a full line that is being written over',
+    `${'0'.repeat(20)}\rHello`,
+    'X',
+    ['HelloX00000000000000'],
+  ],
+  ['the end of a full line', '0'.repeat(20), 'X', ['0'.repeat(20), 'X']],
+  [
+    'a full line under a full-screen program',
+    `${'0'.repeat(20)}\rHello\x1b[?1049h\x1b[Hedit`,
+    '\x1b[?1049lX',
+    ['HelloX00000000000000'],
+  ],
   ['origin mode', '\x1b[3;6r\x1b[?6h\x1b[2;1Hab', 'cd', ['abcd']],
 ])('keeps %s', async (_name, before, after, want) => {
   const from = open(8, 20);
@@ -237,19 +256,20 @@ it('keeps less history rather than go over the limit, and says how much', async 
 // these would lose it without an error.
 it('still finds the private state it copies', () => {
   const core = coreOf(open().term);
+  const buffer = {
+    x: 0,
+    y: 0,
+    ybase: 0,
+    scrollTop: 0,
+    scrollBottom: recording.rows - 1,
+    savedX: 0,
+    savedY: 0,
+    savedCurAttrData: { fg: expect.any(Number), bg: expect.any(Number) },
+  };
   expect(core).toMatchObject({
     coreService: { isCursorHidden: false, decPrivateModes: expect.any(Object) },
     coreMouseService: { activeEncoding: 'DEFAULT' },
-    buffer: {
-      x: 0,
-      y: 0,
-      ybase: 0,
-      scrollTop: 0,
-      scrollBottom: recording.rows - 1,
-      savedX: 0,
-      savedY: 0,
-      savedCurAttrData: { fg: expect.any(Number), bg: expect.any(Number) },
-    },
+    buffers: { normal: buffer, alt: buffer, active: buffer },
     _charsetService: { glevel: 0, _charsets: expect.any(Array) },
   });
 });

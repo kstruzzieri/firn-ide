@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"time"
 
 	"firn/internal/appstate"
@@ -82,7 +83,10 @@ type TerminalWindowState struct {
 	Reason string `json:"reason"`
 }
 
-// TerminalWindowMessage is what one page says to the other, or to Go.
+// TerminalWindowMessage is what one page says to the other, or to Go. Of a list,
+// a copy or the rest of the input, the other page gets the number of the payload
+// instead, and fetches it: Wails drops a large event in silence when the page
+// cannot load it, and a call fails out loud and can be made again.
 type TerminalWindowMessage struct {
 	Kind    string          `json:"kind"`
 	Move    uint64          `json:"move"`
@@ -113,9 +117,30 @@ type terminalWindowRuntime struct {
 	saved     appstate.Window
 	workspace json.RawMessage
 
+	// payloads are what the pages still may fetch, by number. Copies can be
+	// large, so they go when the move is over.
+	payloads    map[uint64]terminalPayload
+	lastPayload uint64
+
 	// deadline ends the move, or the wait for the old window's input.
 	deadline  golemTimer
 	saveTimer golemTimer
+}
+
+type terminalPayload struct {
+	to   string
+	data json.RawMessage
+}
+
+// keep stores a payload for a window's page to fetch, and answers with its
+// number, as JSON.
+func (r *terminalWindowRuntime) keep(to string, data json.RawMessage) json.RawMessage {
+	if r.payloads == nil {
+		r.payloads = map[uint64]terminalPayload{}
+	}
+	r.lastPayload++
+	r.payloads[r.lastPayload] = terminalPayload{to: to, data: data}
+	return json.RawMessage(strconv.FormatUint(r.lastPayload, 10))
 }
 
 // changed counts a change and answers with the state to send.
@@ -135,6 +160,7 @@ func (r *terminalWindowRuntime) current() TerminalWindowState {
 // begin starts a move.
 func (r *terminalWindowRuntime) begin(phase TerminalWindowPhase) {
 	r.state = TerminalWindowState{Phase: phase, Move: r.state.Move + 1, Revision: r.state.Revision}
+	r.payloads = nil
 }
 
 func (r *terminalWindowRuntime) stopDeadline() {
@@ -217,6 +243,7 @@ func (a *App) callOffTerminalMove(move uint64, reason string, stuck bool) error 
 		return fmt.Errorf("terminal window: there is no move to call off in phase %s", r.state.Phase)
 	}
 	r.state.Reason = boundedGolemReason(reason)
+	r.payloads = nil
 	r.stopDeadline()
 	state := r.changed()
 	a.termWinMu.Unlock()
@@ -253,6 +280,9 @@ func (a *App) commitTerminalMove(move uint64) error {
 	if a.quitPermitted() {
 		return fmt.Errorf("terminal window: the application is quitting")
 	}
+	// Where the window is now: docking can come before the save that waits for
+	// the end of a drag.
+	a.noteTerminalFrame()
 	a.termWinMu.Lock()
 	r := &a.termWin
 	if r.state.Move != move {
@@ -279,20 +309,23 @@ func (a *App) commitTerminalMove(move uint64) error {
 	}
 	r.stopDeadline()
 	r.deadline = a.golemAfter(terminalHandoverWait, func() { a.endTerminalHandover(move, nil) })
+	r.payloads = nil
 	restored := r.state.Restored
 	state := r.changed()
 	a.termWinMu.Unlock()
 
-	a.emitTerminalWindowState(state)
-	releaseGolemHooks(unhook)
-	a.saveTerminalPreference()
-	switch {
-	case docked:
-		// Out of sight at once, for it closes a moment later. A full-screen one
-		// would leave its space behind.
+	if docked {
+		releaseGolemHooks(unhook)
+		// Out of sight at once, for it closes a moment later. That is when its
+		// page hears that it is docked, so it has to be hidden before. A
+		// full-screen one would leave its space behind.
 		if handle = asLiveWindow(handle); handle != nil && !handle.IsFullscreen() {
 			handle.Hide()
 		}
+	}
+	a.emitTerminalWindowState(state)
+	switch {
+	case docked:
 		a.focusMainWindow()
 	case restored:
 		// Nobody asked for it just now, so it takes no focus. Why the main window
@@ -304,6 +337,7 @@ func (a *App) commitTerminalMove(move uint64) error {
 	default:
 		a.revealGolemWindow(handle)
 	}
+	a.saveTerminalPreference()
 	return nil
 }
 
@@ -318,17 +352,18 @@ func (a *App) endTerminalHandover(move uint64, rest json.RawMessage) {
 		return
 	}
 	r.stopDeadline()
-	to, leaving := r.handle, r.leaving
+	to, role, leaving := r.handle, fromSatellite, r.leaving
 	if r.state.Phase == terminalDocked {
-		to = a.mainWindow
+		to, role = a.mainWindow, fromMain
 	}
 	r.leaving = nil
-	a.termWinMu.Unlock()
-
 	if rest == nil {
 		rest = json.RawMessage(`{}`)
 	}
-	sendTerminalWindowMessage(to, TerminalWindowMessage{Kind: "rest", Move: move, Payload: rest})
+	number := r.keep(role, rest)
+	a.termWinMu.Unlock()
+
+	sendTerminalWindowMessage(to, TerminalWindowMessage{Kind: "rest", Move: move, Payload: number})
 	if leaving = asLiveWindow(leaving); leaving != nil {
 		leaving.Close()
 	}
@@ -405,22 +440,29 @@ func (a *App) scheduleTerminalFrameSave(id uint) {
 }
 
 func (a *App) captureTerminalFrame() {
+	if a.noteTerminalFrame() {
+		a.saveTerminalPreference()
+	}
+}
+
+// noteTerminalFrame reads where the window is, for the next save, unless it is
+// minimised, maximised or full screen.
+func (a *App) noteTerminalFrame() bool {
 	a.termWinMu.Lock()
 	handle := a.termWin.handle
 	a.termWinMu.Unlock()
 	frame, normal := normalFrame(handle)
 	if !normal {
-		return
+		return false
 	}
 	a.termWinMu.Lock()
+	defer a.termWinMu.Unlock()
 	if a.termWin.handle != handle {
-		a.termWinMu.Unlock()
-		return
+		return false
 	}
 	frame.Mode = a.termWin.saved.Mode
 	a.termWin.saved = frame
-	a.termWinMu.Unlock()
-	a.saveTerminalPreference()
+	return true
 }
 
 // saveTerminalFrameForShutdown is the close drain's step for this window, beside
@@ -756,12 +798,15 @@ func (a *App) PostTerminalWindowMessage(ctx context.Context, msg TerminalWindowM
 	if role == fromSatellite && (phase == terminalMoving || phase == terminalDocking) {
 		a.armTerminalDeadline()
 	}
-	to := r.handle
+	to, toRole := r.handle, fromSatellite
 	if role == fromSatellite {
-		to = a.mainWindow
+		to, toRole = a.mainWindow, fromMain
 	}
-	if msg.Kind == "workspace" {
+	switch msg.Kind {
+	case "workspace":
 		r.workspace = msg.Payload
+	case "list", "copy":
+		msg.Payload = r.keep(toRole, msg.Payload)
 	}
 	a.termWinMu.Unlock()
 
@@ -782,4 +827,21 @@ func (a *App) PostTerminalWindowMessage(ctx context.Context, msg TerminalWindowM
 	}
 	sendTerminalWindowMessage(to, msg)
 	return nil
+}
+
+// FetchTerminalWindowPayload returns a payload one of the pages was sent the
+// number of. It can be fetched again, if it was lost on its way.
+// This is exposed to the frontend via Wails bindings.
+func (a *App) FetchTerminalWindowPayload(ctx context.Context, number uint64) (json.RawMessage, error) {
+	role, err := a.terminalCallerRole(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a.termWinMu.Lock()
+	defer a.termWinMu.Unlock()
+	payload, ok := a.termWin.payloads[number]
+	if !ok || payload.to != role {
+		return nil, fmt.Errorf("terminal window: there is no payload %d for this window", number)
+	}
+	return payload.data, nil
 }

@@ -237,7 +237,10 @@ export class TerminalWindowAttach {
 }
 
 /**
- * TerminalWindowMessage is what one page says to the other, or to Go.
+ * TerminalWindowMessage is what one page says to the other, or to Go. Of a list,
+ * a copy or the rest of the input, the other page gets the number of the payload
+ * instead, and fetches it: Wails drops a large event in silence when the page
+ * cannot load it, and a call fails out loud and can be made again.
  */
 export class TerminalWindowMessage {
     "kind": string;

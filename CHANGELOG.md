@@ -52,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   palette, or Cmd+Shift+T (Ctrl+Shift+T on Linux and Windows) in either window.
   Shells keep running through both moves, and their history, command marks and
   full-screen programs come along. Closing the window docks the terminal. Output
-  and Problems stay in the bottom panel, which closes when the terminal leaves
-  it. The window comes back where it was when Firn starts again, without
+  and Problems stay in the bottom panel, which closes if it was showing the
+  terminal. The window comes back where it was when Firn starts again, without
   terminals, since shells end when Firn quits. If the window stops answering,
   the panel offers to dock the terminal without it: the shells keep running, but
   their earlier output is lost. (#606)

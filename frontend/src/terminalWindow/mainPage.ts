@@ -17,6 +17,8 @@ const say = mainTerminalHost.say;
 const tell = (err: unknown) => say(errorText(err));
 
 let started = false;
+// The user asked for the terminals without their window.
+let dockingAnyway = false;
 
 /** Follows the moves, and opens the window again if it was open at the last quit. */
 export function startMainPage() {
@@ -51,6 +53,9 @@ function arrived({ lost }: TerminalWindowState) {
     say(
       'The terminal window was lost. Its shells are still running, without their earlier output.'
     );
+    // A window that was lost by itself does not take focus from the editor.
+    if (dockingAnyway) useTerminalStore.setState({ focusWanted: true });
+    dockingAnyway = false;
   } else {
     welcomeTerminals('Terminal docked');
   }
@@ -77,7 +82,11 @@ export function dockTerminals() {
 
 /** Docks without a window that does not answer, and without its output. */
 export function dockTerminalsAnyway() {
-  DockTerminalWindow(true).catch(tell);
+  dockingAnyway = true;
+  DockTerminalWindow(true).catch((err: unknown) => {
+    dockingAnyway = false;
+    tell(err);
+  });
 }
 
 export function focusTerminalWindow() {

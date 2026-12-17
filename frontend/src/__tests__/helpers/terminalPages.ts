@@ -8,6 +8,7 @@ export const TERMINAL_CALLS = [
   'CloseTerminal',
   'CreateTerminal',
   'DockTerminalWindow',
+  'FetchTerminalWindowPayload',
   'FocusTerminalWindow',
   'GetTerminalWindowState',
   'ListTerminals',
@@ -37,6 +38,9 @@ export interface Page {
   show(termId: string, container?: HTMLElement): XTerm;
   dispose(): void;
 }
+
+// The xterms of every page that have not been disposed.
+const open = new Set<XTerm>();
 
 export function loadPage(load?: (require: NodeJS.Require) => void): Page {
   let page!: Page;
@@ -70,8 +74,16 @@ export function loadPage(load?: (require: NodeJS.Require) => void): Page {
     const opened: XTerm[] = [];
     const loadAddon = Terminal.prototype.loadAddon;
     jest.spyOn(Terminal.prototype, 'loadAddon').mockImplementation(function (this: XTerm, addon) {
-      if (!opened.includes(this)) opened.push(this);
+      if (!opened.includes(this)) {
+        opened.push(this);
+        open.add(this);
+      }
       loadAddon.call(this, addon);
+    });
+    const disposeXTerm = Terminal.prototype.dispose;
+    jest.spyOn(Terminal.prototype, 'dispose').mockImplementation(function (this: XTerm) {
+      open.delete(this);
+      disposeXTerm.call(this);
     });
     load?.(require);
 
@@ -131,5 +143,13 @@ export const linesOf = (term: XTerm) => {
   );
 };
 
-/** Lets timers, queued calls and xterm's own write timer run. */
-export const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
+/**
+ * Lets timers and queued calls run, then waits until every xterm has drawn what
+ * it was given, however busy the machine is.
+ */
+export async function settle() {
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  await pause(20);
+  await Promise.all([...open].map((term) => new Promise<void>((drawn) => term.write('', drawn))));
+  await pause(0);
+}

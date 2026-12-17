@@ -59,6 +59,22 @@ it('says where the terminal is, and keeps Output and Problems', () => {
   expect(screen.getByText('No problems detected')).toBeInTheDocument();
 });
 
+it('does not say again how a shell ended when its terminal comes back', () => {
+  render(<Terminal />);
+  const ended = { id: 'term-1', title: 'Terminal 1', ended: { exitCode: 3, signal: '' } };
+  act(() =>
+    useTerminalStore.setState({ terminalSessions: [ended], activeTerminalSessionId: 'term-1' })
+  );
+  act(() => useTerminalStore.setState({ lastEndedTerminalSessionId: 'term-1' }));
+  expect(screen.getByRole('status')).toHaveTextContent('The shell exited with code 3');
+
+  act(() => useTerminalStore.setState({ terminalSessions: [], activeTerminalSessionId: null }));
+  act(() =>
+    useTerminalStore.setState({ terminalSessions: [ended], activeTerminalSessionId: 'term-1' })
+  );
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+});
+
 it('offers to dock without a window that does not answer, and says what that costs', () => {
   render(<Terminal />);
   enter({ phase: 'undocked', stuck: true });

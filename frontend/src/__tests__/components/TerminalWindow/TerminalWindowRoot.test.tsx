@@ -29,11 +29,13 @@ const mockAttach = jest.fn();
 const mockDock = jest.fn();
 const mockPost = jest.fn();
 const mockCreate = jest.fn();
+const mockFetch = jest.fn();
 jest.mock('../../../wails/bindings', () => ({
   AttachTerminalWindow: () => mockAttach(),
   DockTerminalWindow: (force: boolean) => mockDock(force),
   PostTerminalWindowMessage: (message: object) => mockPost(message),
   CreateTerminal: (...args: unknown[]) => mockCreate(...args),
+  FetchTerminalWindowPayload: (number: number) => mockFetch(number),
   CloseTerminal: jest.fn(() => Promise.resolve()),
   GetTerminalWindowState: jest.fn(() => Promise.resolve({})),
   ResizeTerminal: jest.fn(() => Promise.resolve()),
@@ -71,6 +73,9 @@ beforeAll(() => {
   mockDock.mockResolvedValue(undefined);
   mockPost.mockResolvedValue(undefined);
   mockCreate.mockResolvedValue('term-1');
+  mockFetch.mockImplementation(async (number: number) =>
+    number === 1 ? { sessions: [], activeId: null, closing: [] } : {}
+  );
   jest.spyOn(document, 'hasFocus').mockReturnValue(true);
 });
 
@@ -88,11 +93,7 @@ it('takes the terminals, shows them, and lets them go again', async () => {
   );
 
   await act(async () => {}); // attached
-  await send('terminal:window-message', {
-    kind: 'list',
-    move: 1,
-    payload: { sessions: [], activeId: null, closing: [] },
-  });
+  await send('terminal:window-message', { kind: 'list', move: 1, payload: 1 });
   await waitFor(() => expect(posted('installed')).toHaveLength(1));
   await send('terminal:window-state', state('undocked', 3));
   const region = screen.getAllByRole('status')[0];
@@ -100,7 +101,7 @@ it('takes the terminals, shows them, and lets them go again', async () => {
   // With no terminal to type in, New is where to go on.
   const create = screen.getByRole('button', { name: 'New terminal session' });
   expect(create).toHaveFocus();
-  await send('terminal:window-message', { kind: 'rest', move: 1, payload: {} });
+  await send('terminal:window-message', { kind: 'rest', move: 1, payload: 2 });
 
   fireEvent.click(create);
   const tab = await screen.findByRole('tab', { name: 'Terminal 1' });

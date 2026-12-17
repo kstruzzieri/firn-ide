@@ -93,16 +93,38 @@ func (h *terminalHarness) docking() {
 	h.wantPhase(terminalDocking)
 }
 
-func (f *fakeNative) terminalMessages() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// got returns the messages a window was sent, with the payloads it has to fetch
+// fetched.
+func (h *terminalHarness) got(window *fakeNative) []string {
+	h.t.Helper()
+	window.mu.Lock()
+	dispatched := slices.Clone(window.dispatched)
+	window.mu.Unlock()
 	var out []string
-	for _, event := range f.dispatched {
-		if msg, ok := event.Data.(TerminalWindowMessage); ok && event.Name == eventTerminalWindowMessage {
-			out = append(out, msg.Kind+" "+string(msg.Payload))
+	for _, event := range dispatched {
+		msg, ok := event.Data.(TerminalWindowMessage)
+		if !ok || event.Name != eventTerminalWindowMessage {
+			continue
 		}
+		payload := string(msg.Payload)
+		if slices.Contains([]string{"list", "copy", "rest"}, msg.Kind) {
+			payload = h.fetch(window, msg.Payload)
+		}
+		out = append(out, msg.Kind+" "+payload)
 	}
 	return out
+}
+
+func (h *terminalHarness) fetch(window *fakeNative, number json.RawMessage) string {
+	var id uint64
+	if err := json.Unmarshal(number, &id); err != nil {
+		h.t.Fatalf("payload %s is not a number to fetch by: %v", number, err)
+	}
+	data, err := h.app.FetchTerminalWindowPayload(ctxForWindow(window), id)
+	if err != nil {
+		return "gone"
+	}
+	return string(data)
 }
 
 func (h *terminalHarness) saved() appstate.Window {
@@ -152,13 +174,24 @@ func TestTerminalsMoveOutAndBack(t *testing.T) {
 	}
 	h.must(h.post(h.mainCtx(), "list", `["term-1"]`))
 	h.must(h.post(h.mainCtx(), "copy", `{"id":"term-1"}`))
+	want := []string{`list ["term-1"]`, `copy {"id":"term-1"}`}
+	// Twice: a fetch that failed on its way is made again.
+	for range 2 {
+		if got := h.got(satellite); !slices.Equal(got, want) {
+			t.Fatalf("the terminal window got %q, want %q", got, want)
+		}
+	}
+	if _, err := h.app.FetchTerminalWindowPayload(h.mainCtx(), 1); err == nil {
+		t.Fatal("the main window could fetch what was sent to the terminal window")
+	}
 	if got := satellite.recorded(); slices.Contains(got, "show") {
 		t.Fatalf("the window was shown before it had the terminals: %v", got)
 	}
 	h.must(h.post(h.satCtx(), "installed", `null`))
 	h.must(h.post(h.mainCtx(), "rest", `{"term-1":[]}`))
-	want := []string{`list ["term-1"]`, `copy {"id":"term-1"}`, `rest {"term-1":[]}`}
-	if got := satellite.terminalMessages(); !slices.Equal(got, want) {
+	// The copies, which can be large, are not kept once they have arrived.
+	want = []string{`list gone`, `copy gone`, `rest {"term-1":[]}`}
+	if got := h.got(satellite); !slices.Equal(got, want) {
 		t.Fatalf("the terminal window got %q, want %q", got, want)
 	}
 	if got := satellite.recorded(); !slices.Equal(got[len(got)-2:], []string{"show", "focus"}) {
@@ -173,15 +206,18 @@ func TestTerminalsMoveOutAndBack(t *testing.T) {
 	h.must(h.app.DockTerminalWindow(h.satCtx(), false))
 	h.must(h.post(h.satCtx(), "list", `["term-1"]`))
 	h.must(h.post(h.satCtx(), "copy", `{"id":"term-1"}`))
+	want = []string{`sessions "tabs"`, `command null`, `list ["term-1"]`, `copy {"id":"term-1"}`}
+	if got := h.got(h.mainWin); !slices.Equal(got, want) {
+		t.Fatalf("the main window got %q, want %q", got, want)
+	}
 	h.must(h.post(h.mainCtx(), "installed", `null`))
 	if got := satellite.recorded(); got[len(got)-1] != "hide" {
 		t.Fatalf("native calls = %v, want the window hidden until it has handed over", got)
 	}
 	// It can still hand over its input, and then it closes.
 	h.must(h.post(ctxForWindow(satellite), "rest", `{"term-1":["x"]}`))
-	want = []string{`sessions "tabs"`, `command null`, `list ["term-1"]`, `copy {"id":"term-1"}`, `rest {"term-1":["x"]}`}
-	if got := h.mainWin.terminalMessages(); !slices.Equal(got, want) {
-		t.Fatalf("the main window got %q, want %q", got, want)
+	if got := h.got(h.mainWin); got[len(got)-1] != `rest {"term-1":["x"]}` {
+		t.Fatalf("the main window got %q, want the input that was left", got)
 	}
 	if satellite.countOf("close") != 1 || satellite.fire(events.Common.WindowClosing) {
 		t.Fatalf("native calls = %v, want the window closed for good", satellite.recorded())
@@ -399,7 +435,7 @@ func TestTerminalHandoverDoesNotWaitForever(t *testing.T) {
 		t.Fatal("a second terminal window could open before the first had closed")
 	}
 	h.timer(terminalHandoverWait).fire()
-	if got := h.mainWin.terminalMessages(); got[len(got)-1] != "rest {}" {
+	if got := h.got(h.mainWin); got[len(got)-1] != "rest {}" {
 		t.Fatalf("the main window got %q, want it told that nothing is left", got)
 	}
 	if satellite.countOf("close") != 1 {
@@ -521,6 +557,41 @@ func TestTerminalWindowSavesWhereItIsMoved(t *testing.T) {
 	}
 }
 
+// Moved to the other display and docked at once, before the save that waits for
+// the end of a drag.
+func TestTerminalWindowKeepsItsLastPlaceWhenItDocks(t *testing.T) {
+	h := newTerminalHarness(t)
+	h.undocked()
+	h.satellite().setFrame(application.Rect{X: 2600, Y: 40, Width: 700, Height: 300})
+	h.satellite().fire(events.Common.WindowDidMove)
+	h.must(h.app.DockTerminalWindow(h.satCtx(), false))
+	h.must(h.post(h.mainCtx(), "installed", `null`))
+	want := appstate.Window{Mode: appstate.ModeDocked, X: 2600, Y: 40, Width: 700, Height: 300}
+	if got := h.saved(); got != want {
+		t.Fatalf("saved = %+v, want %+v", got, want)
+	}
+}
+
+// The old window may hand over its input the moment it hears that it is docked,
+// and it is closed for that. By then it has to be hidden: Wails does not guard
+// hiding a window that is gone.
+func TestDockedTerminalWindowIsHiddenBeforeItCanClose(t *testing.T) {
+	h := newTerminalHarness(t)
+	h.docking()
+	satellite := h.satellite()
+	emit := h.app.emitFn
+	h.app.emitFn = func(name string, data any) {
+		emit(name, data)
+		if state, ok := data.(TerminalWindowState); ok && state.Phase == terminalDocked {
+			h.must(h.post(ctxForWindow(satellite), "rest", `{}`))
+		}
+	}
+	h.must(h.post(h.mainCtx(), "installed", `null`))
+	if got := satellite.recorded(); !slices.Equal(got[len(got)-2:], []string{"hide", "close"}) {
+		t.Fatalf("native calls = %v, want hide and then close", got)
+	}
+}
+
 func TestTerminalWindowLearnsTheWorkspace(t *testing.T) {
 	h := newTerminalHarness(t)
 	h.must(h.post(h.mainCtx(), "workspace", `"/one"`))
@@ -533,7 +604,7 @@ func TestTerminalWindowLearnsTheWorkspace(t *testing.T) {
 	}
 	h.must(h.post(h.satCtx(), "installed", `null`))
 	h.must(h.post(h.mainCtx(), "workspace", `"/three"`))
-	if got := h.satellite().terminalMessages(); !slices.Contains(got, `workspace "/three"`) {
+	if got := h.got(h.satellite()); !slices.Contains(got, `workspace "/three"`) {
 		t.Fatalf("the terminal window got %q, want the new folder", got)
 	}
 }
