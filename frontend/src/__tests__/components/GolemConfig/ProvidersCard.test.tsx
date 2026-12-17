@@ -929,3 +929,18 @@ describe('#435 credential source column and Move to store', () => {
     expect(screen.queryByText(/longer than Keychain allows/)).toBeNull();
   });
 });
+
+// jsdom lays nothing out. This pins what makes WebKit measure every row again
+// when one row's text moves the shared columns: a new row template (#748).
+it('has its rows measured again when a form opens and closes', async () => {
+  render(<ProvidersCard {...cardProps()} />);
+  const template = () => screen.getByRole('table').style.gridTemplateRows;
+  const seen = [template()];
+  await userEvent.click(screen.getByRole('button', { name: 'Edit provider llama-swap' }));
+  seen.push(template());
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  seen.push(template());
+
+  expect(new Set(seen).size).toBe(3);
+  for (const rows of seen) expect(rows).toMatch(/ max-content$/);
+});

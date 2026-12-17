@@ -3139,6 +3139,15 @@ select.input {
       display: grid;
     }
 
+    /* [#748] Not the default `auto`: with it, WebKit keeps the height of a row
+       inside a group (a subgrid in a subgrid) when the pane changes width, so
+       an open form covered the end of its row, or left a gap under it. */
+    .table,
+    .noticeGroup,
+    .editGroup {
+      grid-auto-rows: max-content;
+    }
+
     /* Only the long, variable-length columns are fluid; identifiers are bounded (A3).
        [X4] The 200px cap is itself capped against the CONTAINER (`22cqw`), so a narrow
        pane cannot let one 256-byte identifier claim a third of the row and squeeze the

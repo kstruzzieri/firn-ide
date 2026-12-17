@@ -194,6 +194,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it came back a point narrower and shorter every time Firn started.
   (#526)
 
+- In Golem Configuration, rows no longer overlap or leave gaps at some window
+  widths. An open provider form could cover the **Refresh models** button of its
+  own row, and the rows around it kept their old height after you opened a form
+  or changed a route. (#748)
+
 - On macOS, opened from Finder or the Dock, Firn now finds the tools a
   terminal app finds. Terminals, run profiles, language servers and search
   start with the `PATH` and other variables your shell's startup files set, so
