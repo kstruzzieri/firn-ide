@@ -462,12 +462,36 @@ describe('GitPanel commit area', () => {
 
     render(<GitPanel />);
     const commit = screen.getByRole('button', { name: /^commit$/i });
-    expect(commit).toBeDisabled();
+    expect(commit).toHaveAttribute('aria-disabled', 'true');
 
     fireEvent.change(screen.getByRole('textbox', { name: /commit message/i }), {
       target: { value: 'feat: x' },
     });
-    expect(commit).toBeDisabled(); // message but nothing staged
+    expect(commit).toHaveAttribute('aria-disabled', 'true'); // message but nothing staged
+    fireEvent.click(commit);
+    expect(GitCommit).not.toHaveBeenCalled();
+  });
+
+  // #746: a commit clears the message, which leaves nothing to commit. jsdom
+  // does not model WebKit's blur of a natively disabled button, so toBeEnabled
+  // pins the cause, as in the sync controls' test below.
+  it('keeps focus on Commit after a commit by keyboard', async () => {
+    const user = userEvent.setup();
+    (GitCommit as jest.Mock).mockResolvedValue('[main abc1234] feat: x');
+    seed([file('staged.ts', 'M', '.')]);
+
+    render(<GitPanel />);
+    await user.type(screen.getByRole('textbox', { name: /commit message/i }), 'feat: x');
+    const commit = screen.getByRole('button', { name: /^commit$/i });
+    act(() => commit.focus());
+    await user.keyboard(' ');
+
+    expect(screen.getByRole('textbox', { name: /commit message/i })).toHaveValue('');
+    expect(commit).toHaveFocus();
+    expect(commit).toBeEnabled();
+    expect(commit).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard(' ');
+    expect(GitCommit).toHaveBeenCalledTimes(1);
   });
 
   it('enables commit with a message and staged changes', () => {
@@ -478,7 +502,10 @@ describe('GitPanel commit area', () => {
       target: { value: 'feat: x' },
     });
 
-    expect(screen.getByRole('button', { name: /^commit$/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^commit$/i })).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
   });
 
   it('amend enables commit without staged changes', () => {
@@ -490,7 +517,10 @@ describe('GitPanel commit area', () => {
     });
     fireEvent.click(screen.getByRole('checkbox', { name: /amend/i }));
 
-    expect(screen.getByRole('button', { name: /^commit$/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^commit$/i })).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
   });
 
   it('commits with the drafted message and amend flag', async () => {
@@ -1303,8 +1333,38 @@ describe('GitPanel branch and sync controls', () => {
 
     render(<GitPanel />);
 
-    expect(screen.getByRole('button', { name: /pull/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /push/i })).toBeDisabled();
+    for (const name of [/pull/i, /push/i]) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(button);
+    }
+    expect(GitPull).not.toHaveBeenCalled();
+    expect(GitPush).not.toHaveBeenCalled();
+  });
+
+  // #746: a push or pull that works leaves nothing to push or pull, so the
+  // pressed button has to stay focusable then too, not only while it runs.
+  it.each([
+    ['push', /push/i, { ahead: 1 }, GitPush, GitPull],
+    ['pull', /pull/i, { behind: 1 }, GitPull, GitPush],
+  ] as const)('keeps focus on the button after a %s by keyboard', async (...row) => {
+    const [, name, over, operation, otherOperation] = row;
+    const user = userEvent.setup();
+    (GitPull as jest.Mock).mockResolvedValue('ok');
+    (GitPush as jest.Mock).mockResolvedValue('ok');
+    seed([], over);
+
+    render(<GitPanel />);
+    const button = screen.getByRole('button', { name });
+    act(() => button.focus());
+    await user.keyboard(' ');
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(otherOperation).not.toHaveBeenCalled();
+    expect(button).toHaveAccessibleName(/nothing to/);
+    expect(button).toHaveFocus();
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('enables pull and push when there are incoming and outgoing commits', () => {
@@ -1312,8 +1372,9 @@ describe('GitPanel branch and sync controls', () => {
 
     render(<GitPanel />);
 
-    expect(screen.getByRole('button', { name: /pull 3/i })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /push 2/i })).toBeEnabled();
+    for (const name of [/pull 3/i, /push 2/i]) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'false');
+    }
   });
 
   it('enables push to publish a branch that has no upstream yet', () => {
@@ -1322,8 +1383,11 @@ describe('GitPanel branch and sync controls', () => {
     render(<GitPanel />);
 
     // No upstream: push publishes the branch even with a zero ahead count.
-    expect(screen.getByRole('button', { name: /publish|push/i })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /pull/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /publish|push/i })).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
+    expect(screen.getByRole('button', { name: /pull/i })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('opens the branch popup, filters, and checks out a branch', async () => {
