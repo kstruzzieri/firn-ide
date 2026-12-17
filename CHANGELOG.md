@@ -46,8 +46,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panel and the undocked window, and is kept for the whole app. The command
   palette has "Golem: Use darker chat" and "Golem: Use default chat". (#684)
 
+- The terminal can move to its own window, with all its tabs, and back into the
+  bottom panel. Use the button at the end of the panel's bar, `Terminal: Undock
+  into a Window` and `Terminal: Dock into the Main Window` in the command
+  palette, or Cmd+Shift+T (Ctrl+Shift+T on Linux and Windows) in either window.
+  Shells keep running through both moves, and their history, command marks and
+  full-screen programs come along. Closing the window docks the terminal. Output
+  and Problems stay in the bottom panel, which closes if it was showing the
+  terminal. The window comes back where it was when Firn starts again, without
+  terminals, since shells end when Firn quits. If the window stops answering,
+  the panel offers to dock the terminal without it: the shells keep running, but
+  their earlier output is lost. (#606)
+
 - You can leave a terminal with the keyboard. Control+Tab moves focus on from
-  it and Control+Shift+Tab moves back, to the + button. Tab and Shift+Tab still
+  it and Control+Shift+Tab moves back, to the panel's buttons. Tab and Shift+Tab still
   go to the shell. While a terminal has focus, the status bar shows the two
   keys, and a screen reader reads them after the terminal's name, which is now
   the name on its tab instead of "Terminal input" for every terminal. One habit

@@ -1,8 +1,10 @@
 package terminal
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -11,6 +13,16 @@ type Manager struct {
 	mu       sync.RWMutex
 	sessions map[string]*Session
 	nextID   atomic.Uint64
+	// creating is read-locked while a session is being created. Its shell runs
+	// before the session is in the map, so List waits for it.
+	creating sync.RWMutex
+}
+
+// Info is one session as List reports it. Exit is set once it has ended.
+type Info struct {
+	ID    string
+	Ended bool
+	Exit  Exit
 }
 
 func NewManager() *Manager {
@@ -21,6 +33,9 @@ func NewManager() *Manager {
 // app process working directory), rows by cols in size, and returns its ID. The
 // session keeps its ID until Close, also after its shell has exited.
 func (m *Manager) Create(dir string, rows, cols uint16) (string, error) {
+	m.creating.RLock()
+	defer m.creating.RUnlock()
+
 	session, err := NewSession(dir, rows, cols)
 	if err != nil {
 		return "", err
@@ -34,6 +49,29 @@ func (m *Manager) Create(dir string, rows, cols uint16) (string, error) {
 	m.mu.Unlock()
 
 	return sessionID, nil
+}
+
+// List returns every session that has not been closed, the oldest first, once
+// any that is being created is among them.
+func (m *Manager) List() []Info {
+	m.creating.Lock()
+	defer m.creating.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	list := make([]Info, 0, len(m.sessions))
+	for id, session := range m.sessions {
+		info := Info{ID: id}
+		if exit := session.exit.Load(); exit != nil {
+			info.Ended, info.Exit = true, *exit
+		}
+		list = append(list, info)
+	}
+	// "term-10" comes after "term-2".
+	slices.SortFunc(list, func(a, b Info) int {
+		return cmp.Or(cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
+	})
+	return list
 }
 
 // Get returns the session for the given ID, or false if not found.

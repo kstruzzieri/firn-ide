@@ -17,10 +17,12 @@ import { createElement, StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 
 /**
- * Which root this page mounts: the IDE, or the undocked Golem window (#271).
+ * Which root this page mounts: the IDE, the undocked Golem window (#271), or the
+ * undocked terminal window (#606).
  *
- * Both windows load the same Vite bundle; only the URL differs. Go opens the
- * satellite at `/#/golem-window` (`golemWindowURL` in app_golem_window.go), and
+ * All windows load the same Vite bundle; only the URL differs. Go opens the
+ * satellites at `/#/golem-window` (`golemWindowURL` in app_golem_window.go) and
+ * `/#/terminal-window` (`terminalWindowURL` in app_terminal_window.go), and
  * everything else is the IDE.
  *
  * The branch is taken with DYNAMIC imports on purpose. A static
@@ -30,10 +32,23 @@ import { createRoot } from 'react-dom/client';
  * of the same conversation, created by an import statement.
  */
 
-export type FirnRoot = 'ide' | 'golem-window';
+export type FirnRoot = 'ide' | 'golem-window' | 'terminal-window';
 
 export function selectRoot(hash: string): FirnRoot {
-  return hash === '#/golem-window' ? 'golem-window' : 'ide';
+  if (hash === '#/golem-window') return 'golem-window';
+  if (hash === '#/terminal-window') return 'terminal-window';
+  return 'ide';
+}
+
+async function loadRoot(root: FirnRoot): Promise<ComponentType> {
+  switch (root) {
+    case 'golem-window':
+      return (await import('./components/GolemWindow/GolemWindowRoot')).GolemWindowRoot;
+    case 'terminal-window':
+      return (await import('./components/TerminalWindow/TerminalWindowRoot')).TerminalWindowRoot;
+    case 'ide':
+      return (await import('./App')).default;
+  }
 }
 
 /** Resolves once the chosen root has been mounted into `#root`. */
@@ -42,10 +57,7 @@ export async function mountFirn(): Promise<void> {
   if (!container) {
     throw new Error('Root element #root not found in document');
   }
-  const Root: ComponentType =
-    selectRoot(window.location.hash) === 'golem-window'
-      ? (await import('./components/GolemWindow/GolemWindowRoot')).GolemWindowRoot
-      : (await import('./App')).default;
+  const Root = await loadRoot(selectRoot(window.location.hash));
 
   createRoot(container).render(createElement(StrictMode, null, createElement(Root)));
 }

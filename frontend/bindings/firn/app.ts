@@ -13,6 +13,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as json$0 from "../encoding/json/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as ai$0 from "./internal/ai/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -79,13 +82,28 @@ export function ApplyGolemSettings(req: ai$0.SettingsApplyRequest): $Cancellable
 }
 
 /**
+ * AttachTerminalWindow is the terminal window's page saying that it listens to
+ * the terminals' output, so that nothing sent from here on can pass it by. The
+ * terminals then start moving.
+ * 
+ * A page says it once. A second time means that the page started over, as Wails
+ * makes it do after a crash, and that what it had is gone.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function AttachTerminalWindow(): $CancellablePromise<$models.TerminalWindowAttach> {
+    return $Call.ByID(3763581472).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
  * BootstrapGolemWindow is the satellite's first read: the live state plus the
  * latest projection main published. It is idempotent for the current instance.
  * This is exposed to the frontend via Wails bindings.
  */
 export function BootstrapGolemWindow(): $CancellablePromise<$models.GolemWindowBootstrap> {
     return $Call.ByID(3232539019).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType4($result);
     });
 }
 
@@ -102,7 +120,7 @@ export function CancelBeforeClose(): $CancellablePromise<void> {
 
 export function CancelGolemModelCheck(req: string): $CancellablePromise<ai$0.CancelSettingsApplyResult> {
     return $Call.ByID(2452563342, req).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType5($result);
     });
 }
 
@@ -123,7 +141,7 @@ export function CancelGolemRun(identity: ai$0.RunIdentity): $CancellablePromise<
  */
 export function CancelGolemSettingsApply(challengeToken: string): $CancellablePromise<ai$0.CancelSettingsApplyResult> {
     return $Call.ByID(3715274072, challengeToken).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType5($result);
     });
 }
 
@@ -190,7 +208,7 @@ export function ConfirmBeforeCloseReady(): $CancellablePromise<void> {
  */
 export function ConfirmGolemDestinationGrants(challengeToken: string): $CancellablePromise<ai$0.DestinationGrantsResult> {
     return $Call.ByID(2180243700, challengeToken).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType6($result);
     });
 }
 
@@ -253,7 +271,7 @@ export function DeleteRunProfile(id: string): $CancellablePromise<void> {
  */
 export function DetectRunProfiles(): $CancellablePromise<runprofile$0.RunProfile[]> {
     return $Call.ByID(694773045).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType8($result);
     });
 }
 
@@ -263,8 +281,28 @@ export function DetectRunProfiles(): $CancellablePromise<runprofile$0.RunProfile
  */
 export function DetectWorkspaces(repoPath: string): $CancellablePromise<workspace$0.WorkspaceDef[]> {
     return $Call.ByID(3965947368, repoPath).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType10($result);
     });
+}
+
+/**
+ * DockTerminalWindow starts moving the terminals back into the main window.
+ * force docks without the terminal window's help and without the terminals'
+ * earlier output; the main window may ask for it once that window has not
+ * answered.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function DockTerminalWindow(force: boolean): $CancellablePromise<void> {
+    return $Call.ByID(265291382, force);
+}
+
+/**
+ * FetchTerminalWindowPayload returns a payload one of the pages was sent the
+ * number of. It can be fetched again, if it was lost on its way.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function FetchTerminalWindowPayload($number: number): $CancellablePromise<json$0.RawMessage> {
+    return $Call.ByID(2591766855, $number);
 }
 
 /**
@@ -277,12 +315,20 @@ export function FocusGolemWindow(): $CancellablePromise<void> {
 }
 
 /**
+ * FocusTerminalWindow brings the terminal window forward.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function FocusTerminalWindow(): $CancellablePromise<void> {
+    return $Call.ByID(481569223);
+}
+
+/**
  * GetAllRunProfiles returns all run profiles (saved + detected, deduplicated).
  * This is exposed to the frontend via Wails bindings.
  */
 export function GetAllRunProfiles(): $CancellablePromise<runprofile$0.RunProfile[]> {
     return $Call.ByID(2872107413).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType8($result);
     });
 }
 
@@ -294,7 +340,7 @@ export function GetAllRunProfiles(): $CancellablePromise<runprofile$0.RunProfile
  */
 export function GetGolemSettings(): $CancellablePromise<ai$0.SettingsProjection> {
     return $Call.ByID(3594143992).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType11($result);
     });
 }
 
@@ -306,7 +352,7 @@ export function GetGolemSettings(): $CancellablePromise<ai$0.SettingsProjection>
  */
 export function GetGolemStatus(req: ai$0.StatusRequest): $CancellablePromise<ai$0.Status> {
     return $Call.ByID(107712831, req).then(($result: any) => {
-        return $$createType11($result);
+        return $$createType12($result);
     });
 }
 
@@ -318,7 +364,7 @@ export function GetGolemStatus(req: ai$0.StatusRequest): $CancellablePromise<ai$
  */
 export function GetGolemWindowState(): $CancellablePromise<$models.GolemWindowState> {
     return $Call.ByID(180649870).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType13($result);
     });
 }
 
@@ -328,7 +374,7 @@ export function GetGolemWindowState(): $CancellablePromise<$models.GolemWindowSt
  */
 export function GetLSPStatus(): $CancellablePromise<lsp$0.ServerStatus[]> {
     return $Call.ByID(2864636116).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType15($result);
     });
 }
 
@@ -337,7 +383,7 @@ export function GetLSPStatus(): $CancellablePromise<lsp$0.ServerStatus[]> {
  */
 export function GetRunHistoryRecord(historyID: string): $CancellablePromise<runhistory$0.Record> {
     return $Call.ByID(2890056597, historyID).then(($result: any) => {
-        return $$createType15($result);
+        return $$createType16($result);
     });
 }
 
@@ -346,7 +392,7 @@ export function GetRunHistoryRecord(historyID: string): $CancellablePromise<runh
  */
 export function GetRunHistorySnapshot(): $CancellablePromise<runhistory$0.Snapshot> {
     return $Call.ByID(4208353060).then(($result: any) => {
-        return $$createType16($result);
+        return $$createType17($result);
     });
 }
 
@@ -357,7 +403,7 @@ export function GetRunHistorySnapshot(): $CancellablePromise<runhistory$0.Snapsh
  */
 export function GetRunProfilesSnapshot(): $CancellablePromise<runprofile$0.RunProfilesSnapshot> {
     return $Call.ByID(3832950134).then(($result: any) => {
-        return $$createType17($result);
+        return $$createType18($result);
     });
 }
 
@@ -370,7 +416,17 @@ export function GetRunProfilesSnapshot(): $CancellablePromise<runprofile$0.RunPr
  */
 export function GetRunStatus(profileID: string): $CancellablePromise<runprofile$0.RunStatus> {
     return $Call.ByID(2215828426, profileID).then(($result: any) => {
-        return $$createType18($result);
+        return $$createType19($result);
+    });
+}
+
+/**
+ * GetTerminalWindowState returns where the terminals are.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function GetTerminalWindowState(): $CancellablePromise<$models.TerminalWindowState> {
+    return $Call.ByID(1556154748).then(($result: any) => {
+        return $$createType20($result);
     });
 }
 
@@ -391,7 +447,7 @@ export function GetWatchedPath(): $CancellablePromise<string> {
  */
 export function GetWorkspaceInfo(repoPath: string): $CancellablePromise<$models.WorkspaceInfo> {
     return $Call.ByID(4142035048, repoPath).then(($result: any) => {
-        return $$createType19($result);
+        return $$createType21($result);
     });
 }
 
@@ -403,7 +459,7 @@ export function GetWorkspaceInfo(repoPath: string): $CancellablePromise<$models.
  */
 export function GitApplyConflictSide(root: string, path: string, side: string, expectedSourceVersion: string): $CancellablePromise<git$0.ConflictGuardResult> {
     return $Call.ByID(537832820, root, path, side, expectedSourceVersion).then(($result: any) => {
-        return $$createType20($result);
+        return $$createType22($result);
     });
 }
 
@@ -422,7 +478,7 @@ export function GitApplyHunk(root: string, patch: string, reverse: boolean): $Ca
  */
 export function GitBranches(root: string): $CancellablePromise<string[]> {
     return $Call.ByID(294983995, root).then(($result: any) => {
-        return $$createType21($result);
+        return $$createType23($result);
     });
 }
 
@@ -462,7 +518,7 @@ export function GitCommitMessageAvailable(): $CancellablePromise<boolean> {
  */
 export function GitConflictSnapshot(root: string, path: string): $CancellablePromise<git$0.ConflictSnapshot> {
     return $Call.ByID(2823404425, root, path).then(($result: any) => {
-        return $$createType22($result);
+        return $$createType24($result);
     });
 }
 
@@ -474,7 +530,7 @@ export function GitConflictSnapshot(root: string, path: string): $CancellablePro
  */
 export function GitConflictStages(root: string, path: string): $CancellablePromise<git$0.ConflictStages> {
     return $Call.ByID(3016103446, root, path).then(($result: any) => {
-        return $$createType23($result);
+        return $$createType25($result);
     });
 }
 
@@ -488,7 +544,7 @@ export function GitConflictStages(root: string, path: string): $CancellablePromi
  */
 export function GitConflictState(root: string, path: string): $CancellablePromise<git$0.ConflictState> {
     return $Call.ByID(2052720634, root, path).then(($result: any) => {
-        return $$createType24($result);
+        return $$createType26($result);
     });
 }
 
@@ -500,7 +556,7 @@ export function GitConflictState(root: string, path: string): $CancellablePromis
  */
 export function GitFileAtRev(root: string, rev: string, path: string): $CancellablePromise<git$0.FileContent> {
     return $Call.ByID(378246237, root, rev, path).then(($result: any) => {
-        return $$createType25($result);
+        return $$createType27($result);
     });
 }
 
@@ -513,7 +569,7 @@ export function GitFileAtRev(root: string, rev: string, path: string): $Cancella
  */
 export function GitFileHunks(root: string, path: string, staged: boolean): $CancellablePromise<git$0.FileHunks> {
     return $Call.ByID(2105794102, root, path, staged).then(($result: any) => {
-        return $$createType26($result);
+        return $$createType28($result);
     });
 }
 
@@ -525,7 +581,7 @@ export function GitFileHunks(root: string, path: string, staged: boolean): $Canc
  */
 export function GitGenerateCommitMessage(root: string): $CancellablePromise<git$0.CommitMessageResult> {
     return $Call.ByID(339534784, root).then(($result: any) => {
-        return $$createType27($result);
+        return $$createType29($result);
     });
 }
 
@@ -546,7 +602,7 @@ export function GitIntentToAdd(root: string, paths: string[]): $CancellablePromi
  */
 export function GitMergeHeads(root: string): $CancellablePromise<git$0.MergeHeads> {
     return $Call.ByID(2954081460, root).then(($result: any) => {
-        return $$createType28($result);
+        return $$createType30($result);
     });
 }
 
@@ -594,7 +650,7 @@ export function GitStage(root: string, paths: string[]): $CancellablePromise<voi
  */
 export function GitStageConflictResult(root: string, path: string, expectedSourceVersion: string): $CancellablePromise<git$0.ConflictGuardResult> {
     return $Call.ByID(3531123084, root, path, expectedSourceVersion).then(($result: any) => {
-        return $$createType20($result);
+        return $$createType22($result);
     });
 }
 
@@ -606,7 +662,7 @@ export function GitStageConflictResult(root: string, path: string, expectedSourc
  */
 export function GitStatus(root: string): $CancellablePromise<git$0.RepoStatus> {
     return $Call.ByID(1421317957, root).then(($result: any) => {
-        return $$createType29($result);
+        return $$createType31($result);
     });
 }
 
@@ -627,7 +683,7 @@ export function GitUnstage(root: string, paths: string[]): $CancellablePromise<v
  */
 export function GitWriteConflictResult(root: string, path: string, expectedSourceVersion: string, content: string, encoding: string, lineEndings: string): $CancellablePromise<git$0.ConflictGuardResult> {
     return $Call.ByID(3476173397, root, path, expectedSourceVersion, content, encoding, lineEndings).then(($result: any) => {
-        return $$createType20($result);
+        return $$createType22($result);
     });
 }
 
@@ -655,7 +711,7 @@ export function LSPClearInterpreter(openedFolder: string, projectRoot: string): 
  */
 export function LSPComplete(path: string, line: number, character: number, triggerCharacter: string): $CancellablePromise<lsp$0.CompletionList | null> {
     return $Call.ByID(1096608999, path, line, character, triggerCharacter).then(($result: any) => {
-        return $$createType31($result);
+        return $$createType33($result);
     });
 }
 
@@ -665,7 +721,7 @@ export function LSPComplete(path: string, line: number, character: number, trigg
  */
 export function LSPDefinition(path: string, line: number, character: number): $CancellablePromise<lsp$0.Location[]> {
     return $Call.ByID(1220397137, path, line, character).then(($result: any) => {
-        return $$createType33($result);
+        return $$createType35($result);
     });
 }
 
@@ -708,7 +764,7 @@ export function LSPDidSave(path: string): $CancellablePromise<void> {
  */
 export function LSPDoctor(workspacePath: string): $CancellablePromise<lsp$0.DoctorReport> {
     return $Call.ByID(4202333507, workspacePath).then(($result: any) => {
-        return $$createType34($result);
+        return $$createType36($result);
     });
 }
 
@@ -718,7 +774,7 @@ export function LSPDoctor(workspacePath: string): $CancellablePromise<lsp$0.Doct
  */
 export function LSPDocumentSymbol(path: string): $CancellablePromise<lsp$0.DocumentSymbol[]> {
     return $Call.ByID(1714560845, path).then(($result: any) => {
-        return $$createType36($result);
+        return $$createType38($result);
     });
 }
 
@@ -728,7 +784,7 @@ export function LSPDocumentSymbol(path: string): $CancellablePromise<lsp$0.Docum
  */
 export function LSPHover(path: string, line: number, character: number): $CancellablePromise<lsp$0.Hover | null> {
     return $Call.ByID(2120599106, path, line, character).then(($result: any) => {
-        return $$createType38($result);
+        return $$createType40($result);
     });
 }
 
@@ -738,7 +794,7 @@ export function LSPHover(path: string, line: number, character: number): $Cancel
  */
 export function LSPResolveCompletionItem(path: string, item: lsp$0.CompletionItem): $CancellablePromise<lsp$0.CompletionItem | null> {
     return $Call.ByID(1353444265, path, item).then(($result: any) => {
-        return $$createType40($result);
+        return $$createType42($result);
     });
 }
 
@@ -773,7 +829,7 @@ export function LSPSetInterpreter(openedFolder: string, projectRoot: string, int
  */
 export function ListGolemProfiles(): $CancellablePromise<ai$0.GolemProfileListResult> {
     return $Call.ByID(2723764165).then(($result: any) => {
-        return $$createType41($result);
+        return $$createType43($result);
     });
 }
 
@@ -783,7 +839,19 @@ export function ListGolemProfiles(): $CancellablePromise<ai$0.GolemProfileListRe
  */
 export function ListRecentWorkspaces(): $CancellablePromise<workspace$0.Summary[]> {
     return $Call.ByID(3459539712).then(($result: any) => {
-        return $$createType43($result);
+        return $$createType45($result);
+    });
+}
+
+/**
+ * ListTerminals returns every terminal that has not been closed, the oldest
+ * first. The main window brings them back with it when the undocked terminal
+ * window is lost (#606).
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function ListTerminals(): $CancellablePromise<$models.TerminalInfo[]> {
+    return $Call.ByID(2445206506).then(($result: any) => {
+        return $$createType47($result);
     });
 }
 
@@ -798,7 +866,7 @@ export function ListRecentWorkspaces(): $CancellablePromise<workspace$0.Summary[
  */
 export function LoadGolemProfile(profileID: string): $CancellablePromise<ai$0.GolemProfileLoadResult> {
     return $Call.ByID(1561429884, profileID).then(($result: any) => {
-        return $$createType44($result);
+        return $$createType48($result);
     });
 }
 
@@ -818,7 +886,7 @@ export function LoadRunProfiles(workspacePath: string): $CancellablePromise<void
  */
 export function LoadWorkspaceState(workspacePath: string): $CancellablePromise<workspace$0.State | null> {
     return $Call.ByID(2334223351, workspacePath).then(($result: any) => {
-        return $$createType46($result);
+        return $$createType50($result);
     });
 }
 
@@ -842,6 +910,16 @@ export function OpenGolemWindow(): $CancellablePromise<void> {
 }
 
 /**
+ * OpenTerminalWindow starts moving the terminals into a window of their own, or
+ * brings that window forward. While a move is under way it does nothing. If the
+ * window cannot open, the state says why.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function OpenTerminalWindow(): $CancellablePromise<void> {
+    return $Call.ByID(3276446973);
+}
+
+/**
  * PinRunProfile converts a detected profile to a saved profile and emits an update event.
  * This is exposed to the frontend via Wails bindings.
  */
@@ -851,7 +929,7 @@ export function PinRunProfile(id: string): $CancellablePromise<void> {
 
 export function PlanGolemModelCheck(req: ai$0.ModelCheckRequest): $CancellablePromise<ai$0.ModelCheckPlanResult> {
     return $Call.ByID(2003086225, req).then(($result: any) => {
-        return $$createType47($result);
+        return $$createType51($result);
     });
 }
 
@@ -866,6 +944,16 @@ export function PostGolemWindowMessage(msg: $models.GolemWindowMessage): $Cancel
 }
 
 /**
+ * PostTerminalWindowMessage takes a message from one page, and passes it to the
+ * other unless it is for Go alone. It refuses one that does not belong to the
+ * move under way, so a page that is behind cannot change anything.
+ * This is exposed to the frontend via Wails bindings.
+ */
+export function PostTerminalWindowMessage(msg: $models.TerminalWindowMessage): $CancellablePromise<void> {
+    return $Call.ByID(1630749810, msg);
+}
+
+/**
  * PrepareGolemDestinationGrants is Call 1 of the grant-only approval
  * handshake: it lists every remote destination the ACTIVE configuration's agent
  * route reaches that the user has not already approved. It takes no argument —
@@ -875,7 +963,7 @@ export function PostGolemWindowMessage(msg: $models.GolemWindowMessage): $Cancel
  */
 export function PrepareGolemDestinationGrants(): $CancellablePromise<ai$0.DestinationGrantsResult> {
     return $Call.ByID(4086758063).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType6($result);
     });
 }
 
@@ -885,7 +973,7 @@ export function PrepareGolemDestinationGrants(): $CancellablePromise<ai$0.Destin
  */
 export function ReadDirectory(path: string): $CancellablePromise<filesystem$0.FileEntry[]> {
     return $Call.ByID(3882613584, path).then(($result: any) => {
-        return $$createType49($result);
+        return $$createType53($result);
     });
 }
 
@@ -896,7 +984,7 @@ export function ReadDirectory(path: string): $CancellablePromise<filesystem$0.Fi
  */
 export function ReadDirectoryShallow(path: string, rootPath: string): $CancellablePromise<filesystem$0.FileEntry[]> {
     return $Call.ByID(1781218628, path, rootPath).then(($result: any) => {
-        return $$createType49($result);
+        return $$createType53($result);
     });
 }
 
@@ -907,7 +995,7 @@ export function ReadDirectoryShallow(path: string, rootPath: string): $Cancellab
  */
 export function ReadFile(path: string): $CancellablePromise<filesystem$0.FileContent | null> {
     return $Call.ByID(1160596971, path).then(($result: any) => {
-        return $$createType51($result);
+        return $$createType55($result);
     });
 }
 
@@ -916,7 +1004,7 @@ export function ReadFile(path: string): $CancellablePromise<filesystem$0.FileCon
  */
 export function ReadGolemListingPage(req: ai$0.ListingPageRequest): $CancellablePromise<ai$0.ListingPageResult> {
     return $Call.ByID(3674315698, req).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType56($result);
     });
 }
 
@@ -925,7 +1013,7 @@ export function ReadGolemListingPage(req: ai$0.ListingPageRequest): $Cancellable
  */
 export function RefreshGolemProviderModels(req: ai$0.RefreshProviderModelsRequest): $CancellablePromise<ai$0.RefreshProviderModelsResult> {
     return $Call.ByID(1923939659, req).then(($result: any) => {
-        return $$createType53($result);
+        return $$createType57($result);
     });
 }
 
@@ -937,7 +1025,7 @@ export function RefreshGolemProviderModels(req: ai$0.RefreshProviderModelsReques
  */
 export function ReloadGolemSettings(): $CancellablePromise<ai$0.SettingsReloadResult> {
     return $Call.ByID(1366669581).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType58($result);
     });
 }
 
@@ -953,7 +1041,7 @@ export function ReloadGolemSettings(): $CancellablePromise<ai$0.SettingsReloadRe
  */
 export function ReloadRunProfiles(): $CancellablePromise<runprofile$0.RunProfilesSnapshot> {
     return $Call.ByID(533287427).then(($result: any) => {
-        return $$createType17($result);
+        return $$createType18($result);
     });
 }
 
@@ -1003,13 +1091,13 @@ export function RestartRunProfile(profileID: string): $CancellablePromise<void> 
  */
 export function RetryGolemCredentials(provider: string): $CancellablePromise<ai$0.SettingsProjection> {
     return $Call.ByID(2978155499, provider).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType11($result);
     });
 }
 
 export function RunGolemModelCheck(req: string): $CancellablePromise<ai$0.ModelCheckRunResult> {
     return $Call.ByID(2878728601, req).then(($result: any) => {
-        return $$createType55($result);
+        return $$createType59($result);
     });
 }
 
@@ -1021,7 +1109,7 @@ export function RunGolemModelCheck(req: string): $CancellablePromise<ai$0.ModelC
  */
 export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.TurnAdmission> {
     return $Call.ByID(2592072505, req).then(($result: any) => {
-        return $$createType56($result);
+        return $$createType60($result);
     });
 }
 
@@ -1036,7 +1124,7 @@ export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.Tu
  */
 export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $CancellablePromise<ai$0.GolemProfileSaveResult> {
     return $Call.ByID(354391537, req).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType61($result);
     });
 }
 
@@ -1046,7 +1134,7 @@ export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $Cancel
  */
 export function SaveRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(2441820046, profile).then(($result: any) => {
-        return $$createType58($result);
+        return $$createType62($result);
     });
 }
 
@@ -1068,7 +1156,7 @@ export function SaveWorkspaceState(state: workspace$0.State): $CancellablePromis
  */
 export function SearchWorkspace(request: search$0.SearchRequest): $CancellablePromise<search$0.SearchResponse> {
     return $Call.ByID(99753730, request).then(($result: any) => {
-        return $$createType59($result);
+        return $$createType63($result);
     });
 }
 
@@ -1167,7 +1255,7 @@ export function UnpinRunProfile(id: string): $CancellablePromise<void> {
  */
 export function ValidateRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(162550721, profile).then(($result: any) => {
-        return $$createType58($result);
+        return $$createType62($result);
     });
 }
 
@@ -1201,60 +1289,64 @@ export function WriteTerminalBinary(id: string, data: string): $CancellablePromi
 const $$createType0 = ai$0.NamedModelResult.createFrom;
 const $$createType1 = runhistory$0.Summary.createFrom;
 const $$createType2 = ai$0.SettingsApplyResult.createFrom;
-const $$createType3 = $models.GolemWindowBootstrap.createFrom;
-const $$createType4 = ai$0.CancelSettingsApplyResult.createFrom;
-const $$createType5 = ai$0.DestinationGrantsResult.createFrom;
-const $$createType6 = runprofile$0.RunProfile.createFrom;
-const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = workspace$0.WorkspaceDef.createFrom;
-const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = ai$0.SettingsProjection.createFrom;
-const $$createType11 = ai$0.Status.createFrom;
-const $$createType12 = $models.GolemWindowState.createFrom;
-const $$createType13 = lsp$0.ServerStatus.createFrom;
-const $$createType14 = $Create.Array($$createType13);
-const $$createType15 = runhistory$0.Record.createFrom;
-const $$createType16 = runhistory$0.Snapshot.createFrom;
-const $$createType17 = runprofile$0.RunProfilesSnapshot.createFrom;
-const $$createType18 = runprofile$0.RunStatus.createFrom;
-const $$createType19 = $models.WorkspaceInfo.createFrom;
-const $$createType20 = git$0.ConflictGuardResult.createFrom;
-const $$createType21 = $Create.Array($Create.Any);
-const $$createType22 = git$0.ConflictSnapshot.createFrom;
-const $$createType23 = git$0.ConflictStages.createFrom;
-const $$createType24 = git$0.ConflictState.createFrom;
-const $$createType25 = git$0.FileContent.createFrom;
-const $$createType26 = git$0.FileHunks.createFrom;
-const $$createType27 = git$0.CommitMessageResult.createFrom;
-const $$createType28 = git$0.MergeHeads.createFrom;
-const $$createType29 = git$0.RepoStatus.createFrom;
-const $$createType30 = lsp$0.CompletionList.createFrom;
-const $$createType31 = $Create.Nullable($$createType30);
-const $$createType32 = lsp$0.Location.createFrom;
-const $$createType33 = $Create.Array($$createType32);
-const $$createType34 = lsp$0.DoctorReport.createFrom;
-const $$createType35 = lsp$0.DocumentSymbol.createFrom;
-const $$createType36 = $Create.Array($$createType35);
-const $$createType37 = lsp$0.Hover.createFrom;
-const $$createType38 = $Create.Nullable($$createType37);
-const $$createType39 = lsp$0.CompletionItem.createFrom;
+const $$createType3 = $models.TerminalWindowAttach.createFrom;
+const $$createType4 = $models.GolemWindowBootstrap.createFrom;
+const $$createType5 = ai$0.CancelSettingsApplyResult.createFrom;
+const $$createType6 = ai$0.DestinationGrantsResult.createFrom;
+const $$createType7 = runprofile$0.RunProfile.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = workspace$0.WorkspaceDef.createFrom;
+const $$createType10 = $Create.Array($$createType9);
+const $$createType11 = ai$0.SettingsProjection.createFrom;
+const $$createType12 = ai$0.Status.createFrom;
+const $$createType13 = $models.GolemWindowState.createFrom;
+const $$createType14 = lsp$0.ServerStatus.createFrom;
+const $$createType15 = $Create.Array($$createType14);
+const $$createType16 = runhistory$0.Record.createFrom;
+const $$createType17 = runhistory$0.Snapshot.createFrom;
+const $$createType18 = runprofile$0.RunProfilesSnapshot.createFrom;
+const $$createType19 = runprofile$0.RunStatus.createFrom;
+const $$createType20 = $models.TerminalWindowState.createFrom;
+const $$createType21 = $models.WorkspaceInfo.createFrom;
+const $$createType22 = git$0.ConflictGuardResult.createFrom;
+const $$createType23 = $Create.Array($Create.Any);
+const $$createType24 = git$0.ConflictSnapshot.createFrom;
+const $$createType25 = git$0.ConflictStages.createFrom;
+const $$createType26 = git$0.ConflictState.createFrom;
+const $$createType27 = git$0.FileContent.createFrom;
+const $$createType28 = git$0.FileHunks.createFrom;
+const $$createType29 = git$0.CommitMessageResult.createFrom;
+const $$createType30 = git$0.MergeHeads.createFrom;
+const $$createType31 = git$0.RepoStatus.createFrom;
+const $$createType32 = lsp$0.CompletionList.createFrom;
+const $$createType33 = $Create.Nullable($$createType32);
+const $$createType34 = lsp$0.Location.createFrom;
+const $$createType35 = $Create.Array($$createType34);
+const $$createType36 = lsp$0.DoctorReport.createFrom;
+const $$createType37 = lsp$0.DocumentSymbol.createFrom;
+const $$createType38 = $Create.Array($$createType37);
+const $$createType39 = lsp$0.Hover.createFrom;
 const $$createType40 = $Create.Nullable($$createType39);
-const $$createType41 = ai$0.GolemProfileListResult.createFrom;
-const $$createType42 = workspace$0.Summary.createFrom;
-const $$createType43 = $Create.Array($$createType42);
-const $$createType44 = ai$0.GolemProfileLoadResult.createFrom;
-const $$createType45 = workspace$0.State.createFrom;
-const $$createType46 = $Create.Nullable($$createType45);
-const $$createType47 = ai$0.ModelCheckPlanResult.createFrom;
-const $$createType48 = filesystem$0.FileEntry.createFrom;
-const $$createType49 = $Create.Array($$createType48);
-const $$createType50 = filesystem$0.FileContent.createFrom;
-const $$createType51 = $Create.Nullable($$createType50);
-const $$createType52 = ai$0.ListingPageResult.createFrom;
-const $$createType53 = ai$0.RefreshProviderModelsResult.createFrom;
-const $$createType54 = ai$0.SettingsReloadResult.createFrom;
-const $$createType55 = ai$0.ModelCheckRunResult.createFrom;
-const $$createType56 = ai$0.TurnAdmission.createFrom;
-const $$createType57 = ai$0.GolemProfileSaveResult.createFrom;
-const $$createType58 = runprofile$0.ValidationResult.createFrom;
-const $$createType59 = search$0.SearchResponse.createFrom;
+const $$createType41 = lsp$0.CompletionItem.createFrom;
+const $$createType42 = $Create.Nullable($$createType41);
+const $$createType43 = ai$0.GolemProfileListResult.createFrom;
+const $$createType44 = workspace$0.Summary.createFrom;
+const $$createType45 = $Create.Array($$createType44);
+const $$createType46 = $models.TerminalInfo.createFrom;
+const $$createType47 = $Create.Array($$createType46);
+const $$createType48 = ai$0.GolemProfileLoadResult.createFrom;
+const $$createType49 = workspace$0.State.createFrom;
+const $$createType50 = $Create.Nullable($$createType49);
+const $$createType51 = ai$0.ModelCheckPlanResult.createFrom;
+const $$createType52 = filesystem$0.FileEntry.createFrom;
+const $$createType53 = $Create.Array($$createType52);
+const $$createType54 = filesystem$0.FileContent.createFrom;
+const $$createType55 = $Create.Nullable($$createType54);
+const $$createType56 = ai$0.ListingPageResult.createFrom;
+const $$createType57 = ai$0.RefreshProviderModelsResult.createFrom;
+const $$createType58 = ai$0.SettingsReloadResult.createFrom;
+const $$createType59 = ai$0.ModelCheckRunResult.createFrom;
+const $$createType60 = ai$0.TurnAdmission.createFrom;
+const $$createType61 = ai$0.GolemProfileSaveResult.createFrom;
+const $$createType62 = runprofile$0.ValidationResult.createFrom;
+const $$createType63 = search$0.SearchResponse.createFrom;

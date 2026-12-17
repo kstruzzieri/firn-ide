@@ -3,12 +3,15 @@
 package terminal
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
@@ -79,5 +82,52 @@ func TestNewSessionMasterStaysPollableAfterResize(t *testing.T) {
 	}
 	if err := session.pty.SetDeadline(time.Time{}); err != nil {
 		t.Errorf("Go's poller does not manage the PTY master: %v", err)
+	}
+}
+
+// When the terminals move to another window, that window sends what the old one
+// still had to send, and does not wait for a write that is stuck in a program
+// that is not reading (#606). That stays in order only because a PTY takes one
+// write at a time.
+func TestAWriteWaitsForTheOneBeforeIt(t *testing.T) {
+	requirePTY(t)
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open() returned error: %v", err)
+	}
+	defer func() { _ = slave.Close() }()
+	raw, err := pollableMaster(master)
+	_ = master.Close()
+	if err != nil {
+		t.Fatalf("pollableMaster() returned error: %v", err)
+	}
+	s := &Session{pty: raw, exited: make(chan struct{})}
+	defer func() { _ = raw.Close() }()
+	stty := exec.Command("stty", "raw", "-echo")
+	stty.Stdin = slave
+	if out, err := stty.CombinedOutput(); err != nil {
+		t.Fatalf("stty failed: %v: %s", err, out)
+	}
+
+	paste := bytes.Repeat([]byte("a"), 1<<20)
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- s.Write(paste) }()
+	time.Sleep(50 * time.Millisecond) // the paste fills the PTY and waits
+	go func() { second <- s.Write([]byte("then this")) }()
+	select {
+	case err := <-second:
+		t.Fatalf("the second write returned %v while the first was waiting", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	got := make([]byte, len(paste)+len("then this"))
+	if _, err := io.ReadFull(slave, got); err != nil {
+		t.Fatalf("reading what was written: %v", err)
+	}
+	if !bytes.Equal(got[:len(paste)], paste) || string(got[len(paste):]) != "then this" {
+		t.Fatalf("the writes are mixed: the end is %q", got[len(got)-20:])
+	}
+	if err := errors.Join(<-first, <-second); err != nil {
+		t.Fatalf("Write() returned error: %v", err)
 	}
 }

@@ -346,24 +346,30 @@ func (a *App) saveGolemPreference(gen uint64, window appstate.GolemWindow) {
 	if a.appStateStore == nil {
 		err = fmt.Errorf("no app state store")
 	} else {
-		err = a.appStateStore.Save(appstate.State{GolemWindow: window})
+		err = a.appStateStore.Update(func(state *appstate.State) { state.GolemWindow = window })
 	}
-	var reason string
-	if err == nil {
-		a.golemSaveError = ""
-	} else {
-		log.Printf("firn: golem window preference not saved: %v", err)
-		reason = boundedGolemReason(fmt.Sprintf("Window changes could not be saved: %v", err))
-		if reason == a.golemSaveError {
-			reason = ""
-		} else {
-			a.golemSaveError = reason
-		}
-	}
+	reason := a.preferenceSavedLocked("golem", err)
 	a.golemSaveMu.Unlock()
 	if reason != "" {
 		a.emit(eventGolemWindowPreferenceError, reason)
 	}
+}
+
+// preferenceSavedLocked notes how a save of app.json went, and answers with what
+// to tell the user: a failure, once until a save works again. Both satellites'
+// saves go through it, for they share the file. Call with golemSaveMu held.
+func (a *App) preferenceSavedLocked(window string, err error) string {
+	if err == nil {
+		a.golemSaveError = ""
+		return ""
+	}
+	log.Printf("firn: %s window preference not saved: %v", window, err)
+	reason := boundedGolemReason(fmt.Sprintf("Window changes could not be saved: %v", err))
+	if reason == a.golemSaveError {
+		return ""
+	}
+	a.golemSaveError = reason
+	return reason
 }
 
 // loadGolemWindowPreference reads the persisted preference once at startup.
@@ -409,11 +415,24 @@ func (a *App) loadGolemWindowPreference() {
 // Pure placement
 // ---------------------------------------------------------------------------
 
-// placeGolemWindow picks a reachable frame for the satellite. It is pure: the
+// windowSizes are the smallest size of a window and the one it first opens at.
+type windowSizes struct{ minWidth, minHeight, width, height int }
+
+func placeGolemWindow(saved appstate.GolemWindow, screens []application.Rect, fallback application.Rect) (appstate.GolemWindow, error) {
+	frame, err := placeWindow(saved, screens, fallback, windowSizes{
+		golemWindowMinWidth, golemWindowMinHeight, golemWindowDefaultWidth, golemWindowDefaultHeight,
+	})
+	if err != nil {
+		return frame, fmt.Errorf("golem window: %w", err)
+	}
+	return frame, nil
+}
+
+// placeWindow picks a reachable frame for a satellite. It is pure: the
 // caller supplies the display work areas and the fallback area to centre on
 // when the saved display is gone. Negative origins stay valid; file-provided
 // coordinates are compared in 64-bit so a hostile value cannot wrap.
-func placeGolemWindow(saved appstate.GolemWindow, screens []application.Rect, fallback application.Rect) (appstate.GolemWindow, error) {
+func placeWindow(saved appstate.Window, screens []application.Rect, fallback application.Rect, sizes windowSizes) (appstate.Window, error) {
 	areas := make([]application.Rect, 0, len(screens)+1)
 	for _, screen := range screens {
 		if screen.Width > 0 && screen.Height > 0 {
@@ -425,15 +444,15 @@ func placeGolemWindow(saved appstate.GolemWindow, screens []application.Rect, fa
 		areas = append(areas, fallback)
 	}
 	if len(areas) == 0 {
-		return appstate.GolemWindow{}, fmt.Errorf("golem window: no display work area is available for placement")
+		return appstate.Window{}, fmt.Errorf("no display work area is available for placement")
 	}
 
 	width, height := saved.Width, saved.Height
 	if width <= 0 {
-		width = golemWindowDefaultWidth
+		width = sizes.width
 	}
 	if height <= 0 {
-		height = golemWindowDefaultHeight
+		height = sizes.height
 	}
 
 	target := areas[0]
@@ -453,8 +472,8 @@ func placeGolemWindow(saved appstate.GolemWindow, screens []application.Rect, fa
 	// §5.3: restore the normal minimums whenever the chosen work area can fit
 	// them, so a frame saved while a display was tiny does not stay cramped on a
 	// display that is not. A smaller work area lowers the minimum to itself.
-	width = max(width, min(golemWindowMinWidth, target.Width))
-	height = max(height, min(golemWindowMinHeight, target.Height))
+	width = max(width, min(sizes.minWidth, target.Width))
+	height = max(height, min(sizes.minHeight, target.Height))
 
 	// Clamp the size to the chosen work area before positioning, so the frame
 	// and its titlebar controls are always reachable on it.
@@ -473,7 +492,7 @@ func placeGolemWindow(saved appstate.GolemWindow, screens []application.Rect, fa
 		x = clampGolemAxis(saved.X, target.X, target.X+target.Width-width)
 		y = clampGolemAxis(saved.Y, target.Y, target.Y+target.Height-height)
 	}
-	return appstate.GolemWindow{Mode: saved.Mode, X: x, Y: y, Width: width, Height: height}, nil
+	return appstate.Window{Mode: saved.Mode, X: x, Y: y, Width: width, Height: height}, nil
 }
 
 // golemOverlapArea is the intersection area of a candidate frame with one work
@@ -685,19 +704,21 @@ func (r *golemWindowRuntime) retireLocked() GolemWindowState {
 // frames must never replace the saved one.
 func (a *App) readGolemFrame() (appstate.GolemWindow, bool) {
 	a.golemWinMu.Lock()
-	handle := asLiveWindow(a.golemWin.handle)
+	handle := a.golemWin.handle
 	a.golemWinMu.Unlock()
-	if handle == nil {
-		return appstate.GolemWindow{}, false
-	}
-	if handle.IsMinimised() || handle.IsMaximised() || handle.IsFullscreen() {
-		return appstate.GolemWindow{}, false
+	return normalFrame(handle)
+}
+
+func normalFrame(handle application.Window) (appstate.Window, bool) {
+	handle = asLiveWindow(handle)
+	if handle == nil || handle.IsMinimised() || handle.IsMaximised() || handle.IsFullscreen() {
+		return appstate.Window{}, false
 	}
 	rect := handle.Bounds()
 	if rect.Width <= 0 || rect.Height <= 0 {
-		return appstate.GolemWindow{}, false
+		return appstate.Window{}, false
 	}
-	return appstate.GolemWindow{X: rect.X, Y: rect.Y, Width: rect.Width, Height: rect.Height}, true
+	return appstate.Window{X: rect.X, Y: rect.Y, Width: rect.Width, Height: rect.Height}, true
 }
 
 // revealGolemWindow restores, shows and focuses the satellite. Never called

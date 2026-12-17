@@ -1,4 +1,5 @@
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
+import { useTerminalStore } from '../../stores/terminalStore';
 import { useIDEStore } from '../../stores/ideStore';
 import { useSearchStore } from '../../stores/searchStore';
 import { parseGolemStatus } from '../../types/golem';
@@ -136,6 +137,8 @@ test('creates the approved command registry with stable metadata', () => {
     'golem-dock',
     'golem-chat-ink',
     'golem-chat-quiet',
+    'terminal-undock',
+    'terminal-dock',
     'swap-center-panels',
     'show-structure',
     'navigate-back',
@@ -208,6 +211,18 @@ test('creates the approved command registry with stable metadata', () => {
       title: 'Golem: Use default chat',
       keywords: ['appearance', 'quiet', 'colors', 'theme'],
       shortcut: undefined,
+    },
+    {
+      id: 'terminal-undock',
+      title: 'Terminal: Undock into a Window',
+      keywords: ['window', 'monitor', 'detach', 'shell'],
+      shortcut: '⌘⇧T',
+    },
+    {
+      id: 'terminal-dock',
+      title: 'Terminal: Dock into the Main Window',
+      keywords: ['window', 'attach', 'shell'],
+      shortcut: '⌘⇧T',
     },
     {
       id: 'swap-center-panels',
@@ -569,6 +584,21 @@ describe('toggle-golem-panel (#271 §7)', () => {
       centerReveal: 'golem',
     });
   });
+});
+
+// One of the two is offered, and neither while the terminals are on their way.
+it.each([
+  ['docked', true, false],
+  ['opening', false, false],
+  ['moving', false, false],
+  ['undocked', false, true],
+  ['docking', false, false],
+] as const)('offers to move the terminal from %s (#606)', (phase, undock, dock) => {
+  const { windowState } = useTerminalStore.getInitialState();
+  useTerminalStore.setState({ windowState: { ...windowState, phase } });
+  expect(commandById('terminal-undock').enabled!()).toBe(undock);
+  expect(commandById('terminal-dock').enabled!()).toBe(dock);
+  useTerminalStore.setState({ windowState });
 });
 
 describe('window commands (#271 §5.3)', () => {

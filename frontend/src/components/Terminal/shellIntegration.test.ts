@@ -19,6 +19,7 @@ function makeFakeTerm() {
 
   const term: IntegrationTerminal = {
     cols: 80,
+    buffer: { normal: { baseY: 0, cursorY: 0 } },
     parser: {
       registerOscHandler: (_id, cb) => {
         osc = cb;
@@ -28,6 +29,7 @@ function makeFakeTerm() {
     registerMarker: () => {
       const listeners: Array<() => void> = [];
       const m = {
+        line: 0,
         disposed: false,
         dispose() {
           this.disposed = true;

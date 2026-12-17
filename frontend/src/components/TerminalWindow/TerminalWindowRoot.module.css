@@ -1,0 +1,144 @@
+/* #606 — the undocked terminal window: a native title bar that holds the tabs,
+   the terminals, and the line with the keys that leave one. The tabs and panes
+   are the bottom panel's (Terminal.module.css), and the bar is the Golem
+   window's (GolemWindowRoot.module.css). */
+
+.window {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  background-color: var(--surface-panel);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.titlebar {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  height: var(--panel-bar-height);
+  padding: 0 8px 0 10px;
+  flex: none;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent-project) 12%, transparent) 0%,
+    var(--surface-elevated) 100%
+  );
+  background-color: var(--surface-elevated);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-project) 25%, transparent);
+  /* The bar drags the native window; its controls opt out. */
+  --wails-draggable: drag;
+}
+
+/* macOS overlays its traffic lights on the top-left of the bar. */
+.titlebar[data-traffic-lights='true'] {
+  padding-left: 78px;
+}
+
+.titlebar button,
+.titlebar [role='tablist'],
+.alertRegion {
+  --wails-draggable: no-drag;
+}
+
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.wordmark svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent-project);
+}
+
+/* Takes the room there is and scrolls, so the dock button always stays. */
+.tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.dock,
+.notice button {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dock:hover:not([aria-disabled='true']),
+.notice button:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.dock[aria-disabled='true'] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.dock:focus-visible,
+.notice button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.alertRegion {
+  flex: none;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--palette-red) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--palette-red) 30%, transparent);
+}
+
+.notice span {
+  flex: 1;
+  min-width: 0;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  background: var(--surface-frame);
+  color: var(--text-secondary);
+  font-size: 11px;
+}

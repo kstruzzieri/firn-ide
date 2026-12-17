@@ -261,6 +261,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] xterm.js frontend — themed terminal with Firn Glacier colors
 - [x] Multiple terminal sessions — create, switch, close, rename, drag-to-reorder
 - [x] Keyboard exit — Control+Tab and Control+Shift+Tab leave a terminal, Tab stays with the shell
+- [x] Own window (#606) — the terminal undocks into a native window and docks back with its shells running and its history kept
 - [x] Graceful process termination — SIGHUP via PTY close with SIGKILL fallback
 - [x] Shell integration — OSC 133 command separators and exit-status error markers (zsh/bash; see [what bash setups are supported](docs/shell-integration-bash.md))
 
@@ -338,8 +339,9 @@ firn-ide/
 │   │   │   ├── Search/         # Workspace-wide search
 │   │   │   ├── Structure/      # Current-file symbol outline
 │   │   │   ├── Terminal/       # xterm.js terminal
+│   │   │   ├── TerminalWindow/ # Undocked terminal window shell
 │   │   │   └── layout/         # Panel system, sidebar, header
-│   │   ├── stores/             # Zustand state (ide, git, lsp, search, golem)
+│   │   ├── stores/             # Zustand state (ide, git, lsp, search, golem, terminal)
 │   │   ├── hooks/              # Custom React hooks
 │   │   ├── utils/              # Shared utilities
 │   │   ├── types/              # TypeScript type definitions

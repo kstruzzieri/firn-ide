@@ -1,7 +1,7 @@
 // Package appstate persists machine-scoped application preferences that are
-// not tied to any repository: today, the Golem window's docked/undocked mode
-// and its last normal bounds (#271 spec §3.2). It never stores transcripts,
-// drafts, or consent.
+// not tied to any repository: today, the docked/undocked mode and last normal
+// bounds of the Golem window (#271 spec §3.2) and of the terminal window (#606).
+// It never stores transcripts, drafts, or consent.
 package appstate
 
 import (
@@ -28,9 +28,9 @@ const (
 // leave the file alone and run on defaults.
 var ErrUnknownVersion = errors.New("appstate: unknown file version")
 
-// GolemWindow is the persisted window preference. Bounds are Wails logical
+// Window is the persisted preference of one window. Bounds are Wails logical
 // coordinates and may be negative on displays left of / above the primary.
-type GolemWindow struct {
+type Window struct {
 	Mode   string `json:"mode"`
 	X      int    `json:"x"`
 	Y      int    `json:"y"`
@@ -38,12 +38,16 @@ type GolemWindow struct {
 	Height int    `json:"height"`
 }
 
+// GolemWindow is the Golem window's preference.
+type GolemWindow = Window
+
 // HasBounds reports whether a normal frame was ever saved.
-func (w GolemWindow) HasBounds() bool { return w.Width > 0 && w.Height > 0 }
+func (w Window) HasBounds() bool { return w.Width > 0 && w.Height > 0 }
 
 // State is the complete persisted app state.
 type State struct {
-	GolemWindow GolemWindow `json:"golemWindow"`
+	GolemWindow    GolemWindow `json:"golemWindow"`
+	TerminalWindow Window      `json:"terminalWindow"`
 }
 
 // StateFile is the on-disk JSON format with a version envelope.
@@ -54,7 +58,16 @@ type StateFile struct {
 
 // Default is the state a fresh install runs on.
 func Default() State {
-	return State{GolemWindow: GolemWindow{Mode: ModeDocked}}
+	return State{GolemWindow: GolemWindow{Mode: ModeDocked}, TerminalWindow: Window{Mode: ModeDocked}}
+}
+
+// normalize reads any mode but undocked as docked.
+func (s *State) normalize() {
+	for _, window := range []*Window{&s.GolemWindow, &s.TerminalWindow} {
+		if window.Mode != ModeUndocked {
+			window.Mode = ModeDocked
+		}
+	}
 }
 
 // Store reads and writes ~/.firn/app.json. Writes are serialized and atomic.
@@ -64,10 +77,6 @@ type Store struct {
 	path string
 
 	mu sync.Mutex
-	// loaded records the initial read attempt. Save uses the same decoder
-	// when this is still false, so a Store that writes without ever loading
-	// cannot clobber a file it could not read (spec §3.2).
-	loaded bool
 	// writeBlocked is latched after an unreadable/unparseable/future-version
 	// existing file, so this session never overwrites content it could not
 	// faithfully read back.
@@ -94,9 +103,8 @@ func (s *Store) Load() (State, error) {
 }
 
 // loadLocked reads the complete file under s.mu and latches any read or
-// decode failure for the session, including a never-loaded Store's first Save.
+// decode failure for the session.
 func (s *Store) loadLocked() (State, error) {
-	s.loaded = true
 	if s.path == "" {
 		return Default(), nil
 	}
@@ -131,24 +139,24 @@ func (s *Store) loadLocked() (State, error) {
 		s.writeBlocked = fmt.Errorf("parsing app state: %w", err)
 		return Default(), s.writeBlocked
 	}
-	if sf.State.GolemWindow.Mode != ModeUndocked {
-		sf.State.GolemWindow.Mode = ModeDocked
-	}
+	sf.State.normalize()
 	return sf.State, nil
 }
 
-// Save writes the state atomically (temp file + rename) with 0600, tightening
-// ~/.firn to 0700 the way the workspace store does.
+// Update changes part of the state and writes the whole of it atomically (temp
+// file + rename) with 0600, tightening ~/.firn to 0700 the way the workspace
+// store does. change runs under the store's lock.
 //
-// A Store that writes without ever calling Load has not yet seen whatever is
-// on disk. Rather than trust a zero-value writeBlocked, Save probes the
-// complete existing file itself the first time, preserving unreadable,
-// unparseable, or future-version app.json files (spec §3.2).
-func (s *Store) Save(state State) error {
+// It reads the file first, so each window's code changes its own part and keeps
+// the other's (#606), and a file it cannot read faithfully (unreadable,
+// unparseable, or from a newer Firn) is left as it is (spec §3.2). Another Firn
+// that saves between the read and the write is still overwritten.
+func (s *Store) Update(change func(*State)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.loaded {
-		_, _ = s.loadLocked() // latches writeBlocked on failure
+	var state State
+	if s.writeBlocked == nil {
+		state, _ = s.loadLocked() // latches writeBlocked on failure
 	}
 	if s.writeBlocked != nil {
 		return fmt.Errorf("app state writes disabled to preserve existing file: %w", s.writeBlocked)
@@ -156,9 +164,8 @@ func (s *Store) Save(state State) error {
 	if s.path == "" {
 		return fmt.Errorf("home directory unavailable: app state storage is disabled")
 	}
-	if state.GolemWindow.Mode != ModeUndocked {
-		state.GolemWindow.Mode = ModeDocked
-	}
+	change(&state)
+	state.normalize()
 	if err := filesystem.EnsureDirPerm(s.fs, s.dir, 0o700); err != nil {
 		return fmt.Errorf("creating state directory: %w", err)
 	}

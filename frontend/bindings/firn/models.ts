@@ -164,6 +164,214 @@ export class GolemWindowState {
 }
 
 /**
+ * TerminalInfo is one open terminal. ExitCode and Signal are its exit, once it
+ * has ended.
+ */
+export class TerminalInfo {
+    "termId": string;
+    "ended": boolean;
+    "exitCode": number;
+    "signal": string;
+
+    /** Creates a new TerminalInfo instance. */
+    constructor($$source: Partial<TerminalInfo> = {}) {
+        if (!("termId" in $$source)) {
+            this["termId"] = "";
+        }
+        if (!("ended" in $$source)) {
+            this["ended"] = false;
+        }
+        if (!("exitCode" in $$source)) {
+            this["exitCode"] = 0;
+        }
+        if (!("signal" in $$source)) {
+            this["signal"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TerminalInfo instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TerminalInfo {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TerminalInfo($$parsedSource as Partial<TerminalInfo>);
+    }
+}
+
+/**
+ * TerminalWindowAttach answers the window's page once it listens.
+ */
+export class TerminalWindowAttach {
+    "state": TerminalWindowState;
+
+    /**
+     * Workspace is the last workspace message of the main window, or null.
+     */
+    "workspace": json$0.RawMessage;
+
+    /** Creates a new TerminalWindowAttach instance. */
+    constructor($$source: Partial<TerminalWindowAttach> = {}) {
+        if (!("state" in $$source)) {
+            this["state"] = (new TerminalWindowState());
+        }
+        if (!("workspace" in $$source)) {
+            this["workspace"] = null;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TerminalWindowAttach instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TerminalWindowAttach {
+        const $$createField0_0 = $$createType3;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("state" in $$parsedSource) {
+            $$parsedSource["state"] = $$createField0_0($$parsedSource["state"]);
+        }
+        return new TerminalWindowAttach($$parsedSource as Partial<TerminalWindowAttach>);
+    }
+}
+
+/**
+ * TerminalWindowMessage is what one page says to the other, or to Go. Of a list,
+ * a copy or the rest of the input, the other page gets the number of the payload
+ * instead, and fetches it: Wails drops a large event in silence when the page
+ * cannot load it, and a call fails out loud and can be made again.
+ */
+export class TerminalWindowMessage {
+    "kind": string;
+    "move": number;
+    "payload": json$0.RawMessage;
+
+    /** Creates a new TerminalWindowMessage instance. */
+    constructor($$source: Partial<TerminalWindowMessage> = {}) {
+        if (!("kind" in $$source)) {
+            this["kind"] = "";
+        }
+        if (!("move" in $$source)) {
+            this["move"] = 0;
+        }
+        if (!("payload" in $$source)) {
+            this["payload"] = null;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TerminalWindowMessage instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TerminalWindowMessage {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TerminalWindowMessage($$parsedSource as Partial<TerminalWindowMessage>);
+    }
+}
+
+/**
+ * TerminalWindowPhase says where the terminals are, or where they are going.
+ */
+export enum TerminalWindowPhase {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    terminalDocked = "docked",
+    terminalOpening = "opening",
+    terminalMoving = "moving",
+    terminalUndocked = "undocked",
+    terminalDocking = "docking",
+};
+
+/**
+ * TerminalWindowState is what both pages follow. It is sent on every change, on
+ * the same path as the terminals' output, so it falls at the same point of the
+ * output in both.
+ */
+export class TerminalWindowState {
+    "phase": TerminalWindowPhase;
+
+    /**
+     * Move numbers the moves. A message belongs to one.
+     */
+    "move": number;
+
+    /**
+     * Revision counts the changes, so a page can drop a state that comes late.
+     */
+    "revision": number;
+
+    /**
+     * RestorePending asks the main window to open the window again, as it was
+     * when Firn quit.
+     */
+    "restorePending": boolean;
+
+    /**
+     * Restored marks a window opened that way, which nobody asked for just now.
+     */
+    "restored": boolean;
+
+    /**
+     * Lost marks terminals that came back without their output, because the page
+     * that had it is gone.
+     */
+    "lost": boolean;
+
+    /**
+     * Stuck marks a window that did not answer when it was to dock.
+     */
+    "stuck": boolean;
+
+    /**
+     * Reason says why the last move failed.
+     */
+    "reason": string;
+
+    /** Creates a new TerminalWindowState instance. */
+    constructor($$source: Partial<TerminalWindowState> = {}) {
+        if (!("phase" in $$source)) {
+            this["phase"] = TerminalWindowPhase.$zero;
+        }
+        if (!("move" in $$source)) {
+            this["move"] = 0;
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("restorePending" in $$source)) {
+            this["restorePending"] = false;
+        }
+        if (!("restored" in $$source)) {
+            this["restored"] = false;
+        }
+        if (!("lost" in $$source)) {
+            this["lost"] = false;
+        }
+        if (!("stuck" in $$source)) {
+            this["stuck"] = false;
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TerminalWindowState instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TerminalWindowState {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TerminalWindowState($$parsedSource as Partial<TerminalWindowState>);
+    }
+}
+
+/**
  * WorkspaceInfo identifies the repository the Golem chat is bound to. Path is
  * the canonical root the backend authorized, never the caller's input, and all
  * four fields are zero when nothing is bound.
@@ -205,3 +413,4 @@ export class WorkspaceInfo {
 const $$createType0 = GolemWindowState.createFrom;
 const $$createType1 = GolemWindowMessage.createFrom;
 const $$createType2 = $Create.Nullable($$createType1);
+const $$createType3 = TerminalWindowState.createFrom;

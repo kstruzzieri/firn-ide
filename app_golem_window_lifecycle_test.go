@@ -122,6 +122,7 @@ func (f *fakeNative) countOf(name string) int {
 }
 
 func (f *fakeNative) Show() application.Window { f.record("show"); return f }
+func (f *fakeNative) Hide() application.Window { f.record("hide"); return f }
 func (f *fakeNative) Focus()                   { f.record("focus") }
 func (f *fakeNative) Close()                   { f.record("close") }
 func (f *fakeNative) UnMinimise()              { f.record("unminimise") }

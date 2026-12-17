@@ -12,6 +12,7 @@ import { GitPanel } from './components/GitPanel';
 import { StructureView } from './components/Structure';
 import { Editor } from './components/Editor';
 import { Terminal } from './components/Terminal';
+import { TerminalAnnouncer } from './components/Terminal/TerminalAnnouncer';
 import { StatusBar } from './components/StatusBar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toast } from './components/Toast';
@@ -41,6 +42,7 @@ import { findEntryByPath } from './utils/findEntryByPath';
 import { ensurePathLoaded, isPathLoadInFlight } from './hooks/useEnsurePathLoaded';
 import { flushAllFileEdits } from './utils/fileWrites';
 import { focusConfigTab } from './utils/editorSurface';
+import { startMainPage } from './terminalWindow/mainPage';
 import {
   confirmConfigClose,
   hasUnsavedConfigWork,
@@ -92,6 +94,9 @@ function App() {
   // this one is ready — subscriptions and core wiring — whether or not the
   // bridge ever binds a repository.
   useGolemWindow();
+  // The terminals' moves to their own window and back (#606), for as long as the
+  // app runs: the bottom panel that shows them can be collapsed.
+  useEffect(startMainPage, []);
   useWorkspaceDetection();
   useLSPDocumentSync();
   useLSPEvents();
@@ -286,6 +291,7 @@ function App() {
         rightPanel={<RunProfiles />}
         statusBar={<StatusBar />}
       />
+      <TerminalAnnouncer />
       <Toast />
     </ErrorBoundary>
   );

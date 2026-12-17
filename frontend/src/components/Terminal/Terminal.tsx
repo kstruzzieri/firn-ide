@@ -1,16 +1,13 @@
 import styles from './Terminal.module.css';
 import barStyles from '../layout/PanelCommandBar.module.css';
-import { TerminalIcon, OutputIcon, AlertCircleIcon, PlusIcon } from '../icons';
+import { TerminalIcon, OutputIcon, AlertCircleIcon } from '../icons';
 import {
   archivedRunLabel,
   compareRunHistorySummaries,
   isLiveRunState,
   orderedRunIds,
   useIDEStore,
-  type TerminalSession,
   TerminalTab,
-  useTerminalSessions,
-  useActiveTerminalSessionId,
   useRunOutputs,
   useActiveRunOutputId,
 } from '../../stores/ideStore';
@@ -24,30 +21,19 @@ import { useProblemsProjection } from '../../hooks/useProblemsProjection';
 import { navigateToEditorLocation } from '../../utils/editorNavigation';
 import { getDirectoryPath, getFileNameFromPath, pathsReferToSameFile } from '../../utils/lspUri';
 import { joinRepoPath } from '../../utils/paths';
-import {
-  useEffect,
-  useRef,
-  useState,
-  useCallback,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from 'react';
+import { useCallback } from 'react';
 import { RunOutputPanel } from '../RunOutput';
 import { RunStateGlyph } from '../RunOutput/RunOutputTabs';
 import { ALL_PROFILES_ID, historyIdFromSelection, historySelectionId } from '../../types/runOutput';
 import { getVisualState } from '../../utils/visualState';
-import '@xterm/xterm/css/xterm.css';
-import {
-  acquireTerminal,
-  adoptTerminal,
-  cleanupSessionBuffers,
-  describeExit,
-  disposeTerminal,
-  ensureGlobalTerminalListener,
-  fitToContainer,
-  focusTerminal,
-  openTerminal,
-} from './terminalRegistry';
-import { CreateTerminal, CloseTerminal } from '../../wails/bindings';
+import { useTerminalsElsewhere, useTerminalStore } from '../../stores/terminalStore';
+import { mainTerminalHost } from '../../terminalWindow/mainHost';
+import { undockTerminals } from '../../terminalWindow/mainPage';
+import { formatShortcut } from '../../utils/platform';
+import { moveTabFocus } from './tabStops';
+import { leaveTerminals, setTerminalHost } from './terminalRegistry';
+import { TerminalElsewhere } from './TerminalElsewhere';
+import { useTerminalView } from './useTerminalView';
 
 const TERMINAL_TABS: Array<{
   id: TerminalTab;
@@ -59,71 +45,21 @@ const TERMINAL_TABS: Array<{
   { id: 'terminal', icon: TerminalIcon, label: 'Terminal' },
 ];
 
-function getNextTerminalTitle(sessions: Array<{ title: string }>) {
-  const usedNumbers = new Set<number>();
-
-  for (const session of sessions) {
-    const match = /^Terminal (\d+)$/.exec(session.title);
-    if (match) {
-      usedNumbers.add(Number(match[1]));
-    }
-  }
-
-  let nextNumber = 1;
-  while (usedNumbers.has(nextNumber)) {
-    nextNumber += 1;
-  }
-
-  return `Terminal ${nextNumber}`;
-}
-
-// The title, and once the shell has ended, how.
-function sessionLabel({ title, ended }: TerminalSession) {
-  return ended ? `${title}. ${describeExit(ended).sentence}.` : title;
-}
-
-function moveTabFocus(event: ReactKeyboardEvent<HTMLDivElement>) {
-  const target = event.target as HTMLElement;
-  if (target.getAttribute('role') !== 'tab') return;
-
-  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'));
-  const index = tabs.indexOf(target);
-  let next: number | null = null;
-
-  switch (event.key) {
-    case 'ArrowRight':
-      next = index < tabs.length - 1 ? index + 1 : 0;
-      break;
-    case 'ArrowLeft':
-      next = index > 0 ? index - 1 : tabs.length - 1;
-      break;
-    case 'Home':
-      next = 0;
-      break;
-    case 'End':
-      next = tabs.length - 1;
-      break;
-  }
-
-  if (next !== null) {
-    event.preventDefault();
-    tabs[next]?.focus();
-  }
-}
+setTerminalHost(mainTerminalHost);
 
 export function Terminal() {
   const activeTab = useIDEStore((state) => state.activeTerminalTab);
   const setTerminalTab = useIDEStore((state) => state.setTerminalTab);
   const problems = useProblemsProjection();
   const problemCount = problems.count;
-  const terminalSessions = useTerminalSessions();
-  const activeSessionId = useActiveTerminalSessionId();
-  const [lastExit, setLastExit] = useState<{ id: string; text: string } | null>(null);
-  const removeSession = useIDEStore((state) => state.removeTerminalSession);
-  const setActiveSession = useIDEStore((state) => state.setActiveTerminalSession);
-  const renameSession = useIDEStore((state) => state.renameTerminalSession);
-  const reorderSessions = useIDEStore((state) => state.reorderTerminalSessions);
-  const showToast = useIDEStore((state) => state.showToast);
+  // The panel's tab the context menu's Tab goes on from once its session's own
+  // tab is gone: the panel was switched to Output from elsewhere meanwhile.
+  const terminals = useTerminalView(() =>
+    document.getElementById(`terminal-panel-tab-${activeTab}`)
+  );
+
+  const elsewhere = useTerminalsElsewhere();
+  const canUndock = useTerminalStore((state) => state.windowState.phase === 'docked');
 
   const runOutputs = useRunOutputs();
   const activeRunOutputId = useActiveRunOutputId();
@@ -152,197 +88,9 @@ export function Terminal() {
   const ordinaryProfileIds = new Set(Object.values(runOutputs).map((output) => output.profileId));
   for (const summary of archiveSummaries) ordinaryProfileIds.add(summary.profileId);
 
-  const isCreatingRef = useRef(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const renameCancelledRef = useRef(false);
-  const sessionTabRefs = useRef(new Map<string, HTMLDivElement>());
-  const newSessionButtonRef = useRef<HTMLButtonElement>(null);
-  const startingBoxRef = useRef<HTMLDivElement>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    sessionId: string;
-    x: number;
-    y: number;
-  } | null>(null);
-
-  // Listen for output from the start so none is lost
-  useEffect(() => {
-    ensureGlobalTerminalListener();
-  }, []);
-
-  // Said once, in the words of the moment: not again when the terminal is
-  // renamed or the panel reopens, when its tab has it.
-  useEffect(
-    () =>
-      useIDEStore.subscribe((state, prev) => {
-        const id = state.lastEndedTerminalSessionId;
-        if (id === prev.lastEndedTerminalSessionId) return;
-        const session = state.terminalSessions.find((candidate) => candidate.id === id);
-        setLastExit(session ? { id: session.id, text: sessionLabel(session) } : null);
-      }),
-    []
-  );
-
-  // Sessions are created only on explicit user request (the + button): a shell
-  // process is a side effect the user should opt into, and an auto-spawned one
-  // sat in whatever directory the app started from, inviting wrong-repo
-  // commands before the workspace cwd fix could apply.
-  const createNewSession = useCallback(async () => {
-    if (isCreatingRef.current || !startingBoxRef.current) return;
-    isCreatingRef.current = true;
-    let opened: ReturnType<typeof openTerminal> | undefined;
-    try {
-      // Register global listener before creating the PTY so early output is buffered
-      ensureGlobalTerminalListener();
-      const focusAtRequest = document.activeElement;
-      opened = openTerminal(startingBoxRef.current);
-      // Start the shell in the loaded workspace root (not the app process's
-      // cwd, which under wails dev is the firn checkout itself).
-      const id = await CreateTerminal(
-        useIDEStore.getState().workspace?.path ?? '',
-        opened.term.rows,
-        opened.term.cols
-      );
-      const title = getNextTerminalTitle(useIDEStore.getState().terminalSessions);
-      // Focus the new shell only if the panel is still open and focus has not
-      // moved while it started; a late request would land on a later expand or
-      // pull the user's typing out of the editor (#276).
-      const stillWanted =
-        newSessionButtonRef.current !== null &&
-        document.hasFocus() &&
-        document.activeElement === focusAtRequest;
-      adoptTerminal(opened, { id, title });
-      if (stillWanted) focusTerminal(id);
-    } catch (err) {
-      if (opened) disposeTerminal(opened);
-      const message = err instanceof Error ? err.message : String(err ?? 'Unknown error');
-      showToast(`Failed to create terminal: ${message}`, 'error');
-    } finally {
-      isCreatingRef.current = false;
-    }
-  }, [showToast]);
-
-  const focusSessionOrNew = useCallback((sessionId: string | null) => {
-    requestAnimationFrame(() => {
-      const destination = sessionId ? sessionTabRefs.current.get(sessionId) : null;
-      (destination ?? newSessionButtonRef.current)?.focus();
-    });
-  }, []);
-
-  const closeSession = useCallback(
-    (sessionId: string, restoreFocus = false) => {
-      cleanupSessionBuffers(sessionId);
-      // The frontend row is already gone; a failed backend close would orphan
-      // the PTY invisibly, so at least say so.
-      CloseTerminal(sessionId).catch((err: unknown) =>
-        showToast(
-          `Failed to close terminal: ${err instanceof Error ? err.message : String(err)}`,
-          'error'
-        )
-      );
-      removeSession(sessionId);
-      if (restoreFocus) {
-        focusSessionOrNew(useIDEStore.getState().activeTerminalSessionId);
-      }
-    },
-    [focusSessionOrNew, removeSession, showToast]
-  );
-
-  const handleCloseSession = useCallback(
-    (e: React.MouseEvent, sessionId: string) => {
-      e.stopPropagation();
-      closeSession(sessionId, true);
-    },
-    [closeSession]
-  );
-
-  const startRename = (session: { id: string; title: string }) => {
-    renameCancelledRef.current = false;
-    setRenamingId(session.id);
-    setRenameValue(session.title);
-  };
-
-  const commitRename = (focusSessionId?: string) => {
-    if (!renameCancelledRef.current && renamingId && renameValue.trim()) {
-      renameSession(renamingId, renameValue.trim());
-    }
-    renameCancelledRef.current = false;
-    setRenamingId(null);
-    if (focusSessionId) focusSessionOrNew(focusSessionId);
-  };
-
-  const cancelRename = (sessionId: string) => {
-    renameCancelledRef.current = true;
-    setRenamingId(null);
-    focusSessionOrNew(sessionId);
-  };
-
-  useEffect(() => {
-    if (renamingId && renameInputRef.current) {
-      renameInputRef.current.focus();
-      renameInputRef.current.select();
-    }
-  }, [renamingId]);
-
-  const handleContextMenu = useCallback((e: React.MouseEvent, sessionId: string) => {
-    e.preventDefault();
-    setContextMenu({ sessionId, x: e.clientX, y: e.clientY });
-  }, []);
-
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-
-  const handleDragStart = useCallback((e: React.DragEvent, index: number) => {
-    setDragIndex(index);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(index));
-  }, []);
-
-  // Only this strip's own tab drag may light a tab. The app has other drag
-  // sources now (#271 moves the center panels by dragging their command bars),
-  // and accepting any drag here showed a drop indicator for a gesture `handleDrop`
-  // would refuse anyway. `dragIndex` is the strip's own state, so this stays
-  // decoupled from whatever else the app learns to drag.
-  const handleDragOver = useCallback(
-    (e: React.DragEvent, index: number) => {
-      if (dragIndex === null) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      setDragOverIndex(index);
-    },
-    [dragIndex]
-  );
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent, toIndex: number) => {
-      e.preventDefault();
-      if (dragIndex !== null && dragIndex !== toIndex) {
-        reorderSessions(dragIndex, toIndex);
-      }
-      setDragIndex(null);
-      setDragOverIndex(null);
-    },
-    [dragIndex, reorderSessions]
-  );
-
-  const handleDragEnd = useCallback(() => {
-    setDragIndex(null);
-    setDragOverIndex(null);
-  }, []);
-
-  const contextMenuSession = contextMenu
-    ? terminalSessions.find((session) => session.id === contextMenu.sessionId)
-    : undefined;
-
   return (
     <div className={styles.terminal} data-accent="project">
-      {/* Keyed, so two ends that read the same are still two announcements. */}
-      <div role="status" className={styles.srOnly}>
-        {lastExit && terminalSessions.some(({ id }) => id === lastExit.id) && (
-          <span key={lastExit.id}>{lastExit.text}</span>
-        )}
-      </div>
+      {terminals.status}
       <div className={styles.tabBar}>
         <span className={`${barStyles.tile} ${styles.tileSlot}`} aria-hidden="true">
           <TerminalIcon />
@@ -380,124 +128,25 @@ export function Terminal() {
             );
           })}
         </div>
-        {activeTab === 'terminal' && (
+        {activeTab === 'terminal' && !elsewhere && (
           <>
             <div className={styles.divider} />
-            {terminalSessions.length > 0 && (
-              <div
-                className={styles.tabList}
-                role="tablist"
-                aria-label="Terminal sessions"
-                onKeyDown={moveTabFocus}
-              >
-                {terminalSessions.map((session, index) => {
-                  const isActive = session.id === activeSessionId;
-                  const isRenaming = session.id === renamingId;
-                  const isDragging = dragIndex === index;
-                  const isDragOver = dragOverIndex === index && dragIndex !== index;
-                  // A forward drag lands after the target (the store removes the
-                  // dragged tab first), so its caret goes on the target's right.
-                  const landsAfter = isDragOver && dragIndex !== null && dragIndex < index;
-                  const sessionTabId = `terminal-session-tab-${session.id}`;
-                  const sessionPanelId = `terminal-session-panel-${session.id}`;
-
-                  return (
-                    <div
-                      key={session.id}
-                      className={`${styles.sessionTab} ${isActive ? styles.active : ''} ${isDragging ? styles.dragging : ''} ${isDragOver ? styles.dragOver : ''} ${landsAfter ? styles.dragOverAfter : ''} ${session.ended ? styles.ended : ''}`}
-                      draggable={!isRenaming}
-                      onDragStart={(e) => handleDragStart(e, index)}
-                      onDragOver={(e) => handleDragOver(e, index)}
-                      onDrop={(e) => handleDrop(e, index)}
-                      onDragEnd={handleDragEnd}
-                      onClick={() => setActiveSession(session.id)}
-                      onDoubleClick={() => startRename(session)}
-                      onContextMenu={(e) => handleContextMenu(e, session.id)}
-                      title={sessionLabel(session)}
-                    >
-                      <div
-                        ref={(node) => {
-                          if (node) sessionTabRefs.current.set(session.id, node);
-                          else sessionTabRefs.current.delete(session.id);
-                        }}
-                        id={sessionTabId}
-                        className={styles.sessionTabTarget}
-                        role="tab"
-                        tabIndex={isActive ? 0 : -1}
-                        aria-label={sessionLabel(session)}
-                        aria-selected={isActive}
-                        aria-controls={sessionPanelId}
-                        aria-haspopup="menu"
-                        onKeyDown={(e) => {
-                          if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
-                            e.preventDefault();
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setContextMenu({ sessionId: session.id, x: rect.left, y: rect.bottom });
-                          } else if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setActiveSession(session.id);
-                          }
-                        }}
-                      >
-                        <TerminalIcon aria-hidden="true" />
-                        {!isRenaming && (
-                          <span className={styles.sessionTabLabel}>{session.title}</span>
-                        )}
-                        {!isRenaming && session.ended && (
-                          <span className={styles.sessionTabEnded}>
-                            {describeExit(session.ended).word}
-                          </span>
-                        )}
-                      </div>
-                      {isRenaming && (
-                        <input
-                          ref={renameInputRef}
-                          className={styles.sessionTabInput}
-                          aria-label={`Rename ${session.title}`}
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onBlur={() => commitRename()}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              commitRename(session.id);
-                            }
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelRename(session.id);
-                            }
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          onContextMenu={(e) => e.stopPropagation()}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        className={styles.sessionTabClose}
-                        onClick={(e) => handleCloseSession(e, session.id)}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        onContextMenu={(e) => e.stopPropagation()}
-                        aria-label={`Close ${session.title}`}
-                      >
-                        &times;
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            {terminals.strip}
             <button
-              ref={newSessionButtonRef}
               type="button"
-              className={styles.newSessionButton}
+              className={styles.undock}
+              aria-label="Undock the terminal into a window"
+              title={
+                canUndock
+                  ? `Undock into a window (${formatShortcut('⌘⇧T')})`
+                  : 'The terminal is moving'
+              }
+              aria-disabled={!canUndock}
               onClick={() => {
-                void createNewSession();
+                if (canUndock) undockTerminals();
               }}
-              aria-label="New terminal session"
-              title="New Terminal"
             >
-              <PlusIcon aria-hidden="true" />
+              <span aria-hidden="true">⧉</span>
             </button>
           </>
         )}
@@ -603,302 +252,22 @@ export function Terminal() {
         // has a shell or the prompt to open one.
         tabIndex={activeTab === 'terminal' ? undefined : 0}
         onBlur={(event) => {
-          // Leaving the terminal is the only signal that an embedded `git add`
-          // happened: it touches no watched file, and .git is not watched. Only
-          // while a merge session is open, and not for focus that stays inside.
+          // Not for focus that stays inside.
           if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-          const git = useGitStore.getState();
-          if (!git.mergeSession) return;
-          git.scheduleRefresh();
+          leaveTerminals();
         }}
       >
         <div
           className={styles.tabContent}
           style={{ display: activeTab === 'terminal' ? 'flex' : 'none' }}
         >
-          <div className={styles.sessionsContainer}>
-            {/* A new session's xterm opens here, at its panel's size, while its
-                shell starts. React renders nothing inside. */}
-            <div
-              ref={startingBoxRef}
-              className={`${styles.terminalContent} ${styles.startingTerminal}`}
-            />
-            {terminalSessions.map((session) => (
-              <TerminalContent
-                key={session.id}
-                sessionId={session.id}
-                isVisible={session.id === activeSessionId}
-                tabId={`terminal-session-tab-${session.id}`}
-                panelId={`terminal-session-panel-${session.id}`}
-              />
-            ))}
-            {terminalSessions.length === 0 && (
-              <button
-                type="button"
-                className={styles.terminalEmptyState}
-                onClick={() => void createNewSession()}
-              >
-                No terminal sessions — click here or press + to open a shell in the workspace root
-              </button>
-            )}
-          </div>
+          {elsewhere ? <TerminalElsewhere /> : terminals.panes}
         </div>
         {activeTab === 'output' && <OutputContent />}
         {activeTab === 'problems' && <ProblemsContent groups={problems.groups} />}
       </div>
-      {contextMenu && contextMenuSession && (
-        <SessionContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          sessionTitle={contextMenuSession.title}
-          onRename={() => {
-            setContextMenu(null);
-            startRename(contextMenuSession);
-          }}
-          onClose={() => {
-            const sessionId = contextMenu.sessionId;
-            setContextMenu(null);
-            closeSession(sessionId, true);
-          }}
-          onTab={(reverse) => {
-            // The session's tab is gone if the panel was switched to Output from
-            // elsewhere while the menu was open.
-            const tab =
-              sessionTabRefs.current.get(contextMenu.sessionId) ??
-              document.getElementById(`terminal-panel-tab-${activeTab}`);
-            if (tab) focusRelativeTabStop(tab, reverse);
-            setContextMenu(null);
-          }}
-          onDismiss={(restoreFocus) => {
-            const sessionId = contextMenu.sessionId;
-            if (restoreFocus) sessionTabRefs.current.get(sessionId)?.focus();
-            setContextMenu(null);
-          }}
-        />
-      )}
+      {terminals.menu}
     </div>
-  );
-}
-
-interface SessionContextMenuProps {
-  x: number;
-  y: number;
-  sessionTitle: string;
-  onRename: () => void;
-  onClose: () => void;
-  onTab: (reverse: boolean) => void;
-  onDismiss: (restoreFocus: boolean) => void;
-}
-
-function isTabStop(element: HTMLElement) {
-  if (element.tabIndex < 0 || element.matches(':disabled')) return false;
-  if (element.closest('[hidden], [inert]')) return false;
-  if (window.getComputedStyle(element).visibility === 'hidden') return false;
-  // Unlike visibility, display: none on an ancestor does not show in the
-  // element's own computed style.
-  for (let node: Element | null = element; node; node = node.parentElement) {
-    if (window.getComputedStyle(node).display === 'none') return false;
-  }
-  return true;
-}
-
-// Moves focus where Tab, or Shift+Tab, would from origin. Cancel the key's own
-// action, or the browser moves focus once more.
-function focusRelativeTabStop(origin: HTMLElement, reverse: boolean) {
-  const elements = Array.from(
-    document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')
-  );
-  if (reverse) elements.reverse();
-  const relation = reverse ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
-  const target =
-    elements.find(
-      (element) => (origin.compareDocumentPosition(element) & relation) !== 0 && isTabStop(element)
-    ) ?? elements.find(isTabStop);
-  target?.focus();
-}
-
-function SessionContextMenu({
-  x,
-  y,
-  sessionTitle,
-  onRename,
-  onClose,
-  onTab,
-  onDismiss,
-}: SessionContextMenuProps) {
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-  }, []);
-
-  // Clamp menu position to viewport on mount via callback ref.
-  // The context menu remounts each time it opens, so this runs with fresh x/y.
-  const clampRef = useCallback((node: HTMLDivElement | null) => {
-    menuRef.current = node;
-    if (!node) return;
-    const rect = node.getBoundingClientRect();
-    if (rect.right > window.innerWidth) {
-      node.style.left = `${window.innerWidth - rect.width - 4}px`;
-    }
-    if (rect.bottom > window.innerHeight) {
-      node.style.top = `${window.innerHeight - rect.height - 4}px`;
-    }
-  }, []);
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Tab') {
-      event.preventDefault();
-      onTab(event.shiftKey);
-      return;
-    }
-
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      onDismiss(true);
-      return;
-    }
-
-    const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')
-    );
-    const index = items.indexOf(document.activeElement as HTMLElement);
-    let next: number | null = null;
-
-    switch (event.key) {
-      case 'ArrowDown':
-        next = index < items.length - 1 ? index + 1 : 0;
-        break;
-      case 'ArrowUp':
-        next = index > 0 ? index - 1 : items.length - 1;
-        break;
-      case 'Home':
-        next = 0;
-        break;
-      case 'End':
-        next = items.length - 1;
-        break;
-    }
-
-    if (next !== null) {
-      event.preventDefault();
-      items[next]?.focus();
-    }
-  };
-
-  return (
-    <>
-      <div
-        className={styles.contextMenuOverlay}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => onDismiss(menuRef.current?.contains(document.activeElement) ?? false)}
-      />
-      <div
-        ref={clampRef}
-        className={styles.contextMenu}
-        style={{ left: x, top: y }}
-        role="menu"
-        aria-label={`Actions for ${sessionTitle}`}
-        onKeyDown={handleKeyDown}
-      >
-        <button
-          type="button"
-          className={styles.contextMenuItem}
-          role="menuitem"
-          tabIndex={-1}
-          onClick={onRename}
-        >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-          </svg>
-          Rename
-        </button>
-        <div className={styles.contextMenuDivider} />
-        <button
-          type="button"
-          className={`${styles.contextMenuItem} ${styles.contextMenuItemDanger}`}
-          role="menuitem"
-          tabIndex={-1}
-          onClick={onClose}
-        >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-          Close Terminal
-        </button>
-      </div>
-    </>
-  );
-}
-
-interface TerminalContentProps {
-  sessionId: string;
-  isVisible: boolean;
-  tabId: string;
-  panelId: string;
-}
-
-function TerminalContent({ sessionId, isVisible, tabId, panelId }: TerminalContentProps) {
-  const containerDiv = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const container = containerDiv.current;
-    if (!container) return;
-    acquireTerminal(sessionId, container);
-    const resizeObserver = new ResizeObserver(() => fitToContainer(sessionId));
-    resizeObserver.observe(container);
-    // The xterm and the backend PTY both outlive this unmount (panel collapse);
-    // closing the session is what ends them.
-    return () => resizeObserver.disconnect();
-  }, [sessionId]);
-
-  // Refit when visibility changes (tab switch)
-  useEffect(() => {
-    if (!isVisible) return;
-    // Delay fit slightly so the container has its correct dimensions
-    requestAnimationFrame(() => fitToContainer(sessionId));
-  }, [isVisible, sessionId]);
-
-  // The shell takes Tab and Shift+Tab, so Control with either leaves (#429).
-  // Captured, so xterm never sees the key. An input method that is composing
-  // keeps its own.
-  const handleKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Tab' || !event.ctrlKey || event.altKey || event.metaKey) return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    event.stopPropagation();
-    focusRelativeTabStop(event.target as HTMLElement, event.shiftKey);
-  };
-
-  return (
-    <div
-      ref={containerDiv}
-      onKeyDownCapture={handleKeyDownCapture}
-      id={panelId}
-      className={styles.terminalContent}
-      role="tabpanel"
-      aria-labelledby={tabId}
-      style={{ display: isVisible ? 'block' : 'none' }}
-    />
   );
 }
 

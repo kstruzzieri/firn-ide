@@ -103,20 +103,6 @@ export interface CursorPosition {
   column: number;
 }
 
-// How a terminal's shell ended, as the backend's terminal:exit reports it.
-// signal is empty when the shell exited by itself.
-export interface TerminalExit {
-  exitCode: number;
-  signal: string;
-}
-
-export interface TerminalSession {
-  id: string;
-  title: string;
-  // Set once the shell has ended. The tab stays until the user closes it.
-  ended?: TerminalExit;
-}
-
 export interface EditorNavigationRequest {
   fileId: string;
   line: number;
@@ -238,9 +224,6 @@ interface IDEState {
 
   // Terminal
   activeTerminalTab: TerminalTab;
-  terminalSessions: TerminalSession[];
-  activeTerminalSessionId: string | null;
-  lastEndedTerminalSessionId: string | null;
   workingDirectory: string;
 
   // Run Profiles
@@ -379,12 +362,7 @@ interface IDEActions {
 
   // Terminal actions
   setTerminalTab: (tab: TerminalTab) => void;
-  addTerminalSession: (session: TerminalSession) => void;
-  endTerminalSession: (sessionId: string, ended: TerminalExit) => void;
-  removeTerminalSession: (sessionId: string) => void;
-  setActiveTerminalSession: (sessionId: string) => void;
-  renameTerminalSession: (sessionId: string, title: string) => void;
-  reorderTerminalSessions: (fromIndex: number, toIndex: number) => void;
+  showTerminalPanel: () => void;
   setWorkingDirectory: (path: string) => void;
 
   // Run Profile actions
@@ -1077,9 +1055,6 @@ export const useIDEStore = create<IDEStore>()(
       toast: null,
       heldToasts: [],
       activeTerminalTab: 'terminal',
-      terminalSessions: [],
-      activeTerminalSessionId: null,
-      lastEndedTerminalSessionId: null,
       workingDirectory: '',
       runProfiles: [],
       runProfileState: {},
@@ -1464,78 +1439,17 @@ export const useIDEStore = create<IDEStore>()(
       // Terminal actions
       setTerminalTab: (activeTerminalTab) => set({ activeTerminalTab }, false, 'setTerminalTab'),
 
-      addTerminalSession: (session) =>
+      // The bottom panel is inside the Files column, which can be collapsed too
+      // (see focusProfileOutput).
+      showTerminalPanel: () =>
         set(
           (state) => ({
-            terminalSessions: [...state.terminalSessions, session],
-            activeTerminalSessionId: session.id,
+            activeTerminalTab: 'terminal',
+            isBottomPanelCollapsed: false,
+            ...revealCenterPatch(state, 'files'),
           }),
           false,
-          'addTerminalSession'
-        ),
-
-      endTerminalSession: (sessionId, ended) =>
-        set(
-          (state) => ({
-            terminalSessions: state.terminalSessions.map((s) =>
-              s.id === sessionId ? { ...s, ended } : s
-            ),
-            lastEndedTerminalSessionId: sessionId,
-          }),
-          false,
-          'endTerminalSession'
-        ),
-
-      removeTerminalSession: (sessionId) =>
-        set(
-          (state) => {
-            const oldIndex = state.terminalSessions.findIndex((s) => s.id === sessionId);
-            const newSessions = state.terminalSessions.filter((s) => s.id !== sessionId);
-            let newActiveId = state.activeTerminalSessionId;
-            if (state.activeTerminalSessionId === sessionId) {
-              // Fall back to adjacent session: prefer left neighbor, then right, then null
-              const fallbackIndex = Math.min(oldIndex, newSessions.length - 1);
-              newActiveId = fallbackIndex >= 0 ? newSessions[fallbackIndex].id : null;
-            }
-            return { terminalSessions: newSessions, activeTerminalSessionId: newActiveId };
-          },
-          false,
-          'removeTerminalSession'
-        ),
-
-      setActiveTerminalSession: (sessionId) =>
-        set({ activeTerminalSessionId: sessionId }, false, 'setActiveTerminalSession'),
-
-      renameTerminalSession: (sessionId, title) =>
-        set(
-          (state) => ({
-            terminalSessions: state.terminalSessions.map((s) =>
-              s.id === sessionId ? { ...s, title } : s
-            ),
-          }),
-          false,
-          'renameTerminalSession'
-        ),
-
-      reorderTerminalSessions: (fromIndex, toIndex) =>
-        set(
-          (state) => {
-            if (
-              fromIndex === toIndex ||
-              fromIndex < 0 ||
-              toIndex < 0 ||
-              fromIndex >= state.terminalSessions.length ||
-              toIndex >= state.terminalSessions.length
-            ) {
-              return state;
-            }
-            const sessions = [...state.terminalSessions];
-            const [moved] = sessions.splice(fromIndex, 1);
-            sessions.splice(toIndex, 0, moved);
-            return { terminalSessions: sessions };
-          },
-          false,
-          'reorderTerminalSessions'
+          'showTerminalPanel'
         ),
 
       setWorkingDirectory: (workingDirectory) =>
@@ -2921,14 +2835,6 @@ export const useActiveFile = () =>
   });
 export const useCursorPosition = () => useIDEStore((state) => state.cursorPosition);
 export const useTerminalTab = () => useIDEStore((state) => state.activeTerminalTab);
-export const useTerminalSessions = () => useIDEStore((state) => state.terminalSessions);
-export const useActiveTerminalSessionId = () =>
-  useIDEStore((state) => state.activeTerminalSessionId);
-export const useActiveTerminalSession = () =>
-  useIDEStore((state) => {
-    const id = state.activeTerminalSessionId;
-    return id ? (state.terminalSessions.find((s) => s.id === id) ?? null) : null;
-  });
 export const useEditorSyntaxTheme = (): SyntaxThemeId =>
   useIDEStore((state) => state.editorSyntaxTheme);
 export const useShowHiddenFolders = (): boolean => useIDEStore((state) => state.showHiddenFolders);

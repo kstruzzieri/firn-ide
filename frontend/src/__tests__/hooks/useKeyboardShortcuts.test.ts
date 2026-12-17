@@ -4,6 +4,7 @@ import * as platform from '../../utils/platform';
 import { __resetGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
 import { useSearchStore } from '../../stores/searchStore';
+import { useTerminalStore } from '../../stores/terminalStore';
 
 // Mock Wails bindings
 const mockOpenFolder = jest.fn();
@@ -11,11 +12,15 @@ const mockOpenCommandPalette = jest.fn();
 const mockNavigateToEditorLocation = jest.fn();
 const mockStartProfile = jest.fn().mockResolvedValue(undefined);
 const mockRestartProfile = jest.fn().mockResolvedValue(undefined);
+const mockOpenTerminalWindow = jest.fn().mockResolvedValue(undefined);
+const mockDockTerminalWindow = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../wails/bindings', () => ({
   ReadDirectory: jest.fn().mockResolvedValue([]),
   StartRunProfile: (...a: unknown[]) => mockStartProfile(...a),
   RestartRunProfile: (...a: unknown[]) => mockRestartProfile(...a),
   StopRunProfile: jest.fn().mockResolvedValue(undefined),
+  OpenTerminalWindow: (...a: unknown[]) => mockOpenTerminalWindow(...a),
+  DockTerminalWindow: (...a: unknown[]) => mockDockTerminalWindow(...a),
 }));
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -236,6 +241,33 @@ describe('useKeyboardShortcuts', () => {
 
       expect(useSearchStore.getState().focusInputRevision).toBe(0);
     });
+  });
+
+  // Both windows have it, so it has to be one move whichever is in front (#606).
+  it.each([
+    ['docked', 'open'],
+    ['moving', 'nothing'],
+    ['undocked', 'dock'],
+    ['docking', 'nothing'],
+  ] as const)('moves the terminal from %s: %s', async (phase, does) => {
+    const { windowState } = useTerminalStore.getInitialState();
+    useTerminalStore.setState({ windowState: { ...windowState, phase } });
+    mockOpenTerminalWindow.mockClear();
+    mockDockTerminalWindow.mockClear();
+    renderShortcuts();
+    const event = new KeyboardEvent('keydown', {
+      key: 'T',
+      ctrlKey: !isMac,
+      metaKey: isMac,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => void window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(mockOpenTerminalWindow).toHaveBeenCalledTimes(does === 'open' ? 1 : 0);
+    expect(mockDockTerminalWindow.mock.calls).toEqual(does === 'dock' ? [[false]] : []);
+    useTerminalStore.setState({ windowState });
   });
 
   it('opens Structure and expands the left panel', async () => {
