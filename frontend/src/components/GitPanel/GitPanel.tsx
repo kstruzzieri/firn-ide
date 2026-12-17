@@ -8,7 +8,12 @@ import {
   PenIcon,
   CheckIcon,
 } from '../icons';
-import { useGitStore, useGitStatusSnapshot, type MessageWriter } from '../../stores/gitStore';
+import {
+  useGitStore,
+  useGitStatusSnapshot,
+  type CommitReceipt,
+  type MessageWriter,
+} from '../../stores/gitStore';
 import {
   useIDEStore,
   useActiveWorkspace,
@@ -112,11 +117,23 @@ export function GitPanel() {
   const alertText = repo ? lastError || (mergeOwnsConflicts ? '' : conflictTitle) : '';
   const alertRequest = useMemo(() => ({ text: alertText }), [alertText]);
   const announcement = useLiveAnnouncement(alertRequest);
-  // Keep controls out of the live region, and keep the region mounted through loading.
+  // The pressed Commit keeps the focus (#746), so the commit itself has to be
+  // spoken. Only one that lands while the panel is open: a receipt already on
+  // show when it opens is old news.
+  const [receiptAtOpen] = useState(receipt);
+  const commitRequest = useMemo(
+    () => ({ text: receipt && receipt !== receiptAtOpen ? commitSummary(receipt) : '' }),
+    [receipt, receiptAtOpen]
+  );
+  const commitAnnouncement = useLiveAnnouncement(commitRequest);
+  // Keep controls out of the live regions, and keep them mounted through loading.
   const alertRegion = (
     <Fragment key="git-alerts">
       <div role="alert" className={styles.srOnly}>
         {announcement}
+      </div>
+      <div role="status" className={styles.srOnly} data-testid="git-commit-announcement">
+        {commitAnnouncement}
       </div>
       <div className={styles.alertRegion}>
         {repo &&
@@ -285,7 +302,11 @@ function SyncControls() {
           onClick={canPush ? () => void git.push() : undefined}
           aria-disabled={!canPush}
           aria-label={
-            status.ahead > 0 ? `Push ${status.ahead} outgoing` : `${pushLabel} (nothing to push)`
+            !hasUpstream
+              ? pushLabel
+              : status.ahead > 0
+                ? `Push ${status.ahead} outgoing`
+                : 'Push (nothing to push)'
           }
         >
           <span className={styles.syncArrow} aria-hidden="true">
@@ -757,6 +778,14 @@ function ChangeRow({
       </span>
     </li>
   );
+}
+
+/** What a screen reader is told when a commit lands: the receipt's first line,
+ * or the bare fact when git's summary line could not be read. */
+function commitSummary(receipt: CommitReceipt): string {
+  return receipt.hash && receipt.branch
+    ? `Committed ${receipt.hash} on ${receipt.branch}`
+    : 'Committed';
 }
 
 function fileName(path: string): string {

@@ -88,6 +88,13 @@ beforeEach(() => {
   });
 });
 
+/** The commit area's visible status region. The panel's other one is hidden
+ * and only speaks a finished commit. */
+const commitAreaStatus = () =>
+  screen
+    .getAllByRole('status')
+    .filter((region) => region.dataset.testid !== 'git-commit-announcement')[0];
+
 /** Seed the shared workspace focus the git panel reads for scoping. */
 function focusWorkspace(
   activeWorkspaceId: string,
@@ -563,6 +570,79 @@ describe('GitPanel commit area', () => {
     expect(within(receipt).getByText(/^Committed/).firstChild).toBe(mark);
   });
 
+  // The pressed button keeps the focus (#746), so nothing else tells a screen
+  // reader that the commit worked.
+  describe('commit speech', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    const commitByClick = async (output: string) => {
+      (GitCommit as jest.Mock).mockResolvedValue(output);
+      seed([file('staged.ts', 'M', '.')]);
+      act(() => useGitStore.setState({ commitMessage: 'feat: x' }));
+      render(<GitPanel />);
+      // WebKit does not speak a region that is created with its text (see the
+      // alert region's test below). So the region is there, empty, before the
+      // commit, and that same element takes the text on a later task.
+      const region = screen.getByTestId('git-commit-announcement');
+      expect(region).toBeEmptyDOMElement();
+      fireEvent.click(screen.getByRole('button', { name: /^commit$/i }));
+      await act(async () => {});
+      expect(screen.getByTestId('commit-receipt')).toBeInTheDocument();
+      expect(region).toBeEmptyDOMElement();
+      act(() => jest.runOnlyPendingTimers());
+      expect(screen.getByTestId('git-commit-announcement')).toBe(region);
+      return region;
+    };
+
+    it.each([
+      ['its hash and branch', '[main abc1234] feat: x', 'Committed abc1234 on main'],
+      ['no more than git reported', 'committed, summary line missing', 'Committed'],
+    ])('announces a commit with %s', async (_what, output, spoken) => {
+      const region = await commitByClick(output);
+
+      expect(region).toHaveAttribute('role', 'status');
+      expect(region.textContent).toBe(spoken);
+      expect(region).not.toContainElement(screen.getByTestId('commit-receipt'));
+    });
+
+    it('does not announce a receipt that was there when the panel opened', () => {
+      seed([]);
+      act(() => {
+        useGitStore.setState({
+          lastCommitReceipt: {
+            branch: 'main',
+            hash: '1a2b3c4',
+            subject: 'feat: add thing',
+            files: ['a.ts'],
+            output: '1 file changed',
+          },
+        });
+      });
+
+      render(<GitPanel />);
+      act(() => jest.runOnlyPendingTimers());
+
+      expect(screen.getByTestId('commit-receipt')).toBeInTheDocument();
+      expect(screen.getByTestId('git-commit-announcement')).toBeEmptyDOMElement();
+    });
+
+    it('clears the announcement when the next operation starts', async () => {
+      await commitByClick('[main abc1234] feat: x');
+      let finishStage = () => {};
+      (GitStage as jest.Mock).mockReturnValueOnce(
+        new Promise<void>((done) => {
+          finishStage = done;
+        })
+      );
+
+      act(() => void useGitStore.getState().stage(['next.ts']));
+
+      expect(screen.getByTestId('git-commit-announcement')).toBeEmptyDOMElement();
+      await act(async () => finishStage());
+    });
+  });
+
   it('warns when staged files span multiple workspaces', () => {
     act(() => {
       useIDEStore.setState({
@@ -619,7 +699,7 @@ describe('GitPanel AI message generation', () => {
       render(<GitPanel />);
       const input = screen.getByRole('textbox', { name: /commit message/i });
       const generate = screen.getByRole('button', { name: /generate message/i });
-      const status = screen.getByRole('status');
+      const status = commitAreaStatus();
 
       await user.click(generate);
 
@@ -965,7 +1045,7 @@ describe('GitPanel AI withheld paths (#384)', () => {
     render(<GitPanel />);
     // The live region is mounted before the notice fills it, so screen
     // readers announce the notice.
-    const region = screen.getByRole('status');
+    const region = commitAreaStatus();
     expect(region).toBeEmptyDOMElement();
     fireEvent.click(screen.getByRole('button', { name: /generate message/i }));
     await act(async () => {});
@@ -1382,8 +1462,10 @@ describe('GitPanel branch and sync controls', () => {
 
     render(<GitPanel />);
 
-    // No upstream: push publishes the branch even with a zero ahead count.
-    expect(screen.getByRole('button', { name: /publish|push/i })).toHaveAttribute(
+    // No upstream: push publishes even with a zero ahead count, so its name
+    // must not say there is nothing to push. The name is the visible word alone:
+    // a detached HEAD has no upstream either, and no branch to speak of.
+    expect(screen.getByRole('button', { name: 'Publish' })).toHaveAttribute(
       'aria-disabled',
       'false'
     );
@@ -1464,13 +1546,13 @@ describe('GitPanel generated-by line', () => {
     const line = screen.getByText('Written by qwen3-coder via ollama');
     expect(line.closest('[aria-live], [role="status"], [role="log"], [role="alert"]')).toBeNull();
     // The status region announces nothing for it.
-    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(commitAreaStatus()).toHaveTextContent('');
   });
 
   it('keeps the withheld notice in the status region and the line out of it', async () => {
     await generateWith(written('feat: generated', { withheld: deniedPaths(['.env']) }));
 
-    const status = screen.getByRole('status');
+    const status = commitAreaStatus();
     expect(within(status).getByTestId('ai-withheld')).toHaveTextContent('.env');
     expect(status).not.toHaveTextContent(/Written by/);
     expect(screen.getByText('Written by qwen3-coder via ollama')).toBeInTheDocument();
