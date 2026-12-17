@@ -16,6 +16,7 @@ import {
   createSession,
   describeExit,
   ensureGlobalTerminalListener,
+  focusTerminal,
 } from './terminalRegistry';
 
 // The title, and once the shell has ended, how.
@@ -38,6 +39,8 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
   const setActiveSession = useTerminalStore((state) => state.setActiveTerminalSession);
   const renameSession = useTerminalStore((state) => state.renameTerminalSession);
   const reorderSessions = useTerminalStore((state) => state.reorderTerminalSessions);
+  const locked = useTerminalStore((state) => state.locked);
+  const focusWanted = useTerminalStore((state) => state.focusWanted);
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -70,6 +73,15 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
     []
   );
 
+  // The terminals just came from another window. Their panes are mounted by now:
+  // a child's effects run before its parent's.
+  useEffect(() => {
+    if (!focusWanted) return;
+    useTerminalStore.setState({ focusWanted: false });
+    if (activeSessionId) focusTerminal(activeSessionId);
+    else newSessionButtonRef.current?.focus();
+  }, [focusWanted, activeSessionId]);
+
   // Sessions are created only on explicit user request (the + button): a shell
   // process is a side effect the user should opt into, and an auto-spawned one
   // sat in whatever directory the app started from, inviting wrong-repo
@@ -80,7 +92,7 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
     // Focus the new shell only if the panel is still open and focus has not
     // moved while it started; a late request would land on a later expand or
     // pull the user's typing out of the editor (#276).
-    void createSession(
+    createSession(
       startingBoxRef.current,
       () =>
         newSessionButtonRef.current !== null &&
@@ -98,6 +110,7 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
 
   const closeAndRefocus = useCallback(
     (sessionId: string) => {
+      if (useTerminalStore.getState().locked) return;
       closeSession(sessionId);
       focusSessionOrNew(useTerminalStore.getState().activeTerminalSessionId);
     },
@@ -309,6 +322,7 @@ export function useTerminalView(tabFallback: () => HTMLElement | null) {
         className={styles.newSessionButton}
         onClick={createNewSession}
         aria-label="New terminal session"
+        aria-disabled={locked}
         title="New Terminal"
       >
         <PlusIcon aria-hidden="true" />

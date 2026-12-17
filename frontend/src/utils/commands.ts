@@ -13,6 +13,8 @@ import {
 } from '../stores/ideStore';
 import type { ModelPickerIntent, RefusalFocus } from '../types/golem';
 import { useSearchStore } from '../stores/searchStore';
+import { useTerminalStore } from '../stores/terminalStore';
+import { dockTerminals, undockTerminals } from '../terminalWindow/mainPage';
 import { computeEffectiveCenter, viewportSize } from './centerLayout';
 import { navigateToEditorLocation } from './editorNavigation';
 import { focusConfigTab } from './editorSurface';
@@ -366,6 +368,22 @@ export const createCommands = (openFolder: () => void): Command[] => [
     keywords: ['appearance', 'quiet', 'colors', 'theme'],
     run: () => useGolemStore.getState().setChatSurface('quiet'),
     enabled: () => useGolemStore.getState().chatSurface !== 'quiet',
+  },
+  {
+    id: 'terminal-undock',
+    title: 'Terminal: Undock into a Window',
+    keywords: ['window', 'monitor', 'detach', 'shell'],
+    shortcut: '⌘⇧T',
+    run: undockTerminals,
+    enabled: () => useTerminalStore.getState().windowState.phase === 'docked',
+  },
+  {
+    id: 'terminal-dock',
+    title: 'Terminal: Dock into the Main Window',
+    keywords: ['window', 'attach', 'shell'],
+    shortcut: '⌘⇧T',
+    run: dockTerminals,
+    enabled: () => useTerminalStore.getState().windowState.phase === 'undocked',
   },
   {
     id: 'swap-center-panels',

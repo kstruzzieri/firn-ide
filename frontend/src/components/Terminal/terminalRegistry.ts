@@ -378,11 +378,11 @@ let creating: Promise<void> | null = null;
 
 // Starts a shell for an xterm opened in box, and gives it focus if that is still
 // wanted once the shell is up.
-export function createSession(box: HTMLElement, focusWanted: () => boolean): Promise<void> {
+export function createSession(box: HTMLElement, focusWanted: () => boolean) {
+  if (useTerminalStore.getState().locked) return;
   creating ??= startSession(box, focusWanted).finally(() => {
     creating = null;
   });
-  return creating;
 }
 
 async function startSession(box: HTMLElement, focusWanted: () => boolean) {
@@ -412,6 +412,7 @@ async function startSession(box: HTMLElement, focusWanted: () => boolean) {
 
 // Ends a session at the user's request, its shell with it.
 export function closeSession(sessionId: string) {
+  if (useTerminalStore.getState().locked) return;
   cleanupSessionBuffers(sessionId);
   // The frontend row goes at once; a failed backend close would orphan the PTY
   // invisibly, so at least say so.
@@ -648,7 +649,7 @@ export function findHole(titles: SessionList['sessions']): string | null {
   return null;
 }
 
-/** Throws away what was received. The terminals stay where they were. */
+/** Throws away what was received, and leaves the output to the other window. */
 export function dropReceived() {
   output = 'ignore';
   held = [];

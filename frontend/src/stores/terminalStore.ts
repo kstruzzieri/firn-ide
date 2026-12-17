@@ -15,10 +15,34 @@ export interface TerminalSession {
   ended?: TerminalExit;
 }
 
+// Where the terminals are, or are going, as Go publishes it
+// (TerminalWindowState in app_terminal_window.go).
+export interface TerminalWindowState {
+  phase: 'docked' | 'opening' | 'moving' | 'undocked' | 'docking';
+  move: number;
+  revision: number;
+  restorePending: boolean;
+  restored: boolean;
+  lost: boolean;
+  stuck: boolean;
+  reason: string;
+}
+
 interface TerminalStore {
   terminalSessions: TerminalSession[];
   activeTerminalSessionId: string | null;
   lastEndedTerminalSessionId: string | null;
+
+  // The terminals are on their way to another window (#606). Their tabs stay as
+  // they are until they have arrived or the move is called off.
+  locked: boolean;
+  windowState: TerminalWindowState;
+  // The active terminal, or New without one, is to take focus once it is shown.
+  focusWanted: boolean;
+  // What a move says once it is over. The number tells two with one text apart.
+  announcement: { id: number; text: string } | null;
+  // A failure this window shows itself, for want of the main window's toasts.
+  notice: string | null;
 
   addTerminalSession: (session: TerminalSession) => void;
   endTerminalSession: (sessionId: string, ended: TerminalExit) => void;
@@ -26,6 +50,7 @@ interface TerminalStore {
   setActiveTerminalSession: (sessionId: string) => void;
   renameTerminalSession: (sessionId: string, title: string) => void;
   reorderTerminalSessions: (fromIndex: number, toIndex: number) => void;
+  announce: (text: string) => void;
 }
 
 // The terminals of this window. The main window and the undocked terminal window
@@ -36,6 +61,20 @@ export const useTerminalStore = create<TerminalStore>()(
       terminalSessions: [],
       activeTerminalSessionId: null,
       lastEndedTerminalSessionId: null,
+      locked: false,
+      windowState: {
+        phase: 'docked',
+        move: 0,
+        revision: -1,
+        restorePending: false,
+        restored: false,
+        lost: false,
+        stuck: false,
+        reason: '',
+      },
+      focusWanted: false,
+      announcement: null,
+      notice: null,
 
       addTerminalSession: (session) =>
         set(
@@ -77,15 +116,22 @@ export const useTerminalStore = create<TerminalStore>()(
         ),
 
       setActiveTerminalSession: (sessionId) =>
-        set({ activeTerminalSessionId: sessionId }, false, 'setActiveTerminalSession'),
+        set(
+          (state) => (state.locked ? state : { activeTerminalSessionId: sessionId }),
+          false,
+          'setActiveTerminalSession'
+        ),
 
       renameTerminalSession: (sessionId, title) =>
         set(
-          (state) => ({
-            terminalSessions: state.terminalSessions.map((s) =>
-              s.id === sessionId ? { ...s, title } : s
-            ),
-          }),
+          (state) =>
+            state.locked
+              ? state
+              : {
+                  terminalSessions: state.terminalSessions.map((s) =>
+                    s.id === sessionId ? { ...s, title } : s
+                  ),
+                },
           false,
           'renameTerminalSession'
         ),
@@ -94,6 +140,7 @@ export const useTerminalStore = create<TerminalStore>()(
         set(
           (state) => {
             if (
+              state.locked ||
               fromIndex === toIndex ||
               fromIndex < 0 ||
               toIndex < 0 ||
@@ -110,11 +157,21 @@ export const useTerminalStore = create<TerminalStore>()(
           false,
           'reorderTerminalSessions'
         ),
+
+      announce: (text) =>
+        set(
+          (state) => ({ announcement: { id: (state.announcement?.id ?? 0) + 1, text } }),
+          false,
+          'announce'
+        ),
     }),
     { name: 'terminal-store' }
   )
 );
 
+// Another window has the terminals.
+export const useTerminalsElsewhere = () =>
+  useTerminalStore(({ windowState: { phase } }) => phase === 'undocked' || phase === 'docking');
 export const useTerminalSessions = () => useTerminalStore((state) => state.terminalSessions);
 export const useActiveTerminalSessionId = () =>
   useTerminalStore((state) => state.activeTerminalSessionId);

@@ -26,9 +26,13 @@ import { RunOutputPanel } from '../RunOutput';
 import { RunStateGlyph } from '../RunOutput/RunOutputTabs';
 import { ALL_PROFILES_ID, historyIdFromSelection, historySelectionId } from '../../types/runOutput';
 import { getVisualState } from '../../utils/visualState';
+import { useTerminalsElsewhere, useTerminalStore } from '../../stores/terminalStore';
 import { mainTerminalHost } from '../../terminalWindow/mainHost';
+import { undockTerminals } from '../../terminalWindow/mainPage';
+import { formatShortcut } from '../../utils/platform';
 import { moveTabFocus } from './tabStops';
 import { leaveTerminals, setTerminalHost } from './terminalRegistry';
+import { TerminalElsewhere } from './TerminalElsewhere';
 import { useTerminalView } from './useTerminalView';
 
 const TERMINAL_TABS: Array<{
@@ -53,6 +57,9 @@ export function Terminal() {
   const terminals = useTerminalView(() =>
     document.getElementById(`terminal-panel-tab-${activeTab}`)
   );
+
+  const elsewhere = useTerminalsElsewhere();
+  const canUndock = useTerminalStore((state) => state.windowState.phase === 'docked');
 
   const runOutputs = useRunOutputs();
   const activeRunOutputId = useActiveRunOutputId();
@@ -121,10 +128,26 @@ export function Terminal() {
             );
           })}
         </div>
-        {activeTab === 'terminal' && (
+        {activeTab === 'terminal' && !elsewhere && (
           <>
             <div className={styles.divider} />
             {terminals.strip}
+            <button
+              type="button"
+              className={styles.undock}
+              aria-label="Undock the terminal into a window"
+              title={
+                canUndock
+                  ? `Undock into a window (${formatShortcut('⌘⇧T')})`
+                  : 'The terminal is moving'
+              }
+              aria-disabled={!canUndock}
+              onClick={() => {
+                if (canUndock) undockTerminals();
+              }}
+            >
+              <span aria-hidden="true">⧉</span>
+            </button>
           </>
         )}
         {activeTab === 'output' && outputIds.length > 0 && (
@@ -238,7 +261,7 @@ export function Terminal() {
           className={styles.tabContent}
           style={{ display: activeTab === 'terminal' ? 'flex' : 'none' }}
         >
-          {terminals.panes}
+          {elsewhere ? <TerminalElsewhere /> : terminals.panes}
         </div>
         {activeTab === 'output' && <OutputContent />}
         {activeTab === 'problems' && <ProblemsContent groups={problems.groups} />}

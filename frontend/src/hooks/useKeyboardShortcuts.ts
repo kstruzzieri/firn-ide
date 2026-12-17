@@ -9,6 +9,7 @@ import {
   showGolem,
   showSidebarView,
 } from '../utils/commands';
+import { toggleTerminalWindow } from '../terminalWindow/mainPage';
 
 /**
  * Registers global keyboard shortcuts for the IDE.
@@ -84,6 +85,14 @@ export function useKeyboardShortcuts(
       if (chordModifier && (e.key === 'y' || e.key === 'Y')) {
         e.preventDefault();
         showSidebarView('structure');
+        return;
+      }
+
+      // Cmd+Shift+T / Ctrl+Shift+T — the terminal, into its own window or back
+      // (#606). The terminal window has the same one.
+      if (chordModifier && (e.key === 't' || e.key === 'T')) {
+        e.preventDefault();
+        toggleTerminalWindow();
         return;
       }
 

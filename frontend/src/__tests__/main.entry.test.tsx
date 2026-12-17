@@ -92,6 +92,7 @@ it('names the satellite route for that exact hash and nothing else', async () =>
   expect(selectRoot('#/golem-window')).toBe('golem-window');
   expect(selectRoot('#/golem-window/')).toBe('ide');
   expect(selectRoot('#/golem-window?instance=2')).toBe('ide');
+  expect(selectRoot('#/terminal-window')).toBe('terminal-window');
   expect(selectRoot('#/')).toBe('ide');
   expect(selectRoot('')).toBe('ide');
 });
@@ -108,6 +109,25 @@ it('mounts the satellite without importing the IDE owner graph', async () => {
 
   expect(document.querySelector('[aria-label="Golem"]')).not.toBeNull();
   expect(document.title).toBe('Firn — Golem');
+});
+
+// A window that mounted the IDE would save the workspace and answer the quit
+// handshake a second time (#606).
+it('mounts the terminal window without importing the IDE owner graph', async () => {
+  for (const path of OWNERS)
+    jest.doMock(path, () => {
+      throw new Error(`the terminal route must not reach ${path}`);
+    });
+  jest.doMock('../terminalWindow/satellitePage', () => ({
+    startSatellitePage: () => undefined,
+    dockFromWindow: () => undefined,
+  }));
+  goTo('/#/terminal-window');
+
+  await mountFresh();
+
+  expect(document.title).toBe('Firn — Terminal');
+  expect(document.body).toHaveTextContent('Dock in main window');
 });
 
 it('mounts the IDE for every other route without importing the satellite root', async () => {

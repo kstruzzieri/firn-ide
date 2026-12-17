@@ -1942,8 +1942,12 @@ describe('Terminal — a keyboard way out of the terminal (#429)', () => {
   // WebKitGTK names Shift+Tab "Unidentified"; its keyCode is still Tab's.
   it.each([
     ['Ctrl+Tab', { key: 'Tab' }, 'After the terminal'],
-    ['Ctrl+Shift+Tab', { key: 'Tab', shiftKey: true }, 'New terminal session'],
-    ['Ctrl+Shift+Tab on Linux', { key: 'Unidentified', shiftKey: true }, 'New terminal session'],
+    ['Ctrl+Shift+Tab', { key: 'Tab', shiftKey: true }, 'Undock the terminal into a window'],
+    [
+      'Ctrl+Shift+Tab on Linux',
+      { key: 'Unidentified', shiftKey: true },
+      'Undock the terminal into a window',
+    ],
   ])('leaves a running terminal on %s', async (_label, init, destination) => {
     const { input, reachedXterm } = await openShell();
 

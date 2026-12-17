@@ -2,6 +2,22 @@ import type { Terminal as XTerm } from '@xterm/xterm';
 import type * as Registry from '../../components/Terminal/terminalRegistry';
 import type * as Store from '../../stores/terminalStore';
 
+/** The bindings the terminals use. */
+export const TERMINAL_CALLS = [
+  'AttachTerminalWindow',
+  'CloseTerminal',
+  'CreateTerminal',
+  'DockTerminalWindow',
+  'FocusTerminalWindow',
+  'GetTerminalWindowState',
+  'ListTerminals',
+  'OpenTerminalWindow',
+  'PostTerminalWindowMessage',
+  'ResizeTerminal',
+  'WriteTerminal',
+  'WriteTerminalBinary',
+] as const;
+
 /**
  * Two windows, for tests of moving the terminals between them (#606). Each page
  * is a copy of the frontend's modules of its own, as each window has. The test
@@ -10,13 +26,7 @@ import type * as Store from '../../stores/terminalStore';
 export interface Page {
   registry: typeof Registry;
   store: typeof Store.useTerminalStore;
-  calls: {
-    WriteTerminal: jest.Mock;
-    WriteTerminalBinary: jest.Mock;
-    ResizeTerminal: jest.Mock;
-    CreateTerminal: jest.Mock;
-    CloseTerminal: jest.Mock;
-  };
+  calls: Record<(typeof TERMINAL_CALLS)[number], jest.Mock>;
   host: { [K in keyof Registry.TerminalHost]: jest.Mock };
   /** What the shells got from this page, in order. */
   typed(termId: string): string;
@@ -43,14 +53,13 @@ export function loadPage(load?: (require: NodeJS.Require) => void): Page {
       return () => void listeners.splice(listeners.indexOf(entry), 1);
     });
     const order: Array<[string, string]> = [];
+    for (const name of TERMINAL_CALLS) calls[name]?.mockResolvedValue(undefined);
     calls.WriteTerminal.mockImplementation(async (id: string, data: string) => {
       order.push([id, data]);
     });
     calls.WriteTerminalBinary.mockImplementation(async (id: string, data: string) => {
       order.push([id, atob(data)]);
     });
-    calls.ResizeTerminal.mockResolvedValue(undefined);
-    calls.CloseTerminal.mockResolvedValue(undefined);
     const host = {
       say: jest.fn(),
       commandFinished: jest.fn(),

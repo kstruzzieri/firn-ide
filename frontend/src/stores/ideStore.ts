@@ -362,6 +362,7 @@ interface IDEActions {
 
   // Terminal actions
   setTerminalTab: (tab: TerminalTab) => void;
+  showTerminalPanel: () => void;
   setWorkingDirectory: (path: string) => void;
 
   // Run Profile actions
@@ -1437,6 +1438,19 @@ export const useIDEStore = create<IDEStore>()(
 
       // Terminal actions
       setTerminalTab: (activeTerminalTab) => set({ activeTerminalTab }, false, 'setTerminalTab'),
+
+      // The bottom panel is inside the Files column, which can be collapsed too
+      // (see focusProfileOutput).
+      showTerminalPanel: () =>
+        set(
+          (state) => ({
+            activeTerminalTab: 'terminal',
+            isBottomPanelCollapsed: false,
+            ...revealCenterPatch(state, 'files'),
+          }),
+          false,
+          'showTerminalPanel'
+        ),
 
       setWorkingDirectory: (workingDirectory) =>
         set({ workingDirectory }, false, 'setWorkingDirectory'),
