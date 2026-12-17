@@ -13,14 +13,16 @@ const FOCUS_WAIT = 1000;
  * has focus: a screen reader passes over what changes in one without it.
  */
 export function welcomeTerminals(text: string) {
-  const focusTerminals = () => useTerminalStore.setState({ focusWanted: true });
+  const { move } = useTerminalStore.getState().windowState;
   const say = () => {
     window.removeEventListener('focus', onFocus);
     clearTimeout(timer);
-    useTerminalStore.getState().announce(text);
+    const { windowState, announce } = useTerminalStore.getState();
+    // Not if they have moved on meanwhile.
+    if (windowState.move === move) announce(text);
   };
   const onFocus = () => {
-    focusTerminals();
+    useTerminalStore.setState({ focusWanted: true });
     if (document.hasFocus()) say();
   };
   const timer = setTimeout(say, FOCUS_WAIT);

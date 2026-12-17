@@ -494,4 +494,12 @@ it('waits for its window to have focus before it speaks, and places focus again 
   await waitFor(() => expect(stateOf(main).announcement?.text).toBe('Terminal docked'), {
     timeout: 2000,
   });
+
+  // Unless the terminals have moved on by then.
+  await undock();
+  main.store.setState({ announcement: null });
+  await dock();
+  await undock();
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  expect(stateOf(main).announcement).toBeNull();
 });
