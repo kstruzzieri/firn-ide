@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -116,12 +117,17 @@ func TestStreamDeliversEverythingPrintedBeforeTheExit(t *testing.T) {
 	}
 }
 
-// Hold the first callback across the shell's exit. On macOS the PTY can
-// discard unread output at exit. On Linux it remains readable, but the
-// first read after the callback returns is past the deadline set by reap.
+// TestStreamDeliversOutputItWasLateToRead: a busy machine can leave the last
+// output unread until after the time allowed for it. It was printed, so it is
+// shown. This can only go wrong on Linux: macOS does not let a shell finish
+// exiting until its output has been read. Codex's macOS sandbox does, and
+// drops the output, but Firn does not run in one.
 func TestStreamDeliversOutputItWasLateToRead(t *testing.T) {
-	// Print one byte and wait for the first callback before writing the
-	// rest. The two writes cannot be combined even on a busy machine.
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS holds the shell until its output is read, so no read is late")
+	}
+	// The shell prints one byte and waits for the first callback before it
+	// prints the rest, so one read can never return both.
 	session := startScript(t, `stty -echo; printf '>'; read -r ack; printf last`, 0, 0)
 	var out strings.Builder
 	exit := session.Stream(func(data string) {
