@@ -381,6 +381,37 @@ it.each(['during', 'after'] as const)(
   }
 );
 
+it('can use its tabs after a dock that overtook the end of the last move', async () => {
+  const { id, term } = await newTerminal();
+  main.calls.WriteTerminal.mockReturnValueOnce(new Promise(() => {}));
+  term.input('blocked write');
+  mainPage.undockTerminals();
+  await waitFor(() => expect(phaseOf(main)).toBe('undocked'));
+  // Go does not wait for the main window's input any longer, and the user docks.
+  go.giveUpOnRest();
+  await waitFor(() => expect(go.posted).toContain('terminal: released'));
+  satellitePage.dockFromWindow();
+  await waitFor(() => expect(phaseOf(main)).toBe('docked'));
+  await new Promise((resolve) => setTimeout(resolve, 1100)); // what stop() waits
+  expect(stateOf(main)).toMatchObject({ activeTerminalSessionId: id, locked: false });
+});
+
+it('says so when input fails on its way to a terminal that has just moved', async () => {
+  const { term } = await newTerminal();
+  let fail!: (reason: Error) => void;
+  const pending = new Promise<void>((_, reject) => (fail = reject));
+  main.calls.WriteTerminal.mockReturnValueOnce(pending);
+  term.input('blocked write');
+  mainPage.undockTerminals();
+  await waitFor(() => expect(phaseOf(main)).toBe('undocked'));
+  fail(new Error('input/output error'));
+  await waitFor(() =>
+    expect(ide.getState().toast?.message).toBe(
+      'Terminal 1 did not receive your input: input/output error'
+    )
+  );
+});
+
 it('keeps asking for the shells of a lost window until it gets them', async () => {
   const { id } = await newTerminal();
   await undock();

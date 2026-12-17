@@ -135,7 +135,6 @@ interface IDEState {
 
   // Terminal
   activeTerminalTab: 'terminal' | 'output' | 'problems';
-  terminalSessions: TerminalSession[];
 
   // Run profiles
   runProfiles: RunProfile[];
@@ -145,6 +144,8 @@ interface IDEState {
   gitBranch: string;
 }
 ```
+
+Terminal sessions live in `terminalStore`, apart from the IDE's stores, because the undocked terminal window (#606) has that store and none of the others. `app_terminal_window.go` owns the window and decides every move; `frontend/src/terminalWindow/` is each page's part in one.
 
 Diagnostics live in `lspStore` as a full URI -> diagnostics map. The Problems panel and StatusBar share the conflict-aware `useProblemsProjection()` hook; severity totals are derived from that projection rather than separately maintained status fields.
 

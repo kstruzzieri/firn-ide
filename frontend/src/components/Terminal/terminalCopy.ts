@@ -46,7 +46,14 @@ interface Core {
     decPrivateModes: { cursorStyle?: 'block' | 'underline' | 'bar'; cursorBlink?: boolean };
   };
   coreMouseService: { activeEncoding: string };
-  buffers: { normal: CoreBuffer; alt: CoreBuffer; active: CoreBuffer };
+  buffers: {
+    normal: CoreBuffer;
+    alt: CoreBuffer;
+    active: CoreBuffer;
+    _onBufferActivate: {
+      fire(change: { activeBuffer: CoreBuffer; inactiveBuffer: CoreBuffer }): void;
+    };
+  };
   _charsetService: { glevel: number; _charsets: (Record<string, string> | undefined)[] };
 }
 
@@ -183,6 +190,17 @@ export function copyTerminal(
     if (kept === 0) break;
   }
   return copy;
+}
+
+/**
+ * Tells a terminal that has just been opened that a full-screen program has it.
+ * An xterm hides the command marks when its screens switch, and one that was
+ * drawn before it was opened has missed that.
+ */
+export function noteFullScreen(term: XTerm) {
+  if (term.buffer.active.type !== 'alternate') return;
+  const { normal, alt, _onBufferActivate } = coreOf(term).buffers;
+  _onBufferActivate.fire({ activeBuffer: alt, inactiveBuffer: normal });
 }
 
 /** Draws a copy in a new terminal of the copy's size. */

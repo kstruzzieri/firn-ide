@@ -25,6 +25,7 @@ import {
   copyTerminal,
   createSerializer,
   drawCopy,
+  noteFullScreen,
   OutputTail,
   type TerminalCopy,
 } from './terminalCopy';
@@ -346,6 +347,7 @@ export function acquireTerminal(sessionId: string, container: HTMLElement) {
   if (!element) {
     // It came from another window.
     openIn(retained, container);
+    noteFullScreen(retained.term);
     nameInput(retained, findSession(sessionId)?.title ?? '');
   } else if (element.parentElement !== container) {
     // open() on an opened xterm is a no-op, so move its element by hand. Not
@@ -484,12 +486,15 @@ async function call(opened: OpenedTerminal, kind: CallKind, send: () => Promise<
     const session = opened.sessionId ? findSession(opened.sessionId) : undefined;
     return session?.ended ? undefined : session;
   };
-  if (!liveSession()) return;
+  const before = liveSession();
+  if (!before) return;
   try {
     await send();
     opened.failing.delete(kind);
   } catch (err) {
-    const session = liveSession();
+    // A queue that was stopped belongs to a terminal that has moved on, not to
+    // one that has closed.
+    const session = liveSession() ?? (opened.input.isOpen ? undefined : before);
     if (!session || opened.failing.has(kind)) return;
     opened.failing.add(kind);
     host?.say(`${session.title} ${FAILURE_TEXT[kind]}: ${errorText(err)}`);

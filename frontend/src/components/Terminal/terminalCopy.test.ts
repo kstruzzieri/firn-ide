@@ -269,7 +269,12 @@ it('still finds the private state it copies', () => {
   expect(core).toMatchObject({
     coreService: { isCursorHidden: false, decPrivateModes: expect.any(Object) },
     coreMouseService: { activeEncoding: 'DEFAULT' },
-    buffers: { normal: buffer, alt: buffer, active: buffer },
+    buffers: {
+      normal: buffer,
+      alt: buffer,
+      active: buffer,
+      _onBufferActivate: { fire: expect.any(Function) },
+    },
     _charsetService: { glevel: 0, _charsets: expect.any(Array) },
   });
 });

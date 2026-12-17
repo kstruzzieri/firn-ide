@@ -319,6 +319,8 @@ async function finishMove(current: Move, state: TerminalWindowState) {
     return;
   }
   installSessions(current.list ?? { sessions: [], activeId: null, closing: [] });
+  // The last move away locked the tabs, and may not have ended here yet.
+  useTerminalStore.setState({ locked: false });
   page.arrived(state);
   if (current.shortened.length > 0) page.say(current.shortened.join(' '));
   if (current.rest) releaseRest(current);

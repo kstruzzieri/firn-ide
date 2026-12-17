@@ -1,5 +1,6 @@
 /** The terminals of one window going on in another (#606). */
 import { waitFor } from '@testing-library/react';
+import type { Terminal as XTerm } from '@xterm/xterm';
 import { linesOf, loadPage, settle, shell, type Page } from '../../__tests__/helpers/terminalPages';
 
 jest.unmock('@xterm/xterm');
@@ -302,6 +303,28 @@ it('reports a command that ends on the way once, from the window that draws its 
   await settle();
   expect(to.host.commandFinished).toHaveBeenCalledTimes(1);
   expect(from.host.commandFinished).not.toHaveBeenCalled();
+});
+
+it('keeps the command marks off a full-screen program, there and back', async () => {
+  const marks = (term: XTerm) =>
+    Array.from(
+      term.element!.querySelectorAll<HTMLElement>('.xterm-decoration'),
+      ({ style }) => style.display
+    );
+  const sh = shell('term-1', pages);
+  start(from, 'term-1');
+  sh.print('\x1b]133;A\x07% false\x1b]133;C\x07\r\n\x1b]133;D;1\x07');
+  sh.print('\x1b]133;A\x07% vim\x1b]133;C\x07\r\n\x1b[?1049hfull screen');
+
+  const [there] = await move();
+  await waitFor(() => expect(marks(there)).toEqual(['none']));
+  from.registry.holdOutput();
+  const [back] = await move(to, from);
+  await waitFor(() => expect(marks(back)).toEqual(['none']));
+
+  // They are back with the prompt.
+  sh.print('\x1b[?1049l');
+  await waitFor(() => expect(marks(back)).toEqual(['block']));
 });
 
 it('keeps the order, the names and the tab that was showing', async () => {

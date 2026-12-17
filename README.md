@@ -341,7 +341,7 @@ firn-ide/
 │   │   │   ├── Terminal/       # xterm.js terminal
 │   │   │   ├── TerminalWindow/ # Undocked terminal window shell
 │   │   │   └── layout/         # Panel system, sidebar, header
-│   │   ├── stores/             # Zustand state (ide, git, lsp, search, golem)
+│   │   ├── stores/             # Zustand state (ide, git, lsp, search, golem, terminal)
 │   │   ├── hooks/              # Custom React hooks
 │   │   ├── utils/              # Shared utilities
 │   │   ├── types/              # TypeScript type definitions

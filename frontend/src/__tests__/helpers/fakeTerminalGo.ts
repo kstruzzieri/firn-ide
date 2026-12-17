@@ -142,6 +142,13 @@ export class FakeGo {
     this.change({ phase: out ? 'docked' : 'undocked', reason, stuck });
   }
 
+  /** The window that gave the terminals away took too long to send its rest. */
+  giveUpOnRest() {
+    const payload = this.payloads.push({ kind: 'rest', data: {} }) - 1;
+    const to = this.state.phase === 'undocked' ? this.satellite : this.main;
+    to?.receive('terminal:window-message', { kind: 'rest', move: this.state.move, payload });
+  }
+
   lost() {
     this.handingOver = false;
     this.begin('docked', { lost: true });
