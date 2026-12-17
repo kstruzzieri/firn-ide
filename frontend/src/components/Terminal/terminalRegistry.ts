@@ -25,7 +25,7 @@ import {
   copyTerminal,
   createSerializer,
   drawCopy,
-  unfinished,
+  OutputTail,
   type TerminalCopy,
 } from './terminalCopy';
 import { XTERM_OPTIONS } from './xtermConfig';
@@ -61,7 +61,7 @@ export function setTerminalHost(next: TerminalHost) {
   host = next;
 }
 
-const errorText = (err: unknown) =>
+export const errorText = (err: unknown) =>
   err instanceof Error ? err.message : String(err ?? 'Unknown error');
 
 // A terminal's events are numbered from 1, its exit included (#606).
@@ -159,7 +159,7 @@ interface OpenedTerminal {
   // The last event it took. Null takes whichever comes first.
   through: number | null;
   // The unfinished escape sequence its output ends in, if it does.
-  tail: string;
+  tail: OutputTail;
   // Resolves once the line that says how the shell ended is drawn.
   ending: Promise<void> | null;
   input: InputQueue;
@@ -253,7 +253,7 @@ function createTerminal(size?: { rows: number; cols: number }): OpenedTerminal {
     ready: false,
     disposed: false,
     through: 0,
-    tail: '',
+    tail: new OutputTail(),
     ending: null,
     input: new InputQueue((input) => sendInput(opened, input), true),
     resizes: Promise.resolve(),
@@ -308,13 +308,13 @@ function listen(opened: OpenedTerminal, sessionId: string) {
     // CAN ends a sequence the lost output may have begun.
     if (through !== null && event.seq > through + 1) {
       opened.term.write('\x18\r\n[Some output was lost here]\r\n');
-      opened.tail = '';
+      opened.tail = new OutputTail();
     }
     opened.through = event.seq;
     if ('exit' in event) {
       endTerminal(opened, sessionId, event.exit);
     } else {
-      opened.tail = unfinished(opened.tail + event.data);
+      opened.tail.add(event.data);
       opened.term.write(event.data);
     }
   });
@@ -610,17 +610,17 @@ export async function copySession(id: string): Promise<MovedSession> {
     id,
     title: session.title,
     through: opened.through ?? 0,
-    copy: copyTerminal(term, serializer, shellIntegration, opened.tail),
+    copy: copyTerminal(term, serializer, shellIntegration, opened.tail.toString()),
   };
 }
 
 /** Draws a copied session, out of sight until installSessions. */
 export async function receiveSession({ id, through, copy }: MovedSession) {
-  const opened = createTerminal(copy);
+  const opened = createTerminal({ rows: copy.rows, cols: copy.cols });
   received.set(id, opened);
   opened.sessionId = id;
   opened.through = through;
-  opened.tail = copy.tail;
+  opened.tail.add(copy.tail);
   opened.input = new InputQueue((input) => sendInput(opened, input), false);
   // Its input is not listened to yet: drawing a copy can make xterm reply. It
   // reports its focus when a program's focus reports are turned on, for one.

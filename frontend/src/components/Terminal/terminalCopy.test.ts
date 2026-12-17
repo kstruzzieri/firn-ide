@@ -41,8 +41,9 @@ const write = ({ term }: Opened, data: string) => coreOf(term).writeSync(data);
 // Copies what was written so far into a new terminal.
 async function move(from: Opened, written: string, limit?: number) {
   const to = open(from.term.rows, from.term.cols);
-  const tail = copies.unfinished(written);
-  const copy = copies.copyTerminal(from.term, from.serializer, from.shell, tail, limit);
+  const tail = new copies.OutputTail();
+  tail.add(written);
+  const copy = copies.copyTerminal(from.term, from.serializer, from.shell, tail.toString(), limit);
   await copies.drawCopy(to.term, to.shell, copy);
   return { to, copy };
 }
@@ -88,7 +89,15 @@ function look({ term }: Opened) {
 }
 
 it('finds the part of the output that is not a whole sequence yet', () => {
-  const { unfinished } = copies;
+  const unfinished = (output: string) => {
+    // The same whether it comes at once or a character at a time.
+    const whole = new copies.OutputTail();
+    whole.add(output);
+    const parts = new copies.OutputTail();
+    for (const part of output) parts.add(part);
+    expect(parts.toString()).toBe(whole.toString());
+    return whole.toString();
+  };
   expect(unfinished('plain')).toBe('');
   expect(unfinished('done \x1b[31m')).toBe('');
   expect(unfinished('\x1b[31mred\x1b')).toBe('\x1b');
@@ -100,6 +109,20 @@ it('finds the part of the output that is not a whole sequence yet', () => {
   expect(unfinished('\x1b]0;title\x1b')).toBe('\x1b]0;title\x1b');
   expect(unfinished('\x1b]0;title\x1b\\')).toBe('');
   expect(unfinished('\x1b]0;title\x07')).toBe('');
+});
+
+// An inline image is one sequence of megabytes, in chunks of 4 KiB. Looked through
+// from its start at each chunk, 5 MiB took seconds.
+it('keeps up with a sequence that goes on and on', () => {
+  const tail = new copies.OutputTail();
+  const chunk = 'A'.repeat(4096);
+  tail.add('\x1b]1337;File=inline=1:');
+  const start = performance.now();
+  for (let i = 0; i < 5 * 256; i++) tail.add(chunk);
+  expect(performance.now() - start).toBeLessThan(200);
+  expect(tail.toString()).toHaveLength(21 + 5 * 256 * 4096);
+  tail.add('\x07$ ');
+  expect(tail.toString()).toBe('');
 });
 
 // A prompt with command marks, colors, wide characters, vim with the mouse and a

@@ -10,6 +10,10 @@ import {
 export function TerminalElsewhere() {
   const { phase, stuck } = useTerminalStore((state) => state.windowState);
   const docking = phase === 'docking';
+  // Not disabled: WebKit drops focus from a button that is.
+  const unless = (action: () => void) => () => {
+    if (!docking) action();
+  };
   return (
     <div className={styles.elsewhere}>
       <p>
@@ -20,13 +24,13 @@ export function TerminalElsewhere() {
             : 'The terminal is in its own window.'}
       </p>
       <div className={styles.elsewhereActions}>
-        <button type="button" onClick={focusTerminalWindow} disabled={docking}>
+        <button type="button" onClick={unless(focusTerminalWindow)} aria-disabled={docking}>
           Show window
         </button>
         <button
           type="button"
-          onClick={stuck ? dockTerminalsAnyway : dockTerminals}
-          disabled={docking}
+          onClick={unless(stuck ? dockTerminalsAnyway : dockTerminals)}
+          aria-disabled={docking}
         >
           {stuck ? 'Dock anyway' : 'Dock'}
         </button>

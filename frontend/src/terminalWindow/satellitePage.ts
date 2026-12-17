@@ -1,5 +1,6 @@
 import {
   ensureGlobalTerminalListener,
+  errorText,
   holdOutput,
   listSessions,
   setTerminalHost,
@@ -12,7 +13,6 @@ import { applyState, followMoves, post } from './move';
 // The terminal window's part in moving the terminals (#606).
 
 const say = (notice: string) => useTerminalStore.setState({ notice });
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 let started = false;
 let workspacePath = '';

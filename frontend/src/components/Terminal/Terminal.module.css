@@ -382,13 +382,13 @@
   font-size: 13px;
 }
 
-.elsewhereActions button:hover:not(:disabled),
+.elsewhereActions button:hover:not([aria-disabled='true']),
 .undock:hover:not([aria-disabled='true']) {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.elsewhereActions button:disabled,
+.elsewhereActions button[aria-disabled='true'],
 .undock[aria-disabled='true'] {
   color: var(--text-disabled);
   cursor: default;

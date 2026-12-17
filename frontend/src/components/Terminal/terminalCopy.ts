@@ -68,8 +68,29 @@ export function createSerializer(term: XTerm): SerializeAddon {
 // eslint-disable-next-line no-control-regex -- control characters are what it looks for
 const UNFINISHED = /\x1b(?:[\]PX^_][^\x07\x1b]*\x1b?|\[[0-?]*[ -/]*|[ -/]*)$/;
 
-export function unfinished(output: string): string {
-  return UNFINISHED.exec(output)?.[0] ?? '';
+// A sequence that holds a string, which can be long: an inline image is one.
+// eslint-disable-next-line no-control-regex -- as above
+const STRING = /^\x1b[\]PX^_]/;
+
+/** Follows a terminal's output and keeps the unfinished sequence it ends in. */
+export class OutputTail {
+  private parts: string[] = [];
+  private inString = false;
+
+  add(output: string) {
+    if (this.inString && !output.includes('\x07') && !output.includes('\x1b')) {
+      this.parts.push(output);
+      return;
+    }
+    const tail = UNFINISHED.exec(this.toString() + output)?.[0] ?? '';
+    this.parts = tail ? [tail] : [];
+    // After an ESC in a string, what comes next can end it.
+    this.inString = STRING.test(tail) && !tail.endsWith('\x1b');
+  }
+
+  toString() {
+    return this.parts.join('');
+  }
 }
 
 // The state the add-on leaves out, as sequences that set it.

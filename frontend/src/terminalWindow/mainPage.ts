@@ -1,3 +1,4 @@
+import { errorText } from '../components/Terminal/terminalRegistry';
 import { useIDEStore } from '../stores/ideStore';
 import { useTerminalStore, type TerminalWindowState } from '../stores/terminalStore';
 import {
@@ -13,7 +14,7 @@ import { followMoves, refreshState } from './move';
 // The main window's part in moving the terminals (#606).
 
 const say = mainTerminalHost.say;
-const tell = (err: unknown) => say(err instanceof Error ? err.message : String(err));
+const tell = (err: unknown) => say(errorText(err));
 
 let started = false;
 

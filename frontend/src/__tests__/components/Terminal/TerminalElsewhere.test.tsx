@@ -49,7 +49,11 @@ it('says where the terminal is, and keeps Output and Problems', () => {
 
   enter({ phase: 'docking' });
   expect(screen.getByRole('tabpanel')).toHaveTextContent('The terminal is moving back here.');
-  expect(screen.getByRole('button', { name: 'Dock' })).toBeDisabled();
+  mockDock.mockClear();
+  const dock = screen.getByRole('button', { name: 'Dock' });
+  expect(dock).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(dock);
+  expect(mockDock).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('tab', { name: 'Problems' }));
   expect(screen.getByText('No problems detected')).toBeInTheDocument();

@@ -1,6 +1,7 @@
 import {
   copySession,
   dropReceived,
+  errorText,
   findHole,
   giveUpSessions,
   holdOutput,
@@ -87,7 +88,6 @@ let known: SessionList = { sessions: [], activeId: null, closing: [] };
 
 const stateNow = () => useTerminalStore.getState().windowState;
 const isCurrent = (candidate: Move) => move === candidate && !candidate.done;
-const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Sends a message of the move this page is in. */
 export function post(kind: string, payload: unknown = null): Promise<void> {
