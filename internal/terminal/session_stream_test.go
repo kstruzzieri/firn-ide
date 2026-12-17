@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -120,23 +120,34 @@ func TestStreamDeliversEverythingPrintedBeforeTheExit(t *testing.T) {
 // TestStreamDeliversOutputItWasLateToRead: a busy machine can leave the last
 // output unread until after the time allowed for it. It was printed, so it is
 // shown. This can only go wrong on Linux: macOS does not let a shell finish
-// exiting until its output has been read.
+// exiting until its output has been read. Codex's macOS sandbox does, and
+// drops the output, but Firn does not run in one.
 func TestStreamDeliversOutputItWasLateToRead(t *testing.T) {
-	session := startScript(t, "echo first; sleep 0.3; echo last", 0, 0)
-	out := &terminalOutput{}
-	var once sync.Once
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS holds the shell until its output is read, so no read is late")
+	}
+	// The shell prints one byte and waits for the first callback before it
+	// prints the rest, so one read can never return both.
+	session := startScript(t, `stty -echo; printf '>'; read -r ack; printf last`, 0, 0)
+	var out strings.Builder
 	exit := session.Stream(func(data string) {
-		out.add(data)
-		once.Do(func() {
-			select {
-			case <-session.exited:
-				time.Sleep(exitGrace + 100*time.Millisecond)
-			case <-time.After(2 * time.Second): // macOS
-			}
-		})
+		first := out.Len() == 0
+		out.WriteString(data)
+		if !first {
+			return
+		}
+		if err := session.Write([]byte("\n")); err != nil {
+			t.Fatalf("releasing the shell: %v", err)
+		}
+		select {
+		case <-session.exited:
+			time.Sleep(exitGrace + 100*time.Millisecond)
+		case <-time.After(5 * time.Second):
+			t.Error("shell did not exit while the first callback was busy")
+		}
 	})
-	if !strings.Contains(out.String(), "last") {
-		t.Errorf("output = %q, want the shell's last line", out.String())
+	if got := out.String(); got != ">last" {
+		t.Errorf("output = %q, want >last", got)
 	}
 	if exit != (Exit{}) {
 		t.Errorf("Stream() = %+v, want a clean exit", exit)
