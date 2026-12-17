@@ -53,8 +53,11 @@ function arrived({ lost }: TerminalWindowState) {
     say(
       'The terminal window was lost. Its shells are still running, without their earlier output.'
     );
-    // A window that was lost by itself does not take focus from the editor.
-    if (dockingAnyway) useTerminalStore.setState({ focusWanted: true });
+    // The button is gone, and focus with it. A window that was lost by itself
+    // takes no focus from the editor, nor does one the user did not wait for.
+    if (dockingAnyway && document.activeElement === document.body) {
+      useTerminalStore.setState({ focusWanted: true });
+    }
     dockingAnyway = false;
   } else {
     welcomeTerminals('Terminal docked');

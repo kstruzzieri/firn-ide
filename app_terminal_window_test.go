@@ -83,6 +83,7 @@ func (h *terminalHarness) undocked() {
 	h.moving()
 	h.must(h.post(h.satCtx(), "installed", `null`))
 	h.must(h.post(h.mainCtx(), "rest", `{}`))
+	h.must(h.post(h.satCtx(), "released", `null`))
 	h.wantPhase(terminalUndocked)
 }
 
@@ -189,10 +190,18 @@ func TestTerminalsMoveOutAndBack(t *testing.T) {
 	}
 	h.must(h.post(h.satCtx(), "installed", `null`))
 	h.must(h.post(h.mainCtx(), "rest", `{"term-1":[]}`))
-	// The copies, which can be large, are not kept once they have arrived.
-	want = []string{`list gone`, `copy gone`, `rest {"term-1":[]}`}
-	if got := h.got(satellite); !slices.Equal(got, want) {
-		t.Fatalf("the terminal window got %q, want %q", got, want)
+	// The copies, which can be large, are not kept once they have arrived, and
+	// the input is not once it is taken.
+	for _, want := range [][]string{
+		{`list gone`, `copy gone`, `rest {"term-1":[]}`},
+		{`list gone`, `copy gone`, `rest gone`},
+	} {
+		if got := h.got(satellite); !slices.Equal(got, want) {
+			t.Fatalf("the terminal window got %q, want %q", got, want)
+		}
+		if want[2] != `rest gone` {
+			h.must(h.post(h.satCtx(), "released", `null`))
+		}
 	}
 	if got := satellite.recorded(); !slices.Equal(got[len(got)-2:], []string{"show", "focus"}) {
 		t.Fatalf("native calls = %v, want the window shown with focus", got)
@@ -219,6 +228,7 @@ func TestTerminalsMoveOutAndBack(t *testing.T) {
 	if got := h.got(h.mainWin); got[len(got)-1] != `rest {"term-1":["x"]}` {
 		t.Fatalf("the main window got %q, want the input that was left", got)
 	}
+	h.must(h.post(h.mainCtx(), "released", `null`))
 	if satellite.countOf("close") != 1 || satellite.fire(events.Common.WindowClosing) {
 		t.Fatalf("native calls = %v, want the window closed for good", satellite.recorded())
 	}
@@ -242,7 +252,7 @@ func TestTerminalsMoveOutAndBack(t *testing.T) {
 }
 
 func TestTerminalWindowRefusesWhatDoesNotBelong(t *testing.T) {
-	kinds := []string{"list", "copy", "installed", "abort", "alive", "rest", "sessions", "command", "left", "workspace", "other"}
+	kinds := []string{"list", "copy", "installed", "abort", "alive", "rest", "released", "sessions", "command", "left", "workspace", "other"}
 	for _, tc := range []struct {
 		phase           TerminalWindowPhase
 		enter           func(*terminalHarness)
@@ -250,7 +260,7 @@ func TestTerminalWindowRefusesWhatDoesNotBelong(t *testing.T) {
 	}{
 		{terminalOpening, (*terminalHarness).opened, []string{"workspace"}, nil},
 		{terminalMoving, (*terminalHarness).moving, []string{"list", "copy", "abort", "workspace"}, []string{"installed", "abort", "alive"}},
-		{terminalUndocked, (*terminalHarness).undocked, []string{"rest", "workspace"}, []string{"sessions", "command", "left"}},
+		{terminalUndocked, (*terminalHarness).undocked, []string{"rest", "workspace"}, []string{"released", "sessions", "command", "left"}},
 		{
 			terminalDocking, (*terminalHarness).docking,
 			[]string{"installed", "abort", "workspace"},
@@ -307,12 +317,14 @@ func TestTerminalWindowMovesOnceAtATime(t *testing.T) {
 	h.must(h.app.OpenTerminalWindow(h.mainCtx()))
 	h.must(h.app.DockTerminalWindow(h.satCtx(), false))
 	h.must(h.post(h.satCtx(), "installed", `null`))
-	// Until the main window has handed over its input, a dock would lose it.
+	// Until the main window's input is handed over and taken, a dock would lose it.
+	h.must(h.app.DockTerminalWindow(h.satCtx(), false))
+	h.must(h.post(h.mainCtx(), "rest", `{"term-1":["x"]}`))
 	h.must(h.app.DockTerminalWindow(h.satCtx(), false))
 	if state := h.wantPhase(terminalUndocked); state.Move != move || h.createdCount() != 1 {
 		t.Fatalf("move = %d with %d windows, want move %d with 1", state.Move, h.createdCount(), move)
 	}
-	h.must(h.post(h.mainCtx(), "rest", `{}`))
+	h.must(h.post(h.satCtx(), "released", `null`))
 
 	// With the window out, opening it again brings it forward.
 	focused := h.satellite().countOf("focus")
@@ -444,6 +456,9 @@ func TestTerminalHandoverDoesNotWaitForever(t *testing.T) {
 	if err := h.post(ctxForWindow(satellite), "rest", `{}`); err == nil {
 		t.Fatal("the closed window could still hand over")
 	}
+	// Nor does Firn wait forever for the main window to take it.
+	h.timer(terminalHandoverWait).fire()
+	h.undocked()
 }
 
 // Hiding a full-screen window leaves its space behind, black.
@@ -486,6 +501,23 @@ func TestTerminalWindowQuit(t *testing.T) {
 		{terminalMoving, (*terminalHarness).moving, appstate.ModeDocked},
 		{terminalUndocked, (*terminalHarness).undocked, appstate.ModeUndocked},
 		{terminalDocking, (*terminalHarness).docking, appstate.ModeUndocked},
+		{terminalDocked, func(h *terminalHarness) {
+			// Quit overtakes the save that follows docking.
+			h.docking()
+			h.satellite().setFrame(application.Rect{X: 70, Y: 80, Width: 900, Height: 500})
+			emit := h.app.emitFn
+			h.app.emitFn = func(name string, data any) {
+				emit(name, data)
+				if state, ok := data.(TerminalWindowState); ok && state.Phase == terminalDocked {
+					permit(h)
+					h.writeFile("at-quit", []byte(h.saved().Mode))
+				}
+			}
+			h.must(h.post(h.mainCtx(), "installed", `null`))
+			if atQuit, _ := h.readFile("at-quit"); string(atQuit) != appstate.ModeDocked {
+				t.Errorf("saved mode at quit = %q, want docked", atQuit)
+			}
+		}, appstate.ModeDocked},
 	} {
 		h := newTerminalHarness(t)
 		tc.enter(h)

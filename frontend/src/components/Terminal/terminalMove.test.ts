@@ -339,6 +339,25 @@ it('draws the end of a shell once when it ends while its terminal is brought bac
   expect(to.store.getState().lastEndedTerminalSessionId).toBeNull();
 });
 
+it('draws the last output of a shell before the line that says it ended', async () => {
+  const sh = shell('term-1', [to]);
+  sh.print('final output');
+  sh.exit(3);
+  to.registry.recoverSessions([{ termId: 'term-1', ended: true, exitCode: 3, signal: '' }], {
+    sessions: [],
+    activeId: null,
+    closing: [],
+  });
+  const term = to.show('term-1', to.panel());
+  await settle();
+  expect(linesOf(term).filter(Boolean)).toEqual([
+    '[Earlier output was lost with the terminal window]',
+    'final output',
+    '[The shell exited with code 3]',
+  ]);
+  expect(to.store.getState().terminalSessions[0].ended).toEqual({ exitCode: 3, signal: '' });
+});
+
 it('brings terminals back without their output when their window is lost', async () => {
   const info = (termId: string, ended = false, exitCode = 0) => ({
     termId,

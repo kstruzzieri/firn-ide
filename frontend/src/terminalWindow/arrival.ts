@@ -14,15 +14,15 @@ const FOCUS_WAIT = 1000;
  */
 export function welcomeTerminals(text: string) {
   const { move } = useTerminalStore.getState().windowState;
+  // Or they have moved on meanwhile.
+  const areHere = () => useTerminalStore.getState().windowState.move === move;
   const say = () => {
     window.removeEventListener('focus', onFocus);
     clearTimeout(timer);
-    const { windowState, announce } = useTerminalStore.getState();
-    // Not if they have moved on meanwhile.
-    if (windowState.move === move) announce(text);
+    if (areHere()) useTerminalStore.getState().announce(text);
   };
   const onFocus = () => {
-    useTerminalStore.setState({ focusWanted: true });
+    if (areHere()) useTerminalStore.setState({ focusWanted: true });
     if (document.hasFocus()) say();
   };
   const timer = setTimeout(say, FOCUS_WAIT);

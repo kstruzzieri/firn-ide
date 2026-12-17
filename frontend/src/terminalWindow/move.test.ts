@@ -82,12 +82,12 @@ async function arrivedIn(page: () => Page | null, posted: string) {
 async function undock() {
   go.posted = [];
   mainPage.undockTerminals();
-  return arrivedIn(() => go.satellite, 'main: rest');
+  return arrivedIn(() => go.satellite, 'terminal: released');
 }
 async function dock() {
   go.posted = [];
   satellitePage.dockFromWindow();
-  return arrivedIn(() => main, 'terminal: rest');
+  return arrivedIn(() => main, 'main: released');
 }
 
 it('carries running output to the other window and back, with no number missing or twice', async () => {
@@ -227,13 +227,14 @@ it('stays where it is when output goes missing on the way, and says so', async (
 });
 
 it('fetches a copy again that did not come through, and gives up when it never does', async () => {
-  const { id, term } = await newTerminal();
+  const { id } = await newTerminal();
   go.print(id, 'one\r\n');
   let failures = 2;
   go.failFetch = (kind) => kind === 'copy' && failures-- > 0;
   const window = await undock();
   expect(linesOf(window.show(id, window.panel()))[0]).toBe('one');
   await dock();
+  const back = main.show(id, main.panel());
 
   go.failFetch = (kind) => kind === 'copy';
   mainPage.undockTerminals();
@@ -242,7 +243,11 @@ it('fetches a copy again that did not come through, and gives up when it never d
   expect(phaseOf(main)).toBe('docked');
   expect(titlesOf(main)).toEqual(['Terminal 1']);
   expect(stateOf(main).locked).toBe(false);
-  expect(term).toBeDefined();
+  go.print(id, 'two');
+  back.input('still here');
+  await settle();
+  expect(linesOf(back).slice(0, 2)).toEqual(['one', 'two']);
+  expect(main.typed(id)).toBe('still here');
 });
 
 it('takes input again when what was still waiting to be sent does not come through', async () => {
@@ -353,6 +358,41 @@ it('keeps asking for the shells of a lost window until it gets them', async () =
   expect(stateOf(main)).toMatchObject({ locked: false, focusWanted: false });
   expect(id).toBe('term-1');
 }, 10_000);
+
+it('keeps new terminals out until the lost ones are back, also when a move is called off', async () => {
+  await newTerminal();
+  await undock();
+  const list = main.calls.ListTerminals.getMockImplementation()!;
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  main.calls.ListTerminals.mockImplementation(async () => {
+    await held;
+    return list();
+  });
+  go.lost();
+  await waitFor(() => expect(main.calls.ListTerminals).toHaveBeenCalled());
+  mainPage.undockTerminals();
+  await waitFor(() => expect(phaseOf(main)).toBe('moving'));
+  go.callOff('called off');
+  await waitFor(() => expect(phaseOf(main)).toBe('docked'));
+  expect(stateOf(main).locked).toBe(true);
+  go.print('term-1', 'meanwhile');
+  answer();
+  await waitFor(() => expect(titlesOf(main)).toEqual(['Terminal 1']));
+  expect(stateOf(main).locked).toBe(false);
+  await settle();
+  expect(linesOf(main.show('term-1', main.panel()))).toContain('meanwhile');
+});
+
+it('leaves focus in the editor if that is where the user went meanwhile', async () => {
+  await newTerminal();
+  await undock();
+  const editor = document.body.appendChild(document.createElement('textarea'));
+  mainPage.dockTerminalsAnyway();
+  editor.focus();
+  await waitFor(() => expect(titlesOf(main)).toEqual(['Terminal 1']));
+  expect(stateOf(main).focusWanted).toBe(false);
+});
 
 it('gives focus to the terminal when the user docks it without its window', async () => {
   await newTerminal();
@@ -500,6 +540,8 @@ it('waits for its window to have focus before it speaks, and places focus again 
   main.store.setState({ announcement: null });
   await dock();
   await undock();
+  main.store.setState({ focusWanted: false });
+  window.dispatchEvent(new Event('focus'));
   await new Promise((resolve) => setTimeout(resolve, 1100));
-  expect(stateOf(main).announcement).toBeNull();
+  expect(stateOf(main)).toMatchObject({ announcement: null, focusWanted: false });
 });

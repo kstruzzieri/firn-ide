@@ -39,8 +39,8 @@ const (
 	// terminal window.
 	terminalMoveDeadline = 10 * time.Second
 	// terminalHandoverWait is how long the window that got the terminals waits
-	// for the input the other one had not sent. That window waits a second for a
-	// call of its own.
+	// for the input the other one had not sent, which waits a second for a call of
+	// its own, and then how long it has to take that input.
 	terminalHandoverWait = 3 * time.Second
 	// terminalWindowMaxPayload is above the largest copy a page sends
 	// (COPY_LIMIT in terminalCopy.ts) and below the 64 MiB Wails takes.
@@ -122,9 +122,13 @@ type terminalWindowRuntime struct {
 	payloads    map[uint64]terminalPayload
 	lastPayload uint64
 
-	// deadline ends the move, or the wait for the old window's input.
-	deadline  golemTimer
-	saveTimer golemTimer
+	// deadline ends the move, or after it the handover of the old window's input.
+	// No other move starts while it runs.
+	deadline golemTimer
+	// handedOver says that the input is on its way to the window that got the
+	// terminals.
+	handedOver bool
+	saveTimer  golemTimer
 }
 
 type terminalPayload struct {
@@ -161,6 +165,7 @@ func (r *terminalWindowRuntime) current() TerminalWindowState {
 func (r *terminalWindowRuntime) begin(phase TerminalWindowPhase) {
 	r.state = TerminalWindowState{Phase: phase, Move: r.state.Move + 1, Revision: r.state.Revision}
 	r.payloads = nil
+	r.handedOver = false
 }
 
 func (r *terminalWindowRuntime) stopDeadline() {
@@ -308,7 +313,7 @@ func (a *App) commitTerminalMove(move uint64) error {
 		return fmt.Errorf("terminal window: there is no move to finish in phase %s", r.state.Phase)
 	}
 	r.stopDeadline()
-	r.deadline = a.golemAfter(terminalHandoverWait, func() { a.endTerminalHandover(move, nil) })
+	r.deadline = a.golemAfter(terminalHandoverWait, func() { a.handOverTerminalInput(move, nil) })
 	r.payloads = nil
 	restored := r.state.Restored
 	state := r.changed()
@@ -341,17 +346,19 @@ func (a *App) commitTerminalMove(move uint64) error {
 	return nil
 }
 
-// endTerminalHandover gives the window that got the terminals the input the old
-// one had not sent, or none if that took too long. An old terminal window then
-// closes.
-func (a *App) endTerminalHandover(move uint64, rest json.RawMessage) {
+// handOverTerminalInput gives the window that got the terminals the input the
+// old one had not sent, or none if that took too long. An old terminal window
+// then closes.
+func (a *App) handOverTerminalInput(move uint64, rest json.RawMessage) {
 	a.termWinMu.Lock()
 	r := &a.termWin
-	if r.state.Move != move || r.deadline == nil {
+	if r.state.Move != move || r.deadline == nil || r.handedOver {
 		a.termWinMu.Unlock()
 		return
 	}
 	r.stopDeadline()
+	r.handedOver = true
+	r.deadline = a.golemAfter(terminalHandoverWait, func() { a.endTerminalHandover(move) })
 	to, role, leaving := r.handle, fromSatellite, r.leaving
 	if r.state.Phase == terminalDocked {
 		to, role = a.mainWindow, fromMain
@@ -367,6 +374,19 @@ func (a *App) endTerminalHandover(move uint64, rest json.RawMessage) {
 	if leaving = asLiveWindow(leaving); leaving != nil {
 		leaving.Close()
 	}
+}
+
+// endTerminalHandover is the end of a move: the input has been taken, or had the
+// time to be.
+func (a *App) endTerminalHandover(move uint64) {
+	a.termWinMu.Lock()
+	defer a.termWinMu.Unlock()
+	r := &a.termWin
+	if r.state.Move != move || !r.handedOver {
+		return
+	}
+	r.stopDeadline()
+	r.payloads = nil
 }
 
 // sendTerminalWindowMessage delivers a message to one window. It can arrive
@@ -467,14 +487,19 @@ func (a *App) noteTerminalFrame() bool {
 
 // saveTerminalFrameForShutdown is the close drain's step for this window, beside
 // saveGolemFrameForShutdown and for its reason. Quitting in the middle of a move
-// saves the mode the terminals had before it.
+// saves the mode the terminals had before it, and quitting right after one does
+// not wait for the save that follows it.
 func (a *App) saveTerminalFrameForShutdown() {
 	a.termWinMu.Lock()
 	a.termWin.stopDeadline()
 	stopGolemTimer(a.termWin.saveTimer)
 	a.termWin.saveTimer = nil
+	moved := a.termWin.state.Move > 0
 	a.termWinMu.Unlock()
-	a.captureTerminalFrame()
+	a.noteTerminalFrame()
+	if moved {
+		a.saveTerminalPreference()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +561,7 @@ func (a *App) handleTerminalWindowClosing(id uint, cancel func()) {
 func (a *App) beginTerminalDock() {
 	a.termWinMu.Lock()
 	// With a deadline still running, the last move is not quite over: the main
-	// window is handing over input.
+	// window's input is being handed over.
 	if a.termWin.state.Phase != terminalUndocked || a.termWin.deadline != nil {
 		a.termWinMu.Unlock()
 		return
@@ -586,7 +611,7 @@ func (a *App) OpenTerminalWindow(ctx context.Context) error {
 	case r.current().Phase != terminalDocked:
 		a.termWinMu.Unlock()
 		return nil
-	case r.leaving != nil:
+	case r.deadline != nil:
 		a.termWinMu.Unlock()
 		return fmt.Errorf("the terminal window is still closing")
 	}
@@ -756,6 +781,8 @@ var terminalMessageRules = map[string][]terminalMessageRule{
 	"alive": {{terminalMoving, fromSatellite}, {terminalDocking, fromSatellite}},
 	// The input the old window had not sent when the move went through.
 	"rest": {{terminalUndocked, fromMain}, {terminalDocked, fromSatellite}},
+	// The window that got the terminals has that input.
+	"released": {{terminalUndocked, fromSatellite}, {terminalDocked, fromMain}},
 	// What the terminal window tells the main one: its list of tabs, that a
 	// command finished, and that focus left the terminals.
 	"sessions": {{terminalUndocked, fromSatellite}, {terminalDocking, fromSatellite}},
@@ -816,7 +843,10 @@ func (a *App) PostTerminalWindowMessage(ctx context.Context, msg TerminalWindowM
 	case "installed":
 		return a.commitTerminalMove(msg.Move)
 	case "rest":
-		a.endTerminalHandover(msg.Move, msg.Payload)
+		a.handOverTerminalInput(msg.Move, msg.Payload)
+		return nil
+	case "released":
+		a.endTerminalHandover(msg.Move)
 		return nil
 	case "abort":
 		var abort struct {

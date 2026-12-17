@@ -97,6 +97,7 @@ const early: Message[] = [];
 let known: SessionList = { sessions: [], activeId: null, closing: [] };
 // Done once the shells of a lost window have their terminals again.
 let recovered: Promise<void> = Promise.resolve();
+let recovering = false;
 
 const stateNow = () => useTerminalStore.getState().windowState;
 const isCurrent = (candidate: Move) => move === candidate && !candidate.done;
@@ -282,6 +283,7 @@ async function receiveRest(current: Move, number: unknown) {
     current.rest = {};
     page.say(`Input typed during the move may be lost: ${errorText(err)}`);
   }
+  if (move !== current) return;
   if (current.done) releaseRest(current);
 }
 
@@ -323,11 +325,15 @@ async function finishMove(current: Move, state: TerminalWindowState) {
 function releaseRest(current: Move) {
   releaseInput(current.rest ?? {});
   if (move === current) move = null;
+  // Go starts no other move before this, or gives up waiting for it.
+  void post('released').catch(() => {});
 }
 
 function callOffMove(current: Move) {
   endMove();
   if (current.sending) {
+    // With nothing to go on with yet, the recovery below does both.
+    if (recovering) return;
     resumeOutput();
     useTerminalStore.setState({ locked: false });
   } else {
@@ -338,6 +344,7 @@ function callOffMove(current: Move) {
 // ── A window that is lost ───────────────────────────────────────────────────
 
 async function recover(state: TerminalWindowState) {
+  recovering = true;
   endMove();
   dropReceived();
   holdOutput();
@@ -354,6 +361,7 @@ async function recover(state: TerminalWindowState) {
       await wait(RETRY_WAIT);
     }
   }
+  recovering = false;
   recoverSessions(shells, known);
   // A move that is waiting for this has its own lock.
   if (!move) useTerminalStore.setState({ locked: false });

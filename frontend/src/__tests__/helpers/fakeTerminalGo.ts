@@ -35,6 +35,8 @@ export class FakeGo {
   /** Fails a page's fetch of a payload, as many times as it says so. */
   failFetch: (kind: string) => boolean = () => false;
   private payloads: Array<{ kind: string; data: unknown }> = [];
+  /** The window that got the terminals has not taken the rest of their input. */
+  private handingOver = false;
   private nextId = 1;
 
   constructor(
@@ -57,7 +59,7 @@ export class FakeGo {
     });
     calls.DockTerminalWindow.mockImplementation(async (force: boolean) => {
       if (force) this.lost();
-      else if (this.state.phase === 'undocked') this.begin('docking');
+      else if (this.state.phase === 'undocked' && !this.handingOver) this.begin('docking');
     });
     calls.CreateTerminal.mockImplementation(async () => this.create());
     calls.CloseTerminal.mockImplementation(async (id: string) => void this.shells.delete(id));
@@ -80,7 +82,7 @@ export class FakeGo {
       });
     } else {
       calls.OpenTerminalWindow.mockImplementation(async () => {
-        if (this.state.phase !== 'docked') return;
+        if (this.state.phase !== 'docked' || this.handingOver) return;
         const restored = this.state.restorePending;
         this.begin('opening', { restored });
         this.satellite = this.openPage();
@@ -141,6 +143,7 @@ export class FakeGo {
   }
 
   lost() {
+    this.handingOver = false;
     this.begin('docked', { lost: true });
   }
 
@@ -153,7 +156,12 @@ export class FakeGo {
       throw new Error(`${kind} of move ${message.move} in move ${move}`);
     const moving = phase === 'moving' || phase === 'docking';
     if (kind === 'alive') return;
+    if (kind === 'released') {
+      this.handingOver = false;
+      return;
+    }
     if (kind === 'installed' && moving) {
+      this.handingOver = true;
       this.change({ phase: phase === 'moving' ? 'undocked' : 'docked' });
       return;
     }

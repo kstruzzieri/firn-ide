@@ -711,8 +711,11 @@ export function recoverSessions(
   };
   const sessions: TerminalSession[] = [];
   for (const shell of [...shells].sort((a, b) => place(a.termId) - place(b.termId))) {
-    const { termId: id, ended, exitCode, signal } = shell;
+    const { termId: id, exitCode, signal } = shell;
     const exit = { exitCode, signal };
+    // Go knows of an exit before the last output and the exit itself are here. If
+    // they are on their way, they end it as they would any terminal.
+    const ended = shell.ended && !held.some(([sessionId]) => sessionId === id);
     const title = known.sessions.find((session) => session.id === id)?.title;
     sessions.push({
       id,
