@@ -335,11 +335,16 @@ it('keeps to the newest state when an older one comes late', async () => {
   expect(id).toBe('term-1');
 });
 
-it('waits for its window to have focus before it speaks', async () => {
+it('waits for its window to have focus before it speaks, and places focus again then', async () => {
   jest.mocked(document.hasFocus).mockReturnValue(false);
   const window_ = await undock();
   expect(stateOf(window_).announcement).toBeNull();
+  // WebKit puts focus on the first control of a window that comes up, which
+  // undoes what was focused before.
+  expect(stateOf(window_).focusWanted).toBe(true);
+  window_.store.setState({ focusWanted: false });
   window.dispatchEvent(new Event('focus'));
+  expect(stateOf(window_).focusWanted).toBe(true);
   window.dispatchEvent(new Event('focus'));
   expect(stateOf(window_).announcement).toEqual({
     id: 1,
