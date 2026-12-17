@@ -1157,6 +1157,28 @@ describe('GolemSurface buttons that go away while focused (#747)', () => {
     expect(cancel).toHaveFocus();
   });
 
+  it('waits for a freeze to end before handing focus on', () => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={chat(run('running'))} actions={actions} />);
+    const cancel = screen.getByRole('button', { name: /cancel the current/i });
+    act(() => cancel.focus());
+    // Frozen disables Cancel and the message box together, then gives both back.
+    rerender(<Harness view={chat(run('running'))} actions={actions} frozen />);
+    expect(screen.getByRole('region', { name: 'Golem transcript' })).not.toHaveFocus();
+    rerender(<Harness view={chat()} actions={actions} />);
+
+    expect(composer()).toHaveFocus();
+  });
+
+  it('takes no focus while hidden', () => {
+    const actions = actionsMock();
+    const { rerender } = render(<Harness view={chat(run('running'))} actions={actions} />);
+    act(() => screen.getByRole('button', { name: /cancel the current/i }).focus());
+    rerender(<Harness view={chat()} actions={actions} visible={false} />);
+
+    expect(document.body).toHaveFocus();
+  });
+
   it('hands focus to the transcript when the chat is read-only', () => {
     const homeId = 'conv-home';
     const home = {
