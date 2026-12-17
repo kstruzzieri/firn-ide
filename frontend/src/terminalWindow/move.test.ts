@@ -340,11 +340,15 @@ it('waits for its window to have focus before it speaks, and places focus again 
   const window_ = await undock();
   expect(stateOf(window_).announcement).toBeNull();
   // WebKit puts focus on the first control of a window that comes up, which
-  // undoes what was focused before.
+  // undoes what was focused before. It sends this event for it, with the window
+  // still hidden.
   expect(stateOf(window_).focusWanted).toBe(true);
   window_.store.setState({ focusWanted: false });
   window.dispatchEvent(new Event('focus'));
-  expect(stateOf(window_).focusWanted).toBe(true);
+  expect(stateOf(window_)).toMatchObject({ focusWanted: true, announcement: null });
+
+  jest.mocked(document.hasFocus).mockReturnValue(true);
+  window.dispatchEvent(new Event('focus'));
   window.dispatchEvent(new Event('focus'));
   expect(stateOf(window_).announcement).toEqual({
     id: 1,
@@ -352,6 +356,7 @@ it('waits for its window to have focus before it speaks, and places focus again 
   });
 
   // A desktop can refuse to give a window focus. It is said all the same.
+  jest.mocked(document.hasFocus).mockReturnValue(false);
   await dock();
   expect(stateOf(main).announcement).toBeNull();
   await waitFor(() => expect(stateOf(main).announcement?.text).toBe('Terminal docked'), {
