@@ -146,7 +146,8 @@ func main() {
 	})
 	app.v3app = wapp
 
-	// #271: the native seams the Golem window state machine needs, installed
+	// #271: the native seams the Golem window state machine needs, and the
+	// terminal window's (#606), installed
 	// once here so no bound call ever mutates a function field concurrently.
 	// golemScreenAreas orders the work areas: main's own screen first (the
 	// placement fallback when a saved window's display is gone), then the
@@ -212,6 +213,7 @@ func main() {
 	// #271: the persisted Golem window preference is loaded once; the frontend
 	// restores an undocked window itself once its chat owner is ready.
 	app.loadGolemWindowPreference()
+	app.loadTerminalWindowPreference()
 
 	// The main window close button starts the quit handshake instead of closing
 	// directly. The permitted transition issues the one final platform Quit.

@@ -113,6 +113,10 @@ type App struct {
 	golemWindowFactory func(application.WebviewWindowOptions) application.Window
 	screenBounds       func() []application.Rect
 	golemWindowPresent func(uint) bool
+	// #606 terminal window. termWinMu guards termWin alone, under the rules of
+	// golemWinMu. It uses the native seams and the timer seam of Golem's window.
+	termWinMu sync.Mutex
+	termWin   terminalWindowRuntime
 	// golemAfterFunc is the test seam for the bounded transition timers. A nil
 	// value means the production clock.
 	golemAfterFunc func(time.Duration, func()) golemTimer
@@ -506,6 +510,7 @@ func (a *App) permitAndQuit() {
 	// (see handleGolemWindowClosing). closeMu is released first: the save reads
 	// quitPermitted() itself and takes golemWinMu after it.
 	a.saveGolemFrameForShutdown()
+	a.saveTerminalFrameForShutdown()
 	a.quit()
 }
 

@@ -11,5 +11,10 @@ export {
     GolemWindowMessage,
     GolemWindowPhase,
     GolemWindowState,
+    TerminalInfo,
+    TerminalWindowAttach,
+    TerminalWindowMessage,
+    TerminalWindowPhase,
+    TerminalWindowState,
     WorkspaceInfo
 } from "./models.js";
