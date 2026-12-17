@@ -241,6 +241,11 @@ it('goes on in its own window when docking is called off', async () => {
   expect(titlesOf(main)).toEqual([]);
   expect(stateOf(window).notice).toBe('The terminal window did not answer.');
   expect(stateOf(main).windowState.stuck).toBe(true);
+  // The offer to dock without the window is in the panel, which was collapsed.
+  expect(ide.getState()).toMatchObject({
+    isBottomPanelCollapsed: false,
+    activeTerminalTab: 'terminal',
+  });
 });
 
 it('brings the shells back under their names when the window is lost', async () => {

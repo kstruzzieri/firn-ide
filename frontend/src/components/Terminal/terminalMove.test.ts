@@ -359,11 +359,15 @@ it('brings terminals back without their output when their window is lost', async
     '[Earlier output was lost with the terminal window]',
     'held and live',
   ]);
-  // A resize to the size it has would tell the program nothing.
+  // Each live shell gets the size its new terminal draws at, also one whose tab
+  // is not showing. A resize to the size it has would tell its program nothing,
+  // so it is one row smaller for a moment.
   const { rows, cols } = term;
-  expect(to.calls.ResizeTerminal.mock.calls).toEqual([
+  expect(to.calls.ResizeTerminal.mock.calls.slice(0, 4)).toEqual([
     ['term-2', rows - 1, cols],
+    ['term-9', rows - 1, cols],
     ['term-2', rows, cols],
+    ['term-9', rows, cols],
   ]);
   term.input('x');
   await settle();

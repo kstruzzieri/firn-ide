@@ -162,9 +162,6 @@ interface OpenedTerminal {
   tail: string;
   // Resolves once the line that says how the shell ended is drawn.
   ending: Promise<void> | null;
-  // A full-screen program has to draw itself again, for an xterm without its
-  // output.
-  redraw: boolean;
   input: InputQueue;
   // Resizes still to be made, in order.
   resizes: Promise<void>;
@@ -258,7 +255,6 @@ function createTerminal(size?: { rows: number; cols: number }): OpenedTerminal {
     through: 0,
     tail: '',
     ending: null,
-    redraw: false,
     input: new InputQueue((input) => sendInput(opened, input), true),
     resizes: Promise.resolve(),
     failing: new Set(),
@@ -445,11 +441,6 @@ function fitSession(opened: OpenedTerminal) {
   const { term, sessionId, input } = opened;
   if (output !== 'draw' || !input.isOpen) return;
   if (!sessionId || !opened.ready || opened.disposed || !fitXterm(opened)) return;
-  if (opened.redraw && term.rows > 1) {
-    // The system tells a program about a new size only if it is one.
-    opened.redraw = false;
-    resize(opened, () => ResizeTerminal(sessionId, term.rows - 1, term.cols));
-  }
   // Reads the size when the call is made, so a queued one sends the latest.
   resize(opened, () => ResizeTerminal(sessionId, term.rows, term.cols));
 }
@@ -727,7 +718,6 @@ export function recoverSessions(
     const opened = createTerminal();
     opened.sessionId = id;
     opened.through = null;
-    opened.redraw = true;
     retain(opened, id);
     opened.term.write('[Earlier output was lost with the terminal window]\r\n');
     if (ended) {
@@ -741,8 +731,14 @@ export function recoverSessions(
   useTerminalStore.setState({ terminalSessions: sessions, activeTerminalSessionId: activeId });
   for (const { id } of sessions) {
     const opened = retainedTerminals.get(id)!;
+    const { rows, cols } = opened.term;
     takeInput(opened);
     listen(opened, id);
+    // Each shell still has the size of the window that is gone. A full-screen
+    // program has to draw itself again too, and is told of a size only if it is
+    // a new one.
+    resize(opened, () => ResizeTerminal(id, rows - 1, cols));
+    resize(opened, () => ResizeTerminal(id, rows, cols));
     fitWhenDrawn(opened);
   }
   drawHeld();

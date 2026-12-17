@@ -32,6 +32,13 @@ export function startMainPage() {
     if (path !== (previous.workspace?.path ?? '')) void postWorkspace(path);
   });
 
+  // The panel offers to dock without a window that does not answer.
+  useTerminalStore.subscribe(({ windowState }, previous) => {
+    if (windowState.stuck && !previous.windowState.stuck) {
+      useIDEStore.getState().showTerminalPanel();
+    }
+  });
+
   void refreshState().then(() => {
     if (useTerminalStore.getState().windowState.restorePending) undockTerminals();
   });
