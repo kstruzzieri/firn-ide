@@ -50,9 +50,11 @@ export class InputQueue {
   }
 
   private pump() {
-    if (this.sending || !this.open) return;
+    if (this.sending || !this.open || this.waiting.length === 0) return;
     this.sending = this.sendWaiting().finally(() => {
       this.sending = null;
+      // Input may have arrived after the loop ended but before this callback.
+      this.pump();
     });
   }
 
