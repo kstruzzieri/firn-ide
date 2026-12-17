@@ -218,11 +218,32 @@ func (o *shellOutput) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// On macOS the PTY can discard unread bytes as the shell exits. A retry
+// after Wait is then too late. Keep reading while the caller delivers an
+// earlier chunk. A full queue slows the reader instead of growing in memory.
+func (o *shellOutput) stream(onOutput func(string)) {
+	if runtime.GOOS != "darwin" {
+		textstream.ReadLoop(o, onOutput)
+		return
+	}
+
+	const pendingChunks = 16 // Up to 64 KiB at ReadLoop's 4 KiB per read.
+	chunks := make(chan string, pendingChunks)
+	go func() {
+		defer close(chunks)
+		textstream.ReadLoop(o, func(data string) { chunks <- data })
+	}()
+	for data := range chunks {
+		onOutput(data)
+	}
+}
+
 // Stream passes the shell's output to onOutput until the shell ends, by itself
 // or through Close, then closes the PTY and says how it ended. All output is
 // delivered before it returns. Call it once.
 func (s *Session) Stream(onOutput func(data string)) Exit {
-	textstream.ReadLoop(&shellOutput{pty: s.pty}, onOutput)
+	output := shellOutput{pty: s.pty}
+	output.stream(onOutput)
 	// The output can also end first, if the shell gives up its terminal and
 	// runs on. Closing the PTY would hang that shell up, so wait for it.
 	<-s.exited

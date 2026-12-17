@@ -326,6 +326,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   looked alive but ignored everything you typed, and the ended process stayed
   behind until you closed the tab. (#562)
 
+- On macOS, a shell's final line could disappear if Firn was still
+  delivering earlier output when the shell exited. Firn now keeps reading
+  the terminal during brief delays. (#562)
+
 - A new terminal's shell starts at the size of its panel, so a right-aligned
   prompt or a banner from your startup files is laid out correctly from the
   first line. Before, the shell started with no size and learned it a moment
