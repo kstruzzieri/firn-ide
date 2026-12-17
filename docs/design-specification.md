@@ -77,7 +77,7 @@ Surfaces progress from darkest (recedes) to lightest (focus):
 | `--font-ui` | Geist (variable, 100–900, with italic) | Interface text |
 | `--font-mono` | JetBrains Mono (variable, 100–800, with italic) | Editor, terminal, paths, counts |
 
-- Both typefaces ship with the app, from Fontsource (`@fontsource-variable/geist`, `@fontsource-variable/jetbrains-mono`, OFL-1.1), imported in `frontend/src/entry.ts` so the IDE and the undocked Golem window both load them. Nothing relies on fonts the system happens to have: left to the system, Linux fell back to Helvetica and Courier clones whose metrics put labels 1.5–2.5px above centre.
+- Both typefaces ship with the app, from Fontsource (`@fontsource-variable/geist`, `@fontsource-variable/jetbrains-mono`, OFL-1.1), imported in `frontend/src/entry.ts` so the IDE and the undocked Golem and terminal windows all load them. Nothing relies on fonts the system happens to have: left to the system, Linux fell back to Helvetica and Courier clones whose metrics put labels 1.5–2.5px above centre.
 - Name a font only through the tokens: `var(--font-ui)` / `var(--font-mono)` in CSS and CodeMirror themes. xterm, which draws to a canvas and cannot read a custom property, takes `MONO_FONT_STACK` from `frontend/src/utils/fonts.ts`. `__tests__/styles/fonts.test.ts` fails on any other family list under `components`.
 - xterm measures its cells when it opens, so a terminal opened before JetBrains Mono has loaded starts on the fallback and switches when the face arrives.
 
@@ -835,6 +835,10 @@ names the two keys below.
 |--------|----------|
 | Leave the terminal | `⌃Tab` |
 | Leave the terminal backward | `⌃⇧Tab` |
+| Undock the terminal into its own window, or dock it (#606) | `⌘⇧T` |
+
+`⌘⇧T` works in both windows. In the terminal's window `⌘W` docks it too. On
+Linux and Windows that key is `Ctrl+W`, which stays with the shell.
 
 ### Navigation
 
@@ -916,8 +920,20 @@ Every panel opens with the same bar: the #271 command bar (`PanelCommandBar.modu
 - Background: `var(--surface-panel)` (`#060A0E`)
 - **Unified tab bar**: Single row with panel tabs (Output, Problems, Terminal) on the left and session tabs on the right, separated by a vertical divider. Session tabs only appear when the Terminal panel is active. Since #652 the strip is the panel's header: it takes the panel bar's height, glacier tint, rule and tile, with inactive tabs in `--text-muted`, the active panel tab in the glacier accent and the active session tab in `--text-primary`.
 - **Fixed glacier accent** (`--accent-project`, `#38BDF8`): The bottom panel uses `data-accent="project"` to scope its own accent independently of the workspace accent. This gives the terminal a consistent identity across all workspaces. The CSS uses `color-mix(in srgb, var(--accent) N%, transparent)` for all opacity variants, so if this decision changes later, removing the scoped `data-accent` will make it follow the workspace accent automatically.
-- **Terminal session features**: Multi-session tabs with drag-and-drop reorder, double-click rename, right-click context menu (Rename, Close Terminal), inline rename input, and a "+" button for new sessions.
+- **Terminal session features**: Multi-session tabs with drag-and-drop reorder, double-click rename, right-click context menu (Rename, Close Terminal), inline rename input, a "+" button for new sessions, and at the far end a button that undocks the terminal into its own window.
 - **xterm.js theme**: Near-black background (`#0A0A0C`), warm parchment foreground (`#D4C4B0`), orange cursor and selection highlight. ANSI colors are neutral and do not change with accent.
+
+### Terminal Window (#606)
+
+The Terminal panel, with all its tabs, in a native window of its own.
+
+- **Size**: 960×540 at first, 480×240 at least; its last place is kept in `~/.firn/app.json` and restored, on a display that still exists. A restored window opens without terminals and takes no focus.
+- **Title bar**: the panel bar's height, glacier tint and rule, with the terminal glyph and the word TERMINAL, the same session tabs and + button as the bottom panel, and **Dock in main window** at the far end. The bar drags the window.
+- **Footer**: 24px, with the keys that leave a terminal, always shown.
+- **Messages**: failures show in a red-tinted strip under the title bar until dismissed. This window has no toasts.
+- **Bottom panel meanwhile**: it collapses when the terminal leaves it, if it was showing the Terminal tab. That tab says "The terminal is in its own window." and offers **Show window** and **Dock**. If the window does not answer within 10 seconds of a dock, the panel opens and offers **Dock anyway**, which loses the earlier output and keeps the shells.
+- **After a move**: focus is in the active terminal, or on + without one, and a screen reader hears "Terminal moved to its own window" or "Terminal docked".
+- Docking opens the bottom panel on the Terminal tab. Closing the window docks.
 
 ### Status Bar
 
