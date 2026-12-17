@@ -335,5 +335,16 @@ it('waits for its window to have focus before it speaks', async () => {
   const window_ = await undock();
   expect(stateOf(window_).announcement).toBeNull();
   window.dispatchEvent(new Event('focus'));
-  expect(stateOf(window_).announcement?.text).toBe('Terminal moved to its own window');
+  window.dispatchEvent(new Event('focus'));
+  expect(stateOf(window_).announcement).toEqual({
+    id: 1,
+    text: 'Terminal moved to its own window',
+  });
+
+  // A desktop can refuse to give a window focus. It is said all the same.
+  await dock();
+  expect(stateOf(main).announcement).toBeNull();
+  await waitFor(() => expect(stateOf(main).announcement?.text).toBe('Terminal docked'), {
+    timeout: 2000,
+  });
 });
