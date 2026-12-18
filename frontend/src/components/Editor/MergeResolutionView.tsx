@@ -13,6 +13,7 @@ import {
 } from '../../stores/gitStore';
 import { useEditorSyntaxTheme } from '../../stores/ideStore';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
+import { beginEditorIntent } from '../../utils/editorIntent';
 import { GitConflictStages, GitFileAtRev } from '../../wails/bindings';
 import { decisionLabel, describeMergeAnnouncement } from './mergeAnnouncement';
 import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
@@ -108,6 +109,9 @@ export function MergeResolutionView({
     // A write or a reload in flight owns the session; Escape must not race it.
     if (finalizing || session.reloadPending) return;
     event.preventDefault();
+    // Closing the surface in front is an intent, as the tab X's is, even if a
+    // discard prompt follows (#772).
+    if (visible) beginEditorIntent();
     // The store decides pristine-vs-touched: closing writes nothing, so the
     // only thing at stake is the user's in-session work.
     useGitStore.getState().requestMergeClose();
@@ -236,8 +240,13 @@ function MergeExternalNotice({
         type="button"
         className={styles.secondaryButton}
         // Through the same guard as every other close: a touched session
-        // still gets its discard confirmation.
-        onClick={() => useGitStore.getState().requestMergeClose()}
+        // still gets its discard confirmation. Only clickable while the view is
+        // shown (a hidden pane is display: none), so closing it is always an
+        // intent (#772).
+        onClick={() => {
+          beginEditorIntent();
+          useGitStore.getState().requestMergeClose();
+        }}
         disabled={disabled}
       >
         Close
