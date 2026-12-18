@@ -1173,6 +1173,33 @@ describe('tab picks overtake a pending open (#772)', () => {
     expect(useIDEStore.getState().activeFileId).toBe(C);
   });
 
+  // The active file behind a diff is not in front, but closing it still puts
+  // the next file in front of the diff, so that close is the newest action.
+  it('closing the active file behind a diff supersedes a pending open', async () => {
+    act(() => useGitStore.setState({ diffSession, diffFocused: true }));
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(B);
+    expect(screen.getByRole('tab', { name: /^b\.ts$/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('closing the last file behind a diff does not', async () => {
+    act(() => useGitStore.setState({ diffSession, diffFocused: true }));
+    useIDEStore.setState({ openFiles: [openFile(A, 'a.ts')], activeFileId: A });
+    render(<Editor />);
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(C);
+    expect(screen.getByRole('tab', { name: /^c\.ts$/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
   // Closing the diff, merge or configuration tab in front changes what is
   // shown, so it is the newest action too; closing one behind the file is not.
   it.each([

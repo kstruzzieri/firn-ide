@@ -478,9 +478,14 @@ export function Editor() {
                     className={styles.tabClose}
                     onClick={(e) => {
                       e.stopPropagation();
-                      // Closing the tab in front picks the next one; closing
-                      // one behind it changes nothing the user sees.
-                      if (file.id === activeFileId) beginEditorIntent();
+                      // Closing the tab in front picks the next one, and
+                      // closing the active file behind a diff, merge or
+                      // configuration tab puts the next file in front of it.
+                      // Closing any other tab, or the last file behind one,
+                      // changes nothing the user sees.
+                      if (isActive || (file.id === activeFileId && openFiles.length > 1)) {
+                        beginEditorIntent();
+                      }
                       restoreFocusAfterCloseRef.current = currentEditorTicket();
                       closeFile(file.id);
                     }}
