@@ -177,6 +177,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A file tab you return to now shows the same line you left, even in a long
+  file or one with wrapped lines; it used to come back several lines off. With
+  word wrap off, it also keeps its sideways scroll, which was lost when the
+  cursor sat among short lines. If the file changed on disk while its tab was
+  in the background, the tab follows the line you were reading. (#766)
+
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to
   take gigabytes of memory or run until the search timed out. Firn now reads

@@ -43,8 +43,8 @@ import styles from './CodeMirrorEditor.module.css';
 
 interface CachedTab {
   state: EditorState;
-  scrollTop: number;
-  scrollLeft: number;
+  /** Line and offsets CodeMirror reapplies after measuring the restored file (#766). */
+  scroll: ReturnType<EditorView['scrollSnapshot']>;
   anchor: ReturnType<typeof wordWrapAnchor>;
 }
 
@@ -118,7 +118,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   const isSyncingRef = useRef(false);
 
   // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only,
-  // sideways too since lines can run past the edge with word wrap off, #619).
+  // so a snapshot of it rides along, sideways too since lines can run past the edge, #619).
   const stateCacheRef = useRef(new Map<string, CachedTab>());
   const prevFileIdRef = useRef<string | undefined>(undefined);
   // Latest-callback refs so the mount-time DOM listeners never call a stale callback.
@@ -237,8 +237,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     if (prevFileId !== undefined) {
       stateCacheRef.current.set(prevFileId, {
         state: view.state,
-        scrollTop: view.scrollDOM.scrollTop,
-        scrollLeft: view.scrollDOM.scrollLeft,
+        scroll: view.scrollSnapshot(),
         anchor: wordWrapAnchor(view),
       });
     }
@@ -250,11 +249,13 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       view.setState(wrapChanged ? withWordWrap(cached.state, wordWrap) : cached.state);
 
       // A search result or other explicit jump owns the viewport. Otherwise a
-      // reflow needs this tab's own first visible character. Queue it before
-      // reconcileDoc so CodeMirror maps it through any external edit.
-      const restoreScroll = useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId;
-      const anchor = wrapChanged && cached.anchor;
-      if (restoreScroll && anchor) view.dispatch({ effects: anchor });
+      // reflow needs this tab's own first visible character, and anything else
+      // its snapshot: pixels set now would land on estimated line heights and
+      // clamp against lines not drawn yet (#766). Queue it before reconcileDoc
+      // so CodeMirror maps it through any external edit.
+      if (useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId) {
+        view.dispatch({ effects: (wrapChanged && cached.anchor) || cached.scroll });
+      }
 
       // External reload while this tab was inactive: bring doc up to date
       // without touching undo history. CM maps the restored selection through
@@ -266,10 +267,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // The cached state baked in whatever theme was live when cached; the
       // live-theme subscription only updates the active view, so re-theme now.
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
-      if (restoreScroll && !anchor) {
-        view.scrollDOM.scrollTop = cached.scrollTop;
-        view.scrollDOM.scrollLeft = cached.scrollLeft;
-      }
       // Restored state already carries selection/scroll; suppress initial apply.
       hasAppliedInitialCursorRef.current = true;
       hasAppliedInitialScrollRef.current = true;

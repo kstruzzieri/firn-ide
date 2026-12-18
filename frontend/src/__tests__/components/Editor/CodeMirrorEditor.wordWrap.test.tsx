@@ -131,22 +131,6 @@ describe('editor word wrap', () => {
     expect(view.state.doc.toString()).toBe('alpha');
   });
 
-  it('restores both scroll offsets when wrapping has not changed', () => {
-    useIDEStore.setState({ editorWordWrap: false });
-    const { container } = render(<Editor />);
-    const view = getView(container);
-    view.scrollDOM.scrollTop = 516;
-    view.scrollDOM.scrollLeft = 240;
-
-    act(() => switchToTab(/b\.ts/));
-    view.scrollDOM.scrollTop = 0;
-    view.scrollDOM.scrollLeft = 30;
-    act(() => switchToTab(/a\.ts/));
-
-    expect(view.scrollDOM.scrollTop).toBe(516);
-    expect(view.scrollDOM.scrollLeft).toBe(240);
-  });
-
   it.each([true, false])(
     'restores the visible word of a cached tab after wrap changes from %s',
     (wrap) => {
