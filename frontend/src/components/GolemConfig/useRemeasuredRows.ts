@@ -14,7 +14,8 @@ import { useLayoutEffect, useRef } from 'react';
  * time because two renders can share one layout, and a value that went there
  * and back would be no change.
  *
- * Resizing renders nothing: `grid-auto-rows` in the stylesheet covers that.
+ * Resizing renders nothing: `grid-auto-rows` in the stylesheet makes WebKit
+ * measure the rows then, though an open row can trail one resize behind (#763).
  */
 export function useRemeasuredRows() {
   const table = useRef<HTMLDivElement>(null);

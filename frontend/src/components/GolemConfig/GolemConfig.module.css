@@ -3141,7 +3141,8 @@ select.input {
 
     /* [#748] Not the default `auto`: with it, WebKit keeps the height of a row
        inside a group (a subgrid in a subgrid) when the pane changes width, so
-       an open form covered the end of its row, or left a gap under it. */
+       an open form covered the end of its row, or left a gap under it. A row
+       can still trail one resize behind (#763). */
     .table,
     .noticeGroup,
     .editGroup {

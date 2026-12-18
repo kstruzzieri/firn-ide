@@ -194,10 +194,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, it came back a point narrower and shorter every time Firn started.
   (#526)
 
-- In Golem Configuration, rows no longer overlap or leave gaps at some window
-  widths. An open provider form could cover the **Refresh models** button of its
-  own row, and the rows around it kept their old height after you opened a form
-  or changed a route. (#748)
+- In Golem Configuration, an open provider form no longer covers the
+  **Refresh models** button of its own row, and the rows around it get their
+  new height when you open a form or change a route. Right after you resize the
+  window with a form open, a row can still be a little too tall or too short
+  until the next resize (#763). (#748)
 
 - On macOS, opened from Finder or the Dock, Firn now finds the tools a
   terminal app finds. Terminals, run profiles, language servers and search
