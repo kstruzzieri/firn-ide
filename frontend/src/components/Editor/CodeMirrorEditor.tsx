@@ -189,6 +189,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // Hidden, the scroller would ignore it: settleScroll retries once shown.
       if (view.scrollDOM.clientHeight === 0) return;
       initialScrollSwitchRef.current = -1;
+      // The switch's own setup first, or a resize reported after this frame
+      // would apply it, moving the file back to the top.
+      settleScrollRef.current();
       // Measure first: on line heights CodeMirror has only estimated, the
       // offset would land on another line, which it then keeps on top.
       view.requestMeasure();
@@ -584,6 +587,15 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   // Consume a jump only once the file is visible, after any deferred reflow.
   useEffect(() => {
     if (!visible) return;
+    const jump = (view: EditorView, nav: Parameters<typeof applyNavigation>[1]) => {
+      // The jump owns the viewport: drop a saved offset or a switch's setup
+      // still waiting for the scroller to get a box (#766).
+      initialScrollSwitchRef.current = -1;
+      hasAppliedInitialScrollRef.current = true;
+      pendingScrollRef.current = null;
+      applyNavigation(view, nav);
+      useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
+    };
     const cancel = useIDEStore.subscribe((state, prevState) => {
       const nav = state.pendingEditorNavigation;
       const prevNav = prevState.pendingEditorNavigation;
@@ -592,15 +604,13 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const view = editorRef.current;
       if (!view) return;
 
-      applyNavigation(view, nav);
-      useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
+      jump(view, nav);
     });
 
     // Also check if there's a pending navigation right now (e.g., file just opened)
     const nav = useIDEStore.getState().pendingEditorNavigation;
     if (nav && nav.fileId === fileId && editorRef.current) {
-      applyNavigation(editorRef.current, nav);
-      useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
+      jump(editorRef.current, nav);
     }
 
     return cancel;

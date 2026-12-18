@@ -282,12 +282,12 @@ async function restoreWorkspaceState(
 
     // Restore open files
     if (state.editor?.openFiles?.length) {
-      // Read every file before opening any. Opening one shows it, and a tab
-      // shown before its saved offset arrives is cached by the editor at the
-      // top and keeps that place (#766).
-      const restoredFiles: ReturnType<typeof createEditorFile>[] = [];
-      const scrollPositions: Record<string, number> = {};
-      const cursorPositions: Record<string, { line: number; column: number }> = {};
+      // Each tab joins as soon as its file is read, with its saved view state
+      // in the same update and without being activated: a tab shown before its
+      // saved offset arrives is cached by the editor at the top and keeps that
+      // place (#766), while one held back until every read finishes would miss
+      // changes on disk and come back after the user closed it.
+      let lastRestoredId: string | null = null;
 
       for (const fileState of state.editor.openFiles) {
         if (signal.aborted) return;
@@ -304,21 +304,29 @@ async function restoreWorkspaceState(
           if (fileContent.isBinary) continue;
 
           const editorFile = createEditorFile(fileState.path, fileContent);
-          restoredFiles.push(editorFile);
-
-          // Use the normalized file ID for view-state keys so they match
-          // the ID that openFile will store (important on Windows where
-          // createEditorFile normalizes c:/... -> C:\...).
+          // Use the normalized file ID for view-state keys so they match the
+          // tab's ID (important on Windows where createEditorFile normalizes
+          // c:/... -> C:\...).
           const fileId = editorFile.id;
-          if (fileState.scrollTop > 0) {
-            scrollPositions[fileId] = fileState.scrollTop;
-          }
-          if (fileState.cursorLine > 0) {
-            cursorPositions[fileId] = {
-              line: fileState.cursorLine,
-              column: fileState.cursorColumn || 1,
+          lastRestoredId = fileId;
+          useIDEStore.setState((prev) => {
+            // Opened by the user while the restore ran: theirs as it is.
+            if (prev.openFiles.some((f) => f.id === fileId)) return {};
+            return {
+              openFiles: [...prev.openFiles, editorFile],
+              scrollPositions:
+                fileState.scrollTop > 0
+                  ? { ...prev.scrollPositions, [fileId]: fileState.scrollTop }
+                  : prev.scrollPositions,
+              cursorPositions:
+                fileState.cursorLine > 0
+                  ? {
+                      ...prev.cursorPositions,
+                      [fileId]: { line: fileState.cursorLine, column: fileState.cursorColumn || 1 },
+                    }
+                  : prev.cursorPositions,
             };
-          }
+          });
         } catch (err) {
           // The file is gone, unreadable, or came back empty-handed — drop it
           // from the restore and keep going, so one missing file cannot cost
@@ -331,15 +339,6 @@ async function restoreWorkspaceState(
 
       if (signal.aborted) return;
 
-      // Saved view state first, then the tabs and the active tab, in one
-      // synchronous pass: no tab is ever open without its saved offset, and
-      // the editor renders once, with the final active tab.
-      useIDEStore.setState((prev) => ({
-        scrollPositions: { ...prev.scrollPositions, ...scrollPositions },
-        cursorPositions: { ...prev.cursorPositions, ...cursorPositions },
-      }));
-      for (const editorFile of restoredFiles) store.openFile(editorFile);
-
       // Set active file (only if it was successfully opened).
       // Compare with pathsReferToSameFile since the saved activeFilePath may
       // differ in case/slash form from the normalized EditorFile.id.
@@ -351,6 +350,16 @@ async function restoreWorkspaceState(
         if (match) {
           store.setActiveFile(match.id);
         }
+      }
+      // No saved active tab: the last one restored, as opening each used to
+      // leave it, unless the user has picked one meanwhile.
+      const live = useIDEStore.getState();
+      if (
+        !live.activeFileId &&
+        lastRestoredId &&
+        live.openFiles.some((f) => f.id === lastRestoredId)
+      ) {
+        store.setActiveFile(lastRestoredId);
       }
     }
   } catch (err) {

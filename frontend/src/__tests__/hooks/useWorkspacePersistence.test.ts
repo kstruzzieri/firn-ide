@@ -892,9 +892,10 @@ describe('useWorkspacePersistence', () => {
     expect(useIDEStore.getState().dirtyPaths.has('/ws')).toBe(true);
   });
 
-  // A tab shown while the others still load would be cached by the editor at
-  // the top before its saved offset arrives, and keep that place (#766).
-  it('opens the tabs, their saved offsets and the active tab together, once every file is read', async () => {
+  // A tab shown before its saved offset arrives would be cached by the editor
+  // at the top and keep that place (#766); one held back until every read
+  // finished would miss changes on disk meanwhile.
+  it('adds each tab with its saved offset as its file is read, and shows the saved active tab at the end', async () => {
     mockLoadWorkspaceState.mockResolvedValueOnce({
       workspacePath: '/ws',
       workspaceName: 'ws',
@@ -939,7 +940,10 @@ describe('useWorkspacePersistence', () => {
     renderHook(() => useWorkspacePersistence());
     await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/b.ts'));
     await act(async () => {});
-    expect(useIDEStore.getState().openFiles).toEqual([]);
+    // a.ts is a tab already, with its saved offset, but not shown yet.
+    expect(useIDEStore.getState().openFiles.map((f) => f.path)).toEqual(['/ws/a.ts']);
+    expect(useIDEStore.getState().scrollPositions['/ws/a.ts']).toBe(325);
+    expect(useIDEStore.getState().activeFileId).toBeNull();
 
     await act(async () => answerB(file('b')));
     await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
@@ -950,6 +954,52 @@ describe('useWorkspacePersistence', () => {
     expect(state.activeFileId).toBe('/ws/b.ts');
     expect(state.scrollPositions['/ws/a.ts']).toBe(325);
     expect(withoutOffset).toEqual([]);
+  });
+
+  it('keeps a tab closed that the user closed while the restore was still reading', async () => {
+    mockLoadWorkspaceState.mockResolvedValueOnce({
+      workspacePath: '/ws',
+      workspaceName: 'ws',
+      layout: null,
+      editor: {
+        activeFilePath: '/ws/b.ts',
+        openFiles: [
+          { path: '/ws/a.ts', scrollTop: 0, cursorLine: 0, cursorColumn: 0 },
+          { path: '/ws/b.ts', scrollTop: 0, cursorLine: 0, cursorColumn: 0 },
+        ],
+      },
+      explorer: { expandedPaths: [], rootExpanded: true },
+      activeSidebar: 'explorer',
+      hiddenProfileIds: [],
+    });
+    const file = (content: string) => ({
+      content,
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      size: content.length,
+      isBinary: false,
+    });
+    let answerB!: (value: unknown) => void;
+    const readB = new Promise((resolve) => {
+      answerB = resolve;
+    });
+    mockReadFile.mockImplementation((path: string) =>
+      path === '/ws/b.ts' ? readB : Promise.resolve(file('a'))
+    );
+    useIDEStore.setState({
+      workspace: { name: 'ws', path: '/ws' },
+      directoryTree: [],
+      isLoadingTree: false,
+    });
+
+    renderHook(() => useWorkspacePersistence());
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/b.ts'));
+    await waitFor(() => expect(useIDEStore.getState().openFiles).toHaveLength(1));
+    act(() => useIDEStore.getState().closeFile('/ws/a.ts'));
+
+    await act(async () => answerB(file('b')));
+    await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+    expect(useIDEStore.getState().openFiles.map((f) => f.path)).toEqual(['/ws/b.ts']);
   });
 
   // A disk read that has not answered (a hung network or FUSE mount) must not

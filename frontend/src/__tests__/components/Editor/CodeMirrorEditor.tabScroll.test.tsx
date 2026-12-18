@@ -652,6 +652,60 @@ describe('a file opened for the first time', () => {
     column.remove();
   });
 
+  // A search result consumed while hidden owns the viewport once shown.
+  it('does not apply its saved offset over a jump made while the editor was hidden', async () => {
+    useIDEStore.setState({
+      openFiles: [
+        file(
+          '/w/a.ts',
+          lines(1000, (n) => `line ${n}`)
+        ),
+        file('/w/b.ts', 'beta'),
+      ],
+      editorWordWrap: true,
+      scrollPositions: { '/w/a.ts': 325 },
+    });
+    const column = document.body.appendChild(document.createElement('div'));
+    column.style.display = 'none';
+    const { container } = render(<Editor />, { container: column });
+    const view = getView(container);
+    simulateLayout(view);
+    await frames();
+
+    act(() => useIDEStore.getState().requestEditorNavigation('/w/a.ts', 700, 1));
+    await frames();
+    column.style.display = '';
+    resized();
+    await frames();
+
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(700);
+    expect(view.scrollDOM.scrollTop).not.toBe(325);
+    column.remove();
+  });
+
+  // Shown again within a frame of the switch, the saved offset's frame can
+  // run before the resize is reported; the report must not undo it.
+  it('keeps its saved offset when the resize is reported after its frame', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+    const column = view.dom.closest('body > div') as HTMLElement;
+
+    column.style.display = 'none';
+    act(() => useIDEStore.getState().setActiveFile('/w/b.ts'));
+    column.style.display = '';
+    await frames();
+    expect(view.scrollDOM.scrollTop).toBe(325);
+
+    resized();
+    await frames();
+    expect(view.scrollDOM.scrollTop).toBe(325);
+  });
+
   it('starts at its top when it comes up while the Files column is collapsed', async () => {
     const view = await openEditor(
       lines(1000, (n) => `line ${n}`),
