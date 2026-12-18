@@ -68,7 +68,7 @@
     opacity var(--transition);
 }
 
-.syncBtn:hover:not(:disabled, [aria-disabled='true']) {
+.syncBtn:hover:not([aria-disabled='true']) {
   background: var(--surface-active);
 }
 
@@ -80,11 +80,10 @@
   background: var(--accent-dim, color-mix(in srgb, var(--accent) 14%, transparent));
 }
 
-.syncActive:hover:not(:disabled, [aria-disabled='true']) {
+.syncActive:hover:not([aria-disabled='true']) {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
-.syncBtn:disabled,
 .syncBtn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: default;
@@ -198,10 +197,16 @@
   cursor: pointer;
 }
 
-.commitBtn:disabled,
 .commitBtn[aria-disabled='true'] {
   opacity: 0.45;
   cursor: default;
+}
+
+/* #746: a press that worked dims the button and leaves the focus on it. The
+   opacity dims the focus ring too, below 3:1 in the accent colour. */
+.syncBtn[aria-disabled='true']:focus-visible,
+.commitBtn[aria-disabled='true']:focus-visible {
+  outline-color: var(--text-primary);
 }
 
 .smallBtn {

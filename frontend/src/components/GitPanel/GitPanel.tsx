@@ -8,7 +8,12 @@ import {
   PenIcon,
   CheckIcon,
 } from '../icons';
-import { useGitStore, useGitStatusSnapshot, type MessageWriter } from '../../stores/gitStore';
+import {
+  useGitStore,
+  useGitStatusSnapshot,
+  type CommitReceipt,
+  type MessageWriter,
+} from '../../stores/gitStore';
 import {
   useIDEStore,
   useActiveWorkspace,
@@ -112,11 +117,23 @@ export function GitPanel() {
   const alertText = repo ? lastError || (mergeOwnsConflicts ? '' : conflictTitle) : '';
   const alertRequest = useMemo(() => ({ text: alertText }), [alertText]);
   const announcement = useLiveAnnouncement(alertRequest);
-  // Keep controls out of the live region, and keep the region mounted through loading.
+  // The pressed Commit keeps the focus (#746), so the commit itself has to be
+  // spoken. Only one that lands while the panel is open: a receipt already on
+  // show when it opens is old news.
+  const [receiptAtOpen] = useState(receipt);
+  const commitRequest = useMemo(
+    () => ({ text: receipt && receipt !== receiptAtOpen ? commitSummary(receipt) : '' }),
+    [receipt, receiptAtOpen]
+  );
+  const commitAnnouncement = useLiveAnnouncement(commitRequest);
+  // Keep controls out of the live regions, and keep them mounted through loading.
   const alertRegion = (
     <Fragment key="git-alerts">
       <div role="alert" className={styles.srOnly}>
         {announcement}
+      </div>
+      <div role="status" className={styles.srOnly} data-testid="git-commit-announcement">
+        {commitAnnouncement}
       </div>
       <div className={styles.alertRegion}>
         {repo &&
@@ -252,12 +269,13 @@ function SyncControls() {
   const hasUpstream = status.upstream !== '';
   // Nothing behind → nothing to pull. A branch with no upstream can still be
   // published, so push stays enabled there even with a zero ahead count.
-  // Busy is aria-disabled, not natively disabled: WebKit moves keyboard focus
-  // to <body> when the focused button is disabled and does not return it, so
-  // the user is dropped just as the result is announced. The store ignores a
-  // press while another operation is in flight.
-  const canPull = status.behind > 0;
-  const canPush = status.ahead > 0 || !hasUpstream;
+  // Both are aria-disabled, never natively disabled: WebKit moves keyboard
+  // focus to <body> when the focused button is disabled and does not return it,
+  // so the user is dropped just as the result is announced. That covers the
+  // push or pull that worked and left nothing to do (#746), not only the busy
+  // moment before it.
+  const canPull = status.behind > 0 && !busy;
+  const canPush = (status.ahead > 0 || !hasUpstream) && !busy;
   const pushLabel = !hasUpstream ? 'Publish' : 'Push';
 
   return (
@@ -266,9 +284,8 @@ function SyncControls() {
         <button
           type="button"
           className={`${styles.syncBtn} ${status.behind > 0 ? styles.syncActive : ''}`}
-          onClick={() => void git.pull()}
-          disabled={!canPull}
-          aria-disabled={busy}
+          onClick={canPull ? () => void git.pull() : undefined}
+          aria-disabled={!canPull}
           aria-label={
             status.behind > 0 ? `Pull ${status.behind} incoming` : 'Pull (nothing to pull)'
           }
@@ -282,11 +299,14 @@ function SyncControls() {
         <button
           type="button"
           className={`${styles.syncBtn} ${status.ahead > 0 || !hasUpstream ? styles.syncActive : ''}`}
-          onClick={() => void git.push()}
-          disabled={!canPush}
-          aria-disabled={busy}
+          onClick={canPush ? () => void git.push() : undefined}
+          aria-disabled={!canPush}
           aria-label={
-            status.ahead > 0 ? `Push ${status.ahead} outgoing` : `${pushLabel} (nothing to push)`
+            !hasUpstream
+              ? pushLabel
+              : status.ahead > 0
+                ? `Push ${status.ahead} outgoing`
+                : 'Push (nothing to push)'
           }
         >
           <span className={styles.syncArrow} aria-hidden="true">
@@ -315,9 +335,10 @@ function CommitArea({ stagedCount, disabled }: { stagedCount: number; disabled: 
     by: MessageWriter | null;
   } | null>(null);
 
-  // `disabled` (an operation in flight) is aria-disabled on Generate and
-  // Commit, never native, for the focus reason SyncControls gives.
-  const canCommit = commitMessage.trim() !== '' && (stagedCount > 0 || amend);
+  // Generate and Commit are aria-disabled, never natively disabled, for the
+  // focus reason SyncControls gives. Commit needs it after the commit too: the
+  // message it clears is what made the button pressable (#746).
+  const canCommit = !disabled && commitMessage.trim() !== '' && (stagedCount > 0 || amend);
   // The line names the message on show: the suggestion's, else the box's while
   // the box still holds exactly what was generated (an edit makes it the
   // user's).
@@ -347,7 +368,7 @@ function CommitArea({ stagedCount, disabled }: { stagedCount: number; disabled: 
   };
 
   const handleCommit = async () => {
-    if (disabled) return;
+    if (!canCommit) return;
     const git = useGitStore.getState();
     await git.commit(amend);
     const after = useGitStore.getState();
@@ -437,8 +458,7 @@ function CommitArea({ stagedCount, disabled }: { stagedCount: number; disabled: 
         <button
           type="button"
           className={styles.commitBtn}
-          disabled={!canCommit}
-          aria-disabled={disabled}
+          aria-disabled={!canCommit}
           onClick={() => void handleCommit()}
         >
           Commit
@@ -758,6 +778,14 @@ function ChangeRow({
       </span>
     </li>
   );
+}
+
+/** What a screen reader is told when a commit lands: the receipt's first line,
+ * or the bare fact when git's summary line could not be read. */
+function commitSummary(receipt: CommitReceipt): string {
+  return receipt.hash && receipt.branch
+    ? `Committed ${receipt.hash} on ${receipt.branch}`
+    : 'Committed';
 }
 
 function fileName(path: string): string {

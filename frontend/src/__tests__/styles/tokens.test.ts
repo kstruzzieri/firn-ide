@@ -796,6 +796,21 @@ it.each(['.tabTarget:focus-visible', '.tabClose:focus-visible'])(
   }
 );
 
+// #746: these buttons keep focus while dimmed, and their opacity dims the ring.
+it.each(['.syncBtn', '.commitBtn'])('keeps the focus ring of a dimmed %s at 3:1', (button) => {
+  const opacity = Number(
+    cssRule(gitPanelCss, `${button}[aria-disabled='true']`).match(/opacity:\s*([\d.]+)/)?.[1]
+  );
+  const ring = gitPanelCss.match(
+    /^\.syncBtn\[aria-disabled='true'\]:focus-visible,\s*\.commitBtn\[aria-disabled='true'\]:focus-visible \{\s*outline-color: var\(--([\w-]+)\);/m
+  )?.[1];
+  const panel = parseHex(token('surface-panel'));
+
+  expect(
+    contrast(composite(parseHex(token(ring ?? '')), panel, opacity), panel)
+  ).toBeGreaterThanOrEqual(3);
+});
+
 it.each([
   ['GitPanel', '.syncCount', gitPanelCss],
   ['GitPanel', '.commitBtn', gitPanelCss],

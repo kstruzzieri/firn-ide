@@ -304,6 +304,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server was never sent those files, so it answered requests about them with
   nothing and ignored their edits. (#622)
 
+- Committing, pushing or pulling from the Source Control panel with the keyboard
+  keeps your place. The button you pressed keeps keyboard focus when there is
+  nothing left to commit, push or pull. Focus used to drop to the page as a
+  whole, so the next Tab started again from the top of the window. A screen
+  reader is now told when a commit has worked, and the button that publishes a
+  branch is named Publish, where it used to add that there was nothing to
+  push. (#746)
+
 - A file whose name has no dot, such as one named `go`, is no longer labeled
   as that language in its editor tab's tooltip, and the editor and Structure
   panel no longer treat it as having language-server support. (#617)
