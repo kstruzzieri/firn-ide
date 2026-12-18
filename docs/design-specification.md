@@ -825,6 +825,11 @@ Contents adapt to workspace type (Python workspace shows Python files first, etc
 | Rename | `F6` |
 | Quick fix | `⌥Enter` |
 | Format file | `⌥⌘L` |
+| Toggle word wrap (#619) | `⌘⌥Z` |
+
+Word wrap is one setting for every file, kept across restarts, and also in the
+command palette and the status bar. On Linux and Windows the key is `Alt+Z`.
+`⌥Z` alone stays free on macOS, where it types a character.
 
 ### Terminal
 
