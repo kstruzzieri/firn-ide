@@ -181,7 +181,7 @@ export function CompoundExecutionView({ compound }: CompoundExecutionViewProps) 
     stopProfile(compound.compoundId, compound.name);
   };
 
-  const handleJumpToFailure = () => {
+  const handleJumpToFailure = async () => {
     if (!compound.failedReference) return;
     const failedStep = compound.steps.find((s) => s.idx === compound.failedReference!.stepIdx);
     const resolvedPath = resolveFileReferencePath(
@@ -190,11 +190,16 @@ export function CompoundExecutionView({ compound }: CompoundExecutionViewProps) 
       workspacePath
     );
     // The file may not be open yet, so open it, not just ask an editor to scroll.
-    navigateToEditorLocation(
-      resolvedPath,
-      compound.failedReference.line,
-      compound.failedReference.column
-    ).catch(() => {});
+    try {
+      await navigateToEditorLocation(
+        resolvedPath,
+        compound.failedReference.line,
+        compound.failedReference.column
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      useIDEStore.getState().showToast(`Failed to jump to failure: ${message}`, 'error');
+    }
   };
 
   const timelineSources: TimelineSource[] = useMemo(

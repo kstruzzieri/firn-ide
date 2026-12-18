@@ -382,6 +382,25 @@ describe('CompoundExecutionView', () => {
     expect(navigateToEditorLocation).toHaveBeenCalledWith('/repo/backend/src/main.go', 42, 7);
   });
 
+  it('reports a jump that fails', async () => {
+    jest.mocked(navigateToEditorLocation).mockRejectedValueOnce(new Error('boom'));
+    const compound = makeCompound({
+      state: 'failed',
+      steps: [makeStep({ idx: 0, state: 'failed' })],
+      failedReference: { stepIdx: 0, path: 'src/main.go', line: 42, column: 7 },
+    });
+
+    render(<CompoundExecutionView compound={compound} />);
+    fireEvent.click(screen.getByRole('button', { name: /jump to failure/i }));
+
+    await waitFor(() => {
+      expect(useIDEStore.getState().toast).toEqual({
+        message: 'Failed to jump to failure: boom',
+        type: 'error',
+      });
+    });
+  });
+
   it('does not render the Jump to failure button without a failed reference', () => {
     const compound = makeCompound({
       state: 'failed',
