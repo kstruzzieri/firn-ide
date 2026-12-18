@@ -177,17 +177,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Only your newest action now changes what is in front. When you open a file
-  from the file tree, a search result, run output, Problems, Back or Forward,
-  Go to Definition (F12 or Cmd+click) or a hover link, click a tab, or open a
-  diff or merge from Source Control, a slower earlier open or jump that
-  finishes after you did something else still opens its file, but as a tab in
-  the background. It no longer switches the tab, scrolls, reveals Files or
-  takes keyboard focus. A late Go to Definition that is still your newest
-  action switches and scrolls, but leaves keyboard focus where you moved it,
-  for example in the terminal. A file read that was still pending when you
-  switched to another folder or workspace no longer opens in the new one.
-  (#772)
+- Only your newest action now changes what is in front. This covers opening a
+  file from the file tree, a search result, run output, Problems, Back or
+  Forward or a hover link, clicking a tab, opening a diff or merge from Source
+  Control, and Go to Definition with F12, or Cmd+click (Ctrl+click on Linux
+  and Windows). A slower earlier open or jump that finishes after you did
+  something else still opens its file, but as a tab in the background, and no
+  longer switches the tab, scrolls, reveals Files or takes keyboard focus. A
+  slower diff that finishes while another diff is in front no longer replaces
+  it. A late Go to Definition that is still your newest action switches and
+  scrolls, but leaves keyboard focus where you moved it, for example in the
+  terminal. A file read that was still pending when you opened another folder,
+  or reopened this one, no longer opens a tab afterwards. (#772)
 
 - Reopening a workspace brings its tabs back in the background while their
   files are read. A tab you pick meanwhile stays picked, and a diff, merge or
