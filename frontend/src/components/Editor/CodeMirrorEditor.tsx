@@ -117,8 +117,8 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   // Flag to skip onChange during external content sync
   const isSyncingRef = useRef(false);
 
-  // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only,
-  // so a snapshot of it rides along, sideways too since lines can run past the edge, #619).
+  // Per-file EditorState cache. History, selection and cursor live in the state;
+  // scroll lives in the DOM, so a scroll snapshot rides along (sideways too, #619).
   const stateCacheRef = useRef(new Map<string, CachedTab>());
   const prevFileIdRef = useRef<string | undefined>(undefined);
   // Latest-callback refs so the mount-time DOM listeners never call a stale callback.
@@ -248,11 +248,12 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const wrapChanged = wordWrapOf(cached.state) !== wordWrap;
       view.setState(wrapChanged ? withWordWrap(cached.state, wordWrap) : cached.state);
 
-      // A search result or other explicit jump owns the viewport. Otherwise a
-      // reflow needs this tab's own first visible character, and anything else
-      // its snapshot: pixels set now would land on estimated line heights and
-      // clamp against lines not drawn yet (#766). Queue it before reconcileDoc
-      // so CodeMirror maps it through any external edit.
+      // A search result or other explicit jump owns the viewport. After a word
+      // wrap change the tab needs its first visible character (#619); otherwise
+      // its snapshot, which CodeMirror applies once it has measured the file.
+      // Pixels set now would land on estimated line heights and clamp against
+      // lines not drawn yet (#766). Queue it before reconcileDoc so CodeMirror
+      // maps it through any external edit.
       if (useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId) {
         view.dispatch({ effects: (wrapChanged && cached.anchor) || cached.scroll });
       }

@@ -114,9 +114,10 @@ async function scrollTo(view: EditorView, line: number, left = 0) {
   }
 }
 
-/** The text of the line at the top edge of the scroller (sampled 1px in). */
-function topLine(view: EditorView): string {
-  const block = view.lineBlockAtHeight(view.scrollDOM.scrollTop - view.documentPadding.top + 1);
+/** The text of the line at the top edge of the scroller (sampled 1px in), or `rows` lines below. */
+function topLine(view: EditorView, rows = 0): string {
+  const top = view.scrollDOM.scrollTop - view.documentPadding.top + 1;
+  const block = view.lineBlockAtHeight(top + rows * LINE);
   return view.state.doc.lineAt(block.from).text;
 }
 
@@ -191,7 +192,8 @@ describe('a cached tab coming back', () => {
     expect(topLine(view)).toMatch(/^wide 51 /);
   });
 
-  it('follows its line through a reload from disk while it was hidden', async () => {
+  /** Leave a.ts at line 233, change it on disk from b.ts, then come back. */
+  async function reloadWhileHidden(edit: (lines: string[]) => string[]) {
     const view = await openEditor(lines(1000, (n) => `line ${n}`));
     await scrollTo(view, 233);
     expect(topLine(view)).toBe('line 233');
@@ -201,16 +203,34 @@ describe('a cached tab coming back', () => {
     act(() =>
       useIDEStore.setState((s) => ({
         openFiles: s.openFiles.map((f) =>
-          f.id === '/w/a.ts'
-            ? { ...f, content: lines(50, (n) => `added ${n}`) + '\n' + f.content }
-            : f
+          f.id === '/w/a.ts' ? { ...f, content: edit((f.content ?? '').split('\n')).join('\n') } : f
         ),
       }))
     );
     switchToTab(/a\.ts/);
     await frames();
+    return view;
+  }
 
+  it('follows its line through a reload from disk while it was hidden', async () => {
+    const view = await reloadWhileHidden((ls) => [
+      ...lines(50, (n) => `added ${n}`).split('\n'),
+      ...ls,
+    ]);
     expect(view.state.doc.line(1).text).toBe('added 1');
     expect(topLine(view)).toBe('line 233');
+  });
+
+  // CodeMirror maps the snapshot's position toward the text before an
+  // insertion, so lines added exactly where the view began are shown first.
+  it('shows lines added exactly at its top line first, with that line below them', async () => {
+    const view = await reloadWhileHidden((ls) => [
+      ...ls.slice(0, 232),
+      'added 1',
+      'added 2',
+      ...ls.slice(232),
+    ]);
+    expect(topLine(view)).toBe('added 1');
+    expect(topLine(view, 2)).toBe('line 233');
   });
 });
