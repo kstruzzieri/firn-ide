@@ -2047,8 +2047,8 @@ async function finalizeMergeSession(
         const opened = get().mergeSession;
         // Announced only when the open brought it to the front: one that landed
         // in the background because the user acted since would describe a
-        // surface they are not on (#772). The open's own focus outcome is read rather than the
-        // intent re-checked, so the two cannot disagree.
+        // surface they are not on (#772). The open's own focus outcome is read
+        // rather than the intent re-checked, so the two cannot disagree.
         if (opened && opened.path === remaining[0] && get().mergeFocused) {
           const count = opened.fileQueue.length;
           set(
