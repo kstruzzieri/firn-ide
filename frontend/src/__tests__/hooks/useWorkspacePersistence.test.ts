@@ -1043,9 +1043,14 @@ describe('useWorkspacePersistence', () => {
     renderHook(() => useWorkspacePersistence());
     await waitFor(() => expect(useIDEStore.getState().openFiles).toHaveLength(2));
     act(() => useIDEStore.getState().closeFile('/ws/b.ts'));
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    await act(async () => failC(new Error('gone')));
-    await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+    // The restore logs the failed read; restored after so later tests still warn.
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await act(async () => failC(new Error('gone')));
+      await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+    } finally {
+      warn.mockRestore();
+    }
 
     expect(useIDEStore.getState().openFiles.map((f) => f.path)).toEqual(['/ws/a.ts']);
     expect(useIDEStore.getState().activeFileId).toBe('/ws/a.ts');
