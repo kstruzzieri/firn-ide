@@ -112,6 +112,39 @@ describe('editor word wrap', () => {
     expect(view.state.doc.toString()).toBe('alpha');
   });
 
+  // The live toggle keeps the reader's place by pinning the top character; a
+  // tab coming back keeps its own remembered offsets instead, sideways too now
+  // that lines can run past the edge.
+  it('brings a tab back at its own scroll offsets, across a wrap change', () => {
+    const { container } = render(<Editor />);
+    let view = getView(container);
+    jest
+      .spyOn(view.scrollDOM, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 100, 600, 400));
+    jest.spyOn(EditorView.prototype, 'posAtCoords').mockReturnValue(0);
+    view.scrollDOM.scrollTop = 516;
+    view.scrollDOM.scrollLeft = 240;
+
+    act(() => switchToTab(/b\.ts/));
+    view.scrollDOM.scrollLeft = 30;
+    toggleWrap();
+    const scrollIntoView = jest.spyOn(EditorView, 'scrollIntoView');
+    act(() => switchToTab(/a\.ts/));
+
+    view = getView(container);
+    expect(wraps(view)).toBe(false);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(view.scrollDOM.scrollTop).toBe(516);
+    expect(view.scrollDOM.scrollLeft).toBe(240);
+  });
+
+  it('opens a new file at its left edge', () => {
+    const { container } = render(<Editor />);
+    getView(container).scrollDOM.scrollLeft = 240;
+    act(() => switchToTab(/b\.ts/));
+    expect(getView(container).scrollDOM.scrollLeft).toBe(0);
+  });
+
   it('opens a file after the change with the current setting', () => {
     const { container } = render(<Editor />);
     toggleWrap();

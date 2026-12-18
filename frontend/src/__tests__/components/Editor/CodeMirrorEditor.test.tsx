@@ -117,6 +117,7 @@ jest.mock('../../../components/Editor/codemirror', () => {
     applyEditorTheme: jest.fn(),
     applyEditorWordWrap: jest.fn(),
     wordWrapOf: jest.fn(() => true),
+    withWordWrap: jest.fn((state: unknown) => state),
     reconfigureCompletion: mockReconfigureCompletion,
     reconfigureHover: mockReconfigureHover,
     resetCompletion: mockResetCompletion,

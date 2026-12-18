@@ -171,6 +171,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebKitGTK 4.1, so the same libraries run Firn as before. On Windows, the file
   properties of `firn.exe` show its version and product details. (#526)
 
+- Jumps inside the editor, such as opening a search result or going to a
+  definition, now land at once instead of gliding there. Switching back to a
+  file's tab returns closer to where you left it. (#619)
+
 ### Fixed
 
 - Workspace search now works in a folder whose `.gitignore` or other ignore file

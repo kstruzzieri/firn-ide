@@ -17,6 +17,7 @@ import {
   applyEditorWordWrap,
   editorKeybindings,
   languageCompartment,
+  withWordWrap,
   wordWrapOf,
 } from '../../../../components/Editor/codemirror/extensions';
 import * as pythonHighlight from '../../../../components/Editor/codemirror/pythonHighlight';
@@ -114,22 +115,58 @@ describe('word wrap compartment', () => {
   // view starts inside a long wrapped line that then collapses to one row, that
   // offset lands many lines further down, so the first visible character is
   // pinned instead.
-  it('keeps the first visible character at the top', () => {
-    const view = makeView('x'.repeat(2000) + '\nshort');
+  const onScreen = (view: EditorView, contentTop: number) => {
     jest
       .spyOn(view.scrollDOM, 'getBoundingClientRect')
       .mockReturnValue(new DOMRect(0, 100, 600, 400));
     jest
       .spyOn(view.contentDOM, 'getBoundingClientRect')
-      .mockReturnValue(new DOMRect(40, 100, 560, 4000));
-    const posAtCoords = jest.spyOn(view, 'posAtCoords').mockReturnValue(900);
+      .mockReturnValue(new DOMRect(40, contentTop, 560, 4000));
+    return jest.spyOn(view, 'posAtCoords').mockReturnValue(900);
+  };
+
+  it('keeps the first visible character at the top', () => {
+    const view = makeView('x'.repeat(2000) + '\nshort');
+    const posAtCoords = onScreen(view, -300);
     const scrollIntoView = jest.spyOn(EditorView, 'scrollIntoView');
+    const dispatch = jest.spyOn(view, 'dispatch');
 
     applyEditorWordWrap(view, false);
     expect(posAtCoords).toHaveBeenCalledWith({ x: 41, y: 101 }, false);
     expect(scrollIntoView).toHaveBeenCalledWith(900, { y: 'start', x: 'start', yMargin: 0 });
+    const pin = scrollIntoView.mock.results[0].value;
+    expect(dispatch).toHaveBeenCalledWith({ effects: expect.arrayContaining([pin]) });
     expect(wraps(view)).toBe(false);
     view.destroy();
+  });
+
+  // Scrolled to the very top, the scroller's first pixels are the content's top
+  // padding, where CodeMirror answers position 0 whatever the sideways scroll:
+  // the sample is taken on the first row of text instead.
+  it('samples below the top padding when scrolled to the top', () => {
+    const view = makeView('x'.repeat(2000), false);
+    const posAtCoords = onScreen(view, 108);
+    applyEditorWordWrap(view, true);
+    expect(posAtCoords).toHaveBeenCalledWith({ x: 41, y: 109 }, false);
+    view.destroy();
+  });
+
+  // A tab cached under the other setting gets the current one before it is shown,
+  // with no scroll of its own: its remembered position belongs to it.
+  it('gives a stored state the other setting, keeping its document and history', () => {
+    const state = EditorState.create({
+      doc: 'a',
+      extensions: createEditorExtensions({ filename: 'a.ts', filePath: '/a.ts' }),
+    });
+    const edited = state.update({
+      changes: { from: 1, insert: 'b' },
+      userEvent: 'input.type',
+    }).state;
+    const off = withWordWrap(edited, false);
+    expect(wordWrapOf(off)).toBe(false);
+    expect(off.doc).toBe(edited.doc);
+    expect(off.selection.eq(edited.selection)).toBe(true);
+    expect(undoDepth(off)).toBe(undoDepth(edited));
   });
 
   it('leaves the scroll alone while the editor is hidden behind a diff', () => {

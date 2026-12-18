@@ -18,6 +18,7 @@ import {
   createEditorExtensions,
   applyEditorTheme,
   applyEditorWordWrap,
+  withWordWrap,
   wordWrapOf,
   languageCompartment,
   loadLanguageSupport,
@@ -105,8 +106,11 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   // Flag to skip onChange during external content sync
   const isSyncingRef = useRef(false);
 
-  // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only).
-  const stateCacheRef = useRef<Map<string, { state: EditorState; scrollTop: number }>>(new Map());
+  // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only,
+  // sideways too since lines can run past the edge with word wrap off, #619).
+  const stateCacheRef = useRef<
+    Map<string, { state: EditorState; scrollTop: number; scrollLeft: number }>
+  >(new Map());
   const prevFileIdRef = useRef<string | undefined>(undefined);
   // Latest-callback refs so the mount-time DOM listeners never call a stale callback.
   const onScrollChangeRef = useRef(onScrollChange);
@@ -225,12 +229,19 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       stateCacheRef.current.set(prevFileId, {
         state: view.state,
         scrollTop: view.scrollDOM.scrollTop,
+        scrollLeft: view.scrollDOM.scrollLeft,
       });
     }
 
     const cached = stateCacheRef.current.get(fileId);
     if (cached) {
-      view.setState(cached.state);
+      // Cached under the other word wrap (#619): it gets the current one before
+      // it is shown. Not through the live toggle, whose reading-position pin
+      // would take the outgoing file's place and override this tab's own.
+      const wordWrap = useIDEStore.getState().editorWordWrap;
+      view.setState(
+        wordWrapOf(cached.state) === wordWrap ? cached.state : withWordWrap(cached.state, wordWrap)
+      );
       // External reload while this tab was inactive: bring doc up to date
       // without touching undo history. CM maps the restored selection through
       // the splice, so the cursor is best-effort here — a large off-screen edit
@@ -241,9 +252,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // The cached state baked in whatever theme was live when cached; the
       // live-theme subscription only updates the active view, so re-theme now.
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
-      // Word wrap likewise (#619).
-      const wordWrap = useIDEStore.getState().editorWordWrap;
-      if (wordWrapOf(view.state) !== wordWrap) applyEditorWordWrap(view, wordWrap);
       // A pending navigation for this file (e.g. clicking a search result for a
       // file that is already open in a background tab) must own the viewport.
       // Restoring the tab's remembered scroll here would override the jump — the
@@ -257,6 +265,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
         useIDEStore.getState().pendingEditorNavigation?.fileId === fileId;
       if (!navPendingForThisFile) {
         view.scrollDOM.scrollTop = cached.scrollTop;
+        view.scrollDOM.scrollLeft = cached.scrollLeft;
       }
       // Restored state already carries selection/scroll; suppress initial apply.
       hasAppliedInitialCursorRef.current = true;
@@ -277,6 +286,8 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
           }),
         })
       );
+      // The scroller is shared: a new file must not open scrolled sideways.
+      view.scrollDOM.scrollLeft = 0;
       hasAppliedInitialCursorRef.current = false;
       hasAppliedInitialScrollRef.current = false;
       applyInitialCursor();

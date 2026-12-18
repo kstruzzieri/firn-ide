@@ -31,6 +31,7 @@ export {
   createEditorExtensions,
   applyEditorTheme,
   applyEditorWordWrap,
+  withWordWrap,
   wordWrapOf,
   getLanguageName,
   languageCompartment,

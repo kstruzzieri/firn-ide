@@ -212,6 +212,11 @@ export function wordWrap(on: boolean): Extension {
   return on ? EditorView.lineWrapping : [];
 }
 
+/** A stored state with the given word wrap, for a cached tab about to be shown. */
+export function withWordWrap(state: EditorState, on: boolean): EditorState {
+  return state.update({ effects: wordWrapCompartment.reconfigure(wordWrap(on)) }).state;
+}
+
 /** Whether a state wraps long lines: what a cached tab was last shown with. */
 export function wordWrapOf(state: EditorState): boolean {
   return wordWrapCompartment.get(state) === EditorView.lineWrapping;
@@ -351,7 +356,10 @@ export function applyEditorWordWrap(view: EditorView, on: boolean): void {
     // The content box slides left as it scrolls sideways; its visible left edge
     // is where it would sit unscrolled.
     const left = view.contentDOM.getBoundingClientRect().left + view.scrollDOM.scrollLeft;
-    const top = view.posAtCoords({ x: left + 1, y: scroller.top + 1 }, false);
+    // Below the content's top padding when scrolled to the top: there CodeMirror
+    // answers position 0, whatever the sideways scroll.
+    const y = Math.max(scroller.top, view.documentTop) + 1;
+    const top = view.posAtCoords({ x: left + 1, y }, false);
     effects.push(EditorView.scrollIntoView(top, { y: 'start', x: 'start', yMargin: 0 }));
   }
   view.dispatch({ effects });
