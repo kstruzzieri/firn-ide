@@ -45,6 +45,8 @@ interface CachedTab {
   state: EditorState;
   /** Line and offsets CodeMirror reapplies after measuring the restored file (#766). */
   scroll: ReturnType<EditorView['scrollSnapshot']>;
+  /** The sideways offset in the snapshot, set again once the lines around it are drawn. */
+  scrollLeft: number;
   anchor: ReturnType<typeof wordWrapAnchor>;
 }
 
@@ -241,6 +243,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       stateCacheRef.current.set(prevFileId, {
         state: view.state,
         scroll: view.scrollSnapshot(),
+        scrollLeft: view.scrollDOM.scrollLeft,
         anchor,
       });
     }
@@ -260,9 +263,13 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // scrolls there, CodeMirror re-anchors to the offset the scroller had
       // before (the last tab's) as wrapped lines settle their height, and line 1
       // is the one anchor that never moves.
-      if (useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId) {
+      const restore =
+        useIDEStore.getState().pendingEditorNavigation?.fileId === fileId
+          ? null
+          : (wrapChanged && cached.anchor) || cached.scroll;
+      if (restore) {
         view.scrollDOM.scrollTop = 0;
-        view.dispatch({ effects: (wrapChanged && cached.anchor) || cached.scroll });
+        view.dispatch({ effects: restore });
       }
 
       // External reload while this tab was inactive: bring doc up to date
@@ -275,6 +282,14 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // The cached state baked in whatever theme was live when cached; the
       // live-theme subscription only updates the active view, so re-theme now.
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
+      // Starting from the top, CodeMirror can apply the snapshot before it draws
+      // a wide line further down the view, and the browser then clamps the
+      // sideways offset. Measure now (lineBlockAtHeight flushes CodeMirror's
+      // pending measure, which applies the snapshot) and set it again.
+      if (restore === cached.scroll && cached.scrollLeft > 0) {
+        view.lineBlockAtHeight(0);
+        view.scrollDOM.scrollLeft = cached.scrollLeft;
+      }
       // Restored state already carries selection/scroll; suppress initial apply.
       hasAppliedInitialCursorRef.current = true;
       hasAppliedInitialScrollRef.current = true;

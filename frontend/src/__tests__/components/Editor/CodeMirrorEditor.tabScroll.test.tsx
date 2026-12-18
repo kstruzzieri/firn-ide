@@ -234,6 +234,33 @@ describe('a cached tab coming back', () => {
     expect(place(view)).toEqual(left);
   });
 
+  // The restore starts from the top, so CodeMirror can apply the snapshot
+  // before it draws a wide line further down the view. Found by Codex.
+  it('keeps its sideways offset when only a line lower in the view is wide', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}` + (n === 52 ? 'x'.repeat(300) : '')),
+      false,
+      lines(1000, (n) => `b ${n}`)
+    );
+    // Both are cached tabs: b.ts is visited once at its top.
+    switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    await frames();
+    await scrollTo(view, 33, 240);
+    expect(topLine(view)).toBe('line 33');
+    expect(view.scrollDOM.scrollLeft).toBe(240);
+
+    switchToTab(/b\.ts/);
+    await frames();
+    await scrollTo(view, 33);
+    switchToTab(/a\.ts/);
+    await frames();
+
+    expect(topLine(view)).toBe('line 33');
+    expect(view.scrollDOM.scrollLeft).toBe(240);
+  });
+
   // CodeMirror keeps line breaks as \n; the file on disk may use \r\n or \r.
   it.each([
     ['\r\n', 'CRLF'],
