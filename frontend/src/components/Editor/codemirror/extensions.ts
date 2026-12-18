@@ -5,7 +5,7 @@
  * Each function returns extensions that can be composed based on requirements.
  */
 
-import { Extension, Compartment, EditorState } from '@codemirror/state';
+import { Extension, Compartment, EditorState, StateEffect } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -335,9 +335,26 @@ export function createEditorExtensions(options: {
   return extensions;
 }
 
-/** Reconfigures a live editor's word wrap; document, history and selection stay. */
+/**
+ * Reconfigures a live editor's word wrap; document, history and selection stay.
+ * The first visible character stays at the top: CodeMirror alone keeps a pixel
+ * offset into the top line, which overshoots by many lines when the view starts
+ * inside a long wrapped line that collapses to one row. Needs the scroller's
+ * instant scrolling (see CodeMirrorEditor.module.css).
+ */
 export function applyEditorWordWrap(view: EditorView, on: boolean): void {
-  view.dispatch({ effects: wordWrapCompartment.reconfigure(wordWrap(on)) });
+  const effects: StateEffect<unknown>[] = [wordWrapCompartment.reconfigure(wordWrap(on))];
+  const scroller = view.scrollDOM.getBoundingClientRect();
+  // Zero height: hidden behind a diff or merge view, with nothing on screen to
+  // keep. CodeMirror's own anchoring still runs.
+  if (scroller.height > 0) {
+    // The content box slides left as it scrolls sideways; its visible left edge
+    // is where it would sit unscrolled.
+    const left = view.contentDOM.getBoundingClientRect().left + view.scrollDOM.scrollLeft;
+    const top = view.posAtCoords({ x: left + 1, y: scroller.top + 1 }, false);
+    effects.push(EditorView.scrollIntoView(top, { y: 'start', x: 'start', yMargin: 0 }));
+  }
+  view.dispatch({ effects });
 }
 
 /** Reconfigures a live editor's theme compartment to the given syntax theme. */

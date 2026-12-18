@@ -92,10 +92,14 @@ export function StatusBar() {
             <span className={styles.item}>{activeFile.language || 'Plain Text'}</span>
             <span className={styles.item}>{activeFile.encoding || 'UTF-8'}</span>
             <span className={styles.item}>
+              {/* A toggle like the explorer's Show hidden folders: one name, with
+                  the state as pressed. The On/Off text is for sighted users. */}
               <button
                 type="button"
                 className={styles.segmentBtn}
                 onClick={() => useIDEStore.getState().toggleEditorWordWrap()}
+                aria-label="Word wrap"
+                aria-pressed={wordWrap}
                 title="Toggle word wrap"
               >
                 Word Wrap: {wordWrap ? 'On' : 'Off'}

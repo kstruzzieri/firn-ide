@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
@@ -116,4 +118,16 @@ describe('editor word wrap', () => {
     act(() => switchToTab(/b\.ts/));
     expect(wraps(getView(container))).toBe(false);
   });
+});
+
+// An animated scroll reads back its old position right after it is set, and
+// CodeMirror reads scrollTop back to keep the top line in place when line
+// heights change. With smooth scrolling on its scroller, a wrap change in WebKit
+// landed lines away from where the reader was.
+test('the editor scroller does not scroll smoothly', () => {
+  const css = readFileSync(
+    join(__dirname, '../../../components/Editor/CodeMirrorEditor.module.css'),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
+  expect(css).not.toMatch(/scroll-behavior\s*:\s*smooth/);
 });

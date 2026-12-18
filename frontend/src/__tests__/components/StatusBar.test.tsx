@@ -626,16 +626,24 @@ describe('StatusBar word wrap', () => {
     openFile();
     render(<StatusBar />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Word Wrap: On' }));
+    // A toggle button like the explorer's Show hidden folders: one name, with
+    // the state as pressed; the On/Off text is what sighted users read.
+    const button = screen.getByRole('button', { name: 'Word wrap' });
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(button).toHaveTextContent('Word Wrap: On');
+
+    fireEvent.click(button);
     expect(useIDEStore.getState().editorWordWrap).toBe(false);
     expect(localStorage.getItem('firn.editorWordWrap')).toBe('false');
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(button).toHaveTextContent('Word Wrap: Off');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Word Wrap: Off' }));
+    fireEvent.click(button);
     expect(useIDEStore.getState().editorWordWrap).toBe(true);
   });
 
   it('is absent while no file is open', () => {
     render(<StatusBar />);
-    expect(screen.queryByRole('button', { name: /Word Wrap/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Word wrap' })).not.toBeInTheDocument();
   });
 });

@@ -41,10 +41,10 @@
   padding: 8px 0;
 }
 
-/* Smooth scrolling */
-.container :global(.cm-scroller) {
-  scroll-behavior: smooth;
-}
+/* No scroll-behavior: smooth on .cm-scroller (#619). CodeMirror reads scrollTop
+   back right after it writes it, to keep the top line in place when line
+   heights change (word wrap, a tab's restored scroll); an animated scroll reads
+   back the old value, and the view lands lines away. */
 
 /* Git change gutter marker styles live in codemirror/theme.ts (buildTheme) so
    the diff view's working-tree pane, which also mounts gitGutterExtension,

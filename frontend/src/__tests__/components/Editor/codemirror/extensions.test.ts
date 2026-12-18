@@ -74,6 +74,7 @@ describe('word wrap compartment', () => {
   const wraps = (view: EditorView) => view.contentDOM.classList.contains('cm-lineWrapping');
 
   afterEach(() => {
+    jest.restoreAllMocks();
     useIDEStore.setState({ editorWordWrap: true });
     localStorage.clear();
   });
@@ -106,6 +107,37 @@ describe('word wrap compartment', () => {
     expect(wraps(view)).toBe(true);
     expect(undo(view)).toBe(true);
     expect(view.state.doc.toString()).toBe('alpha beta');
+    view.destroy();
+  });
+
+  // CodeMirror's own anchor keeps a pixel offset into the top line. When the
+  // view starts inside a long wrapped line that then collapses to one row, that
+  // offset lands many lines further down, so the first visible character is
+  // pinned instead.
+  it('keeps the first visible character at the top', () => {
+    const view = makeView('x'.repeat(2000) + '\nshort');
+    jest
+      .spyOn(view.scrollDOM, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 100, 600, 400));
+    jest
+      .spyOn(view.contentDOM, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(40, 100, 560, 4000));
+    const posAtCoords = jest.spyOn(view, 'posAtCoords').mockReturnValue(900);
+    const scrollIntoView = jest.spyOn(EditorView, 'scrollIntoView');
+
+    applyEditorWordWrap(view, false);
+    expect(posAtCoords).toHaveBeenCalledWith({ x: 41, y: 101 }, false);
+    expect(scrollIntoView).toHaveBeenCalledWith(900, { y: 'start', x: 'start', yMargin: 0 });
+    expect(wraps(view)).toBe(false);
+    view.destroy();
+  });
+
+  it('leaves the scroll alone while the editor is hidden behind a diff', () => {
+    const view = makeView('x');
+    const scrollIntoView = jest.spyOn(EditorView, 'scrollIntoView');
+    applyEditorWordWrap(view, false);
+    expect(wraps(view)).toBe(false);
+    expect(scrollIntoView).not.toHaveBeenCalled();
     view.destroy();
   });
 
@@ -142,5 +174,51 @@ describe('Python highlight overlay', () => {
     createEditorExtensions({ filename, filePath: `/${filename}` });
 
     expect(overlay).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+});
+
+// The macOS chord through CodeMirror's own key handling: CodeMirror reads the
+// platform when it loads, so it is loaded afresh as a Mac. Option+Z arrives as
+// the character it types, and must still type it.
+describe('word wrap shortcut on macOS', () => {
+  const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform');
+
+  afterEach(() => {
+    if (platform) Object.defineProperty(Navigator.prototype, 'platform', platform);
+    localStorage.clear();
+  });
+
+  it('toggles on Cmd+Option+Z and leaves Option+Z to type', () => {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      configurable: true,
+      get: () => 'MacIntel',
+    });
+    jest.isolateModules(() => {
+      const cmState = require('@codemirror/state') as typeof import('@codemirror/state');
+      const cmView = require('@codemirror/view') as typeof import('@codemirror/view');
+      const ext =
+        require('../../../../components/Editor/codemirror/extensions') as typeof import('../../../../components/Editor/codemirror/extensions');
+      const store =
+        require('../../../../stores/ideStore') as typeof import('../../../../stores/ideStore');
+      store.useIDEStore.setState({ editorWordWrap: true });
+      const view = new cmView.EditorView({
+        state: cmState.EditorState.create({
+          doc: 'x',
+          extensions: ext.createEditorExtensions({ filename: 'a.ts', filePath: '/a.ts' }),
+        }),
+      });
+      const press = (init: KeyboardEventInit) =>
+        cmView.runScopeHandlers(
+          view,
+          new KeyboardEvent('keydown', { key: 'Ω', code: 'KeyZ', keyCode: 90, ...init }),
+          'editor'
+        );
+
+      expect(press({ altKey: true })).toBe(false);
+      expect(store.useIDEStore.getState().editorWordWrap).toBe(true);
+      expect(press({ altKey: true, metaKey: true })).toBe(true);
+      expect(store.useIDEStore.getState().editorWordWrap).toBe(false);
+      view.destroy();
+    });
   });
 });
