@@ -177,6 +177,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Only your newest action now changes what is in front. When you open a file
+  from the file tree, a search result, run output, Problems, Back or Forward,
+  Go to Definition (F12 or Cmd+click) or a hover link, click a tab, or open a
+  diff or merge from Source Control, a slower earlier open or jump that
+  finishes after you did something else still opens its file, but as a tab in
+  the background. It no longer switches the tab, scrolls, reveals Files or
+  takes keyboard focus. A late Go to Definition that is still your newest
+  action switches and scrolls, but leaves keyboard focus where you moved it,
+  for example in the terminal. A file read that was still pending when you
+  switched to another folder or workspace no longer opens in the new one.
+  (#772)
+
+- Reopening a workspace brings its tabs back in the background while their
+  files are read. A tab you pick meanwhile stays picked, and a diff, merge or
+  configuration tab you choose stays in front. Each tab comes back with its
+  saved cursor and place. If the saved active file cannot be read, the last
+  restored tab that is still open becomes active. A file you opened yourself
+  during the restore is not added a second time, also when its path is spelled
+  differently, for example in another letter case on Windows. While a
+  workspace is restoring, opening something from search or Source Control now
+  shows the Files column even if the saved layout had it collapsed. Before,
+  the restore kept it collapsed. (#772)
+
+- Clicking a tab while no tab is active, as happens during a restore, now puts
+  keyboard focus in that file's editor. Before, the first click opened the
+  editor without focusing it. While tabs are open and none is active, the
+  first tab can be reached with Tab. (#772)
+
+- Jump to failure in a run group now opens the failing file when it is not
+  already open. Before, nothing happened. (#772)
+
+- A file saved with Windows (CRLF) or old Mac (CR) line endings no longer has
+  its whole text replaced when it changes on disk. Only the changed lines are
+  updated, so your cursor and undo stay put. (#772)
+
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to
   take gigabytes of memory or run until the search timed out. Firn now reads
