@@ -5,7 +5,7 @@
  * Each function returns extensions that can be composed based on requirements.
  */
 
-import { Extension, Compartment, EditorState } from '@codemirror/state';
+import { Extension, Compartment, EditorState, StateEffect } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -50,6 +50,7 @@ import { hoverExtensions } from './hover';
 import { definitionExtensions } from './definition';
 import { pythonHighlightExtensions } from './pythonHighlight';
 import { languageIdForFile } from '../../../utils/lspLanguageId';
+import { useIDEStore } from '../../../stores/ideStore';
 export { getLanguageName } from '../../../utils/editorLanguage';
 
 /**
@@ -60,6 +61,7 @@ export const languageCompartment = new Compartment();
 export const themeCompartment = new Compartment();
 export const readOnlyCompartment = new Compartment();
 export const tabSizeCompartment = new Compartment();
+export const wordWrapCompartment = new Compartment();
 
 /**
  * Core editing extensions - essential functionality.
@@ -135,6 +137,17 @@ export const editorKeybindings = [
   ...lintKeymap,
   { key: 'Tab', run: acceptCompletion },
   indentWithTab,
+  // #619. Option+Z types a character on Mac layouts (Ω, or ż on Polish Pro), so
+  // the Mac chord adds Cmd; elsewhere Alt+Z types nothing (AltGr is Ctrl+Alt).
+  {
+    key: 'Alt-z',
+    mac: 'Mod-Alt-z',
+    preventDefault: true,
+    run: () => {
+      useIDEStore.getState().toggleEditorWordWrap();
+      return true;
+    },
+  },
 ];
 
 export function keymapExtensions(): Extension[] {
@@ -148,9 +161,6 @@ export function behaviorExtensions(): Extension[] {
   return [
     // 2-space indentation by default
     indentUnit.of('  '),
-
-    // Wrap long lines
-    EditorView.lineWrapping,
 
     // Mount hover/completion tooltips outside the editor container so they
     // aren't clipped by split panes or overflow-hidden wrappers. Constrain
@@ -197,6 +207,21 @@ export function readOnly(isReadOnly: boolean): Extension {
   return EditorView.editable.of(!isReadOnly);
 }
 
+/** Long lines wrap, or scroll sideways (#619). */
+export function wordWrap(on: boolean): Extension {
+  return on ? EditorView.lineWrapping : [];
+}
+
+/** A stored state with the given word wrap, for a cached tab about to be shown. */
+export function withWordWrap(state: EditorState, on: boolean): EditorState {
+  return state.update({ effects: wordWrapCompartment.reconfigure(wordWrap(on)) }).state;
+}
+
+/** Whether a state wraps long lines: what a cached tab was last shown with. */
+export function wordWrapOf(state: EditorState): boolean {
+  return wordWrapCompartment.get(state) === EditorView.lineWrapping;
+}
+
 /**
  * Creates a tab size extension.
  */
@@ -215,6 +240,7 @@ export function createEditorExtensions(options: {
   tabSize?: number;
   placeholder?: string;
   syntaxThemeId?: SyntaxThemeId;
+  wordWrap?: boolean;
   onChange?: (content: string) => void;
   onCursorChange?: (line: number, column: number) => void;
 }): Extension[] {
@@ -225,6 +251,7 @@ export function createEditorExtensions(options: {
     tabSize: tabs = 2,
     placeholder,
     syntaxThemeId = DEFAULT_SYNTAX_THEME_ID,
+    wordWrap: wrap = true,
     onChange,
     onCursorChange,
   } = options;
@@ -249,6 +276,9 @@ export function createEditorExtensions(options: {
 
     // Behavior
     ...behaviorExtensions(),
+
+    // Word wrap (compartment: one app-wide setting, changed under open files)
+    wordWrapCompartment.of(wordWrap(wrap)),
 
     // Git change markers (dormant until a baseline is dispatched)
     gitGutterExtension(),
@@ -308,6 +338,26 @@ export function createEditorExtensions(options: {
   }
 
   return extensions;
+}
+
+// Capture this while the file is still visible. Pixel offsets into a wrapped
+// line can point many lines further down once that line occupies a single row.
+export function wordWrapAnchor(view: EditorView): StateEffect<unknown> | null {
+  const scroller = view.scrollDOM.getBoundingClientRect();
+  if (scroller.height === 0) return null;
+  // The content box slides left when scrolled sideways. Sample below the top
+  // padding, where CodeMirror would otherwise return 0 at any horizontal offset.
+  const left = view.contentDOM.getBoundingClientRect().left + view.scrollDOM.scrollLeft;
+  const y = Math.max(scroller.top, view.documentTop) + 1;
+  const top = view.posAtCoords({ x: left + 1, y }, false);
+  return EditorView.scrollIntoView(top, { y: 'start', x: 'start', yMargin: 0 });
+}
+
+/** Keep the first visible character at the top without changing the selection. */
+export function applyEditorWordWrap(view: EditorView, on: boolean): void {
+  const wrap = wordWrapCompartment.reconfigure(wordWrap(on));
+  const anchor = wordWrapAnchor(view);
+  view.dispatch({ effects: anchor ? [wrap, anchor] : [wrap] });
 }
 
 /** Reconfigures a live editor's theme compartment to the given syntax theme. */

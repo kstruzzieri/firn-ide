@@ -68,6 +68,20 @@ export function loadInitialShowHiddenFolders(): boolean {
   }
 }
 
+const EDITOR_WORD_WRAP_STORAGE_KEY = 'firn.editorWordWrap';
+
+/** The editor's word wrap (#619): on unless turned off. */
+export function loadInitialEditorWordWrap(): boolean {
+  try {
+    return (
+      typeof localStorage === 'undefined' ||
+      localStorage.getItem(EDITOR_WORD_WRAP_STORAGE_KEY) !== 'false'
+    );
+  } catch {
+    return true;
+  }
+}
+
 // Types
 export type SidebarView = 'explorer' | 'search' | 'git' | 'run' | 'structure';
 export type TerminalTab = 'terminal' | 'output' | 'problems';
@@ -293,6 +307,8 @@ interface IDEState {
    * state keeps them either way; only what is shown and searched changes.
    */
   showHiddenFolders: boolean;
+  /** Whether the editor wraps long lines (#619); one setting for every file. */
+  editorWordWrap: boolean;
 
   // Editor navigation
   pendingEditorNavigation: EditorNavigationRequest | null;
@@ -429,6 +445,7 @@ interface IDEActions {
   // Status actions
   setEditorSyntaxTheme: (id: SyntaxThemeId) => void;
   setShowHiddenFolders: (show: boolean) => void;
+  toggleEditorWordWrap: () => void;
 
   // Editor navigation actions
   requestEditorNavigation: (fileId: string, line: number, column: number) => void;
@@ -1093,6 +1110,7 @@ export const useIDEStore = create<IDEStore>()(
       recentWorkspacesVersion: 0,
       editorSyntaxTheme: loadInitialSyntaxTheme(),
       showHiddenFolders: loadInitialShowHiddenFolders(),
+      editorWordWrap: loadInitialEditorWordWrap(),
       pendingEditorNavigation: null,
       editorTabRevealNonce: 0,
 
@@ -2722,6 +2740,18 @@ export const useIDEStore = create<IDEStore>()(
         }
       },
 
+      toggleEditorWordWrap: () => {
+        const on = !get().editorWordWrap;
+        set({ editorWordWrap: on }, false, 'toggleEditorWordWrap');
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(EDITOR_WORD_WRAP_STORAGE_KEY, String(on));
+          }
+        } catch {
+          // localStorage may be unavailable (private mode / WebView quirks); state still updates.
+        }
+      },
+
       // Editor navigation actions
       requestEditorNavigation: (fileId, line, column) =>
         set(
@@ -2838,6 +2868,7 @@ export const useTerminalTab = () => useIDEStore((state) => state.activeTerminalT
 export const useEditorSyntaxTheme = (): SyntaxThemeId =>
   useIDEStore((state) => state.editorSyntaxTheme);
 export const useShowHiddenFolders = (): boolean => useIDEStore((state) => state.showHiddenFolders);
+export const useEditorWordWrap = (): boolean => useIDEStore((state) => state.editorWordWrap);
 export const useDirectoryTree = () => useIDEStore((state) => state.directoryTree);
 export const useExpandedPaths = () => useIDEStore((state) => state.expandedPaths);
 export const useLoadingPaths = () => useIDEStore((s) => s.loadingPaths);

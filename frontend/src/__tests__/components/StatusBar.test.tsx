@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { StatusBar } from '../../components/StatusBar';
 import { useConflictProjectionSync } from '../../hooks/useProblemsProjection';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
-import { useIDEStore } from '../../stores/ideStore';
+import { useIDEStore, type EditorFile } from '../../stores/ideStore';
 import { useGitStore } from '../../stores/gitStore';
 import { useLSPStore, type LSPDiagnostic } from '../../stores/lspStore';
 import { parseGolemStatus } from '../../types/golem';
@@ -598,5 +598,52 @@ describe('StatusBar Golem segment', () => {
     expect(name).not.toContain(ENDPOINT);
     expect(name).not.toContain('conv-frontend');
     expect(name).not.toContain('conv-infra');
+  });
+});
+
+// #619: a status bar control shows the editor's word wrap and flips it.
+describe('StatusBar word wrap', () => {
+  beforeEach(() => {
+    __resetGolemStore();
+    localStorage.clear();
+    useIDEStore.setState(useIDEStore.getInitialState(), true);
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    act(() => useIDEStore.setState(useIDEStore.getInitialState(), true));
+  });
+
+  const openFile = () =>
+    useIDEStore.setState({
+      openFiles: [
+        { id: '/w/a.ts', path: '/w/a.ts', name: 'a.ts', content: '', isModified: false },
+      ] as EditorFile[],
+      activeFileId: '/w/a.ts',
+    });
+
+  it('shows the setting next to the open file and flips it on click', () => {
+    openFile();
+    render(<StatusBar />);
+
+    // A toggle button like the explorer's Show hidden folders: one name, with
+    // the state as pressed; the On/Off text is what sighted users read.
+    const button = screen.getByRole('button', { name: 'Word wrap' });
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(button).toHaveTextContent('Word Wrap: On');
+
+    fireEvent.click(button);
+    expect(useIDEStore.getState().editorWordWrap).toBe(false);
+    expect(localStorage.getItem('firn.editorWordWrap')).toBe('false');
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(button).toHaveTextContent('Word Wrap: Off');
+
+    fireEvent.click(button);
+    expect(useIDEStore.getState().editorWordWrap).toBe(true);
+  });
+
+  it('is absent while no file is open', () => {
+    render(<StatusBar />);
+    expect(screen.queryByRole('button', { name: 'Word wrap' })).not.toBeInTheDocument();
   });
 });

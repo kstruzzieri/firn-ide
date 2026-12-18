@@ -619,6 +619,17 @@ describe('IDEShell layout announcements', () => {
     expect(announcer()).toHaveTextContent('Golem panel moved left.');
   });
 
+  // #619: the word wrap toggle changes nothing a screen reader can see on its
+  // own, and its shortcut leaves focus in the editor.
+  it('announces word wrap turning off and on', () => {
+    render(shell());
+    act(() => useIDEStore.getState().toggleEditorWordWrap());
+    expect(announcer()).toHaveTextContent('Word wrap off.');
+    act(() => useIDEStore.getState().toggleEditorWordWrap());
+    expect(announcer()).toHaveTextContent('Word wrap on.');
+    localStorage.removeItem('firn.editorWordWrap');
+  });
+
   it('combines a collapse and the expand it caused into one message', () => {
     render(shell());
     act(() => useIDEStore.getState().setFilesPanelCollapsed(true));

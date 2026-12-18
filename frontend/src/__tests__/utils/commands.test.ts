@@ -4,6 +4,7 @@ import { useIDEStore } from '../../stores/ideStore';
 import { useSearchStore } from '../../stores/searchStore';
 import { parseGolemStatus } from '../../types/golem';
 import type { GolemWindowState } from '../../types/golemWindow';
+import { isMac } from '../../utils/platform';
 import {
   createCommands,
   matchCommands,
@@ -141,6 +142,7 @@ test('creates the approved command registry with stable metadata', () => {
     'terminal-dock',
     'swap-center-panels',
     'show-structure',
+    'toggle-word-wrap',
     'navigate-back',
     'navigate-forward',
     'run-selected-profile',
@@ -235,6 +237,12 @@ test('creates the approved command registry with stable metadata', () => {
       title: 'Show Structure',
       keywords: ['symbols', 'outline'],
       shortcut: '⌘⇧Y',
+    },
+    {
+      id: 'toggle-word-wrap',
+      title: 'Editor: Toggle Word Wrap',
+      keywords: ['wrap', 'word wrap', 'line wrap', 'soft wrap', 'long lines'],
+      shortcut: isMac() ? '⌘⌥Z' : '⌥Z',
     },
     { id: 'navigate-back', title: 'Navigate Back', keywords: undefined, shortcut: undefined },
     { id: 'navigate-forward', title: 'Navigate Forward', keywords: undefined, shortcut: undefined },
@@ -707,6 +715,40 @@ describe('toggle-hidden-folders', () => {
   it('is found by its keywords', () => {
     expect(matchCommands(createCommands(jest.fn()), 'dot').map((c) => c.id)).toContain(
       'toggle-hidden-folders'
+    );
+  });
+});
+
+// #619: the palette reaches the editor's word wrap, with the shortcut each
+// platform binds in the editor.
+describe('toggle-word-wrap', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    useIDEStore.setState({ editorWordWrap: true });
+    localStorage.clear();
+  });
+
+  it('turns wrapping off and back on, keeping the choice', () => {
+    useIDEStore.setState({ editorWordWrap: true });
+    commandById('toggle-word-wrap').run();
+    expect(useIDEStore.getState().editorWordWrap).toBe(false);
+    expect(localStorage.getItem('firn.editorWordWrap')).toBe('false');
+    commandById('toggle-word-wrap').run();
+    expect(useIDEStore.getState().editorWordWrap).toBe(true);
+  });
+
+  it.each([
+    ['Macintosh', '⌘⌥Z'],
+    ['Windows NT 10.0', '⌥Z'],
+    ['X11; Linux x86_64', '⌥Z'],
+  ])('shows the %s shortcut as %s', (platform, shortcut) => {
+    jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue(`Mozilla/5.0 (${platform})`);
+    expect(commandById('toggle-word-wrap').shortcut).toBe(shortcut);
+  });
+
+  it('is found by its keywords', () => {
+    expect(matchCommands(createCommands(jest.fn()), 'long lines').map((c) => c.id)).toContain(
+      'toggle-word-wrap'
     );
   });
 });

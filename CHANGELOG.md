@@ -89,6 +89,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it holds a quote. The text itself never changes. Go messages stay
   plain. (#623)
 
+- The editor's word wrap can be turned off, so long lines scroll sideways and
+  each line number matches one row on screen. Use **Editor: Toggle Word Wrap**
+  in the command palette, Alt+Z (Command+Option+Z on macOS, where Option+Z
+  types a character), or the Word Wrap button in the status bar. The choice
+  applies to every open file and is kept after a restart; it starts on, as
+  before. The cursor, selection, undo history and scroll position stay put,
+  and screen readers hear "Word wrap off" or "Word wrap on". Diff and merge
+  views still never wrap. (#619)
+
 ### Changed
 
 - Golem settings now say where each model's capability answers come from: your
@@ -161,6 +170,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   built on, instead of the v3.0.0-beta.16 preview. Linux keeps GTK 3 and
   WebKitGTK 4.1, so the same libraries run Firn as before. On Windows, the file
   properties of `firn.exe` show its version and product details. (#526)
+
+- Jumps inside the editor, such as opening a search result or going to a
+  definition, now land at once instead of gliding there. Switching back to a
+  file's tab returns closer to where you left it. (#619)
 
 ### Fixed
 

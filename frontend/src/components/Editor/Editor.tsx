@@ -200,6 +200,7 @@ export function Editor() {
   // diff tab) — otherwise the panel would render blank.
   const showDiff = !showConfig && !!diffSession && (diffFocused || (!activeFile && !mergeSession));
   const showMerge = !showConfig && !!mergeSession && !showDiff && (mergeFocused || !activeFile);
+  const showFile = !showDiff && !showMerge && !showConfig;
   const selectedTabId = showConfig
     ? 'tab-golem-config'
     : showMerge
@@ -403,7 +404,7 @@ export function Editor() {
             {openFiles.map((file) => {
               // A focused diff tab owns the active state, so the file tab it was
               // opened from doesn't also read as active.
-              const isActive = file.id === activeFile?.id && !showDiff && !showMerge && !showConfig;
+              const isActive = file.id === activeFile?.id && showFile;
               const languageName = getLanguageName(file.name);
               const owner = resolveWorkspace(file.path);
 
@@ -621,12 +622,10 @@ export function Editor() {
           </div>
         )}
         {activeFile && (
-          <div
-            className={styles.editorContent}
-            style={{ display: showDiff || showMerge || showConfig ? 'none' : undefined }}
-          >
+          <div className={styles.editorContent} style={{ display: showFile ? undefined : 'none' }}>
             <CodeMirrorEditor
               fileId={activeFile.id}
+              visible={showFile}
               focusRevision={fileFocusRevision}
               filename={activeFile.name}
               content={activeFile.content || ''}

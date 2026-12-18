@@ -17,6 +17,10 @@ import {
   EditorState,
   createEditorExtensions,
   applyEditorTheme,
+  applyEditorWordWrap,
+  wordWrapAnchor,
+  withWordWrap,
+  wordWrapOf,
   languageCompartment,
   loadLanguageSupport,
   completionCompartment,
@@ -28,7 +32,7 @@ import {
   updateEditorDiagnostics,
   setGitBaseline,
 } from './codemirror';
-import { useIDEStore } from '../../stores/ideStore';
+import { useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
 import { applyNavigation } from './applyNavigation';
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
 import type { LSPServerStatus } from '../../stores/lspStore';
@@ -37,9 +41,18 @@ import { filePathToURI } from '../../utils/lspUri';
 import { lspFamilyForFile } from '../../utils/lspLanguageId';
 import styles from './CodeMirrorEditor.module.css';
 
+interface CachedTab {
+  state: EditorState;
+  scrollTop: number;
+  scrollLeft: number;
+  anchor: ReturnType<typeof wordWrapAnchor>;
+}
+
 interface CodeMirrorEditorProps {
   /** Unique identifier for the file */
   fileId: string;
+  /** False while a diff, merge or configuration tab covers the file. */
+  visible?: boolean;
   /** Changed only by explicit file-tab clicks, not passive file selection. */
   focusRevision?: number;
   /** Filename used for language detection */
@@ -78,6 +91,7 @@ interface CodeMirrorEditorProps {
  */
 export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   fileId,
+  visible = true,
   focusRevision = 0,
   filename,
   content,
@@ -103,8 +117,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   // Flag to skip onChange during external content sync
   const isSyncingRef = useRef(false);
 
-  // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only).
-  const stateCacheRef = useRef<Map<string, { state: EditorState; scrollTop: number }>>(new Map());
+  // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only,
+  // sideways too since lines can run past the edge with word wrap off, #619).
+  const stateCacheRef = useRef(new Map<string, CachedTab>());
   const prevFileIdRef = useRef<string | undefined>(undefined);
   // Latest-callback refs so the mount-time DOM listeners never call a stale callback.
   const onScrollChangeRef = useRef(onScrollChange);
@@ -170,6 +185,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
           readOnly,
           tabSize,
           syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
+          wordWrap: useIDEStore.getState().editorWordWrap,
           onChange: handleContentChange,
           onCursorChange,
         }),
@@ -222,12 +238,24 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       stateCacheRef.current.set(prevFileId, {
         state: view.state,
         scrollTop: view.scrollDOM.scrollTop,
+        scrollLeft: view.scrollDOM.scrollLeft,
+        anchor: wordWrapAnchor(view),
       });
     }
 
     const cached = stateCacheRef.current.get(fileId);
     if (cached) {
-      view.setState(cached.state);
+      const wordWrap = useIDEStore.getState().editorWordWrap;
+      const wrapChanged = wordWrapOf(cached.state) !== wordWrap;
+      view.setState(wrapChanged ? withWordWrap(cached.state, wordWrap) : cached.state);
+
+      // A search result or other explicit jump owns the viewport. Otherwise a
+      // reflow needs this tab's own first visible character. Queue it before
+      // reconcileDoc so CodeMirror maps it through any external edit.
+      const restoreScroll = useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId;
+      const anchor = wrapChanged && cached.anchor;
+      if (restoreScroll && anchor) view.dispatch({ effects: anchor });
+
       // External reload while this tab was inactive: bring doc up to date
       // without touching undo history. CM maps the restored selection through
       // the splice, so the cursor is best-effort here — a large off-screen edit
@@ -238,19 +266,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // The cached state baked in whatever theme was live when cached; the
       // live-theme subscription only updates the active view, so re-theme now.
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
-      // A pending navigation for this file (e.g. clicking a search result for a
-      // file that is already open in a background tab) must own the viewport.
-      // Restoring the tab's remembered scroll here would override the jump — the
-      // file switches but the target line stays off-screen. Skip the scroll
-      // restore in that case and let the navigation effect scroll to the target,
-      // exactly as it does for a freshly-opened file.
-      // navigateToEditorLocation registers a pending navigation before it
-      // activates an already-open tab, so this is set in time to suppress the
-      // restore for a search-result jump.
-      const navPendingForThisFile =
-        useIDEStore.getState().pendingEditorNavigation?.fileId === fileId;
-      if (!navPendingForThisFile) {
+      if (restoreScroll && !anchor) {
         view.scrollDOM.scrollTop = cached.scrollTop;
+        view.scrollDOM.scrollLeft = cached.scrollLeft;
       }
       // Restored state already carries selection/scroll; suppress initial apply.
       hasAppliedInitialCursorRef.current = true;
@@ -265,11 +283,14 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
             readOnly,
             tabSize,
             syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
+            wordWrap: useIDEStore.getState().editorWordWrap,
             onChange: handleContentChange,
             onCursorChange,
           }),
         })
       );
+      // The scroller is shared: a new file must not open scrolled sideways.
+      view.scrollDOM.scrollLeft = 0;
       hasAppliedInitialCursorRef.current = false;
       hasAppliedInitialScrollRef.current = false;
       applyInitialCursor();
@@ -377,16 +398,22 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     return cancel;
   }, [fileId]);
 
-  // Live-swap the editor theme when the global syntax theme changes. The initial
-  // theme is baked in by createEditorExtensions, so we only handle later changes.
+  // A covered file has no measurable text. Keep its old layout until it is
+  // visible again so the live toggle can locate its first visible character.
+  const editorWordWrap = useEditorWordWrap();
+  useEffect(() => {
+    const view = editorRef.current;
+    if (visible && view && wordWrapOf(view.state) !== editorWordWrap) {
+      applyEditorWordWrap(view, editorWordWrap);
+    }
+  }, [visible, editorWordWrap]);
+
   useEffect(() => {
     let prev = useIDEStore.getState().editorSyntaxTheme;
     return useIDEStore.subscribe((state) => {
-      const next = state.editorSyntaxTheme;
-      if (next === prev) return;
-      prev = next;
-      const currentView = editorRef.current;
-      if (currentView) applyEditorTheme(currentView, next);
+      if (state.editorSyntaxTheme === prev) return;
+      prev = state.editorSyntaxTheme;
+      if (editorRef.current) applyEditorTheme(editorRef.current, prev);
     });
   }, []);
 
@@ -455,8 +482,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     };
   }, [fileId, filename]);
 
-  // Handle programmatic navigation requests
+  // Consume a jump only once the file is visible, after any deferred reflow.
   useEffect(() => {
+    if (!visible) return;
     const cancel = useIDEStore.subscribe((state, prevState) => {
       const nav = state.pendingEditorNavigation;
       const prevNav = prevState.pendingEditorNavigation;
@@ -477,7 +505,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     }
 
     return cancel;
-  }, [fileId]);
+  }, [fileId, visible]);
 
   return (
     <div className={styles.editorRoot}>
