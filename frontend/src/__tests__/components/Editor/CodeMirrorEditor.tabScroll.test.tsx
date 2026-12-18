@@ -534,4 +534,51 @@ describe('a file opened for the first time', () => {
     fireScrollIfMoved(view, 325);
     expect(useIDEStore.getState().scrollPositions['/w/b.ts']).toBe(500);
   });
+
+  // The reader scrolling before the saved offset's frame wins over it.
+  it('keeps the place the reader scrolled to before its saved offset was applied', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+    const before = view.scrollDOM.scrollTop;
+
+    switchToTab(/b\.ts/);
+    fireScrollIfMoved(view, before);
+    act(() => {
+      view.scrollDOM.dispatchEvent(new Event('wheel'));
+    });
+    view.scrollDOM.scrollTop = 165;
+    fireScrollIfMoved(view, 0);
+    await frames();
+
+    // CodeMirror keeps the line at 165 on top as it measures, so the offset
+    // itself moves; the saved one was not applied over it.
+    expect(useIDEStore.getState().scrollPositions['/w/b.ts']).toBe(165);
+    expect(view.scrollDOM.scrollTop).not.toBe(325);
+  });
+
+  // The move to the top is saved as the file's offset, which must not turn
+  // into a saved offset applied a frame later, after a search result's jump.
+  it('is not sent back to its top after a jump made right after it opened', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+    const before = view.scrollDOM.scrollTop;
+
+    switchToTab(/b\.ts/);
+    fireScrollIfMoved(view, before);
+    // A jump moves the view before the next frame.
+    view.scrollDOM.scrollTop = 30 * LINE;
+    await frames();
+
+    expect(view.scrollDOM.scrollTop).toBeGreaterThan(0);
+    expect(topLine(view)).not.toBe('b 1');
+  });
 });

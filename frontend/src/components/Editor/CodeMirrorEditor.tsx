@@ -120,7 +120,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   const switchCountRef = useRef(0);
   // The switch whose saved offset still waits for its frame. Scrolls before
   // then come from the switch itself, not the reader, and saving one would
-  // replace the offset about to be applied.
+  // replace the offset about to be applied. The reader scrolling cancels it.
   const initialScrollSwitchRef = useRef(-1);
   // How the scroller starts for the file just switched to, set once the file is
   // visible (#766): from the top, then at `left` sideways (undefined leaves that
@@ -179,7 +179,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     const switchCount = switchCountRef.current;
     initialScrollSwitchRef.current = switchCount;
     requestAnimationFrame(() => {
-      if (!editorRef.current || switchCountRef.current !== switchCount) return;
+      // Not once the reader has scrolled, nor after a switch away.
+      if (!editorRef.current || initialScrollSwitchRef.current !== switchCount) return;
+      if (switchCountRef.current !== switchCount) return;
       initialScrollSwitchRef.current = -1;
       editorRef.current.scrollDOM.scrollTop = initialScrollTop;
       hasAppliedInitialScrollRef.current = true;
@@ -224,17 +226,28 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     const handleBlurEvent = () => onBlurRef.current?.();
     const handleScroll = () => {
       if (initialScrollSwitchRef.current === switchCountRef.current) return;
+      // Saving this offset changes initialScrollTop; it must not read as a
+      // saved offset to apply, or a frame later it would undo a search jump.
+      hasAppliedInitialScrollRef.current = true;
       onScrollChangeRef.current?.(view.scrollDOM.scrollTop);
+    };
+    // As applyNavigation does: a wheel or a press on the scroller is the reader.
+    const cancelInitialScroll = () => {
+      initialScrollSwitchRef.current = -1;
     };
 
     view.contentDOM.addEventListener('focus', handleFocusEvent);
     view.contentDOM.addEventListener('blur', handleBlurEvent);
     view.scrollDOM.addEventListener('scroll', handleScroll);
+    view.scrollDOM.addEventListener('wheel', cancelInitialScroll);
+    view.scrollDOM.addEventListener('pointerdown', cancelInitialScroll);
 
     return () => {
       view.contentDOM.removeEventListener('focus', handleFocusEvent);
       view.contentDOM.removeEventListener('blur', handleBlurEvent);
       view.scrollDOM.removeEventListener('scroll', handleScroll);
+      view.scrollDOM.removeEventListener('wheel', cancelInitialScroll);
+      view.scrollDOM.removeEventListener('pointerdown', cancelInitialScroll);
       view.destroy();
       editorRef.current = null;
     };
