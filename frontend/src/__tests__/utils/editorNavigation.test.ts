@@ -447,3 +447,82 @@ describe('center reveal on navigation (#271 §6.3)', () => {
     expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
   });
 });
+
+describe('workspace sessions drop stale opens and jumps', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  function queuePendingEdit(path: string) {
+    queueWorkingTreeEdit({
+      absPath: path,
+      displayPath: path,
+      content: 'edit',
+      encoding: 'utf-8',
+      lineEndings: 'lf',
+    });
+  }
+
+  it('a read from a previous workspace is dropped', async () => {
+    const read = deferred<never>();
+    mockReadFile.mockReturnValue(read.promise as never);
+
+    const opening = ensureEditorFileOpen('/a/x.ts');
+    // Let the open reach its file read before the workspace changes.
+    await Promise.resolve();
+    await Promise.resolve();
+    useIDEStore.getState().resetWorkspaceSession();
+    read.resolve(createReadFileResult('old workspace') as never);
+
+    expect(await opening).toBeNull();
+    expect(useIDEStore.getState().openFiles).toHaveLength(0);
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+
+  it('a read from an earlier session of the same folder is dropped', async () => {
+    const read = deferred<never>();
+    mockReadFile.mockReturnValue(read.promise as never);
+
+    const opening = ensureEditorFileOpen('/a/x.ts');
+    await Promise.resolve();
+    await Promise.resolve();
+    useIDEStore.getState().resetWorkspaceSession(); // A -> B
+    useIDEStore.getState().resetWorkspaceSession(); // B -> A
+    read.resolve(createReadFileResult('old session') as never);
+
+    expect(await opening).toBeNull();
+    expect(useIDEStore.getState().openFiles).toHaveLength(0);
+    expect(useIDEStore.getState().toast).toBeNull();
+  });
+
+  it('a stale jump is retracted', async () => {
+    useIDEStore.getState().openFile({
+      id: '/a/x.ts',
+      name: 'x.ts',
+      path: '/a/x.ts',
+      language: 'typescript',
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      content: 'old',
+      isModified: false,
+    });
+    const write = deferred<void>();
+    mockWriteFile.mockReturnValue(write.promise);
+    queuePendingEdit('/a/x.ts');
+    mockReadFile.mockResolvedValue(createReadFileResult('old workspace') as never);
+
+    const jumping = navigateToEditorLocation('/a/x.ts', 3, 1);
+    expect(useIDEStore.getState().pendingEditorNavigation).not.toBeNull();
+    useIDEStore.getState().resetWorkspaceSession();
+    write.resolve();
+    await jumping;
+
+    expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
+    expect(useIDEStore.getState().openFiles).toHaveLength(0);
+    expect(mockReadFile).not.toHaveBeenCalled();
+  });
+});

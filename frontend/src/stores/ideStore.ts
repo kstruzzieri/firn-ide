@@ -5,6 +5,7 @@ import type { filesystem, runhistory, workspace } from '../wails/bindings';
 import type { RunProfile, RunProfileUIState } from '../types/runProfile';
 import type { FormState } from '../utils/runProfileForm';
 import { LineAssembler } from '../utils/lineAssembler';
+import { startWorkspaceSession } from '../utils/editorIntent';
 import {
   DEFAULT_CENTER_LAYOUT,
   initialCenterReveal,
@@ -2701,7 +2702,9 @@ export const useIDEStore = create<IDEStore>()(
       setRestoringWorkspace: (isRestoringWorkspace) =>
         set({ isRestoringWorkspace }, false, 'setRestoringWorkspace'),
 
-      resetWorkspaceSession: () =>
+      resetWorkspaceSession: () => {
+        // Slow opens and jumps from before this reset check the session and drop themselves.
+        startWorkspaceSession();
         set(
           (state) => ({
             ...createDefaultWorkspaceSessionState(),
@@ -2710,7 +2713,8 @@ export const useIDEStore = create<IDEStore>()(
           }),
           false,
           'resetWorkspaceSession'
-        ),
+        );
+      },
 
       // Recent workspaces actions
       setRecentWorkspaces: (recentWorkspaces) =>

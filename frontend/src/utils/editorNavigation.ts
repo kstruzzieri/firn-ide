@@ -9,12 +9,15 @@
 import { useIDEStore, type EditorFile, type EditorNavigationRequest } from '../stores/ideStore';
 import { ReadFile } from '../wails/bindings';
 import { createEditorFile } from './editorFile';
+import { beginEditorIntent, isEditorIntentSessionCurrent, type EditorIntent } from './editorIntent';
 import { focusEditorSurface } from './editorSurface';
 import { flushWorkingTreeEdit } from './fileWrites';
 import { getFileNameFromPath, pathsReferToSameFile, toNativeLocalPath } from './lspUri';
 
-interface EditorNavigationOptions {
+export interface EditorNavigationOptions {
   shouldApply?: () => boolean;
+  /** The caller's intent; absent means this call is the user's action and begins one. */
+  intent?: EditorIntent;
 }
 
 function shouldApplyNavigation(options?: EditorNavigationOptions): boolean {
@@ -38,6 +41,8 @@ export async function ensureEditorFileOpen(
   path: string,
   options?: EditorNavigationOptions
 ): Promise<EditorFile | null> {
+  // Begin synchronously, before any await, so the ticket marks when the user asked.
+  const intent = options?.intent ?? beginEditorIntent();
   const localPath = toNativeLocalPath(path);
 
   try {
@@ -45,6 +50,8 @@ export async function ensureEditorFileOpen(
   } catch {
     return null; // the pending write already surfaced its save error
   }
+  // A workspace change while the flush ran: this open belongs to the old session.
+  if (!isEditorIntentSessionCurrent(intent)) return null;
 
   // Already open — just activate and return
   const existing = findOpenFile(localPath);
@@ -58,6 +65,7 @@ export async function ensureEditorFileOpen(
   // Read and open
   try {
     const content = await ReadFile(localPath);
+    if (!isEditorIntentSessionCurrent(intent)) return null;
     if (content === null) {
       throw new Error(`ReadFile returned no content for ${localPath}`);
     }
@@ -75,6 +83,7 @@ export async function ensureEditorFileOpen(
     focusEditorSurface('file');
     return file;
   } catch (err) {
+    if (!isEditorIntentSessionCurrent(intent)) return null;
     if (!shouldApplyNavigation(options)) return null;
 
     const message = err instanceof Error ? err.message : 'Unknown error';
@@ -93,6 +102,7 @@ export async function navigateToEditorLocation(
   column: number,
   options?: EditorNavigationOptions
 ): Promise<void> {
+  const intent = options?.intent ?? beginEditorIntent();
   // Register the navigation BEFORE the tab is activated when the file is already
   // open. Activating a tab runs the editor's file-switch effect, which restores
   // a background tab's remembered scroll position; if the navigation is already
@@ -109,8 +119,8 @@ export async function navigateToEditorLocation(
     preRegisteredNavigation = useIDEStore.getState().pendingEditorNavigation;
   }
 
-  const file = await ensureEditorFileOpen(path, options);
-  if (!file || !shouldApplyNavigation(options)) {
+  const file = await ensureEditorFileOpen(path, { ...options, intent });
+  if (!file || !isEditorIntentSessionCurrent(intent) || !shouldApplyNavigation(options)) {
     // The open/activate did not happen (a failed working-tree flush, or the user
     // switched workspaces mid-flight). Retract the navigation we registered up
     // front, otherwise it lingers in the store and would later hijack the
