@@ -511,7 +511,7 @@ describe('workspace sessions drop stale opens and jumps', () => {
       isModified: false,
     });
     const write = deferred<void>();
-    mockWriteFile.mockReturnValue(write.promise);
+    mockWriteFile.mockReturnValue(write.promise as CancellablePromise<void>);
     queuePendingEdit('/a/x.ts');
     mockReadFile.mockResolvedValue(createReadFileResult('old workspace') as never);
 
