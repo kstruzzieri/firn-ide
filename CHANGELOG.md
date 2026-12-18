@@ -406,6 +406,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for an env file that is a named pipe. Stop used to wait until something wrote to
   the pipe. (#735)
 
+- In a file opened without a saved cursor, a selection made before the cursor
+  had moved, such as Shift+Right or Cmd+A right after opening the file, used to
+  shrink to just the cursor. It now stays selected. (#769)
+
 ### Security
 
 - Firn keeps a workspace's saved run profiles and last-run times inside the
