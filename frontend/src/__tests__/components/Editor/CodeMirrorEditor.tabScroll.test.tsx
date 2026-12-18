@@ -37,6 +37,8 @@ function simulateLayout(view: EditorView) {
       : Math.max(0, ...Array.from(view.contentDOM.querySelectorAll('.cm-line'), textWidth));
   const maxTop = () => Math.max(0, view.contentHeight - HEIGHT);
   const maxLeft = () => Math.max(0, widest() - WIDTH);
+  // Hidden, the scroller has no box: it reads 0 and ignores writes, and it
+  // gets back the offsets it had when it is shown again, as in WebKit.
   let top = 0;
   let left = 0;
   Object.defineProperties(scroller, {
@@ -45,13 +47,17 @@ function simulateLayout(view: EditorView) {
     scrollHeight: { configurable: true, get: () => Math.max(HEIGHT, view.contentHeight) },
     scrollTop: {
       configurable: true,
-      get: () => (top = clamp(top, maxTop())),
-      set: (value: number) => (top = clamp(value, maxTop())),
+      get: () => (hidden() ? 0 : (top = clamp(top, maxTop()))),
+      set: (value: number) => {
+        if (!hidden()) top = clamp(value, maxTop());
+      },
     },
     scrollLeft: {
       configurable: true,
-      get: () => (left = clamp(left, maxLeft())),
-      set: (value: number) => (left = clamp(value, maxLeft())),
+      get: () => (hidden() ? 0 : (left = clamp(left, maxLeft()))),
+      set: (value: number) => {
+        if (!hidden()) left = clamp(value, maxLeft());
+      },
     },
   });
 
@@ -140,6 +146,25 @@ function topLine(view: EditorView, rows = 0): string {
   const top = view.scrollDOM.scrollTop - view.documentPadding.top + 1;
   const block = view.lineBlockAtHeight(top + rows * LINE);
   return view.state.doc.lineAt(block.from).text;
+}
+
+/** Put a diff in front of the editor, which hides the editor's pane. */
+function showDiff() {
+  act(() =>
+    useGitStore.setState({
+      diffSession: {
+        path: 'c.ts',
+        absPath: '/w/c.ts',
+        context: 'unstaged',
+        left: { label: 'Index', content: 'c' },
+        right: { label: 'Working Tree', content: 'c' },
+        binary: false,
+        truncated: false,
+        hunks: [],
+      },
+      diffFocused: true,
+    })
+  );
 }
 
 const lines = (count: number, text: (n: number) => string) =>
@@ -302,21 +327,7 @@ describe('a cached tab coming back', () => {
     switchToTab(/b\.ts/);
     await frames();
 
-    act(() =>
-      useGitStore.setState({
-        diffSession: {
-          path: 'c.ts',
-          absPath: '/w/c.ts',
-          context: 'unstaged',
-          left: { label: 'Index', content: 'c' },
-          right: { label: 'Working Tree', content: 'c' },
-          binary: false,
-          truncated: false,
-          hunks: [],
-        },
-        diffFocused: true,
-      })
-    );
+    showDiff();
     expect(view.contentDOM).not.toBeVisible();
     act(() => fireEvent.click(screen.getByRole('button', { name: 'Close b.ts' })));
     await frames();
@@ -324,6 +335,32 @@ describe('a cached tab coming back', () => {
     expect(view.contentDOM).toBeVisible();
     expect(topLine(view)).toBe('line 33');
     expect(view.scrollDOM.scrollLeft).toBe(240);
+  });
+
+  // Hidden, the scroller ignores the move to the top, so the re-anchoring
+  // above would start from b.ts's offset when the editor is shown.
+  it('keeps its place behind a diff when the other tab was scrolled elsewhere and lines wrap', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => 'x'.repeat(n % 7 === 2 ? 440 : 6) + (n - 1)),
+      true,
+      lines(1000, (n) => `line ${n}`)
+    );
+    switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    await frames();
+    await scrollTo(view, 351);
+    const left = place(view);
+    switchToTab(/b\.ts/);
+    await frames();
+    await scrollTo(view, 312);
+
+    showDiff();
+    act(() => fireEvent.click(screen.getByRole('button', { name: 'Close b.ts' })));
+    await frames();
+
+    expect(view.contentDOM).toBeVisible();
+    expect(place(view)).toEqual(left);
   });
 
   // CodeMirror keeps line breaks as \n; the file on disk may use \r\n or \r.
@@ -402,5 +439,99 @@ describe('a cached tab coming back', () => {
     ]);
     expect(topLine(view)).toBe('added 1');
     expect(topLine(view, 2)).toBe('line 233');
+  });
+});
+
+/**
+ * WebKit reports a changed scroll offset with a scroll event before the next
+ * animation frame. Fires it when the vertical offset moved since `from`.
+ */
+function fireScrollIfMoved(view: EditorView, from: number) {
+  if (view.scrollDOM.scrollTop === from) return;
+  act(() => {
+    view.scrollDOM.dispatchEvent(new Event('scroll'));
+  });
+}
+
+// The scroller is shared by every tab, so a file shown for the first time must
+// not keep the offset the last tab left in it.
+describe('a file opened for the first time', () => {
+  it('starts at its top, not where the last tab was scrolled', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+
+    switchToTab(/b\.ts/);
+    await frames();
+
+    expect(view.scrollDOM.scrollTop).toBe(0);
+    expect(topLine(view)).toBe('b 1');
+  });
+
+  // Closing the tab in front while a diff is shown can bring up a file never
+  // shown before, behind the diff; the editor is revealed only afterwards.
+  it('starts at its top and left edge when it first comes up behind a diff', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n} ${'x'.repeat(200)}`),
+      false,
+      lines(1000, (n) => `b ${n} ${'x'.repeat(200)}`)
+    );
+    await scrollTo(view, 233, 240);
+
+    showDiff();
+    act(() => fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' })));
+    await frames();
+
+    expect(view.contentDOM).toBeVisible();
+    expect(view.scrollDOM.scrollTop).toBe(0);
+    expect(view.scrollDOM.scrollLeft).toBe(0);
+    expect(topLine(view)).toMatch(/^b 1 /);
+  });
+
+  // Its saved offset is applied a frame later. Moving to the top first would
+  // fire a scroll event before that frame, which saves 0 over it.
+  it('still opens at the offset the workspace saved for it', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+    const before = view.scrollDOM.scrollTop;
+
+    switchToTab(/b\.ts/);
+    fireScrollIfMoved(view, before);
+    await frames();
+
+    expect(view.scrollDOM.scrollTop).toBe(325);
+  });
+
+  // A shorter file pulls the last tab's offset in to its own end, and the
+  // browser reports that as a scroll before the saved offset's frame.
+  it('opens at its saved offset, and keeps it, when it is shorter than where the last tab was', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(100, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 900);
+    const before = view.scrollDOM.scrollTop;
+
+    switchToTab(/b\.ts/);
+    fireScrollIfMoved(view, before);
+    await frames();
+
+    expect(view.scrollDOM.scrollTop).toBe(325);
+    expect(useIDEStore.getState().scrollPositions['/w/b.ts']).toBe(325);
+
+    // Once it is applied, the reader's own scrolling is saved again.
+    view.scrollDOM.scrollTop = 500;
+    fireScrollIfMoved(view, 325);
+    expect(useIDEStore.getState().scrollPositions['/w/b.ts']).toBe(500);
   });
 });

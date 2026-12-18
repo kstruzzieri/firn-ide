@@ -91,6 +91,8 @@ jest.mock('../../../components/Editor/codemirror', () => {
     destroy = jest.fn();
     focus = jest.fn();
     scrollSnapshot = jest.fn(() => ({ snapshotOf: this.scrollDOM.scrollTop }));
+    requestMeasure = jest.fn();
+    lineBlockAtHeight = jest.fn();
 
     constructor({ state, parent }: { state: { doc: FakeDoc }; parent: HTMLElement }) {
       this.state = { selection: { main: { head: 0 } }, ...state };

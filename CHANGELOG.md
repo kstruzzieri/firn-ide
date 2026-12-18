@@ -185,7 +185,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every change is below it; lines added exactly where your view began show
   first. In a file with Windows (CRLF) or classic Mac (CR) line endings,
   returning to its tab no longer moves the cursor to the end of the first line.
-  (#766)
+  A file you had not opened before now starts at its top instead of where the
+  previous tab was scrolled. A tab reopened with its workspace now shows the
+  place it was saved at the first time you switch to it; a file shorter than
+  where the previous tab was scrolled used to open at its end and forget that
+  place. (#766)
 
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to
