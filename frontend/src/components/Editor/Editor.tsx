@@ -317,6 +317,8 @@ export function Editor() {
   // prompt cannot be routed around. A dirty surface is revealed first: the
   // dialog it raises lives inside that pane, and a hidden pane cannot show one.
   const closeConfigTab = () => {
+    // Closing it while in front changes what is shown (#772).
+    if (showConfig) beginEditorIntent();
     if (hasUnsavedConfigWork()) focusConfigTab();
     void confirmConfigClose('close').then((proceed) => {
       if (!proceed) return;
@@ -513,6 +515,8 @@ export function Editor() {
                   className={styles.tabClose}
                   onClick={(e) => {
                     e.stopPropagation();
+                    // As with a file tab: only closing it in front is an intent.
+                    if (showDiff) beginEditorIntent();
                     restoreFocusAfterCloseRef.current = currentEditorTicket();
                     useGitStore.getState().closeDiff();
                   }}
@@ -551,6 +555,9 @@ export function Editor() {
                     // touched session gets the discard confirmation, and focus
                     // restoration is handled by the close effect below rather than
                     // by this handler, which view-originated closes never reach.
+                    // Asking to close it in front is an intent even if a discard
+                    // prompt follows (#772).
+                    if (showMerge) beginEditorIntent();
                     useGitStore.getState().requestMergeClose();
                   }}
                   aria-label="Close merge resolution"

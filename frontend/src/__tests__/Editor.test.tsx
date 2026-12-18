@@ -1173,6 +1173,56 @@ describe('tab picks overtake a pending open (#772)', () => {
     expect(useIDEStore.getState().activeFileId).toBe(C);
   });
 
+  // Closing the diff, merge or configuration tab in front changes what is
+  // shown, so it is the newest action too; closing one behind the file is not.
+  it.each([
+    ['diff', 'Close diff', () => useGitStore.setState({ diffSession, diffFocused: true })],
+    [
+      'merge',
+      'Close merge resolution',
+      () => useGitStore.setState({ mergeSession, mergeFocused: true }),
+    ],
+    [
+      'configuration',
+      'Close Golem Configuration',
+      () => useGolemStore.setState({ configTabOpen: true, configTabFocused: true }),
+    ],
+    [
+      'configuration (from its pane)',
+      'Close configuration',
+      () => useGolemStore.setState({ configTabOpen: true, configTabFocused: true }),
+    ],
+  ])('closing the %s tab in front supersedes a pending open', async (_tab, close, show) => {
+    act(show);
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: close }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(A);
+    expect(openIds()).toEqual([A, B, C]);
+  });
+
+  it.each([
+    ['diff', 'Close diff', () => useGitStore.setState({ diffSession })],
+    ['merge', 'Close merge resolution', () => useGitStore.setState({ mergeSession })],
+    [
+      'configuration',
+      'Close Golem Configuration',
+      () => useGolemStore.setState({ configTabOpen: true }),
+    ],
+  ])('closing the %s tab behind the file does not', async (_tab, close, open) => {
+    act(open);
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: close }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(C);
+  });
+
   it('the close-time focus restore yields to a newer intent', () => {
     jest.useFakeTimers();
     renderAWithB();
