@@ -186,9 +186,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first. In a file with Windows (CRLF) or classic Mac (CR) line endings,
   returning to its tab no longer moves the cursor to the end of the first line.
   A file you had not opened before now starts at its top instead of where the
-  previous tab was scrolled. Switching for the first time to a tab reopened
-  with its workspace no longer sends a file shorter than where the previous tab
-  was scrolled to its end, nor makes it forget the place it was saved at.
+  previous tab was scrolled. A tab reopened with its workspace now opens at the
+  place it was saved at, also when the editor was hidden at the time (behind a
+  diff, or with the Files column collapsed) and when you switch away from it
+  at once. Before, a file shorter than where the previous tab was scrolled
+  opened at its end and forgot that place, and a tab could open at its top.
   (#766)
 
 - Workspace search now works in a folder whose `.gitignore` or other ignore file

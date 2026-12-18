@@ -892,6 +892,66 @@ describe('useWorkspacePersistence', () => {
     expect(useIDEStore.getState().dirtyPaths.has('/ws')).toBe(true);
   });
 
+  // A tab shown while the others still load would be cached by the editor at
+  // the top before its saved offset arrives, and keep that place (#766).
+  it('opens the tabs, their saved offsets and the active tab together, once every file is read', async () => {
+    mockLoadWorkspaceState.mockResolvedValueOnce({
+      workspacePath: '/ws',
+      workspaceName: 'ws',
+      layout: null,
+      editor: {
+        activeFilePath: '/ws/b.ts',
+        openFiles: [
+          { path: '/ws/a.ts', scrollTop: 325, cursorLine: 0, cursorColumn: 0 },
+          { path: '/ws/b.ts', scrollTop: 0, cursorLine: 0, cursorColumn: 0 },
+        ],
+      },
+      explorer: { expandedPaths: [], rootExpanded: true },
+      activeSidebar: 'explorer',
+      hiddenProfileIds: [],
+    });
+    const file = (content: string) => ({
+      content,
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      size: content.length,
+      isBinary: false,
+    });
+    let answerB!: (value: unknown) => void;
+    const readB = new Promise((resolve) => {
+      answerB = resolve;
+    });
+    mockReadFile.mockImplementation((path: string) =>
+      path === '/ws/b.ts' ? readB : Promise.resolve(file('a'))
+    );
+    useIDEStore.setState({
+      workspace: { name: 'ws', path: '/ws' },
+      directoryTree: [],
+      isLoadingTree: false,
+    });
+    // Every state the editor could render: a.ts never open without its offset.
+    const withoutOffset: string[] = [];
+    const unsubscribe = useIDEStore.subscribe((state) => {
+      const a = state.openFiles.find((f) => f.path === '/ws/a.ts');
+      if (a && state.scrollPositions[a.id] !== 325) withoutOffset.push(a.id);
+    });
+
+    renderHook(() => useWorkspacePersistence());
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/b.ts'));
+    await act(async () => {});
+    expect(useIDEStore.getState().openFiles).toEqual([]);
+
+    await act(async () => answerB(file('b')));
+    await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+    unsubscribe();
+
+    const state = useIDEStore.getState();
+    expect(state.openFiles.map((f) => f.path)).toEqual(['/ws/a.ts', '/ws/b.ts']);
+    expect(state.activeFileId).toBe('/ws/b.ts');
+    expect(state.scrollPositions['/ws/a.ts']).toBe(325);
+    expect(withoutOffset).toEqual([]);
+  });
+
   // A disk read that has not answered (a hung network or FUSE mount) must not
   // hold the restore: tabs reopen and session saves resume while the tree
   // refresh is still waiting, and the refreshed listing lands when it does.

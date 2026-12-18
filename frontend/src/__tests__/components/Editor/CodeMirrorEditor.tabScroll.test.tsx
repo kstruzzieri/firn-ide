@@ -84,10 +84,29 @@ function simulateLayout(view: EditorView) {
     .mockImplementation(({ y }) => view.lineBlockAtHeight(y - view.documentTop).from);
 }
 
+// jsdom has no ResizeObserver; `resized` reports a size change to every one,
+// as a browser does when a hidden editor gets its box back.
+const resizeCallbacks = new Set<() => void>();
+class FakeResizeObserver {
+  private readonly fire: () => void;
+  constructor(callback: ResizeObserverCallback) {
+    this.fire = () => callback([], this as unknown as ResizeObserver);
+  }
+  observe() {
+    resizeCallbacks.add(this.fire);
+  }
+  unobserve() {}
+  disconnect() {
+    resizeCallbacks.delete(this.fire);
+  }
+}
+const resized = () => act(() => resizeCallbacks.forEach((fire) => fire()));
+
 // jsdom has no text geometry; real CodeMirror measures ranges between user events.
 beforeAll(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
+  globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
 });
 
 function file(id: string, content: string): EditorFile {
@@ -559,6 +578,100 @@ describe('a file opened for the first time', () => {
     // itself moves; the saved one was not applied over it.
     expect(useIDEStore.getState().scrollPositions['/w/b.ts']).toBe(165);
     expect(view.scrollDOM.scrollTop).not.toBe(325);
+  });
+
+  // Left before its saved offset's frame, it was never placed (#766). a.ts
+  // has the same saved offset, so nothing else re-applies b.ts's.
+  it('gets its saved offset on its next visit when it was left before the offset was applied', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/a.ts': 325, '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+
+    switchToTab(/b\.ts/);
+    switchToTab(/a\.ts/); // before b.ts's saved offset is applied
+    await frames();
+    expect(topLine(view)).toBe('line 233');
+
+    switchToTab(/b\.ts/);
+    await frames();
+    expect(view.scrollDOM.scrollTop).toBe(325);
+    expect(useIDEStore.getState().scrollPositions['/w/b.ts']).toBe(325);
+  });
+
+  // Hidden, the scroller ignores the offset; it is applied once it has a box.
+  it('gets its saved offset when a diff put in front of it before its frame is closed', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+
+    switchToTab(/b\.ts/);
+    showDiff();
+    await frames();
+    expect(view.contentDOM).not.toBeVisible();
+
+    switchToTab(/b\.ts/);
+    resized();
+    await frames();
+    expect(view.contentDOM).toBeVisible();
+    expect(view.scrollDOM.scrollTop).toBe(325);
+  });
+
+  // A workspace reopened with the Files column collapsed mounts the editor
+  // hidden, though the editor itself counts as shown.
+  it('gets its saved offset when the editor starts hidden and is shown later', async () => {
+    useIDEStore.setState({
+      openFiles: [
+        file(
+          '/w/a.ts',
+          lines(1000, (n) => `line ${n}`)
+        ),
+        file('/w/b.ts', 'beta'),
+      ],
+      editorWordWrap: true,
+      scrollPositions: { '/w/a.ts': 325 },
+    });
+    const column = document.body.appendChild(document.createElement('div'));
+    column.style.display = 'none';
+    const { container } = render(<Editor />, { container: column });
+    const view = getView(container);
+    simulateLayout(view);
+    await frames();
+
+    column.style.display = '';
+    resized();
+    await frames();
+    expect(view.scrollDOM.scrollTop).toBe(325);
+    column.remove();
+  });
+
+  it('starts at its top when it comes up while the Files column is collapsed', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}`),
+      true,
+      lines(1000, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 233);
+    // The render container stands in for the Files column.
+    const column = view.dom.closest('body > div') as HTMLElement;
+
+    column.style.display = 'none';
+    // Its tabs are hidden too; a search result or the palette switches files.
+    act(() => useIDEStore.getState().setActiveFile('/w/b.ts'));
+    await frames();
+    column.style.display = '';
+    resized();
+    await frames();
+
+    expect(view.scrollDOM.scrollTop).toBe(0);
+    expect(topLine(view)).toBe('b 1');
   });
 
   // The move to the top is saved as the file's offset, which must not turn

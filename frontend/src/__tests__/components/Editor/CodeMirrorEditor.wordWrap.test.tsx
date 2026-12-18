@@ -217,6 +217,8 @@ describe('editor word wrap', () => {
 
   it('opens a new file at its left edge', () => {
     const { container } = render(<Editor />);
+    // The editor sets offsets only on a scroller with a box (#766).
+    Object.defineProperty(getView(container).scrollDOM, 'clientHeight', { value: 400 });
     getView(container).scrollDOM.scrollLeft = 240;
     act(() => switchToTab(/b\.ts/));
     expect(getView(container).scrollDOM.scrollLeft).toBe(0);

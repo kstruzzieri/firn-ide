@@ -43,8 +43,11 @@ import styles from './CodeMirrorEditor.module.css';
 
 interface CachedTab {
   state: EditorState;
-  /** Line and offsets CodeMirror reapplies after measuring the restored file (#766). */
-  scroll: ReturnType<EditorView['scrollSnapshot']>;
+  /**
+   * Line and offsets CodeMirror reapplies after measuring the restored file
+   * (#766). Null when the tab was left before its saved offset was applied.
+   */
+  scroll: ReturnType<EditorView['scrollSnapshot']> | null;
   /** The sideways offset in the snapshot, set again once the lines around it are drawn. */
   scrollLeft: number;
   anchor: ReturnType<typeof wordWrapAnchor>;
@@ -179,14 +182,50 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     const switchCount = switchCountRef.current;
     initialScrollSwitchRef.current = switchCount;
     requestAnimationFrame(() => {
+      const view = editorRef.current;
       // Not once the reader has scrolled, nor after a switch away.
-      if (!editorRef.current || initialScrollSwitchRef.current !== switchCount) return;
+      if (!view || initialScrollSwitchRef.current !== switchCount) return;
       if (switchCountRef.current !== switchCount) return;
+      // Hidden, the scroller would ignore it: settleScroll retries once shown.
+      if (view.scrollDOM.clientHeight === 0) return;
       initialScrollSwitchRef.current = -1;
-      editorRef.current.scrollDOM.scrollTop = initialScrollTop;
+      // Measure first: on line heights CodeMirror has only estimated, the
+      // offset would land on another line, which it then keeps on top.
+      view.requestMeasure();
+      view.lineBlockAtHeight(0);
+      view.scrollDOM.scrollTop = initialScrollTop;
       hasAppliedInitialScrollRef.current = true;
     });
   }, [initialScrollTop]);
+
+  // Set the scroller up for the file just switched to, once it has a box:
+  // hidden (behind a diff, or in a collapsed Files column) it ignores offsets
+  // and gets its old ones back when shown (#766). Called after the switch, when
+  // the editor is shown, and when the scroller is resized. A ref, so the
+  // mount-time ResizeObserver always calls the current one.
+  const settleScrollRef = useRef(() => {});
+  settleScrollRef.current = () => {
+    const view = editorRef.current;
+    if (!view || view.scrollDOM.clientHeight === 0) return;
+    // A saved offset whose frame found the scroller hidden.
+    if (initialScrollSwitchRef.current === switchCountRef.current) applyInitialScroll();
+    const pending = pendingScrollRef.current;
+    if (!pending) return;
+    pendingScrollRef.current = null;
+    view.scrollDOM.scrollTop = 0;
+    if (pending.left === undefined) return;
+    // Starting from the top, CodeMirror can apply a restored tab's snapshot
+    // before it draws a wide line further down the view, and the browser then
+    // clamps the sideways offset. Run the measure now, which applies the
+    // snapshot and draws the lines around it, then set the offset.
+    if (pending.left > 0) {
+      // Request one in case CodeMirror spent its last measure while hidden;
+      // lineBlockAtHeight then runs it at once.
+      view.requestMeasure();
+      view.lineBlockAtHeight(0);
+    }
+    view.scrollDOM.scrollLeft = pending.left;
+  };
 
   // Create the single editor view once. It persists across tab switches; the
   // switch effect below swaps EditorState in place so undo history survives.
@@ -241,8 +280,15 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     view.scrollDOM.addEventListener('scroll', handleScroll);
     view.scrollDOM.addEventListener('wheel', cancelInitialScroll);
     view.scrollDOM.addEventListener('pointerdown', cancelInitialScroll);
+    // A collapsed Files column hides the editor while it still counts as shown.
+    const resizeObserver =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => settleScrollRef.current());
+    resizeObserver?.observe(view.scrollDOM);
 
     return () => {
+      resizeObserver?.disconnect();
       view.contentDOM.removeEventListener('focus', handleFocusEvent);
       view.contentDOM.removeEventListener('blur', handleBlurEvent);
       view.scrollDOM.removeEventListener('scroll', handleScroll);
@@ -264,6 +310,8 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
 
     const prevFileId = prevFileIdRef.current;
     if (prevFileId === fileId) return; // mount already shows this file
+    // Left before its saved offset was applied, the tab was never placed.
+    const unplaced = initialScrollSwitchRef.current === switchCountRef.current;
     switchCountRef.current += 1;
 
     if (prevFileId !== undefined) {
@@ -272,9 +320,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const anchor = wordWrapAnchor(view);
       stateCacheRef.current.set(prevFileId, {
         state: view.state,
-        scroll: view.scrollSnapshot(),
+        scroll: unplaced ? null : view.scrollSnapshot(),
         scrollLeft: view.scrollDOM.scrollLeft,
-        anchor,
+        anchor: unplaced ? null : anchor,
       });
     }
 
@@ -293,14 +341,16 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // top: right after it scrolls there, CodeMirror re-anchors to the offset
       // the scroller had before (the last tab's) as wrapped lines settle their
       // height, and line 1 is the one anchor that never moves.
-      const restore =
-        useIDEStore.getState().pendingEditorNavigation?.fileId === fileId
-          ? null
-          : (wrapChanged && cached.anchor) || cached.scroll;
+      const navigating = useIDEStore.getState().pendingEditorNavigation?.fileId === fileId;
+      const restore = navigating ? null : (wrapChanged && cached.anchor) || cached.scroll;
       if (restore) view.dispatch({ effects: restore });
+      // A tab never placed gets its saved offset now, as on a first visit.
+      const placeNow = !navigating && !cached.scroll;
       pendingScrollRef.current = restore
         ? { left: restore === cached.scroll ? cached.scrollLeft : undefined }
-        : null;
+        : placeNow
+          ? { left: 0 }
+          : null;
 
       // External reload while this tab was inactive: bring doc up to date
       // without touching undo history. CM maps the restored selection through
@@ -314,7 +364,8 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
       // Restored state already carries selection/scroll; suppress initial apply.
       hasAppliedInitialCursorRef.current = true;
-      hasAppliedInitialScrollRef.current = true;
+      hasAppliedInitialScrollRef.current = !placeNow;
+      if (placeNow) applyInitialScroll();
     } else {
       view.setState(
         EditorState.create({
@@ -348,27 +399,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileId]);
 
-  // Set the scroller up for the file just switched to, once it is visible: a
-  // file can come up behind a diff, where the scroller ignores offsets and gets
-  // the last tab's back when it is shown. Runs right after the switch effect.
+  // Runs right after the switch effect, and when a diff in front is closed.
   useEffect(() => {
-    const view = editorRef.current;
-    const pending = pendingScrollRef.current;
-    if (!visible || !view || !pending) return;
-    pendingScrollRef.current = null;
-    view.scrollDOM.scrollTop = 0;
-    if (pending.left === undefined) return;
-    // Starting from the top, CodeMirror can apply a restored tab's snapshot
-    // before it draws a wide line further down the view, and the browser then
-    // clamps the sideways offset. Run the measure now, which applies the
-    // snapshot and draws the lines around it, then set the offset.
-    if (pending.left > 0) {
-      // Request one in case CodeMirror spent its last measure while hidden;
-      // lineBlockAtHeight then runs it at once.
-      view.requestMeasure();
-      view.lineBlockAtHeight(0);
-    }
-    view.scrollDOM.scrollLeft = pending.left;
+    if (visible) settleScrollRef.current();
   }, [fileId, visible]);
 
   // Focus after the file state is installed and its pane is visible. Seeding

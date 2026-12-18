@@ -282,6 +282,10 @@ async function restoreWorkspaceState(
 
     // Restore open files
     if (state.editor?.openFiles?.length) {
+      // Read every file before opening any. Opening one shows it, and a tab
+      // shown before its saved offset arrives is cached by the editor at the
+      // top and keeps that place (#766).
+      const restoredFiles: ReturnType<typeof createEditorFile>[] = [];
       const scrollPositions: Record<string, number> = {};
       const cursorPositions: Record<string, { line: number; column: number }> = {};
 
@@ -300,10 +304,10 @@ async function restoreWorkspaceState(
           if (fileContent.isBinary) continue;
 
           const editorFile = createEditorFile(fileState.path, fileContent);
-          store.openFile(editorFile);
+          restoredFiles.push(editorFile);
 
           // Use the normalized file ID for view-state keys so they match
-          // the ID that openFile stored (important on Windows where
+          // the ID that openFile will store (important on Windows where
           // createEditorFile normalizes c:/... -> C:\...).
           const fileId = editorFile.id;
           if (fileState.scrollTop > 0) {
@@ -327,11 +331,14 @@ async function restoreWorkspaceState(
 
       if (signal.aborted) return;
 
-      // Apply saved view state in bulk
+      // Saved view state first, then the tabs and the active tab, in one
+      // synchronous pass: no tab is ever open without its saved offset, and
+      // the editor renders once, with the final active tab.
       useIDEStore.setState((prev) => ({
         scrollPositions: { ...prev.scrollPositions, ...scrollPositions },
         cursorPositions: { ...prev.cursorPositions, ...cursorPositions },
       }));
+      for (const editorFile of restoredFiles) store.openFile(editorFile);
 
       // Set active file (only if it was successfully opened).
       // Compare with pathsReferToSameFile since the saved activeFilePath may
