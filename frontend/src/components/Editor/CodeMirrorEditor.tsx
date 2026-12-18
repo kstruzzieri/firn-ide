@@ -38,6 +38,7 @@ import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
 import type { LSPServerStatus } from '../../stores/lspStore';
 import { LSPSetupCard } from './LSPSetupCard';
 import { filePathToURI } from '../../utils/lspUri';
+import { editorIntentMayTakeFocus, type EditorIntent } from '../../utils/editorIntent';
 import { lspFamilyForFile } from '../../utils/lspLanguageId';
 import styles from './CodeMirrorEditor.module.css';
 
@@ -48,13 +49,21 @@ interface CachedTab {
   anchor: ReturnType<typeof wordWrapAnchor>;
 }
 
+/** A tab click asking the editor of `fileId` to take focus. */
+export interface EditorFocusRequest {
+  fileId: string;
+  intent: EditorIntent;
+}
+
 interface CodeMirrorEditorProps {
   /** Unique identifier for the file */
   fileId: string;
   /** False while a diff, merge or configuration tab covers the file. */
   visible?: boolean;
-  /** Changed only by explicit file-tab clicks, not passive file selection. */
-  focusRevision?: number;
+  /** Set only by pointer file-tab clicks, not passive file selection. */
+  focusRequest?: EditorFocusRequest | null;
+  /** Called with the request once this editor has handled it. */
+  onFocusRequestDone?: (request: EditorFocusRequest) => void;
   /** Filename used for language detection */
   filename: string;
   /** Initial content of the file */
@@ -92,7 +101,8 @@ interface CodeMirrorEditorProps {
 export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   fileId,
   visible = true,
-  focusRevision = 0,
+  focusRequest = null,
+  onFocusRequestDone,
   filename,
   content,
   readOnly = false,
@@ -110,7 +120,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
 }: CodeMirrorEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorView | null>(null);
-  const consumedFocusRevision = useRef(focusRevision);
   const fileIdRef = useRef(fileId);
   const hasAppliedInitialCursorRef = useRef(false);
   const hasAppliedInitialScrollRef = useRef(false);
@@ -307,13 +316,17 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileId]);
 
-  // Focus after the file state is installed and its pane is visible. Seeding
-  // the consumed revision on mount prevents replaying an old tab click.
+  // Focus after the file state is installed and its pane is visible, including
+  // in an editor the click itself mounted (#772). The parent holds the request
+  // until it is done, so StrictMode's replayed mount sees it too and focuses
+  // the view that survives. Only the newest intent focuses, and only while
+  // focus is still where the click left it (or nowhere), so a request handled
+  // late cannot pull focus out of a control the user moved to.
   useEffect(() => {
-    if (consumedFocusRevision.current === focusRevision) return;
-    consumedFocusRevision.current = focusRevision;
-    editorRef.current?.focus();
-  }, [focusRevision]);
+    if (!focusRequest || focusRequest.fileId !== fileId) return;
+    if (editorIntentMayTakeFocus(focusRequest.intent)) editorRef.current?.focus();
+    onFocusRequestDone?.(focusRequest);
+  }, [focusRequest, fileId, onFocusRequestDone]);
 
   // Language chunks load independently of state construction. The same view
   // serves every tab, so each effect generation must reject late results.

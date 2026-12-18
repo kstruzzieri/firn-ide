@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { StrictMode } from 'react';
 import { render, renderHook, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { cssRule } from './helpers/cssRule';
 import { useIDEStore } from '../stores/ideStore';
@@ -721,6 +722,24 @@ describe('Editor tab strip overflow (#406)', () => {
     useIDEStore.setState({ openFiles: files, activeFileId: 'f0' });
     return render(<Editor />);
   }
+
+  // A workspace restore publishes its tabs before it activates one (#772); a
+  // read that hangs must not leave the strip out of keyboard reach.
+  it("with tabs open and none active, the first tab is the strip's tab stop", () => {
+    useIDEStore.setState({
+      openFiles: [openFile('f0', 'file0.ts'), openFile('f1', 'file1.ts')],
+      activeFileId: null,
+    });
+    render(
+      <StrictMode>
+        <Editor />
+      </StrictMode>
+    );
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.getAttribute('tabindex'))).toEqual(['0', '-1']);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'false');
+  });
 
   it('shows no scroll control while every tab fits', () => {
     renderWithFiles(3);

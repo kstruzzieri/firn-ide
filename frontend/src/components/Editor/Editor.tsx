@@ -39,7 +39,7 @@ import {
   recordFilePick,
   takeBackgroundActivation,
 } from '../../utils/editorIntent';
-import { CodeMirrorEditor } from './CodeMirrorEditor';
+import { CodeMirrorEditor, type EditorFocusRequest } from './CodeMirrorEditor';
 import { GitDiffView } from './GitDiffView';
 import { MergeResolutionView } from './MergeResolutionView';
 import { useGitStore } from '../../stores/gitStore';
@@ -103,7 +103,12 @@ export function Editor() {
   // runs a moment later and yields if the user acted in between (#772).
   const restoreFocusAfterCloseRef = useRef<number | null>(null);
   const [mergeFinalizing, setMergeFinalizing] = useState(false);
-  const [fileFocusRevision, setFileFocusRevision] = useState(0);
+  // State, not a ref: StrictMode replays an editor's mount effects, and the
+  // replay must see the request too. The editor hands it back once handled.
+  const [fileFocusRequest, setFileFocusRequest] = useState<EditorFocusRequest | null>(null);
+  const finishFileFocusRequest = useCallback((request: EditorFocusRequest) => {
+    setFileFocusRequest((current) => (current === request ? null : current));
+  }, []);
 
   // Handle content changes from the editor
   const handleContentChange = useCallback(
@@ -421,10 +426,13 @@ export function Editor() {
           }}
         >
           <div className={styles.tabRow}>
-            {openFiles.map((file) => {
+            {openFiles.map((file, index) => {
               // A focused diff tab owns the active state, so the file tab it was
               // opened from doesn't also read as active.
               const isActive = file.id === activeFile?.id && showFile;
+              // With no tab selected (a workspace restore still reading files,
+              // #772) the first tab is the strip's tab stop.
+              const isTabStop = isActive || (!selectedTabId && index === 0);
               const languageName = getLanguageName(file.name);
               const owner = resolveWorkspace(file.path);
 
@@ -445,15 +453,15 @@ export function Editor() {
                   style={tabAccentStyle(owner)}
                   title={`${file.path}\n${languageName}`}
                   onClick={() => {
-                    activateFileTab();
-                    setFileFocusRevision((revision) => revision + 1);
+                    const intent = activateFileTab();
+                    setFileFocusRequest({ fileId: file.id, intent });
                   }}
                 >
                   <div
                     id={editorTabId(file.id)}
                     className={styles.tabTarget}
                     role="tab"
-                    tabIndex={isActive ? 0 : -1}
+                    tabIndex={isTabStop ? 0 : -1}
                     aria-selected={isActive}
                     aria-controls="editor-tabpanel"
                     onKeyDown={(event) => handleTabKeyDown(event, activateFileTab)}
@@ -654,7 +662,8 @@ export function Editor() {
             <CodeMirrorEditor
               fileId={activeFile.id}
               visible={showFile}
-              focusRevision={fileFocusRevision}
+              focusRequest={fileFocusRequest}
+              onFocusRequestDone={finishFileFocusRequest}
               filename={activeFile.name}
               content={activeFile.content || ''}
               openFileIds={openFiles.map((f) => f.id)}
