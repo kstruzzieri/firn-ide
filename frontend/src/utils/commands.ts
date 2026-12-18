@@ -21,6 +21,7 @@ import { focusConfigTab } from './editorSurface';
 import { startProfile, restartProfile } from './profileActions';
 import { resolveEffectiveRunTargetId } from './resolveEffectiveRunTarget';
 import { getVisualState } from './visualState';
+import { isMac } from './platform';
 
 export interface Command {
   id: string;
@@ -397,6 +398,15 @@ export const createCommands = (openFolder: () => void): Command[] => [
     keywords: ['symbols', 'outline'],
     shortcut: '⌘⇧Y',
     run: () => showSidebarView('structure'),
+  },
+  {
+    id: 'toggle-word-wrap',
+    title: 'Editor: Toggle Word Wrap',
+    keywords: ['wrap', 'word wrap', 'line wrap', 'soft wrap', 'long lines'],
+    // Bound in the editor's keymap (#619): Alt+Z, or Cmd+Option+Z on macOS,
+    // where Option+Z types a character.
+    shortcut: isMac() ? '⌘⌥Z' : '⌥Z',
+    run: () => useIDEStore.getState().toggleEditorWordWrap(),
   },
   {
     id: 'navigate-back',

@@ -30,6 +30,8 @@ export {
 export {
   createEditorExtensions,
   applyEditorTheme,
+  applyEditorWordWrap,
+  wordWrapOf,
   getLanguageName,
   languageCompartment,
   themeCompartment,

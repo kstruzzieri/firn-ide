@@ -115,6 +115,8 @@ jest.mock('../../../components/Editor/codemirror', () => {
     loadLanguageSupport: mockLoadLanguageSupport,
     createEditorExtensions: mockCreateEditorExtensions,
     applyEditorTheme: jest.fn(),
+    applyEditorWordWrap: jest.fn(),
+    wordWrapOf: jest.fn(() => true),
     reconfigureCompletion: mockReconfigureCompletion,
     reconfigureHover: mockReconfigureHover,
     resetCompletion: mockResetCompletion,

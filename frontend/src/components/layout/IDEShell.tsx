@@ -106,6 +106,7 @@ export function IDEShell({
   const isGolemPanelCollapsed = useIsGolemPanelCollapsed();
   const isFilesPanelCollapsed = useIsFilesPanelCollapsed();
   const centerLayoutRevision = useIDEStore((s) => s.centerLayoutRevision);
+  const editorWordWrap = useIDEStore((s) => s.editorWordWrap);
   // Visual ownership, not the saved mode: the shared selector, so the shell,
   // the Files bar and the commands can never disagree about who owns the view.
   const golemUndocked = useGolemStore(selectGolemUndocked);
@@ -537,6 +538,7 @@ export function IDEShell({
     session: sessionKey,
     revision: centerLayoutRevision,
     undocked: center.undocked,
+    wordWrap: editorWordWrap,
   });
 
   useEffect(() => {
@@ -550,6 +552,7 @@ export function IDEShell({
       session: sessionKey,
       revision: centerLayoutRevision,
       undocked: center.undocked,
+      wordWrap: editorWordWrap,
     };
     announced.current = next;
     // A restore is not a change the user just made — and it lands a render
@@ -578,6 +581,11 @@ export function IDEShell({
       if (previous[panel] === next[panel]) continue;
       parts.push(`${CENTER_LABEL[panel]} panel ${next[panel] ? 'collapsed' : 'expanded'}.`);
     }
+    // #619: wrapping shows nothing a screen reader reports, and the shortcut
+    // leaves focus in the editor.
+    if (previous.wordWrap !== next.wordWrap) {
+      parts.push(`Word wrap ${next.wordWrap ? 'on' : 'off'}.`);
+    }
     if (parts.length && announcerRef.current) {
       announcerRef.current.textContent = parts.join(' ');
     }
@@ -588,6 +596,7 @@ export function IDEShell({
     center.undocked,
     sessionKey,
     centerLayoutRevision,
+    editorWordWrap,
     golemRestorePending,
     golemWindowPhase,
   ]);

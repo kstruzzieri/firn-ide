@@ -17,6 +17,8 @@ import {
   EditorState,
   createEditorExtensions,
   applyEditorTheme,
+  applyEditorWordWrap,
+  wordWrapOf,
   languageCompartment,
   loadLanguageSupport,
   completionCompartment,
@@ -170,6 +172,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
           readOnly,
           tabSize,
           syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
+          wordWrap: useIDEStore.getState().editorWordWrap,
           onChange: handleContentChange,
           onCursorChange,
         }),
@@ -238,6 +241,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // The cached state baked in whatever theme was live when cached; the
       // live-theme subscription only updates the active view, so re-theme now.
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
+      // Word wrap likewise (#619).
+      const wordWrap = useIDEStore.getState().editorWordWrap;
+      if (wordWrapOf(view.state) !== wordWrap) applyEditorWordWrap(view, wordWrap);
       // A pending navigation for this file (e.g. clicking a search result for a
       // file that is already open in a background tab) must own the viewport.
       // Restoring the tab's remembered scroll here would override the jump — the
@@ -265,6 +271,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
             readOnly,
             tabSize,
             syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
+            wordWrap: useIDEStore.getState().editorWordWrap,
             onChange: handleContentChange,
             onCursorChange,
           }),
@@ -377,16 +384,23 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     return cancel;
   }, [fileId]);
 
-  // Live-swap the editor theme when the global syntax theme changes. The initial
-  // theme is baked in by createEditorExtensions, so we only handle later changes.
+  // Live-swap the editor theme and word wrap when their global settings change.
+  // The initial values are baked in by createEditorExtensions, so we only handle
+  // later changes. CodeMirror keeps the top visible line in place across the
+  // wrap change.
   useEffect(() => {
     let prev = useIDEStore.getState().editorSyntaxTheme;
+    let prevWordWrap = useIDEStore.getState().editorWordWrap;
     return useIDEStore.subscribe((state) => {
-      const next = state.editorSyntaxTheme;
-      if (next === prev) return;
-      prev = next;
       const currentView = editorRef.current;
-      if (currentView) applyEditorTheme(currentView, next);
+      if (state.editorSyntaxTheme !== prev) {
+        prev = state.editorSyntaxTheme;
+        if (currentView) applyEditorTheme(currentView, prev);
+      }
+      if (state.editorWordWrap !== prevWordWrap) {
+        prevWordWrap = state.editorWordWrap;
+        if (currentView) applyEditorWordWrap(currentView, prevWordWrap);
+      }
     });
   }, []);
 

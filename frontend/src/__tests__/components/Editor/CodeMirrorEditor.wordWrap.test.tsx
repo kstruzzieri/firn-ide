@@ -1,0 +1,119 @@
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
+import { Editor } from '../../../components/Editor';
+import { useIDEStore, type EditorFile } from '../../../stores/ideStore';
+import { useGitStore } from '../../../stores/gitStore';
+
+jest.mock('../../../wails/bindings', () => ({
+  OpenFolderDialog: jest.fn(),
+  ListRecentWorkspaces: jest.fn(() => Promise.resolve([])),
+}));
+jest.mock('../../../wails/runtime', () => ({ WindowSetTitle: jest.fn() }));
+jest.mock('../../../components/Editor/GitDiffView', () => ({
+  GitDiffView: () => <button>Diff control</button>,
+}));
+
+// jsdom has no text geometry; real CodeMirror measures ranges between user events.
+beforeAll(() => {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+});
+
+function file(id: string, content: string): EditorFile {
+  return {
+    id,
+    path: id,
+    name: id.split('/').pop() ?? id,
+    content,
+    isModified: false,
+  } as EditorFile;
+}
+
+function getView(container: HTMLElement): EditorView {
+  const dom = container.querySelector('.cm-editor');
+  const view = dom ? EditorView.findFromDOM(dom as HTMLElement) : null;
+  if (!view) throw new Error('CodeMirror view not found');
+  return view;
+}
+
+const wraps = (view: EditorView) => view.contentDOM.classList.contains('cm-lineWrapping');
+const switchToTab = (name: RegExp) => fireEvent.click(screen.getByRole('tab', { name }));
+const toggleWrap = () => act(() => useIDEStore.getState().toggleEditorWordWrap());
+
+beforeEach(() => {
+  localStorage.clear();
+  useGitStore.setState({ diffSession: null, diffFocused: false });
+  useIDEStore.setState({
+    workspace: { name: 'w', path: '/w' },
+    openFiles: [file('/w/a.ts', 'alpha'), file('/w/b.ts', 'beta')],
+    activeFileId: '/w/a.ts',
+    recentWorkspaces: [],
+    scrollPositions: {},
+    cursorPositions: {},
+    editorWordWrap: true,
+  });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  localStorage.clear();
+});
+
+// #619: one global setting, followed live by the open editor and by every tab
+// the per-file state cache (#153) brings back.
+describe('editor word wrap', () => {
+  it('starts from the saved setting', () => {
+    useIDEStore.setState({ editorWordWrap: false });
+    const { container } = render(<Editor />);
+    expect(wraps(getView(container))).toBe(false);
+  });
+
+  it('follows the setting live without touching the document, selection or undo', () => {
+    const { container } = render(<Editor />);
+    const view = getView(container);
+    act(() => {
+      view.dispatch({ changes: { from: 5, insert: ' EDITED' }, userEvent: 'input.type' });
+      view.dispatch({ selection: { anchor: 1, head: 4 } });
+    });
+    const before = view.state;
+
+    toggleWrap();
+    expect(wraps(view)).toBe(false);
+    expect(view.state.doc).toBe(before.doc);
+    expect(view.state.selection.eq(before.selection)).toBe(true);
+
+    toggleWrap();
+    expect(wraps(view)).toBe(true);
+    act(() => {
+      undo(view);
+    });
+    expect(view.state.doc.toString()).toBe('alpha');
+  });
+
+  it('gives a tab restored from the cache the current setting, with its history intact', () => {
+    const { container } = render(<Editor />);
+    let view = getView(container);
+    act(() => {
+      view.dispatch({ changes: { from: 5, insert: '!' }, userEvent: 'input.type' });
+    });
+
+    act(() => switchToTab(/b\.ts/));
+    toggleWrap();
+    act(() => switchToTab(/a\.ts/));
+
+    view = getView(container);
+    expect(wraps(view)).toBe(false);
+    act(() => {
+      undo(view);
+    });
+    expect(view.state.doc.toString()).toBe('alpha');
+  });
+
+  it('opens a file after the change with the current setting', () => {
+    const { container } = render(<Editor />);
+    toggleWrap();
+    act(() => switchToTab(/b\.ts/));
+    expect(wraps(getView(container))).toBe(false);
+  });
+});

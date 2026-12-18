@@ -1,7 +1,12 @@
 import { useMemo } from 'react';
 import styles from './StatusBar.module.css';
 import { StatusBranchIcon, CheckIcon, AlertCircleIcon } from '../icons';
-import { useActiveFile, useCursorPosition } from '../../stores/ideStore';
+import {
+  useActiveFile,
+  useCursorPosition,
+  useEditorWordWrap,
+  useIDEStore,
+} from '../../stores/ideStore';
 import { useGitBranchInfo, useGitStore } from '../../stores/gitStore';
 import { useGolemStore } from '../../stores/golemStore';
 import { chatWorkspaceKey } from '../../golem/projection';
@@ -24,6 +29,7 @@ export function StatusBar() {
   } = useMemo(() => computeProblemsSeverityTotals(problems), [problems]);
   const activeFile = useActiveFile();
   const cursorPosition = useCursorPosition();
+  const wordWrap = useEditorWordWrap();
 
   // The git segment is a control, not a label: clicking the branch opens the
   // always-visible header branch switcher; the arrows push/pull directly.
@@ -85,6 +91,16 @@ export function StatusBar() {
           <>
             <span className={styles.item}>{activeFile.language || 'Plain Text'}</span>
             <span className={styles.item}>{activeFile.encoding || 'UTF-8'}</span>
+            <span className={styles.item}>
+              <button
+                type="button"
+                className={styles.segmentBtn}
+                onClick={() => useIDEStore.getState().toggleEditorWordWrap()}
+                title="Toggle word wrap"
+              >
+                Word Wrap: {wordWrap ? 'On' : 'Off'}
+              </button>
+            </span>
             <span className={styles.item}>
               Ln {cursorPosition.line}, Col {cursorPosition.column}
             </span>
