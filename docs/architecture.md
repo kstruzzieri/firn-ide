@@ -96,11 +96,13 @@ Data flows through the application in a unidirectional pattern:
 
 ### Example: Opening a File
 
-1. User clicks a file in `FileExplorer`
-2. Component calls `useIDEStore().openFile(fileData)`
-3. Zustand store updates `openFiles` and `activeFileId`
-4. `Editor` component re-renders with new file
-5. `ensureEditorFileOpen` reads file content from Go via Wails when needed
+1. User clicks a file in `FileExplorer`, or a search result, Problems entry or file reference in run output
+2. The component calls `ensureEditorFileOpen`, or `navigateToEditorLocation` for a jump to a line, which takes an intent ticket (`beginEditorIntent()`) synchronously, before its first await
+3. The helper flushes any pending write of the file, then reads it from Go via Wails (`ReadFile`), unless it is already open
+4. `openFile` adds the tab and activates it; if a newer user action overtook the ticket during the read, the tab opens in the background instead
+5. `Editor` re-renders, and CodeMirror applies the requested jump only while its ticket is still the newest, taking focus only if the user has not moved it elsewhere
+
+Any new entry point goes through these helpers, or calls `beginEditorIntent()` before its first await, and its async work checks `isEditorIntentCurrent` before switching the tab, revealing Files, scrolling or taking focus.
 
 ### Example: Workspace Search
 
