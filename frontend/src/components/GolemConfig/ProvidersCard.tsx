@@ -36,6 +36,7 @@ import styles from './GolemConfig.module.css';
 import { ProviderListing } from './ProviderListing';
 import { ProviderEditor } from './ProviderEditor';
 import { StatusText, type StatusTone } from './StatusText';
+import { useRemeasuredRows } from './useRemeasuredRows';
 
 /** [#318] The header row and every spanning cell's `aria-colspan` read this one list. */
 const COLUMNS: readonly Column[] = [
@@ -339,6 +340,8 @@ export function ProvidersCard({
     })),
   ];
 
+  const tableRef = useRemeasuredRows();
+
   /**
    * #435: a repaint (an Apply result, a background column refresh, Retry) can
    * take an API key action away while it holds focus. Focus would fall to
@@ -387,6 +390,7 @@ export function ProvidersCard({
           </p>
         ) : (
           <div
+            ref={tableRef}
             className={`${styles.table} ${styles.providerTable}`}
             role="table"
             aria-label="Providers"

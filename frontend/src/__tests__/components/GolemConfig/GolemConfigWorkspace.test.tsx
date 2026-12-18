@@ -308,6 +308,10 @@ describe('GolemConfig stylesheet', () => {
     expect(supports).toMatch(/\.row,\s*\.headRow \{[^}]*grid-template-columns: subgrid/s);
     expect(supports).toMatch(/\.headRow \{[^}]*position: static/s);
     expect(supports).toMatch(/\.recordLabel \{[^}]*display: none/s);
+    // [#748] With `auto` rows WebKit keeps a grouped row's height through a resize.
+    expect(supports.replace(/\/\*[\s\S]*?\*\//g, '')).toMatch(
+      /\.table,\s*\.noticeGroup,\s*\.editGroup \{\s*grid-auto-rows: max-content;\s*\}/
+    );
     expect(text).not.toMatch(/\.(identifier|useCase|providerCell) \{[^}]*white-space: nowrap/s);
     // Editing group outline and the three tones.
     expect(text).toMatch(/\.editGroup \{[^}]*border: 1px solid var\(--accent\)/s);

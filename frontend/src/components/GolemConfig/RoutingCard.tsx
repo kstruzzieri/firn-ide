@@ -18,7 +18,7 @@
  * illegal directly inside a row — has a legal home.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import {
   CAPABILITY_NAMES,
   type CapabilityName,
@@ -68,6 +68,7 @@ import { RouteEditor } from './RouteEditor';
 import { GOLEM_USE_CASE, missingSource } from './golemModel';
 import { roleChain, routeRowKey, routeUseCases } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
+import { useRemeasuredRows } from './useRemeasuredRows';
 
 /** [#318] Each table's header row and its spanning cells' `aria-colspan` read one list. */
 const ROUTE_COLUMNS: readonly Column[] = [
@@ -352,6 +353,9 @@ export function RoutingCard({
    * so the live region is the card's, mounted for the card's whole life.
    */
   const [announcement, setAnnouncement] = useState('');
+  const firnTableRef = useRemeasuredRows();
+  const otherTableRef = useRemeasuredRows();
+  const definedTableRef = useRemeasuredRows();
   /**
    * The row a jump just landed on, for ~1.4s (ruling 7), held as the change
    * identity `route:<useCase>` / `role:<role>`. [X11] Both namespaces flash, and a
@@ -1006,8 +1010,17 @@ export function RoutingCard({
   };
 
   /** [#490] One table per group; each row keeps its index among every use case. */
-  const table = (labelId: string, useCases: readonly string[]) => (
-    <div className={`${styles.table} ${styles.routeTable}`} role="table" aria-labelledby={labelId}>
+  const table = (
+    labelId: string,
+    useCases: readonly string[],
+    tableRef: RefObject<HTMLDivElement | null>
+  ) => (
+    <div
+      ref={tableRef}
+      className={`${styles.table} ${styles.routeTable}`}
+      role="table"
+      aria-labelledby={labelId}
+    >
       <HeadRow columns={ROUTE_COLUMNS} />
       {useCases.map((useCase) => renderRoute(useCase, allUseCases.indexOf(useCase)))}
     </div>
@@ -1050,11 +1063,11 @@ export function RoutingCard({
         <h4 id="golem-config-used-by-firn" className={styles.subgroup}>
           Used by Firn
         </h4>
-        {table('golem-config-used-by-firn', [GOLEM_USE_CASE])}
+        {table('golem-config-used-by-firn', [GOLEM_USE_CASE], firnTableRef)}
         <h4 id="golem-config-other-routes" className={styles.subgroup}>
           Other configured routes
         </h4>
-        {table('golem-config-other-routes', otherUseCases)}
+        {table('golem-config-other-routes', otherUseCases, otherTableRef)}
 
         {/* [W6] The legend, only while a row is reached or every row reads Modified
             under a replaced source — never for a lone unassign, which nothing here explains. */}
@@ -1081,6 +1094,7 @@ export function RoutingCard({
               Defined in the file but not routed to any use case — directly or through a fallback.
             </p>
             <div
+              ref={definedTableRef}
               className={`${styles.table} ${styles.definedTable}`}
               role="table"
               aria-labelledby="golem-config-defined-models"

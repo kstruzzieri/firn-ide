@@ -1994,3 +1994,40 @@ it('spans a route diagnostic and an open route editor across every header column
   await userEvent.click(screen.getByRole('button', { name: 'Edit route chat' }));
   expect(expectSpansMatchHeaders()).toBe(2);
 });
+
+// As in ProvidersCard.test.tsx (#748), for both route tables and the defined
+// models: a route's new provider name moves the columns every row shares.
+it('has the rows of every table measured again when a route changes', () => {
+  const card = (name: string) => (
+    <RoutingCard
+      routes={[{ useCase: 'chat', role: 'chat-role' }]}
+      models={[
+        { ...model, provider: name },
+        { ...model, role: 'spare', routedUseCases: [] },
+      ]}
+      providers={[{ ...provider, name }]}
+      draft={cleanDraft('0'.repeat(64))}
+      changes={[]}
+      rows={new Map()}
+      roleRows={new Map()}
+      selectorUseCases={new Map()}
+      routeReach={new Map()}
+      reachGroups={[]}
+      diagnostics={[]}
+      editable
+      onStage={() => {}}
+      onUnstagedChange={() => {}}
+    />
+  );
+  const { rerender } = render(card('hosted'));
+  const templates = () => screen.getAllByRole('table').map((table) => table.style.gridTemplateRows);
+  const before = templates();
+  rerender(card('hosted-in-europe'));
+  const after = templates();
+
+  expect(before).toHaveLength(3);
+  after.forEach((rows, index) => {
+    expect(rows).toMatch(/ max-content$/);
+    expect(rows).not.toBe(before[index]);
+  });
+});
