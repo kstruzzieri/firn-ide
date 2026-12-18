@@ -1,6 +1,7 @@
 import { useGitStore, type EditorFocus } from '../stores/gitStore';
 import { useGolemStore } from '../stores/golemStore';
 import { useIDEStore } from '../stores/ideStore';
+import { beginEditorIntent } from './editorIntent';
 
 /**
  * Every editor surface lives inside the Files column, which #271 lets the user
@@ -52,6 +53,9 @@ export function focusEditorSurface(focus: EditorFocus, options: { reveal?: boole
  * `openConfigTab` directly.
  */
 export function focusConfigTab(): void {
+  // Every entry point is the user picking this tab, so a file open still in
+  // flight must not land in front of it (#772).
+  beginEditorIntent();
   useGolemStore.getState().openConfigTab();
   useGitStore.getState().setEditorFocus('file');
   revealFiles();

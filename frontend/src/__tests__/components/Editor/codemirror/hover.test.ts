@@ -21,7 +21,14 @@ jest.mock('../../../../utils/lspDocumentSync', () => ({
   flushLSPDocumentChange: jest.fn(() => Promise.resolve(false)),
 }));
 
-import { LSPHover } from '../../../../wails/bindings';
+jest.mock('../../../../utils/editorNavigation', () => ({
+  navigateToEditorLocation: jest.fn(),
+}));
+
+import { LSPDefinition, LSPHover } from '../../../../wails/bindings';
+import { navigateToEditorLocation } from '../../../../utils/editorNavigation';
+import { beginEditorIntent, isEditorIntentCurrent } from '../../../../utils/editorIntent';
+import { useIDEStore } from '../../../../stores/ideStore';
 import { lsp } from '../../../../wails/bindings';
 import { CancellablePromise } from '../../../../wails/runtime';
 import { flushLSPDocumentChange } from '../../../../utils/lspDocumentSync';
@@ -79,6 +86,63 @@ describe('createLSPHoverSource', () => {
     );
 
     await expect(pending).resolves.toBeNull();
+  });
+});
+
+// #772: the tooltip's Go to Definition takes its intent at the click, so a
+// slow answer cannot jump after the user has done something else.
+describe('hover Go to Definition', () => {
+  const mockHover = LSPHover as jest.MockedFunction<typeof LSPHover>;
+
+  afterEach(() => {
+    useIDEStore.setState({ navigationHistory: [], navigationForward: [] });
+  });
+
+  async function clickGoToDefinition() {
+    mockHover.mockResolvedValue(
+      lsp.Hover.createFrom({
+        contents: encodeRawJSON({ kind: 'markdown', value: '```ts\nconst value: number\n```' }),
+      }) as never
+    );
+    let resolveDefinition!: (value: unknown) => void;
+    jest.mocked(LSPDefinition).mockReturnValue(
+      new Promise((resolve) => {
+        resolveDefinition = resolve;
+      }) as never
+    );
+    const { view } = createMutableEditorView('const value = 1');
+    const tooltip = await createLSPHoverSource('/project/src/file.ts')(view, 7);
+    const link = Array.from(tooltip!.create(view).dom.querySelectorAll('a')).find(
+      (a) => a.textContent === 'Go to Definition'
+    )!;
+    link.click();
+    return async () => {
+      resolveDefinition([
+        { uri: 'file:///project/src/target.ts', range: { start: { line: 1, character: 0 } } },
+      ]);
+      await new Promise((r) => setTimeout(r, 0));
+    };
+  }
+
+  it('jumps with the intent the click began', async () => {
+    const answer = await clickGoToDefinition();
+    await answer();
+
+    expect(navigateToEditorLocation).toHaveBeenCalledWith('/project/src/target.ts', 2, 1, {
+      intent: expect.objectContaining({ ticket: expect.any(Number) }),
+    });
+    const { intent } = jest.mocked(navigateToEditorLocation).mock.calls[0][3]!;
+    expect(isEditorIntentCurrent(intent!)).toBe(true);
+    expect(useIDEStore.getState().navigationHistory).toHaveLength(1);
+  });
+
+  it('a slow answer loses to a later intent', async () => {
+    const answer = await clickGoToDefinition();
+    beginEditorIntent();
+    await answer();
+
+    expect(navigateToEditorLocation).not.toHaveBeenCalled();
+    expect(useIDEStore.getState().navigationHistory).toEqual([]);
   });
 });
 

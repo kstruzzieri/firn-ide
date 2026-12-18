@@ -33,6 +33,7 @@ import { useGolemStore } from '../../stores/golemStore';
 import { formatShortcut, isMac } from '../../utils/platform';
 import { openWorkspaceByPath, shortenPath } from '../../utils/workspace';
 import { focusConfigTab, focusEditorSurface } from '../../utils/editorSurface';
+import { beginEditorIntent, currentEditorTicket, recordFilePick } from '../../utils/editorIntent';
 import { CodeMirrorEditor } from './CodeMirrorEditor';
 import { GitDiffView } from './GitDiffView';
 import { MergeResolutionView } from './MergeResolutionView';
@@ -93,7 +94,9 @@ export function Editor() {
   // a tap's compatibility mousedown, which is what focuses, comes after its
   // pointerup.
   const tabPressRef = useRef(false);
-  const restoreFocusAfterCloseRef = useRef(false);
+  // The intent ticket when a close asked for focus back, or null. The restore
+  // runs a moment later and yields if the user acted in between (#772).
+  const restoreFocusAfterCloseRef = useRef<number | null>(null);
   const [mergeFinalizing, setMergeFinalizing] = useState(false);
   const [fileFocusRevision, setFileFocusRevision] = useState(0);
 
@@ -232,18 +235,20 @@ export function Editor() {
       hadMergeSessionRef.current = false;
     }
     if (had && mergeSession === null && !mergeAdvancePending) {
-      restoreFocusAfterCloseRef.current = true;
+      restoreFocusAfterCloseRef.current = currentEditorTicket();
     }
   }, [mergeSession, mergeAdvancePending]);
 
   useEffect(() => {
-    if (!restoreFocusAfterCloseRef.current) return undefined;
+    if (restoreFocusAfterCloseRef.current === null) return undefined;
 
     // Closing an active file can also update diff focus in a following effect.
     // Wait for that state to settle, then focus the final selected tab or the
     // main landmark when the tablist became empty.
     const timeout = window.setTimeout(() => {
-      restoreFocusAfterCloseRef.current = false;
+      const closeTicket = restoreFocusAfterCloseRef.current;
+      restoreFocusAfterCloseRef.current = null;
+      if (closeTicket !== currentEditorTicket()) return;
       const selectedTab = editorRef.current?.querySelector<HTMLElement>(
         '[role="tab"][aria-selected="true"]'
       );
@@ -302,9 +307,16 @@ export function Editor() {
     if (hasUnsavedConfigWork()) focusConfigTab();
     void confirmConfigClose('close').then((proceed) => {
       if (!proceed) return;
-      restoreFocusAfterCloseRef.current = true;
+      restoreFocusAfterCloseRef.current = currentEditorTicket();
       useGolemStore.getState().closeConfigTab();
     });
+  };
+
+  // Picking a diff or merge tab is the user's newest action: a file open still
+  // reading must not land in front of it (#772).
+  const pickGitSurface = (surface: 'diff' | 'merge') => {
+    beginEditorIntent();
+    focusEditorSurface(surface);
   };
 
   // The first child of the editor root in both returns below, so the welcome
@@ -408,9 +420,14 @@ export function Editor() {
               const languageName = getLanguageName(file.name);
               const owner = resolveWorkspace(file.path);
 
+              // The pick takes a ticket, so an open still reading its file
+              // lands behind this tab, and a restore keeps it (#772).
               const activateFileTab = () => {
+                const intent = beginEditorIntent();
+                recordFilePick(intent, file.id);
                 focusEditorSurface('file');
                 setActiveFile(file.id);
+                return intent;
               };
 
               return (
@@ -443,7 +460,10 @@ export function Editor() {
                     className={styles.tabClose}
                     onClick={(e) => {
                       e.stopPropagation();
-                      restoreFocusAfterCloseRef.current = true;
+                      // Closing the tab in front picks the next one; closing
+                      // one behind it changes nothing the user sees.
+                      if (file.id === activeFileId) beginEditorIntent();
+                      restoreFocusAfterCloseRef.current = currentEditorTicket();
                       closeFile(file.id);
                     }}
                     aria-label={`Close ${file.name}`}
@@ -459,7 +479,7 @@ export function Editor() {
                 className={`${styles.tab} ${diffOwner ? styles.workspaceTab : ''} ${showDiff ? styles.active : ''}`}
                 style={tabAccentStyle(diffOwner)}
                 title={`${diffSession.path}\n${diffSession.left.label} ↔ ${diffSession.right.label}`}
-                onClick={() => focusEditorSurface('diff')}
+                onClick={() => pickGitSurface('diff')}
               >
                 <div
                   id="tab-git-diff"
@@ -468,7 +488,7 @@ export function Editor() {
                   tabIndex={showDiff ? 0 : -1}
                   aria-selected={showDiff}
                   aria-controls="editor-tabpanel"
-                  onKeyDown={(event) => handleTabKeyDown(event, () => focusEditorSurface('diff'))}
+                  onKeyDown={(event) => handleTabKeyDown(event, () => pickGitSurface('diff'))}
                 >
                   <GitBranchIcon className={styles.tabIcon} aria-hidden="true" />
                   <span className={styles.tabName}>{diffTabName(diffSession.path)} (diff)</span>
@@ -477,7 +497,7 @@ export function Editor() {
                   className={styles.tabClose}
                   onClick={(e) => {
                     e.stopPropagation();
-                    restoreFocusAfterCloseRef.current = true;
+                    restoreFocusAfterCloseRef.current = currentEditorTicket();
                     useGitStore.getState().closeDiff();
                   }}
                   aria-label="Close diff"
@@ -492,7 +512,7 @@ export function Editor() {
                 className={`${styles.tab} ${mergeOwner ? styles.workspaceTab : ''} ${showMerge ? styles.active : ''}`}
                 style={tabAccentStyle(mergeOwner)}
                 title={mergeSession.path}
-                onClick={() => focusEditorSurface('merge')}
+                onClick={() => pickGitSurface('merge')}
               >
                 <div
                   id="tab-merge-resolution"
@@ -501,7 +521,7 @@ export function Editor() {
                   tabIndex={showMerge ? 0 : -1}
                   aria-selected={showMerge}
                   aria-controls="editor-tabpanel"
-                  onKeyDown={(event) => handleTabKeyDown(event, () => focusEditorSurface('merge'))}
+                  onKeyDown={(event) => handleTabKeyDown(event, () => pickGitSurface('merge'))}
                 >
                   <GitBranchIcon className={styles.tabIcon} aria-hidden="true" />
                   <span className={styles.tabName}>{diffTabName(mergeSession.path)} (merge)</span>

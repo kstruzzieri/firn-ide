@@ -20,6 +20,7 @@ import { Prec, StateField, StateEffect } from '@codemirror/state';
 import { LSPDefinition } from '../../../wails/bindings';
 import { fileURIToPath } from '../../../utils/lspUri';
 import { navigateToEditorLocation } from '../../../utils/editorNavigation';
+import { beginEditorIntent, isEditorIntentCurrent } from '../../../utils/editorIntent';
 import { useIDEStore } from '../../../stores/ideStore';
 import { isMac } from '../../../utils/platform';
 import { flushLSPDocumentChange } from '../../../utils/lspDocumentSync';
@@ -55,6 +56,9 @@ function currentLocation(view: EditorView, filePath: string) {
 }
 
 async function triggerDefinition(view: EditorView, pos: number, filePath: string): Promise<void> {
+  // The keypress or click is the user's action, so the ticket is taken now,
+  // not when the language server answers.
+  const intent = beginEditorIntent();
   const line = view.state.doc.lineAt(pos);
   const lspLine = line.number - 1;
   const lspChar = pos - line.from;
@@ -72,6 +76,9 @@ async function triggerDefinition(view: EditorView, pos: number, filePath: string
   const loc = locations[0];
   const targetPath = fileURIToPath(loc.uri);
   if (!targetPath) return;
+  // The user did something else while the server answered: that wins, and a
+  // jump that never happens leaves no Back entry.
+  if (!isEditorIntentCurrent(intent)) return;
 
   // Push current position to history only after confirming a valid target exists,
   // so failed lookups don't pollute the back stack.
@@ -81,7 +88,9 @@ async function triggerDefinition(view: EditorView, pos: number, filePath: string
     column: pos - line.from + 1,
   });
 
-  navigateToEditorLocation(targetPath, loc.range.start.line + 1, loc.range.start.character + 1);
+  navigateToEditorLocation(targetPath, loc.range.start.line + 1, loc.range.start.character + 1, {
+    intent,
+  });
 }
 
 export function definitionExtensions(filePath: string) {

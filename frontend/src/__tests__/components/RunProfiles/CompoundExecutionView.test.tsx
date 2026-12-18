@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CompoundExecutionView } from '../../../components/RunProfiles/CompoundExecutionView';
 import { useIDEStore } from '../../../stores/ideStore';
+import { navigateToEditorLocation } from '../../../utils/editorNavigation';
 import type {
   CompoundRun,
   CompoundStep,
@@ -26,6 +27,10 @@ jest.mock('../../../components/RunOutput/SourceTimelineView', () => ({
       ))}
     </div>
   ),
+}));
+
+jest.mock('../../../utils/editorNavigation', () => ({
+  navigateToEditorLocation: jest.fn(() => Promise.resolve()),
 }));
 
 const stopMock = jest.fn().mockResolvedValue(undefined);
@@ -355,10 +360,9 @@ describe('CompoundExecutionView', () => {
     });
   });
 
-  it('jumps to the failure using the stored failed reference', () => {
-    const navigateMock = jest.fn();
-    useIDEStore.setState({ requestEditorNavigation: navigateMock });
-
+  // The failing file may not be open yet, so the jump has to open it, not
+  // only ask an open editor to scroll.
+  it('the run-group jump opens the file', () => {
     const steps = [
       makeStep({ idx: 0, state: 'success' }),
       makeStep({ idx: 1, state: 'failed', workingDir: 'backend' }),
@@ -375,7 +379,7 @@ describe('CompoundExecutionView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /jump to failure/i }));
 
-    expect(navigateMock).toHaveBeenCalledWith('/repo/backend/src/main.go', 42, 7);
+    expect(navigateToEditorLocation).toHaveBeenCalledWith('/repo/backend/src/main.go', 42, 7);
   });
 
   it('does not render the Jump to failure button without a failed reference', () => {

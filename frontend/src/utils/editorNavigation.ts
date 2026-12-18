@@ -141,10 +141,11 @@ export async function navigateToEditorLocation(
   // must do, since its id doesn't exist until it opens) loses the jump for an
   // already-open background tab — the file switches but the target line stays
   // off-screen. A not-yet-open file has no cached scroll, so ordering is moot
-  // there and the post-open request below covers it.
+  // there and the post-open request below covers it. A caller's intent that is
+  // already overtaken registers nothing: it would replace the newer jump.
   const existing = findOpenFile(toNativeLocalPath(path));
   let preRegisteredNavigation: EditorNavigationRequest | null = null;
-  if (existing && shouldApplyNavigation(options)) {
+  if (existing && isEditorIntentCurrent(intent) && shouldApplyNavigation(options)) {
     useIDEStore.getState().requestEditorNavigation(existing.id, line, column, intent);
     preRegisteredNavigation = useIDEStore.getState().pendingEditorNavigation;
   }

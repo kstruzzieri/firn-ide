@@ -605,6 +605,17 @@ describe('only the newest intent activates, jumps or takes focus', () => {
     expect(filePickSince(beforeOpenFile)).toBe('/test/c.ts');
   });
 
+  it('an already-overtaken intent never replaces a newer pending jump', async () => {
+    openTestFile('/test/a.ts');
+    const overtaken = beginEditorIntent();
+    await navigateToEditorLocation('/test/a.ts', 9, 1);
+    const newer = useIDEStore.getState().pendingEditorNavigation;
+
+    await navigateToEditorLocation('/test/a.ts', 2, 1, { intent: overtaken });
+
+    expect(useIDEStore.getState().pendingEditorNavigation).toBe(newer);
+  });
+
   it('a jump carries the intent that asked for it', async () => {
     openTestFile('/test/a.ts');
     await navigateToEditorLocation('/test/a.ts', 2, 1);
