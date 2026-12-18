@@ -185,6 +185,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier failure back. "Golem is working." is now read only when a run lasts
   half a second, so a quick answer or refusal is read on its own. (#732)
 
+- In the Golem chat, keyboard focus moves to the message box when the button
+  that has it goes away: Cancel, Not now, Allow & send, Retry, or Remove on a
+  queued message. That includes a Cancel that goes away because the answer
+  finished. Focus used to drop to the page as a whole. Focus you have already
+  moved elsewhere stays where it is. (#747)
+
 - A provider whose `cache_affinity` names a mode that does not exist, or that
   is set on an Ollama provider, is now named when the configuration is
   rejected. Setting `"cache_affinity": "none"` on an opencode.ai provider now

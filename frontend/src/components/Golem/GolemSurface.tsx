@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent,
 } from 'react';
 import Markdown, { type Components } from 'react-markdown';
@@ -1159,6 +1160,34 @@ export function GolemSurface({
     }
   }, [focusRevision, visible, frozen, composerPending, composerLocked, cause, view.refusalFocus]);
 
+  // [#747] Cancel, the approval buttons, Retry and Remove go away when they are
+  // pressed, or when the run ends by itself. WebKit then moves keyboard focus
+  // to the page and leaves it there, so the one that held it hands it to the
+  // message box. A read-only chat's box takes no focus: its transcript does,
+  // where an Enter still held down from the press does nothing. React reports
+  // no blur for a button its own commit removes, so one still recorded here
+  // held focus until it went away.
+  const leavingRef = useRef<HTMLButtonElement | null>(null);
+  const handsFocusOn = {
+    onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
+      leavingRef.current = event.currentTarget;
+    },
+    onBlur: (event: ReactFocusEvent<HTMLButtonElement>) => {
+      // Still the active element: the window lost focus, not the button.
+      if (document.activeElement !== event.currentTarget) leavingRef.current = null;
+    },
+  };
+  useLayoutEffect(() => {
+    const button = leavingRef.current;
+    // Frozen disables every button for a moment, and the message box with them.
+    if (!button || frozen || (button.isConnected && !button.disabled)) return;
+    leavingRef.current = null;
+    const active = document.activeElement;
+    const unclaimed = !active || active === document.body || active === button;
+    if (!visible || !unclaimed) return;
+    (composerRef.current?.disabled ? transcriptRef.current : composerRef.current)?.focus();
+  });
+
   // A hidden pane cannot be measured or scrolled, so becoming visible re-pins
   // the transcript to the newest row and re-fits the composer — without focus.
   useLayoutEffect(() => {
@@ -1234,6 +1263,9 @@ export function GolemSurface({
     // to the conversation.
     if (event.nativeEvent.isComposing) return;
     event.preventDefault();
+    // [#747] A held Enter can arrive here from the button that just handed its
+    // focus over; only a fresh press sends the draft.
+    if (event.repeat) return;
     send();
   };
 
@@ -1426,6 +1458,7 @@ export function GolemSurface({
               <button
                 type="button"
                 className={styles.backgroundLabel}
+                {...handsFocusOn}
                 // The phase is in the name because this strip is the only
                 // surface that reports a background run's phase at all.
                 aria-label={`Show the Golem run in ${place}, ${name}: ${run.phase}`}
@@ -1443,6 +1476,7 @@ export function GolemSurface({
                 <button
                   type="button"
                   className={styles.secondaryButton}
+                  {...handsFocusOn}
                   aria-label={`Cancel the Golem run in ${place}, ${name}`}
                   disabled={frozen}
                   onClick={() => cancel(run.identity.runId)}
@@ -1479,6 +1513,7 @@ export function GolemSurface({
             <button
               type="button"
               className={styles.primaryButton}
+              {...handsFocusOn}
               // Read-only: approving would send from a chat that cannot send.
               disabled={
                 frozen ||
@@ -1497,6 +1532,7 @@ export function GolemSurface({
             <button
               type="button"
               className={styles.secondaryButton}
+              {...handsFocusOn}
               disabled={
                 frozen || conversation?.runs[pending.identity.runId]?.phase !== 'needs-consent'
               }
@@ -1528,6 +1564,7 @@ export function GolemSurface({
           <button
             type="button"
             className={styles.secondaryButton}
+            {...handsFocusOn}
             aria-label={`Remove queued message ${index + 1}`}
             disabled={frozen || !writable}
             onClick={() => {
@@ -1566,6 +1603,7 @@ export function GolemSurface({
             <button
               type="button"
               className={`${styles.secondaryButton} ${styles.cancelButton}`}
+              {...handsFocusOn}
               aria-label="Cancel the current Golem run"
               disabled={frozen}
               onClick={() => cancel(activeRun.identity.runId)}
@@ -1578,6 +1616,7 @@ export function GolemSurface({
               ref={retryRef}
               type="button"
               className={styles.secondaryButton}
+              {...handsFocusOn}
               disabled={frozen || !writable}
               onClick={() => {
                 if (frozen || !writable || conversationId === null) return;
