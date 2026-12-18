@@ -376,10 +376,10 @@ async function restoreWorkspaceState(
             ? live.openFiles.find((f) => pathsReferToSameFile(f.id, activeFilePath))?.id
             : undefined) ?? restoredIds.findLast((id) => live.openFiles.some((f) => f.id === id));
         if (target && target !== live.activeFileId) {
-          // After any user action the tab joins behind the surface in front (a
-          // diff, merge or configuration tab they picked). With none since the
-          // restore began, the editor brings it in front of a surface left
-          // from before, as any activation does.
+          // After any user action since the restore began, the tab joins
+          // behind whatever surface is in front, picked or not. With none, the
+          // editor brings it in front of a surface left from before, as any
+          // activation does.
           if (currentEditorTicket() !== restoreTicket) markBackgroundActivation();
           store.setActiveFile(target);
         }

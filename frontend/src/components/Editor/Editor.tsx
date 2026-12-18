@@ -178,8 +178,8 @@ export function Editor() {
   useEffect(() => {
     if (prevActiveFileIdRef.current === activeFileId) return;
     prevActiveFileIdRef.current = activeFileId;
-    // A restore's activation made after the user picked a surface leaves that
-    // surface in front (#772).
+    // A restore's activation made after any user action since the restore
+    // began leaves whatever surface is in front where it is (#772).
     const background = takeBackgroundActivation();
     if (activeFileId && !background) {
       // Passive: this mirrors an activation someone else already performed (and

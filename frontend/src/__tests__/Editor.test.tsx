@@ -1332,7 +1332,9 @@ describe('a workspace restore and the tab in front (#772)', () => {
   }
 
   afterEach(() => {
-    jest.mocked(LoadWorkspaceState).mockReset();
+    // Back to the mock factory's answer: mockReset would leave it returning
+    // undefined, and mockClear would keep this describe's last restore.
+    jest.mocked(LoadWorkspaceState).mockImplementation(() => Promise.resolve(null) as never);
     useIDEStore.setState({ isRestoringWorkspace: false });
   });
 
