@@ -370,12 +370,10 @@ interface GitActions {
   setGeneratedBy: (generatedBy: GitState['generatedBy']) => void;
   probeAiAvailable: () => Promise<void>;
   requestBranchPopupFocus: () => void;
-  /** A focused open (the default) is the user's action: it takes `intent`, or
-   * begins one, and comes to the front only while that intent is the newest. */
   openDiff: (
     change: GitFileChange,
     context: DiffContext,
-    opts?: { focus?: boolean; intent?: EditorIntent }
+    opts?: { focus?: boolean }
   ) => Promise<void>;
   refreshOpenDiff: () => Promise<void>;
   closeDiff: () => void;
@@ -751,12 +749,13 @@ export const useGitStore = create<GitStore>()(
 
       openDiff: async (change, context, opts) => {
         const focus = opts?.focus ?? true;
-        // Taken at the click, before any await. A background refresh asks for
-        // no focus and takes no ticket, so it never overtakes the user (#772).
-        const intent = focus ? (opts?.intent ?? beginEditorIntent()) : null;
         const { root, status, epoch } = get();
         const repoRoot = status?.isRepo ? status.repoRoot : root;
         if (!repoRoot) return;
+        // Taken at the click, before any await, and after the refusal. A
+        // background refresh asks for no focus and takes no ticket, so it
+        // never overtakes the user (#772).
+        const intent = focus ? beginEditorIntent() : null;
         const requestRevision = ++diffRequestRevision;
         const untracked = classifyChange(change).untracked;
         if (focus) userDiffRequestsInFlight++;
@@ -945,6 +944,9 @@ export const useGitStore = create<GitStore>()(
           useIDEStore.getState().showToast('Close the current merge resolution first', 'info');
           return false;
         }
+        const { root, status, epoch } = get();
+        const repoRoot = status?.isRepo ? status.repoRoot : root;
+        if (!repoRoot) return false;
         // Taken at the click, before any await, and after the refusals: a
         // refused click changes nothing, so it must not push the action before
         // it into the background (#772). The queue advance, the one caller
@@ -955,9 +957,6 @@ export const useGitStore = create<GitStore>()(
           revealFilesColumn();
           return true;
         }
-        const { root, status, epoch } = get();
-        const repoRoot = status?.isRepo ? status.repoRoot : root;
-        if (!repoRoot) return false;
         const requestRevision = ++mergeRequestRevision;
         const isCurrent = () => get().epoch === epoch && requestRevision === mergeRequestRevision;
         const abs = joinRepoPath(repoRoot, path);

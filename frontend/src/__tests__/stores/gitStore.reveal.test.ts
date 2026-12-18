@@ -5,6 +5,7 @@ import {
   beginEditorIntent,
   currentEditorTicket,
   filesRevealedSince,
+  isEditorIntentCurrent,
 } from '../../utils/editorIntent';
 import { GitConflictState, GitFileAtRev, GitFileHunks, ReadFile } from '../../wails/bindings';
 import { CancellablePromise } from '../../wails/runtime';
@@ -282,5 +283,29 @@ describe('openMergeResolution reveal (#271 §6.3)', () => {
     expect(useGitStore.getState().mergeSession?.kind).toBe(kind);
     expect(useGitStore.getState().mergeFocused).toBe(false);
     expect(filesCollapsed()).toBe(true);
+  });
+});
+
+// #772: a refused open changes nothing on screen, so whatever the user did
+// before it is still their newest action.
+describe('opens refused for want of a repository', () => {
+  beforeEach(() => {
+    useGitStore.setState({ root: null, status: null });
+  });
+
+  it('a diff open takes no ticket', async () => {
+    const earlier = beginEditorIntent();
+
+    await useGitStore.getState().openDiff(change, 'unstaged');
+
+    expect(isEditorIntentCurrent(earlier)).toBe(true);
+  });
+
+  it('a merge open takes no ticket', async () => {
+    const earlier = beginEditorIntent();
+
+    expect(await useGitStore.getState().openMergeResolution('clash.go', ['clash.go'])).toBe(false);
+
+    expect(isEditorIntentCurrent(earlier)).toBe(true);
   });
 });
