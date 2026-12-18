@@ -2033,7 +2033,11 @@ async function finalizeMergeSession(
         // for entries that are no longer conflicted.
         await get().openMergeResolution(remaining[0], remaining, intent);
         const opened = get().mergeSession;
-        if (opened && opened.path === remaining[0]) {
+        // Announced only when the open brought it to the front: one that landed
+        // behind what the user picked since would describe a surface they are
+        // not on (#772). The open's own focus outcome is read rather than the
+        // intent re-checked, so the two cannot disagree.
+        if (opened && opened.path === remaining[0] && get().mergeFocused) {
           const count = opened.fileQueue.length;
           set(
             {

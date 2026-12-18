@@ -2529,6 +2529,7 @@ describe('explicit overwrite consent', () => {
     expect(await overwrite).toBe(true);
     expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
     expect(useGitStore.getState().mergeFocused).toBe(false);
+    expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
   });
 
   it('is still refused when the file moves between the read and the write', async () => {
@@ -2661,6 +2662,9 @@ describe('queue advance', () => {
     expect(await finalize).toBe(true);
     expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
     expect(useGitStore.getState().mergeFocused).toBe(false);
+    // The user is not on the merge surface, so a screen reader must not be told
+    // about a file they are not looking at.
+    expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
   });
 
   // A refused click changes nothing on screen, so it is not the user's newest
