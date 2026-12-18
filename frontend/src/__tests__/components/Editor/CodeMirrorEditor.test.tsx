@@ -38,7 +38,12 @@ class FakeDoc {
 
 let lastEditorView: {
   dispatch: jest.Mock<void, [DispatchSpec]>;
-  scrollDOM: { scrollTop: number; addEventListener: jest.Mock; removeEventListener: jest.Mock };
+  scrollDOM: {
+    scrollTop: number;
+    scrollLeft: number;
+    addEventListener: jest.Mock;
+    removeEventListener: jest.Mock;
+  };
   scrollSnapshot: jest.Mock<{ snapshotOf: number }, []>;
 } | null = null;
 
@@ -75,6 +80,7 @@ jest.mock('../../../components/Editor/codemirror', () => {
     state: { doc: FakeDoc; selection: { main: { head: number } } };
     scrollDOM = {
       scrollTop: 0,
+      scrollLeft: 0,
       addEventListener: jest.fn(),
       removeEventListener: jest.fn(),
     };

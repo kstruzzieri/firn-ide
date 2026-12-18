@@ -116,6 +116,10 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   const fileIdRef = useRef(fileId);
   const hasAppliedInitialCursorRef = useRef(false);
   const hasAppliedInitialScrollRef = useRef(false);
+  // Counts file switches, so a scroll queued for one file never lands on the next.
+  const switchCountRef = useRef(0);
+  // A restored tab's sideways offset, set again once the file is visible (#766).
+  const pendingScrollLeftRef = useRef(0);
   // Flag to skip onChange during external content sync
   const isSyncingRef = useRef(false);
 
@@ -166,8 +170,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     const view = editorRef.current;
     if (!view || initialScrollTop === undefined || initialScrollTop < 0) return;
 
+    const switchCount = switchCountRef.current;
     requestAnimationFrame(() => {
-      if (!editorRef.current) return;
+      if (!editorRef.current || switchCountRef.current !== switchCount) return;
       editorRef.current.scrollDOM.scrollTop = initialScrollTop;
       hasAppliedInitialScrollRef.current = true;
     });
@@ -235,6 +240,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
 
     const prevFileId = prevFileIdRef.current;
     if (prevFileId === fileId) return; // mount already shows this file
+    switchCountRef.current += 1;
 
     if (prevFileId !== undefined) {
       // Anchor first: its posAtCoords flushes a measure still pending from this
@@ -282,14 +288,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // The cached state baked in whatever theme was live when cached; the
       // live-theme subscription only updates the active view, so re-theme now.
       applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
-      // Starting from the top, CodeMirror can apply the snapshot before it draws
-      // a wide line further down the view, and the browser then clamps the
-      // sideways offset. Measure now (lineBlockAtHeight flushes CodeMirror's
-      // pending measure, which applies the snapshot) and set it again.
-      if (restore === cached.scroll && cached.scrollLeft > 0) {
-        view.lineBlockAtHeight(0);
-        view.scrollDOM.scrollLeft = cached.scrollLeft;
-      }
+      pendingScrollLeftRef.current = restore === cached.scroll ? cached.scrollLeft : 0;
       // Restored state already carries selection/scroll; suppress initial apply.
       hasAppliedInitialCursorRef.current = true;
       hasAppliedInitialScrollRef.current = true;
@@ -311,6 +310,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       );
       // The scroller is shared: a new file must not open scrolled sideways.
       view.scrollDOM.scrollLeft = 0;
+      pendingScrollLeftRef.current = 0;
       hasAppliedInitialCursorRef.current = false;
       hasAppliedInitialScrollRef.current = false;
       applyInitialCursor();
@@ -324,6 +324,23 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     prevFileIdRef.current = fileId;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileId]);
+
+  // Starting from the top, CodeMirror can apply a restored tab's snapshot before
+  // it draws a wide line further down the view, and the browser then clamps the
+  // sideways offset. Once the file is visible (a tab can come back behind a
+  // diff), run CodeMirror's measure now, which applies the snapshot and draws
+  // the lines around it, and set the offset again.
+  useEffect(() => {
+    const view = editorRef.current;
+    const left = pendingScrollLeftRef.current;
+    if (!visible || !view || left <= 0) return;
+    pendingScrollLeftRef.current = 0;
+    // Request one in case CodeMirror spent its last measure while hidden;
+    // lineBlockAtHeight then runs it at once.
+    view.requestMeasure();
+    view.lineBlockAtHeight(0);
+    view.scrollDOM.scrollLeft = left;
+  }, [fileId, visible]);
 
   // Focus after the file state is installed and its pane is visible. Seeding
   // the consumed revision on mount prevents replaying an old tab click.

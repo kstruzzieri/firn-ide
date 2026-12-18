@@ -9,6 +9,9 @@ jest.mock('../../../wails/bindings', () => ({
   ListRecentWorkspaces: jest.fn(() => Promise.resolve([])),
 }));
 jest.mock('../../../wails/runtime', () => ({ WindowSetTitle: jest.fn() }));
+jest.mock('../../../components/Editor/GitDiffView', () => ({
+  GitDiffView: () => <button>Diff control</button>,
+}));
 
 // A browser-like layout for the editor, so real CodeMirror measures: a row is
 // 18px tall (CodeMirror estimates 14px until it measures), each character is
@@ -24,6 +27,8 @@ const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max));
 
 function simulateLayout(view: EditorView) {
   const scroller = view.scrollDOM;
+  // Behind a diff the editor's pane is display: none and has no size.
+  const hidden = () => view.dom.closest('[style*="display: none"]') !== null;
   const wraps = () => view.contentDOM.classList.contains('cm-lineWrapping');
   const textWidth = (line: Element) => (line.textContent ?? '').length * CHAR;
   const widest = () =>
@@ -35,8 +40,8 @@ function simulateLayout(view: EditorView) {
   let top = 0;
   let left = 0;
   Object.defineProperties(scroller, {
-    clientHeight: { configurable: true, get: () => HEIGHT },
-    clientWidth: { configurable: true, get: () => WIDTH },
+    clientHeight: { configurable: true, get: () => (hidden() ? 0 : HEIGHT) },
+    clientWidth: { configurable: true, get: () => (hidden() ? 0 : WIDTH) },
     scrollHeight: { configurable: true, get: () => Math.max(HEIGHT, view.contentHeight) },
     scrollTop: {
       configurable: true,
@@ -54,6 +59,7 @@ function simulateLayout(view: EditorView) {
   jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: Element
   ) {
+    if (view.dom.contains(this) && hidden()) return new DOMRect();
     if (this === scroller) return new DOMRect(0, 0, WIDTH, HEIGHT);
     if (this === view.contentDOM) {
       return new DOMRect(-left, -top, Math.max(WIDTH, widest()), view.contentHeight);
@@ -257,6 +263,65 @@ describe('a cached tab coming back', () => {
     switchToTab(/a\.ts/);
     await frames();
 
+    expect(topLine(view)).toBe('line 33');
+    expect(view.scrollDOM.scrollLeft).toBe(240);
+  });
+
+  // A fresh tab asks for its saved workspace offset a frame later (#153). If
+  // the user is already back on the cached tab by then, that offset is not its.
+  it('is not moved by the scroll a tab it just left asked for', async () => {
+    useIDEStore.setState({ scrollPositions: { '/w/b.ts': 325 } });
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n} ${'x'.repeat(200)}`),
+      false,
+      lines(50, (n) => `b ${n}`)
+    );
+    await scrollTo(view, 33, 240);
+
+    switchToTab(/b\.ts/);
+    switchToTab(/a\.ts/); // before b.ts's saved offset is applied
+    await frames();
+
+    expect(topLine(view)).toMatch(/^line 33 /);
+    expect(view.scrollDOM.scrollLeft).toBe(240);
+  });
+
+  // Closing the tab in front while a diff is shown brings a cached tab back
+  // behind the diff; the editor is revealed only afterwards. Found by Codex.
+  it('keeps its place when it comes back behind a diff', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => `line ${n}` + (n === 52 ? 'x'.repeat(300) : '')),
+      false,
+      lines(1000, (n) => `b ${n}`)
+    );
+    switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    await frames();
+    await scrollTo(view, 33, 240);
+    switchToTab(/b\.ts/);
+    await frames();
+
+    act(() =>
+      useGitStore.setState({
+        diffSession: {
+          path: 'c.ts',
+          absPath: '/w/c.ts',
+          context: 'unstaged',
+          left: { label: 'Index', content: 'c' },
+          right: { label: 'Working Tree', content: 'c' },
+          binary: false,
+          truncated: false,
+          hunks: [],
+        },
+        diffFocused: true,
+      })
+    );
+    expect(view.contentDOM).not.toBeVisible();
+    act(() => fireEvent.click(screen.getByRole('button', { name: 'Close b.ts' })));
+    await frames();
+
+    expect(view.contentDOM).toBeVisible();
     expect(topLine(view)).toBe('line 33');
     expect(view.scrollDOM.scrollLeft).toBe(240);
   });
