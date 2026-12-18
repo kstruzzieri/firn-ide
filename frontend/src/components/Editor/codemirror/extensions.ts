@@ -340,29 +340,24 @@ export function createEditorExtensions(options: {
   return extensions;
 }
 
-/**
- * Reconfigures a live editor's word wrap; document, history and selection stay.
- * The first visible character stays at the top: CodeMirror alone keeps a pixel
- * offset into the top line, which overshoots by many lines when the view starts
- * inside a long wrapped line that collapses to one row. Needs the scroller's
- * instant scrolling (see CodeMirrorEditor.module.css).
- */
-export function applyEditorWordWrap(view: EditorView, on: boolean): void {
-  const effects: StateEffect<unknown>[] = [wordWrapCompartment.reconfigure(wordWrap(on))];
+// Capture this while the file is still visible. Pixel offsets into a wrapped
+// line can point many lines further down once that line occupies a single row.
+export function wordWrapAnchor(view: EditorView): StateEffect<unknown> | null {
   const scroller = view.scrollDOM.getBoundingClientRect();
-  // Zero height: hidden behind a diff or merge view, with nothing on screen to
-  // keep. CodeMirror's own anchoring still runs.
-  if (scroller.height > 0) {
-    // The content box slides left as it scrolls sideways; its visible left edge
-    // is where it would sit unscrolled.
-    const left = view.contentDOM.getBoundingClientRect().left + view.scrollDOM.scrollLeft;
-    // Below the content's top padding when scrolled to the top: there CodeMirror
-    // answers position 0, whatever the sideways scroll.
-    const y = Math.max(scroller.top, view.documentTop) + 1;
-    const top = view.posAtCoords({ x: left + 1, y }, false);
-    effects.push(EditorView.scrollIntoView(top, { y: 'start', x: 'start', yMargin: 0 }));
-  }
-  view.dispatch({ effects });
+  if (scroller.height === 0) return null;
+  // The content box slides left when scrolled sideways. Sample below the top
+  // padding, where CodeMirror would otherwise return 0 at any horizontal offset.
+  const left = view.contentDOM.getBoundingClientRect().left + view.scrollDOM.scrollLeft;
+  const y = Math.max(scroller.top, view.documentTop) + 1;
+  const top = view.posAtCoords({ x: left + 1, y }, false);
+  return EditorView.scrollIntoView(top, { y: 'start', x: 'start', yMargin: 0 });
+}
+
+/** Keep the first visible character at the top without changing the selection. */
+export function applyEditorWordWrap(view: EditorView, on: boolean): void {
+  const wrap = wordWrapCompartment.reconfigure(wordWrap(on));
+  const anchor = wordWrapAnchor(view);
+  view.dispatch({ effects: anchor ? [wrap, anchor] : [wrap] });
 }
 
 /** Reconfigures a live editor's theme compartment to the given syntax theme. */

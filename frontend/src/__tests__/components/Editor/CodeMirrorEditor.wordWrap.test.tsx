@@ -43,6 +43,24 @@ const wraps = (view: EditorView) => view.contentDOM.classList.contains('cm-lineW
 const switchToTab = (name: RegExp) => fireEvent.click(screen.getByRole('tab', { name }));
 const toggleWrap = () => act(() => useIDEStore.getState().toggleEditorWordWrap());
 
+function showDiff() {
+  act(() =>
+    useGitStore.setState({
+      diffSession: {
+        path: 'a.ts',
+        absPath: '/w/a.ts',
+        context: 'unstaged',
+        left: { label: 'Index', content: 'alpha' },
+        right: { label: 'Working Tree', content: 'alpha' },
+        binary: false,
+        truncated: false,
+        hunks: [],
+      },
+      diffFocused: true,
+    })
+  );
+}
+
 beforeEach(() => {
   localStorage.clear();
   useGitStore.setState({ diffSession: null, diffFocused: false });
@@ -53,6 +71,7 @@ beforeEach(() => {
     recentWorkspaces: [],
     scrollPositions: {},
     cursorPositions: {},
+    pendingEditorNavigation: null,
     editorWordWrap: true,
   });
 });
@@ -112,30 +131,104 @@ describe('editor word wrap', () => {
     expect(view.state.doc.toString()).toBe('alpha');
   });
 
-  // The live toggle keeps the reader's place by pinning the top character; a
-  // tab coming back keeps its own remembered offsets instead, sideways too now
-  // that lines can run past the edge.
-  it('brings a tab back at its own scroll offsets, across a wrap change', () => {
+  it('restores both scroll offsets when wrapping has not changed', () => {
+    useIDEStore.setState({ editorWordWrap: false });
     const { container } = render(<Editor />);
-    let view = getView(container);
-    jest
-      .spyOn(view.scrollDOM, 'getBoundingClientRect')
-      .mockReturnValue(new DOMRect(0, 100, 600, 400));
-    jest.spyOn(EditorView.prototype, 'posAtCoords').mockReturnValue(0);
+    const view = getView(container);
     view.scrollDOM.scrollTop = 516;
     view.scrollDOM.scrollLeft = 240;
 
     act(() => switchToTab(/b\.ts/));
+    view.scrollDOM.scrollTop = 0;
     view.scrollDOM.scrollLeft = 30;
-    toggleWrap();
-    const scrollIntoView = jest.spyOn(EditorView, 'scrollIntoView');
     act(() => switchToTab(/a\.ts/));
 
-    view = getView(container);
-    expect(wraps(view)).toBe(false);
-    expect(scrollIntoView).not.toHaveBeenCalled();
     expect(view.scrollDOM.scrollTop).toBe(516);
     expect(view.scrollDOM.scrollLeft).toBe(240);
+  });
+
+  it.each([true, false])(
+    'restores the visible word of a cached tab after wrap changes from %s',
+    (wrap) => {
+      const longLine = 'word '.repeat(500);
+      useIDEStore.setState({
+        editorWordWrap: wrap,
+        openFiles: [file('/w/a.ts', longLine + '\nshort'), file('/w/b.ts', 'beta')],
+      });
+      const { container } = render(<Editor />);
+      const view = getView(container);
+      jest
+        .spyOn(view.scrollDOM, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, 100, 600, 400));
+      const top = jest.spyOn(view, 'posAtCoords').mockReturnValue(1050);
+      const scroll = jest.spyOn(EditorView, 'scrollIntoView');
+      view.scrollDOM.scrollTop = wrap ? 180 : 0;
+      view.scrollDOM.scrollLeft = wrap ? 0 : 8400;
+      act(() => switchToTab(/b\.ts/));
+      expect(scroll).toHaveBeenCalledWith(1050, { y: 'start', x: 'start', yMargin: 0 });
+      const anchor = scroll.mock.results[0].value;
+      top.mockReturnValue(2);
+      toggleWrap();
+
+      const update = jest.spyOn(view, 'update');
+      act(() => switchToTab(/a\.ts/));
+      expect(wraps(view)).toBe(!wrap);
+      expect(update.mock.calls.some(([trs]) => trs.some((tr) => tr.effects.includes(anchor)))).toBe(
+        true
+      );
+    }
+  );
+
+  it('lets a pending jump take priority over a cached word after a wrap change', () => {
+    const { container } = render(<Editor />);
+    const view = getView(container);
+    jest
+      .spyOn(view.scrollDOM, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 100, 600, 400));
+    jest.spyOn(view, 'posAtCoords').mockReturnValue(1);
+    const scroll = jest.spyOn(EditorView, 'scrollIntoView');
+    act(() => switchToTab(/b\.ts/));
+    const anchor = scroll.mock.results[0].value;
+    toggleWrap();
+    act(() => useIDEStore.getState().requestEditorNavigation('/w/a.ts', 1, 5));
+    const update = jest.spyOn(view, 'update');
+    act(() => switchToTab(/a\.ts/));
+    expect(update.mock.calls.some(([trs]) => trs.some((tr) => tr.effects.includes(anchor)))).toBe(
+      false
+    );
+    expect(view.state.selection.main.head).toBe(4);
+    expect(wraps(view)).toBe(false);
+  });
+
+  it('keeps the first visible character when wrap changes behind the diff', () => {
+    const { container } = render(<Editor />);
+    const view = getView(container);
+    const rect = jest.spyOn(view.scrollDOM, 'getBoundingClientRect');
+    jest.spyOn(view, 'posAtCoords').mockReturnValue(3);
+    showDiff();
+    expect(view.contentDOM).not.toBeVisible();
+    rect.mockReturnValue(new DOMRect());
+    toggleWrap();
+
+    rect.mockReturnValue(new DOMRect(0, 100, 600, 400));
+    const scroll = jest.spyOn(EditorView, 'scrollIntoView');
+    act(() => switchToTab(/^a\.ts$/));
+    expect(view.contentDOM).toBeVisible();
+    expect(wraps(view)).toBe(false);
+    expect(scroll).toHaveBeenCalledWith(3, { y: 'start', x: 'start', yMargin: 0 });
+  });
+
+  it('applies a search jump after the file behind a diff is visible and rewrapped', () => {
+    const { container } = render(<Editor />);
+    const view = getView(container);
+    showDiff();
+    toggleWrap();
+    act(() => useIDEStore.getState().requestEditorNavigation('/w/a.ts', 1, 4));
+    expect(useIDEStore.getState().pendingEditorNavigation).not.toBeNull();
+    act(() => switchToTab(/^a\.ts$/));
+    expect(wraps(view)).toBe(false);
+    expect(view.state.selection.main.head).toBe(3);
+    expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
   });
 
   it('opens a new file at its left edge', () => {
