@@ -10,6 +10,12 @@ import {
 import { EventsOn } from '../wails/runtime';
 import type { workspace, filesystem } from '../wails/bindings';
 import { createEditorFile } from '../utils/editorFile';
+import {
+  currentEditorTicket,
+  filePickSince,
+  filesRevealedSince,
+  markBackgroundActivation,
+} from '../utils/editorIntent';
 import { pathsReferToSameFile } from '../utils/lspUri';
 import { relativePathFromRoot } from '../utils/workspaceRegions';
 import { normalizeCenterLayout } from '../utils/centerLayout';
@@ -143,6 +149,8 @@ async function restoreWorkspaceState(
   store.setRestoringWorkspace(true);
 
   const cachedTree = getCachedWorkspaceTree(workspacePath);
+  // Whatever the user does from here on outranks the saved session (#772).
+  const restoreTicket = currentEditorTicket();
   try {
     // Reset workspace-scoped state before applying saved values.
     store.resetWorkspaceSession();
@@ -201,6 +209,9 @@ async function restoreWorkspaceState(
           filesCollapsed: state.layout.filesCollapsed,
         })
       );
+      // A Files reveal the user asked for while the state loaded keeps its
+      // column open over the saved layout.
+      if (filesRevealedSince(restoreTicket)) store.revealCenterPanel('files');
 
       // Restore collapsed states — only toggle if a real boolean differs, so an
       // absent legacy field cannot toggle a default panel closed.
@@ -282,8 +293,14 @@ async function restoreWorkspaceState(
 
     // Restore open files
     if (state.editor?.openFiles?.length) {
-      const scrollPositions: Record<string, number> = {};
-      const cursorPositions: Record<string, { line: number; column: number }> = {};
+      // Each tab joins as soon as its file is read, with its saved view state
+      // in the same update and without being activated: a tab shown before its
+      // saved offset arrives is cached by the editor at the top and keeps that
+      // place (#766), and activating each would pull the editor away from what
+      // the user picked meanwhile (#772). One held back until every read
+      // finishes would miss changes on disk and come back after the user
+      // closed it.
+      const restoredIds: string[] = [];
 
       for (const fileState of state.editor.openFiles) {
         if (signal.aborted) return;
@@ -300,21 +317,35 @@ async function restoreWorkspaceState(
           if (fileContent.isBinary) continue;
 
           const editorFile = createEditorFile(fileState.path, fileContent);
-          store.openFile(editorFile);
+          // Opened by the user while the restore ran, perhaps spelled
+          // differently: theirs as it is.
+          const open = useIDEStore
+            .getState()
+            .openFiles.find((f) => pathsReferToSameFile(f.id, editorFile.id));
+          if (open) {
+            restoredIds.push(open.id);
+            continue;
+          }
 
-          // Use the normalized file ID for view-state keys so they match
-          // the ID that openFile stored (important on Windows where
-          // createEditorFile normalizes c:/... -> C:\...).
+          // Use the normalized file ID for view-state keys so they match the
+          // tab's ID (important on Windows where createEditorFile normalizes
+          // c:/... -> C:\...).
           const fileId = editorFile.id;
-          if (fileState.scrollTop > 0) {
-            scrollPositions[fileId] = fileState.scrollTop;
-          }
-          if (fileState.cursorLine > 0) {
-            cursorPositions[fileId] = {
-              line: fileState.cursorLine,
-              column: fileState.cursorColumn || 1,
-            };
-          }
+          restoredIds.push(fileId);
+          useIDEStore.setState((prev) => ({
+            openFiles: [...prev.openFiles, editorFile],
+            scrollPositions:
+              fileState.scrollTop > 0
+                ? { ...prev.scrollPositions, [fileId]: fileState.scrollTop }
+                : prev.scrollPositions,
+            cursorPositions:
+              fileState.cursorLine > 0
+                ? {
+                    ...prev.cursorPositions,
+                    [fileId]: { line: fileState.cursorLine, column: fileState.cursorColumn || 1 },
+                  }
+                : prev.cursorPositions,
+          }));
         } catch (err) {
           // The file is gone, unreadable, or came back empty-handed — drop it
           // from the restore and keep going, so one missing file cannot cost
@@ -327,22 +358,30 @@ async function restoreWorkspaceState(
 
       if (signal.aborted) return;
 
-      // Apply saved view state in bulk
-      useIDEStore.setState((prev) => ({
-        scrollPositions: { ...prev.scrollPositions, ...scrollPositions },
-        cursorPositions: { ...prev.cursorPositions, ...cursorPositions },
-      }));
-
-      // Set active file (only if it was successfully opened).
-      // Compare with pathsReferToSameFile since the saved activeFilePath may
-      // differ in case/slash form from the normalized EditorFile.id.
-      if (state.editor.activeFilePath) {
-        const openFiles = useIDEStore.getState().openFiles;
-        const match = openFiles.find((f) =>
-          pathsReferToSameFile(f.id, state.editor.activeFilePath)
-        );
-        if (match) {
-          store.setActiveFile(match.id);
+      // A tab the user picked during the restore stays active while it is
+      // still open and in front; closing it puts something else in front,
+      // but that was the close, not a pick.
+      const live = useIDEStore.getState();
+      const picked = filePickSince(restoreTicket);
+      const active = live.openFiles.find((f) => f.id === live.activeFileId);
+      const keepPicked = picked !== null && !!active && pathsReferToSameFile(picked, active.id);
+      if (!keepPicked) {
+        // The saved active tab if it opened (compare with pathsReferToSameFile:
+        // the saved activeFilePath may differ in case/slash form from the
+        // normalized EditorFile.id), else the last restored tab still open,
+        // as opening each used to leave it.
+        const { activeFilePath } = state.editor;
+        const target =
+          (activeFilePath
+            ? live.openFiles.find((f) => pathsReferToSameFile(f.id, activeFilePath))?.id
+            : undefined) ?? restoredIds.findLast((id) => live.openFiles.some((f) => f.id === id));
+        if (target && target !== live.activeFileId) {
+          // After any user action the tab joins behind the surface in front (a
+          // diff, merge or configuration tab they picked). With none since the
+          // restore began, the editor brings it in front of a surface left
+          // from before, as any activation does.
+          if (currentEditorTicket() !== restoreTicket) markBackgroundActivation();
+          store.setActiveFile(target);
         }
       }
     }

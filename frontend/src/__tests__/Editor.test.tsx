@@ -10,10 +10,13 @@ import { focusConfigTab, focusEditorSurface } from '../utils/editorSurface';
 import { ensureEditorFileOpen } from '../utils/editorNavigation';
 import { beginEditorIntent } from '../utils/editorIntent';
 import { registerConfigCloseHandler } from '../components/GolemConfig/configCloseGuard';
-import { ReadFile } from '../wails/bindings';
+import { LoadWorkspaceState, ReadFile } from '../wails/bindings';
 
 jest.mock('../wails/bindings', () => ({
   ReadFile: jest.fn(),
+  // The restore tests run the real workspace restore beside the editor.
+  LoadWorkspaceState: jest.fn(() => Promise.resolve(null)),
+  SaveWorkspaceState: jest.fn(() => Promise.resolve()),
   OpenFolderDialog: jest.fn(),
   ListRecentWorkspaces: jest.fn(() => Promise.resolve([])),
   CancelGolemRun: jest.fn(),
@@ -71,6 +74,7 @@ jest.mock('../components/GolemConfig/GolemConfigWorkspace', () => {
 
 import { Editor } from '../components/Editor';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { useWorkspacePersistence } from '../hooks/useWorkspacePersistence';
 import * as platform from '../utils/platform';
 
 beforeEach(() => {
@@ -1210,4 +1214,92 @@ describe('tab picks overtake a pending open (#772)', () => {
 
     expect(configTab()).toHaveAttribute('aria-selected', 'true');
   });
+});
+
+// #772: the restore activates its saved tab in the background. A diff, merge
+// or configuration tab the user picked while it ran stays in front; with no
+// action since it began, the restored tab comes to the front as before. These
+// run the real restore, which activates the tab and clears its restoring flag
+// in the same tick.
+describe('a workspace restore and the tab in front (#772)', () => {
+  const A = '/repo/src/a.ts';
+  // The diff of src/a.ts is a tab too, named after the same file.
+  const fileTab = () => screen.getByRole('tab', { name: /^a\.ts$/ });
+  let answerLoad!: (state: unknown) => void;
+
+  function startRestore() {
+    jest.mocked(LoadWorkspaceState).mockReturnValue(
+      new Promise((resolve) => {
+        answerLoad = resolve;
+      }) as never
+    );
+    jest.mocked(ReadFile).mockResolvedValue({
+      content: 'a',
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      size: 1,
+      isBinary: false,
+    } as never);
+    useIDEStore.setState({ workspace: { name: 'repo', path: '/repo' } });
+    const rendered = render(<Editor />);
+    renderHook(() => useWorkspacePersistence());
+    return rendered;
+  }
+
+  async function finishRestore() {
+    await waitFor(() => expect(LoadWorkspaceState).toHaveBeenCalledWith('/repo'));
+    await act(async () =>
+      answerLoad({
+        workspacePath: '/repo',
+        workspaceName: 'repo',
+        layout: null,
+        editor: {
+          activeFilePath: A,
+          openFiles: [{ path: A, scrollTop: 0, cursorLine: 0, cursorColumn: 0 }],
+        },
+      })
+    );
+    await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+  }
+
+  afterEach(() => {
+    jest.mocked(LoadWorkspaceState).mockReset();
+    useIDEStore.setState({ isRestoringWorkspace: false });
+  });
+
+  it.each([
+    ['diff', 'tab-git-diff', () => useGitStore.setState({ diffSession })],
+    ['merge', 'tab-merge-resolution', () => useGitStore.setState({ mergeSession })],
+    ['configuration', 'tab-golem-config', () => useGolemStore.setState({ configTabOpen: true })],
+  ])(
+    'keeps the %s tab the user picked during the restore in front',
+    async (_surface, tabId, open) => {
+      act(open);
+      const { container } = startRestore();
+      await waitFor(() => expect(LoadWorkspaceState).toHaveBeenCalledWith('/repo'));
+
+      fireEvent.click(container.querySelector<HTMLElement>(`#${tabId}`)!);
+      await finishRestore();
+
+      expect(useIDEStore.getState().activeFileId).toBe(A);
+      expect(container.querySelector(`#${tabId}`)).toHaveAttribute('aria-selected', 'true');
+      expect(fileTab()).toHaveAttribute('aria-selected', 'false');
+    }
+  );
+
+  it.each([
+    ['configuration', 'tab-golem-config', () => focusConfigTab()],
+    ['diff', 'tab-git-diff', () => useGitStore.setState({ diffSession, diffFocused: true })],
+  ])(
+    'brings the restored tab in front of a %s tab left from before the restore',
+    async (_surface, tabId, focusBefore) => {
+      act(focusBefore);
+      const { container } = startRestore();
+
+      await finishRestore();
+
+      expect(fileTab()).toHaveAttribute('aria-selected', 'true');
+      expect(container.querySelector(`#${tabId}`)).toHaveAttribute('aria-selected', 'false');
+    }
+  );
 });

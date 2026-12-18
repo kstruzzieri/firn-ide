@@ -15,6 +15,7 @@ let session = 0;
 let focusOrigin: Element | null = null;
 let lastFilePick: { ticket: number; fileId: string } | null = null;
 let lastFilesReveal = 0;
+let backgroundActivation: number | null = null;
 
 export function beginEditorIntent(): EditorIntent {
   latestTicket += 1;
@@ -60,4 +61,19 @@ export function noteFilesReveal(): void {
 
 export function filesRevealedSince(ticket: number): boolean {
   return lastFilesReveal > ticket;
+}
+
+// A restore that ends after the user acted activates its saved tab in the
+// background: the tab becomes the active file, but a diff, merge or
+// configuration tab the user picked stays in front. The restore marks the
+// activation just before making it; the editor's active-file effect takes the
+// mark once, and any newer intent voids it.
+export function markBackgroundActivation(): void {
+  backgroundActivation = latestTicket;
+}
+
+export function takeBackgroundActivation(): boolean {
+  const marked = backgroundActivation === latestTicket;
+  backgroundActivation = null;
+  return marked;
 }

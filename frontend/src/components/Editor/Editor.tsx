@@ -33,7 +33,12 @@ import { useGolemStore } from '../../stores/golemStore';
 import { formatShortcut, isMac } from '../../utils/platform';
 import { openWorkspaceByPath, shortenPath } from '../../utils/workspace';
 import { focusConfigTab, focusEditorSurface } from '../../utils/editorSurface';
-import { beginEditorIntent, currentEditorTicket, recordFilePick } from '../../utils/editorIntent';
+import {
+  beginEditorIntent,
+  currentEditorTicket,
+  recordFilePick,
+  takeBackgroundActivation,
+} from '../../utils/editorIntent';
 import { CodeMirrorEditor } from './CodeMirrorEditor';
 import { GitDiffView } from './GitDiffView';
 import { MergeResolutionView } from './MergeResolutionView';
@@ -168,7 +173,10 @@ export function Editor() {
   useEffect(() => {
     if (prevActiveFileIdRef.current === activeFileId) return;
     prevActiveFileIdRef.current = activeFileId;
-    if (activeFileId) {
+    // A restore's activation made after the user picked a surface leaves that
+    // surface in front (#772).
+    const background = takeBackgroundActivation();
+    if (activeFileId && !background) {
       // Passive: this mirrors an activation someone else already performed (and
       // already revealed for, when it was an intent). Revealing here would also
       // fire for a workspace restore's reopened tabs.
