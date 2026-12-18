@@ -1002,6 +1002,55 @@ describe('useWorkspacePersistence', () => {
     expect(useIDEStore.getState().openFiles.map((f) => f.path)).toEqual(['/ws/b.ts']);
   });
 
+  it('shows the last restored tab still open when the saved active tab was closed meanwhile', async () => {
+    mockLoadWorkspaceState.mockResolvedValueOnce({
+      workspacePath: '/ws',
+      workspaceName: 'ws',
+      layout: null,
+      editor: {
+        activeFilePath: '/ws/b.ts',
+        openFiles: [
+          { path: '/ws/a.ts', scrollTop: 0, cursorLine: 0, cursorColumn: 0 },
+          { path: '/ws/b.ts', scrollTop: 0, cursorLine: 0, cursorColumn: 0 },
+          { path: '/ws/c.ts', scrollTop: 0, cursorLine: 0, cursorColumn: 0 },
+        ],
+      },
+      explorer: { expandedPaths: [], rootExpanded: true },
+      activeSidebar: 'explorer',
+      hiddenProfileIds: [],
+    });
+    let failC!: (reason: Error) => void;
+    const readC = new Promise((_, reject) => {
+      failC = reject;
+    });
+    mockReadFile.mockImplementation((path: string) =>
+      path === '/ws/c.ts'
+        ? readC
+        : Promise.resolve({
+            content: path,
+            encoding: 'utf-8',
+            lineEndings: 'LF',
+            size: path.length,
+            isBinary: false,
+          })
+    );
+    useIDEStore.setState({
+      workspace: { name: 'ws', path: '/ws' },
+      directoryTree: [],
+      isLoadingTree: false,
+    });
+
+    renderHook(() => useWorkspacePersistence());
+    await waitFor(() => expect(useIDEStore.getState().openFiles).toHaveLength(2));
+    act(() => useIDEStore.getState().closeFile('/ws/b.ts'));
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await act(async () => failC(new Error('gone')));
+    await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+
+    expect(useIDEStore.getState().openFiles.map((f) => f.path)).toEqual(['/ws/a.ts']);
+    expect(useIDEStore.getState().activeFileId).toBe('/ws/a.ts');
+  });
+
   // A disk read that has not answered (a hung network or FUSE mount) must not
   // hold the restore: tabs reopen and session saves resume while the tree
   // refresh is still waiting, and the refreshed listing lands when it does.

@@ -401,10 +401,13 @@ export function Editor() {
           }}
         >
           <div className={styles.tabRow}>
-            {openFiles.map((file) => {
+            {openFiles.map((file, index) => {
               // A focused diff tab owns the active state, so the file tab it was
               // opened from doesn't also read as active.
               const isActive = file.id === activeFile?.id && showFile;
+              // With no tab selected (a workspace restore still reading files,
+              // #766) the first tab is the strip's tab stop.
+              const isTabStop = isActive || (!selectedTabId && index === 0);
               const languageName = getLanguageName(file.name);
               const owner = resolveWorkspace(file.path);
 
@@ -428,7 +431,7 @@ export function Editor() {
                     id={editorTabId(file.id)}
                     className={styles.tabTarget}
                     role="tab"
-                    tabIndex={isActive ? 0 : -1}
+                    tabIndex={isTabStop ? 0 : -1}
                     aria-selected={isActive}
                     aria-controls="editor-tabpanel"
                     onKeyDown={(event) => handleTabKeyDown(event, activateFileTab)}

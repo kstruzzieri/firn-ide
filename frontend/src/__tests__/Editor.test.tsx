@@ -714,6 +714,20 @@ describe('Editor tab strip overflow (#406)', () => {
     return render(<Editor />);
   }
 
+  // A workspace restore adds tabs without activating one until every file is
+  // read (#766); a read that hangs must not leave the strip out of reach.
+  it('keeps the first tab a tab stop while no tab is active', () => {
+    useIDEStore.setState({
+      openFiles: [openFile('f0', 'file0.ts'), openFile('f1', 'file1.ts')],
+      activeFileId: null,
+    });
+    render(<Editor />);
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.getAttribute('tabindex'))).toEqual(['0', '-1']);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'false');
+  });
+
   it('shows no scroll control while every tab fits', () => {
     renderWithFiles(3);
     setStripMetrics(300, 300);

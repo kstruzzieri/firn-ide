@@ -287,7 +287,7 @@ async function restoreWorkspaceState(
       // saved offset arrives is cached by the editor at the top and keeps that
       // place (#766), while one held back until every read finishes would miss
       // changes on disk and come back after the user closed it.
-      let lastRestoredId: string | null = null;
+      const restoredIds: string[] = [];
 
       for (const fileState of state.editor.openFiles) {
         if (signal.aborted) return;
@@ -308,7 +308,7 @@ async function restoreWorkspaceState(
           // tab's ID (important on Windows where createEditorFile normalizes
           // c:/... -> C:\...).
           const fileId = editorFile.id;
-          lastRestoredId = fileId;
+          restoredIds.push(fileId);
           useIDEStore.setState((prev) => {
             // Opened by the user while the restore ran: theirs as it is.
             if (prev.openFiles.some((f) => f.id === fileId)) return {};
@@ -351,16 +351,12 @@ async function restoreWorkspaceState(
           store.setActiveFile(match.id);
         }
       }
-      // No saved active tab: the last one restored, as opening each used to
-      // leave it, unless the user has picked one meanwhile.
+      // No saved active tab (or it was closed meanwhile): the last restored
+      // one still open, as opening each used to leave it, unless the user has
+      // picked one.
       const live = useIDEStore.getState();
-      if (
-        !live.activeFileId &&
-        lastRestoredId &&
-        live.openFiles.some((f) => f.id === lastRestoredId)
-      ) {
-        store.setActiveFile(lastRestoredId);
-      }
+      const fallback = restoredIds.findLast((id) => live.openFiles.some((f) => f.id === id));
+      if (!live.activeFileId && fallback) store.setActiveFile(fallback);
     }
   } catch (err) {
     // Surface it: a silently failed restore is indistinguishable from a first
