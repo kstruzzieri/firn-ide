@@ -1,7 +1,7 @@
 import { useGitStore, type EditorFocus } from '../stores/gitStore';
 import { useGolemStore } from '../stores/golemStore';
 import { useIDEStore } from '../stores/ideStore';
-import { beginEditorIntent } from './editorIntent';
+import { beginEditorIntent, noteFilesReveal } from './editorIntent';
 
 /**
  * Every editor surface lives inside the Files column, which #271 lets the user
@@ -10,13 +10,15 @@ import { beginEditorIntent } from './editorIntent';
  * selected, which is why this is a call at the intent, not an observer of a
  * changed id or focus flag (spec §6.3).
  *
- * A workspace restore is the one caller that is not an intent: it reopens the
- * files the session had, and the saved layout, not those files, decides whether
- * Files is a rail.
+ * User intents reveal during a workspace restore too (#772). The restore never
+ * calls this: it reopens the session's files without selecting a surface, and
+ * a reveal that lands before the saved layout is applied is re-applied by the
+ * restore, which asks `filesRevealedSince` (hence `noteFilesReveal`).
  */
 function revealFiles(): void {
   const state = useIDEStore.getState();
-  if (!state.isRestoringWorkspace) state.revealCenterPanel('files');
+  state.revealCenterPanel('files');
+  noteFilesReveal();
   // The tab strip scrolls, so the same intent also brings the tab into view
   // (#406). Unconditional: scrolling the strip never changes the saved layout.
   state.requestEditorTabReveal();
@@ -43,7 +45,7 @@ export function focusEditorSurface(focus: EditorFocus, options: { reveal?: boole
  * The other direction, and the reason exclusivity has to be bidirectional: the
  * git store's `openDiff`/`openMergeResolution` set `diffFocused`/`mergeFocused`
  * directly, and `openDiff` only ever raises the flag (gitStore
- * `diffFocused: focus ? true : state.diffFocused`). A flag left true while the
+ * `diffFocused: focused ? true : state.diffFocused`). A flag left true while the
  * configuration tab is selected makes the next open a no-op edge, so the diff
  * would swap sessions invisibly behind this surface. Selecting the configuration
  * tab therefore parks the git-side focus back on `file`.

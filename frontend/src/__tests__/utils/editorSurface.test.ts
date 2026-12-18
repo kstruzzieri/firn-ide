@@ -1,6 +1,7 @@
 import { useIDEStore } from '../../stores/ideStore';
 import { useGitStore } from '../../stores/gitStore';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
+import { currentEditorTicket, filesRevealedSince } from '../../utils/editorIntent';
 import { focusConfigTab, focusEditorSurface } from '../../utils/editorSurface';
 
 jest.mock('../../wails/bindings', () => ({}));
@@ -12,7 +13,7 @@ beforeEach(() => {
 });
 
 describe('editorSurface reveal routing (#271 §6.3)', () => {
-  it('repeated config/file focus reveals, while passive and restore focus preserve collapse', () => {
+  it('repeated config/file focus reveals, while passive focus preserves collapse', () => {
     focusConfigTab();
     useIDEStore.getState().setFilesPanelCollapsed(true);
     // Same target, second time: the intent is what reveals, not a changed flag.
@@ -27,9 +28,19 @@ describe('editorSurface reveal routing (#271 §6.3)', () => {
     useIDEStore.getState().setFilesPanelCollapsed(true);
     focusEditorSurface('file', { reveal: false });
     expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
+  });
+
+  // #772: the restore never calls these, so a call during one is the user's.
+  it('a user pick during a workspace restore reveals Files and says so', () => {
+    useIDEStore.getState().setFilesPanelCollapsed(true);
+    const restoreTicket = currentEditorTicket();
     useIDEStore.getState().setRestoringWorkspace(true);
+
     focusConfigTab();
-    expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
+
+    expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
+    // The restore checks this to put the user's reveal back over the saved layout.
+    expect(filesRevealedSince(restoreTicket)).toBe(true);
   });
 
   it('keeps focus exclusivity while revealing', () => {

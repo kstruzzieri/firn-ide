@@ -1,7 +1,13 @@
 import { useGitStore } from '../../stores/gitStore';
 import { useIDEStore } from '../../stores/ideStore';
 import type { GitFileChange } from '../../types/git';
+import {
+  beginEditorIntent,
+  currentEditorTicket,
+  filesRevealedSince,
+} from '../../utils/editorIntent';
 import { GitConflictState, GitFileAtRev, GitFileHunks, ReadFile } from '../../wails/bindings';
+import { CancellablePromise } from '../../wails/runtime';
 
 jest.mock('../../wails/bindings', () => ({
   GitStatus: jest.fn(),
@@ -111,6 +117,38 @@ describe('openDiff reveal (#271 §6.3)', () => {
     expect(useGitStore.getState().diffSession).toBeNull();
     expect(filesCollapsed()).toBe(true);
   });
+
+  // #772: the user picked something else while the diff read its sides.
+  it('a diff that loads after a newer intent stays in the background', async () => {
+    railFiles();
+    let finishRead!: (value: unknown) => void;
+    mockReadFile.mockReturnValueOnce(
+      new CancellablePromise((resolve) => {
+        finishRead = resolve;
+      }) as never
+    );
+
+    const open = useGitStore.getState().openDiff(change, 'unstaged');
+    beginEditorIntent();
+    finishRead({ content: 'new', encoding: 'utf-8', lineEndings: 'LF', isBinary: false });
+    await open;
+
+    expect(useGitStore.getState().diffSession?.path).toBe('src/a.ts');
+    expect(useGitStore.getState().diffFocused).toBe(false);
+    expect(filesCollapsed()).toBe(true);
+  });
+
+  it('a user reveal during a restore shows Files', async () => {
+    railFiles();
+    const restoreTicket = currentEditorTicket();
+    useIDEStore.getState().setRestoringWorkspace(true);
+
+    await useGitStore.getState().openDiff(change, 'unstaged');
+
+    expect(filesCollapsed()).toBe(false);
+    // The restore checks this to put the user's reveal back over the saved layout.
+    expect(filesRevealedSince(restoreTicket)).toBe(true);
+  });
 });
 
 describe('openMergeResolution reveal (#271 §6.3)', () => {
@@ -153,6 +191,29 @@ describe('openMergeResolution reveal (#271 §6.3)', () => {
 
     mockConflictState.mockRejectedValue(new Error('boom'));
     expect(await useGitStore.getState().openMergeResolution('clash.go', ['clash.go'])).toBe(false);
+    expect(filesCollapsed()).toBe(true);
+  });
+
+  // #772: the user picked something else while the conflict state was read.
+  it.each([
+    ['sides', sidesState],
+    ['text', textState],
+  ])('a %s merge that loads after a newer intent stays in the background', async (kind, state) => {
+    railFiles();
+    let finishRead!: (value: unknown) => void;
+    mockConflictState.mockReturnValueOnce(
+      new CancellablePromise((resolve) => {
+        finishRead = resolve;
+      }) as never
+    );
+
+    const open = useGitStore.getState().openMergeResolution('clash.go', ['clash.go']);
+    beginEditorIntent();
+    finishRead(state);
+
+    expect(await open).toBe(true);
+    expect(useGitStore.getState().mergeSession?.kind).toBe(kind);
+    expect(useGitStore.getState().mergeFocused).toBe(false);
     expect(filesCollapsed()).toBe(true);
   });
 });

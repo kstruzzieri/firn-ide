@@ -32,6 +32,12 @@ import {
 import { joinRepoPath } from '../utils/paths';
 import { pathsReferToSameFile } from '../utils/lspUri';
 import {
+  beginEditorIntent,
+  isEditorIntentCurrent,
+  noteFilesReveal,
+  type EditorIntent,
+} from '../utils/editorIntent';
+import {
   flushWorkingTreeEdit,
   getFileWriteRevision,
   isWritableFormat,
@@ -364,10 +370,12 @@ interface GitActions {
   setGeneratedBy: (generatedBy: GitState['generatedBy']) => void;
   probeAiAvailable: () => Promise<void>;
   requestBranchPopupFocus: () => void;
+  /** A focused open (the default) is the user's action: it takes `intent`, or
+   * begins one, and comes to the front only while that intent is the newest. */
   openDiff: (
     change: GitFileChange,
     context: DiffContext,
-    opts?: { focus?: boolean }
+    opts?: { focus?: boolean; intent?: EditorIntent }
   ) => Promise<void>;
   refreshOpenDiff: () => Promise<void>;
   closeDiff: () => void;
@@ -376,8 +384,14 @@ interface GitActions {
   /** Open the merge-resolution surface for a conflicted file. Flushes the
    * file's dirty editor buffer to disk first so markers are parsed from the
    * bytes the session will display. Resolves false (with a user-facing toast
-   * where actionable) when no session could be built. */
-  openMergeResolution: (path: string, fileQueue: string[]) => Promise<boolean>;
+   * where actionable) when no session could be built. Takes `intent` (the queue
+   * advance passes the Finish click's) or begins one; an open a newer intent
+   * overtook still installs, behind what the user picked since. */
+  openMergeResolution: (
+    path: string,
+    fileQueue: string[],
+    intent?: EditorIntent
+  ) => Promise<boolean>;
   /** Record how a region was resolved (text sessions only). */
   recordDecision: (index: number, choice: MergeDecision) => void;
   /** Reopen a resolved region: forget its decision (text sessions only). */
@@ -456,7 +470,12 @@ function toErrorMessage(err: unknown): string {
  * The diff and merge surfaces render inside the Files column, which #271 can
  * reduce to a rail — so publishing one for the user has to ask for that column
  * (spec §6.3). Called only after this store's own request/epoch/write guards
- * accepted a focused result, never on a background refresh or a refused open.
+ * accepted a focused result for the user's newest intent, never on a background
+ * refresh, a refused open, or an open a newer action overtook (#772).
+ *
+ * User intents reveal during a workspace restore too. The restore never calls
+ * this, and a reveal that lands before the saved layout is applied is re-applied
+ * by the restore, which asks `filesRevealedSince` (hence `noteFilesReveal`).
  *
  * Direct rather than through `utils/editorSurface`: that helper also owns the
  * git↔configuration focus exclusivity, which these paths set themselves, and
@@ -464,7 +483,8 @@ function toErrorMessage(err: unknown): string {
  */
 function revealFilesColumn(): void {
   const ide = useIDEStore.getState();
-  if (!ide.isRestoringWorkspace) ide.revealCenterPanel('files');
+  ide.revealCenterPanel('files');
+  noteFilesReveal();
   // Reopening into a diff or merge tab that is already selected changes no tab
   // id, so the editor needs the intent itself to scroll that tab into view (#406).
   ide.requestEditorTabReveal();
@@ -720,12 +740,15 @@ export const useGitStore = create<GitStore>()(
         ),
 
       openDiff: async (change, context, opts) => {
+        const focus = opts?.focus ?? true;
+        // Taken at the click, before any await. A background refresh asks for
+        // no focus and takes no ticket, so it never overtakes the user (#772).
+        const intent = focus ? (opts?.intent ?? beginEditorIntent()) : null;
         const { root, status, epoch } = get();
         const repoRoot = status?.isRepo ? status.repoRoot : root;
         if (!repoRoot) return;
         const requestRevision = ++diffRequestRevision;
         const untracked = classifyChange(change).untracked;
-        const focus = opts?.focus ?? true;
         if (focus) userDiffRequestsInFlight++;
 
         try {
@@ -801,6 +824,9 @@ export const useGitStore = create<GitStore>()(
           }
 
           if (get().epoch !== epoch || requestRevision !== diffRequestRevision) return;
+          // The user's newer action overtook this open while it read: the
+          // session still loads, behind what they picked since.
+          const focused = intent !== null && isEditorIntentCurrent(intent);
           const next: DiffSession = {
             path: change.path,
             absPath: abs,
@@ -825,9 +851,10 @@ export const useGitStore = create<GitStore>()(
               // Remember the originating change so a refresh can re-run even
               // after an unsaved edit drops the file out of git status.
               diffSource: change,
-              // A refresh (focus:false) keeps whatever the user was looking at.
-              diffFocused: focus ? true : state.diffFocused,
-              mergeFocused: focus ? false : state.mergeFocused,
+              // A refresh (focus:false), or an overtaken open, keeps whatever the
+              // user is looking at.
+              diffFocused: focused ? true : state.diffFocused,
+              mergeFocused: focused ? false : state.mergeFocused,
             }),
             false,
             'git/openDiff'
@@ -836,7 +863,7 @@ export const useGitStore = create<GitStore>()(
           // also a request to see that column (#271 §6.3) — every time, since
           // reopening the same path from another context is still an intent. A
           // background refresh (focus:false) changes nothing the user asked for.
-          if (focus) revealFilesColumn();
+          if (focused) revealFilesColumn();
         } catch (err) {
           if (get().epoch === epoch && requestRevision === diffRequestRevision) {
             useIDEStore.getState().showToast(`Diff failed: ${toErrorMessage(err)}`, 'error');
@@ -888,7 +915,12 @@ export const useGitStore = create<GitStore>()(
           'git/setEditorFocus'
         ),
 
-      openMergeResolution: async (path, fileQueue) => {
+      openMergeResolution: async (path, fileQueue, callerIntent) => {
+        // Taken at the click, before any await (#772). The already-installed
+        // branch below runs before any await, so a ticket taken here is still the
+        // newest there; the queue advance, the one caller passing its own, has
+        // cleared the session first and never reaches it.
+        const intent = callerIntent ?? beginEditorIntent();
         // A finalize is mid-write: snapshotting now would capture pre-write
         // markers and install a stale session over the completed resolution.
         // (Refused BEFORE the counter bump so the running finalize's own
@@ -950,6 +982,10 @@ export const useGitStore = create<GitStore>()(
           const state = await GitConflictState(repoRoot, path);
           if (!isCurrent()) return false;
           if (!fileStayedStable()) return false;
+          // The user's newer action overtook this open while it read: the
+          // session still installs, behind what they picked since.
+          const focused = isEditorIntentCurrent(intent);
+          const focus = focused ? { diffFocused: false, mergeFocused: true } : {};
           if (!state.stages.base && !state.stages.ours && !state.stages.theirs) {
             useIDEStore.getState().showToast(`${path} is not conflicted`, 'info');
             return false;
@@ -981,15 +1017,11 @@ export const useGitStore = create<GitStore>()(
           };
           if (!state.snapshot) {
             set(
-              {
-                mergeSession: { kind: 'sides', ...base },
-                diffFocused: false,
-                mergeFocused: true,
-              },
+              { mergeSession: { kind: 'sides', ...base }, ...focus },
               false,
               'git/openMergeResolution'
             );
-            revealFilesColumn();
+            if (focused) revealFilesColumn();
             return true;
           }
 
@@ -1010,13 +1042,12 @@ export const useGitStore = create<GitStore>()(
                 decisions: {},
                 readOnly: !isWritableFormat(snap.encoding, snap.lineEndings),
               },
-              diffFocused: false,
-              mergeFocused: true,
+              ...focus,
             },
             false,
             'git/openMergeResolution'
           );
-          revealFilesColumn();
+          if (focused) revealFilesColumn();
           return true;
         } catch (err) {
           if (isCurrent()) {
@@ -1164,6 +1195,8 @@ export const useGitStore = create<GitStore>()(
         // Only a worktree-scoped change can be knowingly overwritten. A moved
         // head or stage means the user reviewed different sides entirely.
         if (external?.kind !== 'changed' || external.scope !== 'worktree') return false;
+        // The confirm click's ticket, taken before the read below (#772).
+        const intent = beginEditorIntent();
 
         let state: git.ConflictState;
         try {
@@ -1228,7 +1261,7 @@ export const useGitStore = create<GitStore>()(
         }
         // The fresh read is NOT installed: the user is overwriting on purpose,
         // and their decisions are the whole point of the operation.
-        return finalizeMergeSession(get, set, result, state.sourceVersion);
+        return finalizeMergeSession(get, set, result, state.sourceVersion, intent);
       },
     }),
     { name: 'git-store' }
@@ -1594,7 +1627,8 @@ async function finalizeMergeSession(
   get: () => GitStore,
   set: MergeSetter,
   result: string | undefined,
-  expectedVersionOverride: string | null
+  expectedVersionOverride: string | null,
+  clickIntent?: EditorIntent
 ): Promise<boolean> {
   const session = get().mergeSession;
   if (!session) return false;
@@ -1605,6 +1639,10 @@ async function finalizeMergeSession(
   // unverifiable. The overwrite path supplies its own freshly read version and
   // is the only way past this.
   if (session.external && expectedVersionOverride === null) return false;
+  // The Finish click's ticket, carried to the queue's next file: it comes to
+  // the front only while the user has done nothing newer (#772). Taken after
+  // the refusals, so a repeated click cannot overtake the finalize running.
+  const intent = clickIntent ?? beginEditorIntent();
 
   // The version every guarded mutation must present. The backend re-derives it
   // and refuses on mismatch, so this is a claim, never a permission.
@@ -1993,7 +2031,7 @@ async function finalizeMergeSession(
       try {
         // One step only: walking a stale queue would produce a burst of toasts
         // for entries that are no longer conflicted.
-        await get().openMergeResolution(remaining[0], remaining);
+        await get().openMergeResolution(remaining[0], remaining, intent);
         const opened = get().mergeSession;
         if (opened && opened.path === remaining[0]) {
           const count = opened.fileQueue.length;

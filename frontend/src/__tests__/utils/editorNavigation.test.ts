@@ -449,17 +449,14 @@ describe('center reveal on navigation (#271 §6.3)', () => {
     expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
   });
 
-  it('preserves a saved Files collapse while a workspace restore reopens files', async () => {
+  // #772: the restore reopens tabs itself and never opens through here, so an
+  // open during one is the user's and reveals Files like any other.
+  it('reveals Files for a user open while a workspace restore runs', async () => {
     mockReadFile.mockResolvedValue(createReadFileResult('hello') as never);
     useIDEStore.getState().setFilesPanelCollapsed(true);
     useIDEStore.getState().setRestoringWorkspace(true);
 
-    await ensureEditorFileOpen('/test/restored.ts');
-    expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
-
-    // Explicit navigation to that same restored file, once restore is done.
-    useIDEStore.getState().setRestoringWorkspace(false);
-    await navigateToEditorLocation('/test/restored.ts', 3, 1);
+    await ensureEditorFileOpen('/test/opened.ts');
     expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
   });
 });

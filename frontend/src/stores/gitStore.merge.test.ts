@@ -49,6 +49,7 @@ import { CancellablePromise } from '../wails/runtime';
 import { useGitStore } from './gitStore';
 import { useIDEStore, type EditorFile } from './ideStore';
 import { writeFileSerialized } from '../utils/fileWrites';
+import { beginEditorIntent } from '../utils/editorIntent';
 
 const mockStages = GitConflictStages as jest.MockedFunction<typeof GitConflictStages>;
 const mockGitStage = GitStage as jest.MockedFunction<typeof GitStage>;
@@ -2496,6 +2497,28 @@ describe('explicit overwrite consent', () => {
     );
   });
 
+  // #772: the confirm click is the action, so the queue's next file comes to the
+  // front only if the user did nothing newer, even during the confirm-time read.
+  it("the queue's next file stays in the background after a newer intent during the confirm-time read", async () => {
+    mockState.mockResolvedValue(conflictState());
+    await useGitStore.getState().openMergeResolution('file.txt', ['file.txt', 'other.txt']);
+    useGitStore.getState().recordDecision(0, 'C');
+    mockState.mockResolvedValue(
+      conflictState({ sourceVersion: 'v1:outside', snapshot: snapshot({ content: 'outside\n' }) })
+    );
+    await useGitStore.getState().notifyMergeFileChanged('/repo/file.txt');
+    const read = deferred<git.ConflictState>();
+    mockState.mockReturnValueOnce(read.promise);
+
+    const overwrite = useGitStore.getState().mergeOverwriteAndStage('resolved\n');
+    beginEditorIntent();
+    read.resolve(conflictState({ sourceVersion: 'v1:confirm-time' }));
+
+    expect(await overwrite).toBe(true);
+    expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
+    expect(useGitStore.getState().mergeFocused).toBe(false);
+  });
+
   it('is still refused when the file moves between the read and the write', async () => {
     await openDirtyWithWorktreeChange();
     mockState.mockResolvedValue(conflictState({ sourceVersion: 'v1:confirm-time' }));
@@ -2601,6 +2624,31 @@ describe('queue advance', () => {
     expect(next?.path).toBe('other.txt');
     expect(next?.fileQueue).toEqual(['other.txt']);
     expect(useGitStore.getState().mergeAdvancePending).toBe(false);
+  });
+
+  // #772: the hand-off is the Finish click's doing, so it comes to the front
+  // only while the user has done nothing newer.
+  it("the queue's next file carries the Finish click's intent", async () => {
+    await openQueue('file.txt', ['file.txt', 'other.txt']);
+
+    expect(await useGitStore.getState().mergeFinalizeAndStage('resolved\n')).toBe(true);
+
+    expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
+    expect(useGitStore.getState().mergeFocused).toBe(true);
+  });
+
+  it("the queue's next file stays in the background after a newer intent during the finalize", async () => {
+    await openQueue('file.txt', ['file.txt', 'other.txt']);
+    const write = deferred<git.ConflictGuardResult>();
+    mockGuardedWrite.mockReturnValueOnce(write.promise);
+
+    const finalize = useGitStore.getState().mergeFinalizeAndStage('resolved\n');
+    beginEditorIntent();
+    write.resolve(writeApplied());
+
+    expect(await finalize).toBe(true);
+    expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
+    expect(useGitStore.getState().mergeFocused).toBe(false);
   });
 
   it('reports completion and closes when the queue is exhausted', async () => {
