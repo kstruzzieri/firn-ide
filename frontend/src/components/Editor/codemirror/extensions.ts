@@ -217,6 +217,13 @@ export function withWordWrap(state: EditorState, on: boolean): EditorState {
   return state.update({ effects: wordWrapCompartment.reconfigure(wordWrap(on)) }).state;
 }
 
+/** The main cursor as the status bar shows it: 1-based line and column. */
+export function cursorLineColumn(state: EditorState): { line: number; column: number } {
+  const pos = state.selection.main.head;
+  const line = state.doc.lineAt(pos);
+  return { line: line.number, column: pos - line.from + 1 };
+}
+
 /** Whether a state wraps long lines: what a cached tab was last shown with. */
 export function wordWrapOf(state: EditorState): boolean {
   return wordWrapCompartment.get(state) === EditorView.lineWrapping;
@@ -329,9 +336,8 @@ export function createEditorExtensions(options: {
     extensions.push(
       EditorView.updateListener.of((update) => {
         if (update.selectionSet || update.docChanged) {
-          const pos = update.state.selection.main.head;
-          const line = update.state.doc.lineAt(pos);
-          onCursorChange(line.number, pos - line.from + 1);
+          const { line, column } = cursorLineColumn(update.state);
+          onCursorChange(line, column);
         }
       })
     );

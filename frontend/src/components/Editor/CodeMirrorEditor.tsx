@@ -21,6 +21,7 @@ import {
   wordWrapAnchor,
   withWordWrap,
   wordWrapOf,
+  cursorLineColumn,
   languageCompartment,
   loadLanguageSupport,
   completionCompartment,
@@ -358,6 +359,15 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     // openFileIdsKey is the stable dep; openFileIds identity changes each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openFileIdsKey]);
+
+  // view.setState runs no update listeners, so the status bar would keep the
+  // last file's cursor until this one moved. Runs after the mount and switch
+  // effects. The status bar's copy only: the file's own saved cursor comes back
+  // as initialCursorLine/Column, and a report there would echo as a restore.
+  useEffect(() => {
+    const view = editorRef.current;
+    if (view) useIDEStore.getState().setCursorPosition(cursorLineColumn(view.state));
+  }, [fileId]);
 
   useEffect(() => {
     if (hasAppliedInitialCursorRef.current) return;

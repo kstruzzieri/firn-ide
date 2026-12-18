@@ -34,6 +34,7 @@ export {
   wordWrapAnchor,
   withWordWrap,
   wordWrapOf,
+  cursorLineColumn,
   getLanguageName,
   languageCompartment,
   themeCompartment,
