@@ -138,6 +138,73 @@ describe('openDiff reveal (#271 §6.3)', () => {
     expect(filesCollapsed()).toBe(true);
   });
 
+  describe('an overtaken open while another diff is shown (#772)', () => {
+    const shown = { path: 'src/y.ts', context: 'unstaged' } as never;
+    const otherFile = { id: '/repo/src/f.ts', name: 'f.ts', path: '/repo/src/f.ts' } as never;
+
+    /** Opens src/a.ts, then the user acts (picks a tab) before its read lands. */
+    async function overtakenOpen() {
+      let finishRead!: (value: unknown) => void;
+      mockReadFile.mockReturnValueOnce(
+        new CancellablePromise((resolve) => {
+          finishRead = resolve;
+        }) as never
+      );
+      const open = useGitStore.getState().openDiff(change, 'unstaged');
+      beginEditorIntent();
+      finishRead({ content: 'new', encoding: 'utf-8', lineEndings: 'LF', isBinary: false });
+      await open;
+    }
+
+    it('keeps the focused diff in front', async () => {
+      useGitStore.setState({ diffSession: shown, diffFocused: true });
+
+      await overtakenOpen();
+
+      expect(useGitStore.getState().diffSession).toBe(shown);
+      expect(useGitStore.getState().diffFocused).toBe(true);
+    });
+
+    it('keeps the diff the editor shows when no file is open', async () => {
+      useGitStore.setState({ diffSession: shown, diffFocused: false });
+
+      await overtakenOpen();
+
+      expect(useGitStore.getState().diffSession).toBe(shown);
+    });
+
+    it('still loads behind a file tab', async () => {
+      useIDEStore.setState({ openFiles: [otherFile], activeFileId: '/repo/src/f.ts' });
+      useGitStore.setState({ diffSession: shown, diffFocused: false });
+
+      await overtakenOpen();
+
+      expect(useGitStore.getState().diffSession?.path).toBe('src/a.ts');
+      expect(useGitStore.getState().diffFocused).toBe(false);
+    });
+
+    it('lets a background refresh keep updating', async () => {
+      // A dropped open must leave the in-flight count balanced, or every
+      // later refresh would yield to a click that is long gone.
+      useGitStore.setState({ diffSession: shown, diffFocused: true });
+      await overtakenOpen();
+      useGitStore.setState({
+        status: { isRepo: true, repoRoot: '/repo', files: [change] } as never,
+        diffSession: { path: 'src/a.ts', context: 'unstaged' } as never,
+      });
+      mockReadFile.mockResolvedValue({
+        content: 'refreshed',
+        encoding: 'utf-8',
+        lineEndings: 'LF',
+        isBinary: false,
+      } as never);
+
+      await useGitStore.getState().refreshOpenDiff();
+
+      expect(useGitStore.getState().diffSession?.right.content).toBe('refreshed');
+    });
+  });
+
   it('a user reveal during a restore shows Files', async () => {
     railFiles();
     const restoreTicket = currentEditorTicket();

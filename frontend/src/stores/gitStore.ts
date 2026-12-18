@@ -462,6 +462,16 @@ let mergeRevalidationGeneration = 0;
  * it can tell refreshes that predate the edit from ones that supersede it. */
 export const getDiffRequestRevision = () => diffRequestRevision;
 
+/** Whether the editor shows the diff: the Editor's `showDiff` rule, read from
+ * store state. It leaves out the configuration tab, which this store does not
+ * know about, so a diff behind that tab counts as shown. */
+function diffInFront(state: GitState): boolean {
+  if (!state.diffSession) return false;
+  if (state.diffFocused) return true;
+  const { openFiles, activeFileId } = useIDEStore.getState();
+  return !state.mergeSession && !openFiles.some((f) => f.id === activeFileId);
+}
+
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -825,8 +835,11 @@ export const useGitStore = create<GitStore>()(
 
           if (get().epoch !== epoch || requestRevision !== diffRequestRevision) return;
           // The user's newer action overtook this open while it read: the
-          // session still loads, behind what they picked since.
+          // session still loads, behind what they picked since. The editor has
+          // one diff surface, so while a diff is on screen the open is dropped
+          // rather than replacing the diff the user is looking at.
           const focused = intent !== null && isEditorIntentCurrent(intent);
+          if (intent !== null && !focused && diffInFront(get())) return;
           const next: DiffSession = {
             path: change.path,
             absPath: abs,
