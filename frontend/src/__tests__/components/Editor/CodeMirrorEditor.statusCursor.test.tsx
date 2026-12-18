@@ -82,6 +82,7 @@ describe("status bar cursor follows the shown file's cursor", () => {
     const { container } = render(<Editor />);
     act(() => getView(container).dispatch({ selection: { anchor: 8 } }));
     act(() => fireEvent.click(screen.getByRole('tab', { name: /b\.ts/ })));
+    act(() => getView(container).dispatch({ selection: { anchor: 9 } }));
     // A restore can set a saved cursor for a tab the editor has already cached;
     // the cached selection is what the file shows.
     act(() =>
