@@ -456,7 +456,7 @@ interface IDEActions {
     fileId: string,
     line: number,
     column: number,
-    intent?: EditorIntent
+    intent: EditorIntent
   ) => void;
   clearPendingEditorNavigation: (fileId: string, revision: number) => void;
 

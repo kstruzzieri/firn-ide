@@ -380,7 +380,7 @@ async function restoreWorkspaceState(
           // behind whatever surface is in front, picked or not. With none, the
           // editor brings it in front of a surface left from before, as any
           // activation does.
-          if (currentEditorTicket() !== restoreTicket) markBackgroundActivation();
+          if (currentEditorTicket() !== restoreTicket) markBackgroundActivation(target);
           store.setActiveFile(target);
         }
       }

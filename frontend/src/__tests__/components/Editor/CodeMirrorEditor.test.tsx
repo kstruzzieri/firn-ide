@@ -506,7 +506,7 @@ describe('CodeMirrorEditor', () => {
 
     // Queue a navigation to background B, then activate B (as a search-result click does).
     act(() => {
-      useIDEStore.getState().requestEditorNavigation(B, 40, 1);
+      useIDEStore.getState().requestEditorNavigation(B, 40, 1, beginEditorIntent());
     });
     rerender(<CodeMirrorEditor fileId={B} filename="b.ts" content={bContent} {...shared} />);
 

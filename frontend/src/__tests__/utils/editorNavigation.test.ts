@@ -346,7 +346,9 @@ describe('navigateToEditorLocation', () => {
     useIDEStore
       .getState()
       .clearPendingEditorNavigation(preRegistered.fileId, preRegistered.revision);
-    useIDEStore.getState().requestEditorNavigation('/workspace-a/file.ts', 9, 7);
+    useIDEStore
+      .getState()
+      .requestEditorNavigation('/workspace-a/file.ts', 9, 7, beginEditorIntent());
     const newerNavigation = useIDEStore.getState().pendingEditorNavigation!;
 
     // Clearing the request resets the store's local revision sequence, so the

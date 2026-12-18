@@ -6,9 +6,11 @@ import {
   filesRevealedSince,
   isEditorIntentCurrent,
   isEditorIntentSessionCurrent,
+  markBackgroundActivation,
   noteFilesReveal,
   recordFilePick,
   startWorkspaceSession,
+  takeBackgroundActivation,
 } from '../../utils/editorIntent';
 
 describe('editorIntent', () => {
@@ -71,5 +73,28 @@ describe('editorIntent', () => {
     noteFilesReveal();
     expect(filesRevealedSince(t)).toBe(true);
     expect(filesRevealedSince(a.ticket)).toBe(false);
+  });
+
+  it('a background activation is taken once', () => {
+    markBackgroundActivation('A');
+    expect(takeBackgroundActivation('A')).toBe(true);
+    expect(takeBackgroundActivation('A')).toBe(false);
+  });
+
+  it('a newer intent voids a background activation', () => {
+    markBackgroundActivation('A');
+    beginEditorIntent();
+    expect(takeBackgroundActivation('A')).toBe(false);
+  });
+
+  it('a background activation is for the file it was marked for', () => {
+    markBackgroundActivation('A');
+    expect(takeBackgroundActivation('B')).toBe(false);
+  });
+
+  it('a new workspace session voids a background activation', () => {
+    markBackgroundActivation('A');
+    startWorkspaceSession();
+    expect(takeBackgroundActivation('A')).toBe(false);
   });
 });

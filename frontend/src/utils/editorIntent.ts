@@ -15,7 +15,7 @@ let session = 0;
 let focusOrigin: Element | null = null;
 let lastFilePick: { ticket: number; fileId: string } | null = null;
 let lastFilesReveal = 0;
-let backgroundActivation: number | null = null;
+let backgroundActivation: { ticket: number; fileId: string } | null = null;
 
 export function beginEditorIntent(): EditorIntent {
   latestTicket += 1;
@@ -41,6 +41,7 @@ export function editorIntentMayTakeFocus(intent: EditorIntent): boolean {
 
 export function startWorkspaceSession(): void {
   session += 1;
+  backgroundActivation = null;
 }
 
 export function currentEditorTicket(): number {
@@ -63,17 +64,19 @@ export function filesRevealedSince(ticket: number): boolean {
   return lastFilesReveal > ticket;
 }
 
-// A restore that ends after the user acted activates its saved tab in the
-// background: the tab becomes the active file, but a diff, merge or
-// configuration tab the user picked stays in front. The restore marks the
+// A restore that ends after any user action since it began activates its
+// saved tab in the background: the tab becomes the active file, but a diff,
+// merge or configuration tab in front stays there. The restore marks the
 // activation just before making it; the editor's active-file effect takes the
-// mark once, and any newer intent voids it.
-export function markBackgroundActivation(): void {
-  backgroundActivation = latestTicket;
+// mark once, for that file only, and any newer intent or workspace session
+// voids it.
+export function markBackgroundActivation(fileId: string): void {
+  backgroundActivation = { ticket: latestTicket, fileId };
 }
 
-export function takeBackgroundActivation(): boolean {
-  const marked = backgroundActivation === latestTicket;
+export function takeBackgroundActivation(activeFileId: string | undefined): boolean {
+  const marked =
+    backgroundActivation?.ticket === latestTicket && backgroundActivation.fileId === activeFileId;
   backgroundActivation = null;
   return marked;
 }

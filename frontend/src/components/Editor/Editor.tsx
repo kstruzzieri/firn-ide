@@ -180,7 +180,7 @@ export function Editor() {
     prevActiveFileIdRef.current = activeFileId;
     // A restore's activation made after any user action since the restore
     // began leaves whatever surface is in front where it is (#772).
-    const background = takeBackgroundActivation();
+    const background = takeBackgroundActivation(activeFileId);
     if (activeFileId && !background) {
       // Passive: this mirrors an activation someone else already performed (and
       // already revealed for, when it was an intent). Revealing here would also
