@@ -33,7 +33,7 @@ import {
   setGitBaseline,
 } from './codemirror';
 import { useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
-import { applyNavigation } from './applyNavigation';
+import { applyNavigation, isNavigationCurrent } from './applyNavigation';
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
 import type { LSPServerStatus } from '../../stores/lspStore';
 import { LSPSetupCard } from './LSPSetupCard';
@@ -249,10 +249,12 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const wrapChanged = wordWrapOf(cached.state) !== wordWrap;
       view.setState(wrapChanged ? withWordWrap(cached.state, wordWrap) : cached.state);
 
-      // A search result or other explicit jump owns the viewport. Otherwise a
-      // reflow needs this tab's own first visible character. Queue it before
-      // reconcileDoc so CodeMirror maps it through any external edit.
-      const restoreScroll = useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId;
+      // A search result or other explicit jump owns the viewport, unless a
+      // newer action overtook it. Otherwise a reflow needs this tab's own first
+      // visible character. Queue it before reconcileDoc so CodeMirror maps it
+      // through any external edit.
+      const nav = useIDEStore.getState().pendingEditorNavigation;
+      const restoreScroll = nav?.fileId !== fileId || !isNavigationCurrent(nav);
       const anchor = wrapChanged && cached.anchor;
       if (restoreScroll && anchor) view.dispatch({ effects: anchor });
 
@@ -493,14 +495,15 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const view = editorRef.current;
       if (!view) return;
 
-      applyNavigation(view, nav);
+      // A jump a newer action overtook is cleared, never applied late.
+      if (isNavigationCurrent(nav)) applyNavigation(view, nav);
       useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
     });
 
     // Also check if there's a pending navigation right now (e.g., file just opened)
     const nav = useIDEStore.getState().pendingEditorNavigation;
     if (nav && nav.fileId === fileId && editorRef.current) {
-      applyNavigation(editorRef.current, nav);
+      if (isNavigationCurrent(nav)) applyNavigation(editorRef.current, nav);
       useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
     }
 

@@ -9,7 +9,13 @@
 import { useIDEStore, type EditorFile, type EditorNavigationRequest } from '../stores/ideStore';
 import { ReadFile } from '../wails/bindings';
 import { createEditorFile } from './editorFile';
-import { beginEditorIntent, isEditorIntentSessionCurrent, type EditorIntent } from './editorIntent';
+import {
+  beginEditorIntent,
+  isEditorIntentCurrent,
+  isEditorIntentSessionCurrent,
+  recordFilePick,
+  type EditorIntent,
+} from './editorIntent';
 import { focusEditorSurface } from './editorSurface';
 import { flushWorkingTreeEdit } from './fileWrites';
 import { getFileNameFromPath, pathsReferToSameFile, toNativeLocalPath } from './lspUri';
@@ -34,8 +40,22 @@ function findOpenFile(localPath: string): EditorFile | undefined {
 }
 
 /**
+ * Brings an open tab to the front for the user's newest action only. An action
+ * a newer one overtook (the user picked another tab meanwhile) leaves the tab,
+ * Files and focus where that newer action put them.
+ */
+function activateOpenFile(file: EditorFile, intent: EditorIntent): EditorFile | null {
+  if (!isEditorIntentCurrent(intent)) return null;
+  useIDEStore.getState().setActiveFile(file.id);
+  recordFilePick(intent, file.id);
+  focusEditorSurface('file');
+  return file;
+}
+
+/**
  * Opens a file in the editor if it isn't already open, and activates its tab.
- * Returns the EditorFile on success, or null if the file could not be read.
+ * Returns the EditorFile on success, or null if the file could not be read or
+ * a newer action overtook this one.
  */
 export async function ensureEditorFileOpen(
   path: string,
@@ -57,9 +77,7 @@ export async function ensureEditorFileOpen(
   const existing = findOpenFile(localPath);
   if (existing) {
     if (!shouldApplyNavigation(options)) return null;
-    useIDEStore.getState().setActiveFile(existing.id);
-    focusEditorSurface('file');
-    return existing;
+    return activateOpenFile(existing, intent);
   }
 
   // Read and open
@@ -78,8 +96,20 @@ export async function ensureEditorFileOpen(
       return null;
     }
 
+    // Another open of this file, perhaps spelled differently, may have
+    // finished during the read; a second tab for it would be a duplicate.
+    const opened = findOpenFile(localPath);
+    if (opened) return activateOpenFile(opened, intent);
+
     const file = createEditorFile(localPath, content);
+    if (!isEditorIntentCurrent(intent)) {
+      // The user asked for this file, so it still opens, behind what they
+      // picked since.
+      useIDEStore.getState().openFile(file, { activate: false });
+      return null;
+    }
     useIDEStore.getState().openFile(file);
+    recordFilePick(intent, file.id);
     focusEditorSurface('file');
     return file;
   } catch (err) {
@@ -115,17 +145,18 @@ export async function navigateToEditorLocation(
   const existing = findOpenFile(toNativeLocalPath(path));
   let preRegisteredNavigation: EditorNavigationRequest | null = null;
   if (existing && shouldApplyNavigation(options)) {
-    useIDEStore.getState().requestEditorNavigation(existing.id, line, column);
+    useIDEStore.getState().requestEditorNavigation(existing.id, line, column, intent);
     preRegisteredNavigation = useIDEStore.getState().pendingEditorNavigation;
   }
 
   const file = await ensureEditorFileOpen(path, { ...options, intent });
-  if (!file || !isEditorIntentSessionCurrent(intent) || !shouldApplyNavigation(options)) {
-    // The open/activate did not happen (a failed working-tree flush, or the user
-    // switched workspaces mid-flight). Retract the navigation we registered up
-    // front, otherwise it lingers in the store and would later hijack the
-    // viewport the next time that tab is activated for an unrelated reason —
-    // and, in the workspace-switch case, would point into the old workspace.
+  if (!file || !isEditorIntentCurrent(intent) || !shouldApplyNavigation(options)) {
+    // The open/activate did not happen (a failed working-tree flush, the user
+    // switched workspaces mid-flight, or a newer action overtook this one).
+    // Retract the navigation we registered up front, otherwise it lingers in
+    // the store and would later hijack the viewport the next time that tab is
+    // activated for an unrelated reason — and, in the workspace-switch case,
+    // would point into the old workspace.
     // Revisions can be reused after the editor consumes and clears a request,
     // so only retract the exact request object registered by this operation.
     if (
@@ -145,6 +176,6 @@ export async function navigateToEditorLocation(
   // Freshly opened file: its id did not exist before activation, so request the
   // jump now. (An already-open file was pre-registered above.)
   if (!existing) {
-    useIDEStore.getState().requestEditorNavigation(file.id, line, column);
+    useIDEStore.getState().requestEditorNavigation(file.id, line, column, intent);
   }
 }

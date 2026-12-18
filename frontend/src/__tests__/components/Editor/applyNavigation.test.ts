@@ -1,5 +1,8 @@
+import { EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 import { applyNavigation } from '../../../components/Editor/applyNavigation';
 import type { EditorNavigationRequest } from '../../../stores/ideStore';
+import { beginEditorIntent } from '../../../utils/editorIntent';
 
 // Regression guard for the bug where clicking a search result opened the file
 // but left the viewport at the top. On a freshly-opened file the document is
@@ -258,5 +261,42 @@ describe('applyNavigation', () => {
     const view2 = makeFakeView(DOC);
     applyNavigation(view2 as never, nav(0));
     expect(view2.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe('applyNavigation focus', () => {
+  let view: EditorView;
+  let button: HTMLButtonElement;
+  let input: HTMLInputElement;
+
+  beforeEach(() => {
+    const parent = document.createElement('div');
+    button = document.createElement('button');
+    input = document.createElement('input');
+    document.body.append(parent, button, input);
+    view = new EditorView({ state: EditorState.create({ doc: DOC }), parent });
+  });
+
+  afterEach(() => {
+    view.destroy();
+    document.body.replaceChildren();
+  });
+
+  it('a jump does not take focus once focus moved', () => {
+    button.focus();
+    const intent = beginEditorIntent();
+    input.focus();
+
+    applyNavigation(view, { ...nav(5, 3), intent });
+
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(5).from + 2);
+    expect(document.activeElement).toBe(input);
+
+    // Focus still where the user asked: the jump takes it.
+    button.focus();
+    applyNavigation(view, { ...nav(8, 1), intent: beginEditorIntent() });
+
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(8).from);
+    expect(view.hasFocus).toBe(true);
   });
 });

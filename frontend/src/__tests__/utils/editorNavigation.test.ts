@@ -1,4 +1,11 @@
+import { waitFor } from '@testing-library/react';
 import { ensureEditorFileOpen, navigateToEditorLocation } from '../../utils/editorNavigation';
+import {
+  beginEditorIntent,
+  currentEditorTicket,
+  filePickSince,
+  isEditorIntentCurrent,
+} from '../../utils/editorIntent';
 import { useIDEStore } from '../../stores/ideStore';
 import { useGitStore } from '../../stores/gitStore';
 import { toNativeLocalPath } from '../../utils/lspUri';
@@ -22,6 +29,27 @@ function createReadFileResult(content: string) {
     size: content.length,
     isBinary: false,
   };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+function openTestFile(path: string) {
+  useIDEStore.getState().openFile({
+    id: path,
+    name: path.split('/').pop()!,
+    path,
+    language: 'typescript',
+    encoding: 'utf-8',
+    lineEndings: 'LF',
+    content: 'const x = 1;',
+    isModified: false,
+  });
 }
 
 beforeEach(() => {
@@ -371,18 +399,6 @@ describe('navigateToEditorLocation', () => {
 });
 
 describe('center reveal on navigation (#271 §6.3)', () => {
-  const openTestFile = (path: string) =>
-    useIDEStore.getState().openFile({
-      id: path,
-      name: path.split('/').pop()!,
-      path,
-      language: 'typescript',
-      encoding: 'utf-8',
-      lineEndings: 'LF',
-      content: 'const x = 1;',
-      isModified: false,
-    });
-
   it('reveals Files when the SAME already-open file is selected again', async () => {
     openTestFile('/test/file.ts');
     await ensureEditorFileOpen('/test/file.ts');
@@ -449,14 +465,6 @@ describe('center reveal on navigation (#271 §6.3)', () => {
 });
 
 describe('workspace sessions drop stale opens and jumps', () => {
-  function deferred<T>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((r) => {
-      resolve = r;
-    });
-    return { promise, resolve };
-  }
-
   function queuePendingEdit(path: string) {
     queueWorkingTreeEdit({
       absPath: path,
@@ -473,8 +481,7 @@ describe('workspace sessions drop stale opens and jumps', () => {
 
     const opening = ensureEditorFileOpen('/a/x.ts');
     // Let the open reach its file read before the workspace changes.
-    await Promise.resolve();
-    await Promise.resolve();
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
     useIDEStore.getState().resetWorkspaceSession();
     read.resolve(createReadFileResult('old workspace') as never);
 
@@ -488,8 +495,7 @@ describe('workspace sessions drop stale opens and jumps', () => {
     mockReadFile.mockReturnValue(read.promise as never);
 
     const opening = ensureEditorFileOpen('/a/x.ts');
-    await Promise.resolve();
-    await Promise.resolve();
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
     useIDEStore.getState().resetWorkspaceSession(); // A -> B
     useIDEStore.getState().resetWorkspaceSession(); // B -> A
     read.resolve(createReadFileResult('old session') as never);
@@ -524,5 +530,91 @@ describe('workspace sessions drop stale opens and jumps', () => {
     expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
     expect(useIDEStore.getState().openFiles).toHaveLength(0);
     expect(mockReadFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('only the newest intent activates, jumps or takes focus', () => {
+  it('an overtaken open adds its tab in the background', async () => {
+    openTestFile('/test/a.ts');
+    useIDEStore.getState().setFilesPanelCollapsed(true);
+    useGitStore.setState({ diffFocused: true });
+    const read = deferred<never>();
+    mockReadFile.mockReturnValue(read.promise as never);
+    const ticket = currentEditorTicket();
+
+    const jumping = navigateToEditorLocation('/test/c.ts', 3, 1);
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
+    // The user picks another tab while C is still being read.
+    beginEditorIntent();
+    useIDEStore.getState().setActiveFile('/test/a.ts');
+    read.resolve(createReadFileResult('c') as never);
+    await jumping;
+
+    const state = useIDEStore.getState();
+    expect(state.openFiles.map((f) => f.id)).toEqual(['/test/a.ts', '/test/c.ts']);
+    expect(state.activeFileId).toBe('/test/a.ts');
+    expect(useGitStore.getState()).toMatchObject({ diffFocused: true, mergeFocused: false });
+    expect(state.isFilesPanelCollapsed).toBe(true);
+    expect(state.pendingEditorNavigation).toBeNull();
+    expect(filePickSince(ticket)).toBeNull();
+  });
+
+  it('an overtaken open of an already-open file adds nothing', async () => {
+    const read = deferred<never>();
+    mockReadFile
+      .mockReturnValueOnce(read.promise as never)
+      .mockResolvedValueOnce(createReadFileResult('c') as never);
+
+    const first = ensureEditorFileOpen('c:/Users/dev/project/c.ts');
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
+    // A second open of the same file, spelled differently, finishes first.
+    const second = await ensureEditorFileOpen('C:\\Users\\dev\\project\\c.ts');
+    read.resolve(createReadFileResult('c') as never);
+
+    expect(await first).toBeNull();
+    const state = useIDEStore.getState();
+    expect(state.openFiles.map((f) => f.id)).toEqual([second!.id]);
+    expect(state.activeFileId).toBe(second!.id);
+  });
+
+  it('an overtaken jump is retracted and does not activate', async () => {
+    openTestFile('/test/a.ts');
+    openTestFile('/test/c.ts');
+    useIDEStore.getState().setActiveFile('/test/a.ts');
+
+    const jumping = navigateToEditorLocation('/test/c.ts', 5, 1);
+    expect(useIDEStore.getState().pendingEditorNavigation?.fileId).toBe('/test/c.ts');
+    // The user picks A again before the jump's activation lands.
+    beginEditorIntent();
+    useIDEStore.getState().setActiveFile('/test/a.ts');
+    await jumping;
+
+    expect(useIDEStore.getState().activeFileId).toBe('/test/a.ts');
+    expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
+  });
+
+  it('the newest open records a file pick', async () => {
+    mockReadFile.mockResolvedValue(createReadFileResult('c') as never);
+    const beforeNewFile = currentEditorTicket();
+    await ensureEditorFileOpen('/test/c.ts');
+    expect(filePickSince(beforeNewFile)).toBe('/test/c.ts');
+
+    openTestFile('/test/a.ts');
+    const beforeOpenFile = currentEditorTicket();
+    await ensureEditorFileOpen('/test/c.ts');
+    expect(filePickSince(beforeOpenFile)).toBe('/test/c.ts');
+  });
+
+  it('a jump carries the intent that asked for it', async () => {
+    openTestFile('/test/a.ts');
+    await navigateToEditorLocation('/test/a.ts', 2, 1);
+    const preRegistered = useIDEStore.getState().pendingEditorNavigation!;
+    expect(preRegistered.intent?.ticket).toBe(currentEditorTicket());
+
+    mockReadFile.mockResolvedValue(createReadFileResult('c') as never);
+    await navigateToEditorLocation('/test/c.ts', 3, 1);
+    const afterOpen = useIDEStore.getState().pendingEditorNavigation!;
+    expect(afterOpen.fileId).toBe('/test/c.ts');
+    expect(afterOpen.intent && isEditorIntentCurrent(afterOpen.intent)).toBe(true);
   });
 });
