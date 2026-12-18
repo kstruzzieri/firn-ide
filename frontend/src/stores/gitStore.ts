@@ -916,11 +916,6 @@ export const useGitStore = create<GitStore>()(
         ),
 
       openMergeResolution: async (path, fileQueue, callerIntent) => {
-        // Taken at the click, before any await (#772). The already-installed
-        // branch below runs before any await, so a ticket taken here is still the
-        // newest there; the queue advance, the one caller passing its own, has
-        // cleared the session first and never reaches it.
-        const intent = callerIntent ?? beginEditorIntent();
         // A finalize is mid-write: snapshotting now would capture pre-write
         // markers and install a stale session over the completed resolution.
         // (Refused BEFORE the counter bump so the running finalize's own
@@ -933,14 +928,19 @@ export const useGitStore = create<GitStore>()(
           return false;
         }
         const installedSession = get().mergeSession;
-        if (installedSession?.path === path) {
+        if (installedSession && installedSession.path !== path) {
+          useIDEStore.getState().showToast('Close the current merge resolution first', 'info');
+          return false;
+        }
+        // Taken at the click, before any await, and after the refusals: a
+        // refused click changes nothing, so it must not push the action before
+        // it into the background (#772). The queue advance, the one caller
+        // passing its own, has cleared the session first.
+        const intent = callerIntent ?? beginEditorIntent();
+        if (installedSession) {
           get().setEditorFocus('merge');
           revealFilesColumn();
           return true;
-        }
-        if (installedSession) {
-          useIDEStore.getState().showToast('Close the current merge resolution first', 'info');
-          return false;
         }
         const { root, status, epoch } = get();
         const repoRoot = status?.isRepo ? status.repoRoot : root;

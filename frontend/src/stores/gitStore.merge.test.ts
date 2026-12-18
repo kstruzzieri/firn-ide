@@ -49,7 +49,7 @@ import { CancellablePromise } from '../wails/runtime';
 import { useGitStore } from './gitStore';
 import { useIDEStore, type EditorFile } from './ideStore';
 import { writeFileSerialized } from '../utils/fileWrites';
-import { beginEditorIntent } from '../utils/editorIntent';
+import { beginEditorIntent, isEditorIntentCurrent } from '../utils/editorIntent';
 
 const mockStages = GitConflictStages as jest.MockedFunction<typeof GitConflictStages>;
 const mockGitStage = GitStage as jest.MockedFunction<typeof GitStage>;
@@ -1417,6 +1417,18 @@ describe('installed-session refusal leaves the session finalizable', () => {
     expect(ok).toBe(true);
     expect(mockGuardedStage).toHaveBeenCalledWith('/repo', 'file.txt', 'v1:after-write');
   });
+
+  // #772: the refused click changes nothing on screen, so whatever the user did
+  // before it is still their newest action.
+  it('a refused Resolve request on another file does not supersede an earlier action', async () => {
+    mockState.mockResolvedValue(conflictState());
+    expect(await useGitStore.getState().openMergeResolution('file.txt', ['file.txt'])).toBe(true);
+    const earlier = beginEditorIntent();
+
+    expect(await useGitStore.getState().openMergeResolution('b.txt', ['b.txt'])).toBe(false);
+
+    expect(isEditorIntentCurrent(earlier)).toBe(true);
+  });
 });
 
 describe('same-path installed-session refocus', () => {
@@ -2649,6 +2661,38 @@ describe('queue advance', () => {
     expect(await finalize).toBe(true);
     expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
     expect(useGitStore.getState().mergeFocused).toBe(false);
+  });
+
+  // A refused click changes nothing on screen, so it is not the user's newest
+  // action and must not push the hand-off into the background.
+  it("a Resolve click refused during the finalize leaves the queue's next file in front", async () => {
+    await openQueue('file.txt', ['file.txt', 'other.txt']);
+    const write = deferred<git.ConflictGuardResult>();
+    mockGuardedWrite.mockReturnValueOnce(write.promise);
+
+    const finalize = useGitStore.getState().mergeFinalizeAndStage('resolved\n');
+    expect(await useGitStore.getState().openMergeResolution('third.txt', ['third.txt'])).toBe(
+      false
+    );
+    write.resolve(writeApplied());
+
+    expect(await finalize).toBe(true);
+    expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
+    expect(useGitStore.getState().mergeFocused).toBe(true);
+  });
+
+  it("a repeated Finish click during the finalize leaves the queue's next file in front", async () => {
+    await openQueue('file.txt', ['file.txt', 'other.txt']);
+    const write = deferred<git.ConflictGuardResult>();
+    mockGuardedWrite.mockReturnValueOnce(write.promise);
+
+    const finalize = useGitStore.getState().mergeFinalizeAndStage('resolved\n');
+    expect(await useGitStore.getState().mergeFinalizeAndStage('resolved\n')).toBe(false);
+    write.resolve(writeApplied());
+
+    expect(await finalize).toBe(true);
+    expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
+    expect(useGitStore.getState().mergeFocused).toBe(true);
   });
 
   it('reports completion and closes when the queue is exhausted', async () => {
