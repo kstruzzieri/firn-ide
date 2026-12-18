@@ -181,8 +181,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file or one with wrapped lines; it used to come back several lines off. With
   word wrap off, it also keeps its sideways scroll, which was lost when the
   cursor sat among short lines. If the file changed on disk while its tab was
-  in the background, the tab stays with the text you were reading; lines added
-  exactly where your view began show first, with that text just below. (#766)
+  in the background, the tab keeps your place when every change is above it or
+  every change is below it; lines added exactly where your view began show
+  first. In a file with Windows (CRLF) or classic Mac (CR) line endings,
+  returning to its tab no longer moves the cursor to the end of the first line.
+  (#766)
 
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to

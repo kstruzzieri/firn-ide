@@ -10,10 +10,11 @@ jest.mock('../../../wails/bindings', () => ({
 }));
 jest.mock('../../../wails/runtime', () => ({ WindowSetTitle: jest.fn() }));
 
-// A browser-like layout for the editor, so real CodeMirror measures: lines are
+// A browser-like layout for the editor, so real CodeMirror measures: a row is
 // 18px tall (CodeMirror estimates 14px until it measures), each character is
-// 7px wide, and the scroller clamps its offsets to the content the way a browser
-// does, using only the lines that are rendered at that moment.
+// 7px wide, a wrapped line takes the rows its characters need, and the
+// scroller clamps its offsets to the content the way a browser does, using only
+// the lines that are rendered at that moment.
 const LINE = 18;
 const CHAR = 7;
 const WIDTH = 600;
@@ -23,14 +24,12 @@ const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max));
 
 function simulateLayout(view: EditorView) {
   const scroller = view.scrollDOM;
+  const wraps = () => view.contentDOM.classList.contains('cm-lineWrapping');
+  const textWidth = (line: Element) => (line.textContent ?? '').length * CHAR;
   const widest = () =>
-    Math.max(
-      0,
-      ...Array.from(
-        view.contentDOM.querySelectorAll('.cm-line'),
-        (line) => (line.textContent ?? '').length * CHAR
-      )
-    );
+    wraps()
+      ? WIDTH
+      : Math.max(0, ...Array.from(view.contentDOM.querySelectorAll('.cm-line'), textWidth));
   const maxTop = () => Math.max(0, view.contentHeight - HEIGHT);
   const maxLeft = () => Math.max(0, widest() - WIDTH);
   let top = 0;
@@ -59,7 +58,12 @@ function simulateLayout(view: EditorView) {
     if (this === view.contentDOM) {
       return new DOMRect(-left, -top, Math.max(WIDTH, widest()), view.contentHeight);
     }
-    if (this.classList.contains('cm-line')) return new DOMRect(0, 0, WIDTH, LINE);
+    if (this.classList.contains('cm-line')) {
+      // A row holds as many whole characters as fit across the content.
+      const perRow = Math.floor(WIDTH / CHAR) * CHAR;
+      const rows = wraps() ? Math.max(1, Math.ceil(textWidth(this) / perRow)) : 1;
+      return new DOMRect(0, 0, WIDTH, rows * LINE);
+    }
     return original.call(this);
   });
   // jsdom cannot hit-test; the word wrap anchor (#619) asks for the top line.
@@ -114,6 +118,17 @@ async function scrollTo(view: EditorView, line: number, left = 0) {
   }
 }
 
+/**
+ * What the reader sees at the top: the line there and how far it is scrolled
+ * into it. Lines further up that were never drawn are estimates, so the raw
+ * scrollTop can differ between two views of the same place.
+ */
+function place(view: EditorView) {
+  const top = view.scrollDOM.scrollTop - view.documentPadding.top + 1;
+  const block = view.lineBlockAtHeight(top);
+  return { line: view.state.doc.lineAt(block.from).text, into: Math.round(top - block.top) };
+}
+
 /** The text of the line at the top edge of the scroller (sampled 1px in), or `rows` lines below. */
 function topLine(view: EditorView, rows = 0): string {
   const top = view.scrollDOM.scrollTop - view.documentPadding.top + 1;
@@ -124,9 +139,9 @@ function topLine(view: EditorView, rows = 0): string {
 const lines = (count: number, text: (n: number) => string) =>
   Array.from({ length: count }, (_, i) => text(i + 1)).join('\n');
 
-async function openEditor(aContent: string, wordWrap = true) {
+async function openEditor(aContent: string, wordWrap = true, bContent = 'beta') {
   useIDEStore.setState({
-    openFiles: [file('/w/a.ts', aContent), file('/w/b.ts', 'beta')],
+    openFiles: [file('/w/a.ts', aContent), file('/w/b.ts', bContent)],
     editorWordWrap: wordWrap,
   });
   const { container } = render(<Editor />);
@@ -184,6 +199,69 @@ describe('a cached tab coming back', () => {
     expect(view.state.selection.main.head).toBe(0);
 
     switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    await frames();
+
+    expect(view.scrollDOM.scrollLeft).toBe(240);
+    expect(topLine(view)).toMatch(/^wide 51 /);
+  });
+
+  // Right after applying a snapshot CodeMirror re-anchors to the offset the
+  // scroller had before it (b.ts's) when wrapped lines settle their height.
+  // Found by Codex; this geometry is one that triggers it.
+  it('shows its own line when the other tab was scrolled elsewhere and lines wrap', async () => {
+    const view = await openEditor(
+      lines(1000, (n) => 'x'.repeat(n % 7 === 2 ? 440 : 6) + (n - 1)),
+      true,
+      lines(1000, (n) => `line ${n}`)
+    );
+    // Both are cached tabs: b.ts is visited once at its top.
+    switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    await frames();
+    await scrollTo(view, 351);
+    const left = place(view);
+    expect(left.into).toBeGreaterThan(0);
+
+    switchToTab(/b\.ts/);
+    await frames();
+    await scrollTo(view, 312);
+    switchToTab(/a\.ts/);
+    await frames();
+
+    expect(place(view)).toEqual(left);
+  });
+
+  // CodeMirror keeps line breaks as \n; the file on disk may use \r\n or \r.
+  it.each([
+    ['\r\n', 'CRLF'],
+    ['\r', 'CR'],
+  ])('comes back to its line in a file with %j line endings (%s)', async (eol) => {
+    const view = await openEditor(lines(1000, (n) => `line ${n}`).replace(/\n/g, eol));
+    await scrollTo(view, 233);
+    expect(topLine(view)).toBe('line 233');
+
+    switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    await frames();
+
+    expect(topLine(view)).toBe('line 233');
+  });
+
+  it('keeps its place when it is left again before its restore was drawn', async () => {
+    const content =
+      lines(100, (n) => `short ${n}`) + '\n' + lines(200, (n) => `wide ${n} ${'x'.repeat(200)}`);
+    const view = await openEditor(content, false);
+    await scrollTo(view, 151, 240);
+    expect(topLine(view)).toMatch(/^wide 51 /);
+
+    switchToTab(/b\.ts/);
+    await frames();
+    switchToTab(/a\.ts/);
+    switchToTab(/b\.ts/); // before the next animation frame
     await frames();
     switchToTab(/a\.ts/);
     await frames();

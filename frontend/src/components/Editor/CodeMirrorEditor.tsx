@@ -235,10 +235,13 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     if (prevFileId === fileId) return; // mount already shows this file
 
     if (prevFileId !== undefined) {
+      // Anchor first: its posAtCoords flushes a measure still pending from this
+      // tab's own restore, so the snapshot reads where the tab really is.
+      const anchor = wordWrapAnchor(view);
       stateCacheRef.current.set(prevFileId, {
         state: view.state,
         scroll: view.scrollSnapshot(),
-        anchor: wordWrapAnchor(view),
+        anchor,
       });
     }
 
@@ -253,8 +256,12 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // its snapshot, which CodeMirror applies once it has measured the file.
       // Pixels set now would land on estimated line heights and clamp against
       // lines not drawn yet (#766). Queue it before reconcileDoc so CodeMirror
-      // maps it through any external edit.
+      // maps it through any external edit. Start from the top: right after it
+      // scrolls there, CodeMirror re-anchors to the offset the scroller had
+      // before (the last tab's) as wrapped lines settle their height, and line 1
+      // is the one anchor that never moves.
       if (useIDEStore.getState().pendingEditorNavigation?.fileId !== fileId) {
+        view.scrollDOM.scrollTop = 0;
         view.dispatch({ effects: (wrapChanged && cached.anchor) || cached.scroll });
       }
 

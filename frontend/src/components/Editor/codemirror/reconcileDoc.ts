@@ -10,7 +10,10 @@ import { Annotation, Transaction } from '@codemirror/state';
 /** Identifies authoritative external content updates so they are not persisted as user edits. */
 export const externalDocUpdate = Annotation.define<boolean>();
 
-export function reconcileDoc(view: EditorView, nextContent: string): void {
+export function reconcileDoc(view: EditorView, content: string): void {
+  // The document keeps every line break as \n, so a file saved with \r\n or \r
+  // would otherwise differ from it everywhere and be replaced whole.
+  const nextContent = content.includes('\r') ? view.state.toText(content).toString() : content;
   const cur = view.state.doc.toString();
   if (cur === nextContent) return;
 
