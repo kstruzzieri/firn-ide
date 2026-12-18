@@ -49,4 +49,19 @@ describe('reconcileDoc', () => {
     expect(didUndo).toBe(false);
     expect(view.state.doc.toString()).toBe('reloaded from disk');
   });
+
+  // The document keeps line breaks as \n (#766): a file saved with other line
+  // endings is the same document, and only lines that really changed are spliced.
+  it.each(['\r\n', '\r'])('reads %j line endings as the line breaks they are', (eol) => {
+    const view = makeView('one\ntwo\nthree');
+    const dispatch = jest.spyOn(view, 'dispatch');
+
+    reconcileDoc(view, ['one', 'two', 'three'].join(eol));
+    expect(dispatch).not.toHaveBeenCalled();
+
+    reconcileDoc(view, ['one', 'TWO', 'three'].join(eol));
+    const [spec] = dispatch.mock.calls[0] as [{ changes: unknown }];
+    expect(spec.changes).toEqual({ from: 4, to: 7, insert: 'TWO' });
+    expect(view.state.doc.toString()).toBe('one\nTWO\nthree');
+  });
 });
