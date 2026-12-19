@@ -80,6 +80,7 @@ export function useLSPDocumentSync() {
     let prevOpenFiles: EditorFile[] = useIDEStore.getState().openFiles;
 
     return useIDEStore.subscribe((state, prevState) => {
+      if (state.openFiles === prevState.openFiles) return;
       const currentFiles = state.openFiles;
 
       // Detect newly opened files

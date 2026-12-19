@@ -647,3 +647,17 @@ describe('StatusBar word wrap', () => {
     expect(screen.queryByRole('button', { name: 'Word wrap' })).not.toBeInTheDocument();
   });
 });
+
+it('shows the active file’s saved place or 1,1 while its editor is hidden', () => {
+  useIDEStore.setState({
+    openFiles: [{ id: '/b.ts', name: 'b.ts', path: '/b.ts' } as EditorFile],
+    activeFileId: '/b.ts',
+    cursorPosition: { line: 9, column: 2 },
+    cursorPositions: { '/b.ts': { line: 12, column: 4 } },
+    isFilesPanelCollapsed: true,
+  });
+  render(<StatusBar />);
+  expect(screen.getByText('Ln 12, Col 4')).toBeInTheDocument();
+  act(() => useIDEStore.setState({ cursorPositions: {} }));
+  expect(screen.getByText('Ln 1, Col 1')).toBeInTheDocument();
+});

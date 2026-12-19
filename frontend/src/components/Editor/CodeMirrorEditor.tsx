@@ -11,15 +11,14 @@
  * - Proper cleanup on unmount
  */
 
-import { useEffect, useRef, useCallback, memo, useState } from 'react';
+import { useEffect, useRef, useLayoutEffect, memo } from 'react';
 import {
   EditorView,
   EditorState,
   createEditorExtensions,
   applyEditorTheme,
   applyEditorWordWrap,
-  wordWrapAnchor,
-  withWordWrap,
+  closeEditorPopups,
   wordWrapOf,
   cursorLineColumn,
   languageCompartment,
@@ -34,20 +33,17 @@ import {
   setGitBaseline,
 } from './codemirror';
 import { useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
-import { applyNavigation, isNavigationCurrent } from './applyNavigation';
+
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
-import type { LSPServerStatus } from '../../stores/lspStore';
-import { LSPSetupCard } from './LSPSetupCard';
+import { editorViewport } from './editorViewport';
 import { filePathToURI } from '../../utils/lspUri';
 import { editorIntentMayTakeFocus, type EditorIntent } from '../../utils/editorIntent';
 import { lspFamilyForFile } from '../../utils/lspLanguageId';
 import styles from './CodeMirrorEditor.module.css';
 
-interface CachedTab {
-  state: EditorState;
-  scrollTop: number;
-  scrollLeft: number;
-  anchor: ReturnType<typeof wordWrapAnchor>;
+function savedSelection(state: EditorState, saved: { line: number; column: number }) {
+  const line = state.doc.line(Math.max(1, Math.min(saved.line, state.doc.lines)));
+  return { anchor: line.from + Math.max(0, Math.min(saved.column - 1, line.length)) };
 }
 
 /** A tab click asking the editor of `fileId` to take focus. */
@@ -60,7 +56,7 @@ interface CodeMirrorEditorProps {
   /** Unique identifier for the file */
   fileId: string;
   /** False while a diff, merge or configuration tab covers the file. */
-  visible?: boolean;
+  shown: boolean;
   /** Set only by pointer file-tab clicks, not passive file selection. */
   focusRequest?: EditorFocusRequest | null;
   /** Called with the request once this editor has handled it. */
@@ -76,21 +72,14 @@ interface CodeMirrorEditorProps {
   /** Callback when content changes */
   onContentChange?: (fileId: string, content: string) => void;
   /** Callback when cursor position changes */
-  onCursorChange?: (line: number, column: number) => void;
+  onCursorChange?: (fileId: string, line: number, column: number) => void;
   /** Callback when editor is focused */
   onFocus?: () => void;
   /** Callback when editor is blurred */
   onBlur?: () => void;
   /** Callback when scroll position changes */
-  onScrollChange?: (scrollTop: number) => void;
-  /** Initial cursor line to set on mount (for workspace restore) */
-  initialCursorLine?: number;
-  /** Initial cursor column to set on mount (for workspace restore) */
-  initialCursorColumn?: number;
-  /** Initial scroll top to set on mount (for workspace restore) */
-  initialScrollTop?: number;
-  /** Ids of all currently-open files; drives cached-state eviction on close. */
-  openFileIds: string[];
+  onScrollChange?: (fileId: string, scrollTop: number) => void;
+  onFocusLost?: (fileId: string) => void;
   /** HEAD content for the git change gutter; null renders no markers. */
   gitBaseline?: string | null;
 }
@@ -101,7 +90,7 @@ interface CodeMirrorEditorProps {
  */
 export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   fileId,
-  visible = true,
+  shown,
   focusRequest = null,
   onFocusRequestDone,
   filename,
@@ -113,237 +102,195 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   onFocus,
   onBlur,
   onScrollChange,
-  initialCursorLine,
-  initialCursorColumn,
-  initialScrollTop,
-  openFileIds,
-  gitBaseline = null,
+  onFocusLost,
+  gitBaseline,
 }: CodeMirrorEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorView | null>(null);
-  const fileIdRef = useRef(fileId);
-  const hasAppliedInitialCursorRef = useRef(false);
-  const hasAppliedInitialScrollRef = useRef(false);
-  // Flag to skip onChange during external content sync
-  const isSyncingRef = useRef(false);
-
-  // Per-file EditorState cache (history/selection/cursor live in state; scroll is DOM-only,
-  // sideways too since lines can run past the edge with word wrap off, #619).
-  const stateCacheRef = useRef(new Map<string, CachedTab>());
-  const prevFileIdRef = useRef<string | undefined>(undefined);
-  // Latest-callback refs so the mount-time DOM listeners never call a stale callback.
-  const onScrollChangeRef = useRef(onScrollChange);
-  const onFocusRef = useRef(onFocus);
-  const onBlurRef = useRef(onBlur);
-  onScrollChangeRef.current = onScrollChange;
-  onFocusRef.current = onFocus;
-  onBlurRef.current = onBlur;
-
-  const [setupStatus, setSetupStatus] = useState<LSPServerStatus | undefined>(undefined);
-
-  // Keep refs in sync
-  fileIdRef.current = fileId;
-
-  // Stable callback for content changes
-  const handleContentChange = useCallback(
-    (newContent: string) => {
-      // Skip if we're syncing external content to prevent loops
-      if (isSyncingRef.current) return;
-      if (onContentChange) {
-        onContentChange(fileIdRef.current, newContent);
-      }
-    },
-    [onContentChange]
-  );
-
-  // The store hands the editor's own cursor reports back as initialCursorLine/
-  // Column. Once the open file has reported a cursor, its live cursor wins over
-  // any later prop: that prop is usually the echo, and applying it would
-  // collapse a range selection to its head. A saved cursor that arrives while
-  // the file is on screen, before any report, still applies.
-  const reportCursor = (line: number, column: number) => {
-    hasAppliedInitialCursorRef.current = true;
-    onCursorChange?.(line, column);
+  const popupHost = useRef<HTMLDivElement | null>(null);
+  const viewport = useRef<ReturnType<typeof editorViewport> | null>(null);
+  const syncing = useRef(false);
+  const callbacks = useRef({
+    onCursorChange,
+    onContentChange,
+    onScrollChange,
+    onFocus,
+    onBlur,
+    onFocusLost,
+  });
+  callbacks.current = {
+    onCursorChange,
+    onContentChange,
+    onScrollChange,
+    onFocus,
+    onBlur,
+    onFocusLost,
   };
+  const pristine = useRef(true);
 
-  const applyInitialCursor = useCallback(() => {
-    const view = editorRef.current;
-    if (!view || initialCursorLine === undefined || initialCursorLine <= 0) return;
-
-    const lineNum = Math.min(initialCursorLine, view.state.doc.lines);
-    const line = view.state.doc.line(lineNum);
-    const col = Math.min((initialCursorColumn ?? 1) - 1, line.length);
-    view.dispatch({
-      selection: { anchor: line.from + col },
-      scrollIntoView: false,
-    });
-    hasAppliedInitialCursorRef.current = true;
-  }, [initialCursorColumn, initialCursorLine]);
-
-  const applyInitialScroll = useCallback(() => {
-    const view = editorRef.current;
-    if (!view || initialScrollTop === undefined || initialScrollTop < 0) return;
-
-    requestAnimationFrame(() => {
-      if (!editorRef.current) return;
-      editorRef.current.scrollDOM.scrollTop = initialScrollTop;
-      hasAppliedInitialScrollRef.current = true;
-    });
-  }, [initialScrollTop]);
-
-  // Create the single editor view once. It persists across tab switches; the
-  // switch effect below swaps EditorState in place so undo history survives.
-  useEffect(() => {
-    if (!containerRef.current) return;
-
-    const view = new EditorView({
-      state: EditorState.create({
-        doc: content,
-        extensions: createEditorExtensions({
-          filename,
-          filePath: fileId,
-          readOnly,
-          tabSize,
-          syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
-          wordWrap: useIDEStore.getState().editorWordWrap,
-          onChange: handleContentChange,
-          onCursorChange: reportCursor,
-        }),
+  // The parent keys this component by file. Its state, including history,
+  // selection, folds and the search panel, lives as long as that tab.
+  useLayoutEffect(() => {
+    const parent = containerRef.current;
+    if (!parent) return;
+    const host = document.createElement('div');
+    host.dataset.editorPopups = fileId;
+    document.body.appendChild(host);
+    popupHost.current = host;
+    const store = useIDEStore.getState();
+    let state = EditorState.create({
+      doc: content,
+      extensions: createEditorExtensions({
+        filename,
+        filePath: fileId,
+        readOnly,
+        tabSize,
+        tooltipParent: host,
+        syntaxThemeId: store.editorSyntaxTheme,
+        wordWrap: store.editorWordWrap,
+        onChange: (text) => {
+          if (syncing.current) return;
+          viewport.current?.retireRestore();
+          callbacks.current.onContentChange?.(fileId, text);
+        },
+        onCursorChange: (line, column) => {
+          pristine.current = false;
+          callbacks.current.onCursorChange?.(fileId, line, column);
+        },
       }),
-      parent: containerRef.current,
     });
-
+    const saved = store.cursorPositions[fileId];
+    if (saved) {
+      pristine.current = false;
+      state = state.update({ selection: savedSelection(state, saved) }).state;
+      const actual = cursorLineColumn(state);
+      if (actual.line !== saved.line || actual.column !== saved.column)
+        store.setFileCursorPosition(fileId, actual);
+    }
+    const view = new EditorView({ state, parent });
     editorRef.current = view;
-    prevFileIdRef.current = fileId;
-
-    // A new view opens its file afresh. StrictMode builds the view twice in
-    // dev, and the first one's cursor reports must not close the second's slot.
-    hasAppliedInitialCursorRef.current = false;
-    applyInitialCursor();
-    applyInitialScroll();
-
-    const uri = filePathToURI(fileId);
-    const existingDiags = useLSPStore.getState().diagnostics.get(uri);
-    if (existingDiags && existingDiags.length > 0) {
-      updateEditorDiagnostics(view, existingDiags, fileId);
+    const scroll = editorViewport(view, fileId, (top) =>
+      callbacks.current.onScrollChange?.(fileId, top)
+    );
+    viewport.current = scroll;
+    if (shown) {
+      scroll.show();
+      scroll.restore();
     }
 
-    const handleFocusEvent = () => onFocusRef.current?.();
-    const handleBlurEvent = () => onBlurRef.current?.();
-    const handleScroll = () => onScrollChangeRef.current?.(view.scrollDOM.scrollTop);
-
-    view.contentDOM.addEventListener('focus', handleFocusEvent);
-    view.contentDOM.addEventListener('blur', handleBlurEvent);
-    view.scrollDOM.addEventListener('scroll', handleScroll);
-
+    const existing = useLSPStore.getState().diagnostics.get(filePathToURI(fileId));
+    if (existing?.length) updateEditorDiagnostics(view, existing, fileId);
+    const focus = () => callbacks.current.onFocus?.();
+    const blur = () => callbacks.current.onBlur?.();
+    view.contentDOM.addEventListener('focus', focus);
+    view.contentDOM.addEventListener('blur', blur);
     return () => {
-      view.contentDOM.removeEventListener('focus', handleFocusEvent);
-      view.contentDOM.removeEventListener('blur', handleBlurEvent);
-      view.scrollDOM.removeEventListener('scroll', handleScroll);
+      view.contentDOM.removeEventListener('focus', focus);
+      view.contentDOM.removeEventListener('blur', blur);
+      scroll.destroy();
+      viewport.current = null;
       view.destroy();
+      host.remove();
+      popupHost.current = null;
       editorRef.current = null;
     };
-    // Mount once; the switch effect handles per-file state. content/filename/etc.
-    // are intentionally captured for the initial file only.
+    // Initial options are read once. Content and live settings have their own effects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Swap EditorState when the active file changes: save the outgoing file's
-  // state, restore the incoming file's cached state (or build a fresh one).
-  useEffect(() => {
+  // A disk reload, diff edit or merge can arrive while this pane is hidden.
+  useLayoutEffect(() => {
     const view = editorRef.current;
     if (!view) return;
-
-    const prevFileId = prevFileIdRef.current;
-    if (prevFileId === fileId) return; // mount already shows this file
-
-    if (prevFileId !== undefined) {
-      stateCacheRef.current.set(prevFileId, {
-        state: view.state,
-        scrollTop: view.scrollDOM.scrollTop,
-        scrollLeft: view.scrollDOM.scrollLeft,
-        anchor: wordWrapAnchor(view),
-      });
-    }
-
-    const cached = stateCacheRef.current.get(fileId);
-    if (cached) {
-      const wordWrap = useIDEStore.getState().editorWordWrap;
-      const wrapChanged = wordWrapOf(cached.state) !== wordWrap;
-      view.setState(wrapChanged ? withWordWrap(cached.state, wordWrap) : cached.state);
-
-      // A search result or other explicit jump owns the viewport, unless a
-      // newer action overtook it. Otherwise a reflow needs this tab's own first
-      // visible character. Queue it before reconcileDoc so CodeMirror maps it
-      // through any external edit.
-      const nav = useIDEStore.getState().pendingEditorNavigation;
-      const restoreScroll = nav?.fileId !== fileId || !isNavigationCurrent(nav);
-      const anchor = wrapChanged && cached.anchor;
-      if (restoreScroll && anchor) view.dispatch({ effects: anchor });
-
-      // External reload while this tab was inactive: bring doc up to date
-      // without touching undo history. CM maps the restored selection through
-      // the splice, so the cursor is best-effort here — a large off-screen edit
-      // can drift it. Acceptable for the rare reload-while-backgrounded case.
-      isSyncingRef.current = true;
+    syncing.current = true;
+    try {
       reconcileDoc(view, content);
-      isSyncingRef.current = false;
-      // The cached state baked in whatever theme was live when cached; the
-      // live-theme subscription only updates the active view, so re-theme now.
-      applyEditorTheme(view, useIDEStore.getState().editorSyntaxTheme);
-      if (restoreScroll && !anchor) {
-        view.scrollDOM.scrollTop = cached.scrollTop;
-        view.scrollDOM.scrollLeft = cached.scrollLeft;
-      }
-      // Restored state already carries selection/scroll; suppress initial apply.
-      hasAppliedInitialCursorRef.current = true;
-      hasAppliedInitialScrollRef.current = true;
-    } else {
-      view.setState(
-        EditorState.create({
-          doc: content,
-          extensions: createEditorExtensions({
-            filename,
-            filePath: fileId,
-            readOnly,
-            tabSize,
-            syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
-            wordWrap: useIDEStore.getState().editorWordWrap,
-            onChange: handleContentChange,
-            onCursorChange: reportCursor,
-          }),
-        })
-      );
-      // The scroller is shared: a new file must not open scrolled sideways.
-      view.scrollDOM.scrollLeft = 0;
-      hasAppliedInitialCursorRef.current = false;
-      hasAppliedInitialScrollRef.current = false;
-      applyInitialCursor();
-      applyInitialScroll();
+    } finally {
+      syncing.current = false;
     }
+  }, [content]);
 
-    // Diagnostics may have arrived while this tab was inactive.
-    const diags = useLSPStore.getState().diagnostics.get(filePathToURI(fileId));
-    updateEditorDiagnostics(view, diags ?? [], fileId);
+  const heldFocus = useRef(false);
+  useLayoutEffect(() => {
+    const view = editorRef.current;
+    const host = popupHost.current;
+    const parent = containerRef.current;
+    if (!view || !host || !parent) return;
+    const inside = (element: Element | null) => parent.contains(element) || host.contains(element);
+    if (!shown) {
+      const owned = heldFocus.current || inside(document.activeElement);
+      heldFocus.current = false;
+      pristine.current = false;
+      closeEditorPopups(view);
+      viewport.current?.hide();
+      host.style.display = 'none';
+      if (owned) {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && inside(active)) active.blur();
+        if (!document.activeElement || document.activeElement === document.body)
+          callbacks.current.onFocusLost?.(fileId);
+      }
+      return;
+    }
+    host.style.display = '';
+    viewport.current?.show();
+    useIDEStore.getState().setCursorPosition(cursorLineColumn(view.state));
+    const remember = () => {
+      if (document.activeElement !== document.body)
+        heldFocus.current = inside(document.activeElement);
+    };
+    remember();
+    document.addEventListener('focusin', remember);
+    return () => document.removeEventListener('focusin', remember);
+  }, [shown, fileId]);
 
-    prevFileIdRef.current = fileId;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId]);
+  const editorWordWrap = useEditorWordWrap();
+  useLayoutEffect(() => {
+    const view = editorRef.current;
+    if (shown && view && wordWrapOf(view.state) !== editorWordWrap) {
+      applyEditorWordWrap(view, editorWordWrap);
+    }
+  }, [shown, editorWordWrap]);
 
-  // Focus after the file state is installed and its pane is visible, including
-  // in an editor the click itself mounted (#772). The parent holds the request
-  // until it is done, so StrictMode's replayed mount sees it too and focuses
-  // the view that survives. Only the newest intent focuses, and only while
-  // focus is still where the click left it (or nowhere), so a request handled
-  // late cannot pull focus out of a control the user moved to.
   useEffect(() => {
-    if (!focusRequest || focusRequest.fileId !== fileId) return;
+    if (!shown || !focusRequest || focusRequest.fileId !== fileId) return;
     if (editorIntentMayTakeFocus(focusRequest.intent)) editorRef.current?.focus();
     onFocusRequestDone?.(focusRequest);
-  }, [focusRequest, fileId, onFocusRequestDone]);
+  }, [shown, focusRequest, fileId, onFocusRequestDone]);
 
-  // Language chunks load independently of state construction. The same view
-  // serves every tab, so each effect generation must reject late results.
+  // Only the visible pane consumes requests. A superseded jump is discarded.
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const consume = () => {
+      const store = useIDEStore.getState();
+      const nav = store.pendingEditorNavigation;
+      if (nav?.fileId !== fileId) return;
+      viewport.current?.jump(nav);
+      store.clearPendingEditorNavigation(fileId, nav.revision);
+    };
+    consume();
+    return useIDEStore.subscribe((state, prev) => {
+      if (state.pendingEditorNavigation !== prev.pendingEditorNavigation) consume();
+      // #770: accept a late first restore only until this view has reported
+      // a position or been hidden. Never echo live selections as a restore.
+      const view = editorRef.current;
+      if (!view || !pristine.current || state.cursorPositions === prev.cursorPositions) return;
+      const saved = state.cursorPositions[fileId];
+      if (!saved) return;
+      pristine.current = false;
+      view.dispatch({ selection: savedSelection(view.state, saved) });
+    });
+  }, [shown, fileId]);
+
+  // An absent baseline leaves the hidden file's own change markers intact.
+  const lastBaselineRef = useRef<string | null>(null);
+  useEffect(() => {
+    const view = editorRef.current;
+    if (!view || gitBaseline === undefined || gitBaseline === lastBaselineRef.current) return;
+    lastBaselineRef.current = gitBaseline;
+    view.dispatch({ effects: setGitBaseline.of(gitBaseline) });
+  }, [gitBaseline]);
+
   useEffect(() => {
     const view = editorRef.current;
     if (!view) return;
@@ -358,64 +305,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       cancelled = true;
     };
   }, [fileId, filename]);
-
-  // Push the git gutter baseline into the (possibly just-swapped) state.
-  // Depends on fileId so a file switch re-applies it after view.setState,
-  // which replaces the whole EditorState including the gutter field. The
-  // null-on-null skip avoids a no-op dispatch on mount: the field's default
-  // is already null, and a fresh state after a switch also starts null.
-  const lastBaselineRef = useRef<string | null>(null);
-  useEffect(() => {
-    const view = editorRef.current;
-    if (!view) return;
-    const stateIsFresh = lastBaselineRef.current === null;
-    if (gitBaseline === null && stateIsFresh) return;
-    lastBaselineRef.current = gitBaseline;
-    view.dispatch({ effects: setGitBaseline.of(gitBaseline) });
-  }, [gitBaseline, fileId]);
-
-  // Evict cached state for files that are no longer open (closed tabs).
-  // Runs after the switch effect so the outgoing file's save is never lost.
-  const openFileIdsKey = openFileIds.join(' ');
-  useEffect(() => {
-    const open = new Set(openFileIds);
-    for (const id of stateCacheRef.current.keys()) {
-      if (!open.has(id)) {
-        stateCacheRef.current.delete(id);
-      }
-    }
-    // openFileIdsKey is the stable dep; openFileIds identity changes each render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openFileIdsKey]);
-
-  // view.setState runs no update listeners, so the status bar would keep the
-  // last file's cursor until this one moved. Runs after the mount and switch
-  // effects. The status bar's copy only: the file's own saved cursor comes back
-  // as initialCursorLine/Column, and a report there would echo as a restore.
-  useEffect(() => {
-    const view = editorRef.current;
-    if (view) useIDEStore.getState().setCursorPosition(cursorLineColumn(view.state));
-  }, [fileId]);
-
-  useEffect(() => {
-    if (hasAppliedInitialCursorRef.current) return;
-    applyInitialCursor();
-  }, [applyInitialCursor]);
-
-  useEffect(() => {
-    if (hasAppliedInitialScrollRef.current) return;
-    applyInitialScroll();
-  }, [applyInitialScroll]);
-
-  // Update content when it changes externally (e.g., file reload). Uses a
-  // minimal, non-undoable splice so a disk change never lands on the undo stack.
-  useEffect(() => {
-    const view = editorRef.current;
-    if (!view) return;
-    isSyncingRef.current = true;
-    reconcileDoc(view, content);
-    isSyncingRef.current = false;
-  }, [content]);
 
   // Subscribe to diagnostics for this file's URI
   useEffect(() => {
@@ -436,16 +325,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     return cancel;
   }, [fileId]);
 
-  // A covered file has no measurable text. Keep its old layout until it is
-  // visible again so the live toggle can locate its first visible character.
-  const editorWordWrap = useEditorWordWrap();
-  useEffect(() => {
-    const view = editorRef.current;
-    if (visible && view && wordWrapOf(view.state) !== editorWordWrap) {
-      applyEditorWordWrap(view, editorWordWrap);
-    }
-  }, [visible, editorWordWrap]);
-
   useEffect(() => {
     let prev = useIDEStore.getState().editorSyntaxTheme;
     return useIDEStore.subscribe((state) => {
@@ -459,7 +338,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
   useEffect(() => {
     const family = lspFamilyForFile(filename);
     if (!family) {
-      setSetupStatus(undefined);
       return;
     }
 
@@ -473,7 +351,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       // Status lookup is by file path so nested project-root servers (#20)
       // drive completion/hover correctly inside monorepo packages.
       const status = findServerStatusForFile(useLSPStore.getState().serverStatuses, fileId, family);
-      setSetupStatus(status);
+
       const isReady = status?.state === 'ready';
       const triggerCharacters = status?.completionTriggerCharacters ?? [];
       const nextConfigKey = isReady
@@ -520,38 +398,6 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     };
   }, [fileId, filename]);
 
-  // Consume a jump only once the file is visible, after any deferred reflow.
-  useEffect(() => {
-    if (!visible) return;
-    const cancel = useIDEStore.subscribe((state, prevState) => {
-      const nav = state.pendingEditorNavigation;
-      const prevNav = prevState.pendingEditorNavigation;
-      if (!nav || nav === prevNav || nav.fileId !== fileIdRef.current) return;
-
-      const view = editorRef.current;
-      if (!view) return;
-
-      // A jump a newer action overtook is cleared, never applied late.
-      if (isNavigationCurrent(nav)) applyNavigation(view, nav);
-      useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
-    });
-
-    // Also check if there's a pending navigation right now (e.g., file just opened)
-    const nav = useIDEStore.getState().pendingEditorNavigation;
-    if (nav && nav.fileId === fileId && editorRef.current) {
-      if (isNavigationCurrent(nav)) applyNavigation(editorRef.current, nav);
-      useIDEStore.getState().clearPendingEditorNavigation(nav.fileId, nav.revision);
-    }
-
-    return cancel;
-  }, [fileId, visible]);
-
-  return (
-    <div className={styles.editorRoot}>
-      <LSPSetupCard status={setupStatus} workspacePath={setupStatus?.workspace ?? ''} />
-      <div ref={containerRef} className={styles.container} data-testid="codemirror-editor" />
-    </div>
-  );
+  return <div ref={containerRef} className={styles.container} data-testid="codemirror-editor" />;
 });
-
 CodeMirrorEditor.displayName = 'CodeMirrorEditor';

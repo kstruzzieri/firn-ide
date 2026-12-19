@@ -1,12 +1,7 @@
 import { useMemo } from 'react';
 import styles from './StatusBar.module.css';
 import { StatusBranchIcon, CheckIcon, AlertCircleIcon } from '../icons';
-import {
-  useActiveFile,
-  useCursorPosition,
-  useEditorWordWrap,
-  useIDEStore,
-} from '../../stores/ideStore';
+import { useActiveFile, useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
 import { useGitBranchInfo, useGitStore } from '../../stores/gitStore';
 import { useGolemStore } from '../../stores/golemStore';
 import { chatWorkspaceKey } from '../../golem/projection';
@@ -28,7 +23,9 @@ export function StatusBar() {
     info: infoCount,
   } = useMemo(() => computeProblemsSeverityTotals(problems), [problems]);
   const activeFile = useActiveFile();
-  const cursorPosition = useCursorPosition();
+  const cursorPosition = useIDEStore((s) =>
+    s.activeFileId ? s.cursorPositions[s.activeFileId] : undefined
+  ) ?? { line: 1, column: 1 };
   const wordWrap = useEditorWordWrap();
 
   // The git segment is a control, not a label: clicking the branch opens the

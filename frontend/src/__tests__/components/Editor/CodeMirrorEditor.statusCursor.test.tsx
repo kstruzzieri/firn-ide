@@ -65,7 +65,7 @@ describe("status bar cursor follows the shown file's cursor", () => {
     expect(statusCursor()).toEqual({ line: 1, column: 1 });
   });
 
-  it("shows a cached tab's own cursor when switching back to it", () => {
+  it("shows a tab's own cursor when switching back to it", () => {
     const { container } = render(<Editor />);
     act(() => getView(container).dispatch({ selection: { anchor: 8 } }));
     act(() => fireEvent.click(screen.getByRole('tab', { name: /b\.ts/ })));
@@ -78,7 +78,7 @@ describe("status bar cursor follows the shown file's cursor", () => {
     expect(statusCursor()).toEqual({ line: 2, column: 3 });
   });
 
-  it("shows a cached tab's real cursor when its saved cursor says otherwise", () => {
+  it("shows a tab's real cursor when its saved cursor says otherwise", () => {
     const { container } = render(<Editor />);
     act(() => getView(container).dispatch({ selection: { anchor: 8 } }));
     act(() => fireEvent.click(screen.getByRole('tab', { name: /b\.ts/ })));

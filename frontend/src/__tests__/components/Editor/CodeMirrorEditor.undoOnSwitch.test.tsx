@@ -1,8 +1,10 @@
 import { StrictMode } from 'react';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EditorView } from '@codemirror/view';
-import { undo, redo } from '@codemirror/commands';
+import { undo, undoDepth } from '@codemirror/commands';
+import { foldEffect, foldedRanges } from '@codemirror/language';
+import { openSearchPanel } from '@codemirror/search';
 import { Editor } from '../../../components/Editor';
 import { CodeMirrorEditor } from '../../../components/Editor/CodeMirrorEditor';
 import { beginEditorIntent } from '../../../utils/editorIntent';
@@ -40,9 +42,11 @@ function file(id: string, content: string): EditorFile {
   } as EditorFile;
 }
 
-function getView(container: HTMLElement): EditorView {
-  const dom = container.querySelector('.cm-editor');
-  const view = dom ? EditorView.findFromDOM(dom as HTMLElement) : null;
+function getView(container: HTMLElement, fileId = '/w/a.ts'): EditorView {
+  const dom = container.querySelector<HTMLElement>(
+    '[data-testid="file-editor"][data-file-id="' + fileId + '"] .cm-editor'
+  );
+  const view = dom ? EditorView.findFromDOM(dom) : null;
   if (!view) throw new Error('CodeMirror view not found');
   return view;
 }
@@ -64,29 +68,93 @@ beforeEach(() => {
 });
 
 describe('per-file undo across tab switch (#153)', () => {
-  it('restores the pre-switch edit when undoing after switching back', () => {
+  it('switching back keeps selection, undo, folds and the find panel', () => {
+    const original = 'function alpha() {\n  return 1;\n}';
+    useIDEStore.setState({ openFiles: [file('/w/a.ts', original), file('/w/b.ts', 'beta')] });
     const { container } = render(<Editor />);
-
-    // Edit file A.
-    let view = getView(container);
+    const a = getView(container);
     act(() => {
-      view.dispatch({
-        changes: { from: view.state.doc.length, insert: ' EDITED' },
+      a.dispatch({
+        changes: { from: a.state.doc.length, insert: '\nalpha();' },
         userEvent: 'input.type',
       });
+      a.dispatch({ selection: { anchor: 9, head: 14 } });
+      a.dispatch({
+        effects: foldEffect.of({ from: a.state.doc.line(1).to, to: a.state.doc.line(3).from }),
+      });
+      openSearchPanel(a);
     });
-    expect(view.state.doc.toString()).toBe('alpha EDITED');
+    expect(a.state.doc.toString()).toBe(original + '\nalpha();');
 
-    // Switch A -> B -> A.
-    act(() => switchToTab(/b\.ts/));
-    act(() => switchToTab(/a\.ts/));
+    switchToTab(/b\.ts/);
+    switchToTab(/a\.ts/);
 
-    // Undo must restore A's pre-edit content (history survived the switch).
-    view = getView(container);
+    const returned = getView(container);
+    expect(returned.state.selection.main).toMatchObject({ anchor: 9, head: 14 });
+    expect(foldedRanges(returned.state).size).toBe(1);
+    expect(returned.dom.querySelector('.cm-search')).toBeVisible();
     act(() => {
-      undo(view);
+      undo(returned);
     });
-    expect(view.state.doc.toString()).toBe('alpha');
+    expect(returned.state.doc.toString()).toBe(original);
+  });
+
+  it('find and replace in A changes only A', () => {
+    useIDEStore.setState({
+      openFiles: [file('/w/a.ts', 'match match'), file('/w/b.ts', 'match too')],
+    });
+    const { container } = render(<Editor />);
+    const a = getView(container);
+    switchToTab(/b\.ts/);
+    const b = getView(container, '/w/b.ts');
+    switchToTab(/a\.ts/);
+
+    act(() => {
+      openSearchPanel(a);
+    });
+    const panel = within(a.dom);
+    const find = panel.getByRole('textbox', { name: 'Find' });
+    const replace = panel.getByRole('textbox', { name: 'Replace' });
+    act(() => find.focus());
+    fireEvent.change(find, { target: { value: 'match' } });
+    act(() => replace.focus());
+    fireEvent.change(replace, { target: { value: 'new' } });
+    fireEvent.click(panel.getByRole('button', { name: 'replace all' }));
+
+    expect(a.state.doc.toString()).toBe('new new');
+    expect(b.state.doc.toString()).toBe('match too');
+    expect(useIDEStore.getState().openFiles.map((entry) => entry.content)).toEqual([
+      'new new',
+      'match too',
+    ]);
+  });
+
+  it('each visited file has its own view and only the shown one is displayed', () => {
+    const { container } = render(<Editor />);
+    const a = getView(container);
+    switchToTab(/b\.ts/);
+    const b = getView(container, '/w/b.ts');
+    expect(b).not.toBe(a);
+    expect(a.dom).not.toBeVisible();
+    expect(b.dom).toBeVisible();
+
+    switchToTab(/a\.ts/);
+    expect(getView(container)).toBe(a);
+    expect(getView(container, '/w/b.ts')).toBe(b);
+    expect(a.dom).toBeVisible();
+    expect(b.dom).not.toBeVisible();
+  });
+
+  it('restored tabs create no editor until shown', () => {
+    useIDEStore.setState({
+      openFiles: [...useIDEStore.getState().openFiles, file('/w/c.ts', 'gamma')],
+    });
+    const { container } = render(<Editor />);
+    expect(container.querySelectorAll('.cm-editor')).toHaveLength(1);
+    expect(getView(container).dom).toBeVisible();
+    switchToTab(/c\.ts/);
+    expect(container.querySelectorAll('.cm-editor')).toHaveLength(2);
+    expect(getView(container, '/w/c.ts').dom).toBeVisible();
   });
 
   it('does not push phantom history when switching with no external change', () => {
@@ -125,7 +193,7 @@ describe('per-file undo across tab switch (#153)', () => {
     });
     expect(view.state.selection.main.anchor).toBe(2);
 
-    // Switch A -> B -> A; the cached state must restore the selection.
+    // The original selection survives A -> B -> A.
     act(() => switchToTab(/b\.ts/));
     act(() => switchToTab(/a\.ts/));
 
@@ -133,39 +201,27 @@ describe('per-file undo across tab switch (#153)', () => {
     expect(view.state.selection.main.anchor).toBe(2);
   });
 
-  it('evicts cached state when a tab is closed, giving a fresh history on reopen', () => {
+  it('closing a tab destroys its editor and a reopen starts with fresh history and one popup host', async () => {
     const { container } = render(<Editor />);
+    const a = getView(container);
+    const destroy = jest.spyOn(a, 'destroy');
+    const host = '[data-editor-popups="/w/a.ts"]';
+    expect(document.querySelectorAll(host)).toHaveLength(1);
+    act(() => {
+      a.dispatch({ changes: { from: 5, insert: '!' }, userEvent: 'input.type' });
+    });
+    expect(undoDepth(a.state)).toBe(1);
 
-    // Edit A and undo it, leaving the edit on A's REDO stack.
-    let view = getView(container);
-    act(() => {
-      view.dispatch({
-        changes: { from: view.state.doc.length, insert: ' EDITED' },
-        userEvent: 'input.type',
-      });
-    });
-    act(() => {
-      undo(view);
-    });
-    expect(view.state.doc.toString()).toBe('alpha');
+    await act(async () => useIDEStore.getState().closeFile('/w/a.ts'));
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(host)).toBeNull();
 
-    // Close A (switches active to B), then reopen A from the tree.
-    act(() => {
-      useIDEStore.getState().closeFile('/w/a.ts');
-    });
-    act(() => {
-      useIDEStore.getState().openFile(file('/w/a.ts', 'alpha'));
-      useIDEStore.getState().setActiveFile('/w/a.ts');
-    });
-
-    // Fresh history: redo finds nothing. Without eviction, the closed tab's
-    // cached state would be restored and redo would resurrect 'alpha EDITED'.
-    view = getView(container);
-    act(() => {
-      const didRedo = redo(view);
-      expect(didRedo).toBe(false);
-    });
-    expect(view.state.doc.toString()).toBe('alpha');
+    await act(async () => useIDEStore.getState().openFile(file('/w/a.ts', 'alpha')));
+    const reopened = getView(container);
+    expect(reopened).not.toBe(a);
+    expect(undoDepth(reopened.state)).toBe(0);
+    expect(reopened.state.doc.toString()).toBe('alpha');
+    expect(document.querySelectorAll(host)).toHaveLength(1);
   });
 
   it('an external reload of the active file is not undoable', () => {
@@ -188,37 +244,35 @@ describe('per-file undo across tab switch (#153)', () => {
   });
 });
 
-describe('theme reapplied on switch-in (#153)', () => {
-  it('reapplies the current syntax theme when restoring a cached tab', () => {
-    render(<Editor />);
+describe('editor themes across tabs (#153)', () => {
+  it('both retained views get a new theme and returning needs no reapply', () => {
+    const { container } = render(<Editor />);
+    const a = getView(container);
+    switchToTab(/b\.ts/);
+    const b = getView(container, '/w/b.ts');
     applyEditorThemeSpy.mockClear();
 
-    // Switch A -> B so A becomes cached.
-    act(() => switchToTab(/b\.ts/));
-    // Change the global syntax theme while A is inactive.
-    act(() => {
-      useIDEStore.setState({ editorSyntaxTheme: 'solar' });
-    });
+    act(() => useIDEStore.setState({ editorSyntaxTheme: 'solar' }));
+    expect(applyEditorThemeSpy).toHaveBeenCalledWith(a, 'solar');
+    expect(applyEditorThemeSpy).toHaveBeenCalledWith(b, 'solar');
     applyEditorThemeSpy.mockClear();
 
-    // Switch back to A: its cached state must be re-themed to the current theme.
-    act(() => switchToTab(/a\.ts/));
-
-    expect(applyEditorThemeSpy).toHaveBeenCalled();
-    const lastCall = applyEditorThemeSpy.mock.calls.at(-1);
-    expect(lastCall?.[1]).toBe('solar');
+    switchToTab(/a\.ts/);
+    expect(applyEditorThemeSpy).not.toHaveBeenCalled();
   });
 });
 
 describe('file tab input focus (#507)', () => {
-  it('focuses the real editor after clicks on the current, another, and a cached file tab', async () => {
+  it('focuses the real editor after clicks on the current, another, and a previously visited file tab', async () => {
     const user = userEvent.setup();
     const { container } = render(<Editor />);
-    const view = getView(container);
+    const a = getView(container);
 
     for (const name of ['a.ts', 'b.ts', 'a.ts', 'a.ts']) {
       await user.click(screen.getByRole('tab', { name }));
       expect(useIDEStore.getState().activeFileId).toBe(`/w/${name}`);
+      const view = getView(container, '/w/' + name);
+      expect(view === a).toBe(name === 'a.ts');
       expect(view.contentDOM).toHaveFocus();
       expect(view.state.doc.toString()).toBe(name === 'a.ts' ? 'alpha' : 'beta');
     }
@@ -251,10 +305,10 @@ describe('file tab input focus (#507)', () => {
       diffFocused: true,
     });
     const { container } = render(<Editor />);
-    const view = getView(container);
     await user.click(screen.getByRole('button', { name: 'Diff control' }));
-    expect(view.contentDOM).not.toBeVisible();
+    expect(container.querySelector('.cm-editor')).toBeNull();
     await user.click(screen.getByRole('tab', { name: 'a.ts' }));
+    const view = getView(container);
     expect(view.contentDOM).toBeVisible();
     expect(view.contentDOM).toHaveFocus();
   });
@@ -339,14 +393,14 @@ describe('tab click focus under StrictMode (#772)', () => {
           fileId="/w/a.ts"
           filename="a.ts"
           content="alpha"
-          openFileIds={['/w/a.ts']}
+          shown
           focusRequest={focusRequest}
           onFocusRequestDone={done}
         />
       </StrictMode>
     );
     const done = jest.fn();
-    const { container, rerender } = render(editorFor(null));
+    const { rerender } = render(editorFor(null));
     act(() => screen.getByRole('button', { name: 'Tab' }).focus());
     const request = { fileId: '/w/a.ts', intent: beginEditorIntent() };
     // The user clicks into the terminal before the editor handles the click.
@@ -355,7 +409,6 @@ describe('tab click focus under StrictMode (#772)', () => {
     rerender(editorFor(request));
 
     expect(screen.getByRole('textbox', { name: 'Terminal' })).toHaveFocus();
-    expect(getView(container).contentDOM).not.toHaveFocus();
     expect(done).toHaveBeenCalledWith(request);
   });
 });

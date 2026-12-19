@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -40,6 +41,9 @@ import {
   takeBackgroundActivation,
 } from '../../utils/editorIntent';
 import { CodeMirrorEditor, type EditorFocusRequest } from './CodeMirrorEditor';
+import { LSPSetupCard } from './LSPSetupCard';
+import { findServerStatusForFile, useLSPStore } from '../../stores/lspStore';
+import { lspFamilyForFile } from '../../utils/lspLanguageId';
 import { GitDiffView } from './GitDiffView';
 import { MergeResolutionView } from './MergeResolutionView';
 import { useGitStore } from '../../stores/gitStore';
@@ -51,7 +55,7 @@ import { accentVar } from '../../utils/accent';
 import type { workspace as workspaceModels } from '../../wails/bindings';
 import firnLogo from '../../assets/branding/banner-transparent.svg';
 
-export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: boolean }) {
+export function Editor({ filesVisible = true }: { filesVisible?: boolean }) {
   const openFiles = useOpenFiles();
   const activeFile = useActiveFile();
   const workspace = useWorkspace();
@@ -83,8 +87,6 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
   const setCursorPosition = useIDEStore((state) => state.setCursorPosition);
   const setFileCursorPosition = useIDEStore((state) => state.setFileCursorPosition);
   const setScrollPosition = useIDEStore((state) => state.setScrollPosition);
-  const scrollPositions = useIDEStore((state) => state.scrollPositions);
-  const cursorPositions = useIDEStore((state) => state.cursorPositions);
   const tabRevealNonce = useIDEStore((state) => state.editorTabRevealNonce);
   const editorRef = useRef<HTMLDivElement>(null);
   // State, not a ref: the strip mounts and unmounts with the welcome screen,
@@ -133,27 +135,6 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
       updateFileContent(fileId, content);
     },
     [updateFileContent]
-  );
-
-  // Handle cursor position changes — updates both global (status bar) and per-file (persistence)
-  const handleCursorChange = useCallback(
-    (line: number, column: number) => {
-      setCursorPosition({ line, column });
-      if (activeFile) {
-        setFileCursorPosition(activeFile.id, { line, column });
-      }
-    },
-    [setCursorPosition, setFileCursorPosition, activeFile]
-  );
-
-  // Handle scroll position changes
-  const handleScrollChange = useCallback(
-    (scrollTop: number) => {
-      if (activeFile) {
-        setScrollPosition(activeFile.id, scrollTop);
-      }
-    },
-    [activeFile, setScrollPosition]
   );
 
   // Suppress the webview's native Cmd+F / Ctrl+F find dialog whenever nothing
@@ -234,6 +215,40 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
   const showDiff = !showConfig && !!diffSession && (diffFocused || (!activeFile && !mergeSession));
   const showMerge = !showConfig && !!mergeSession && !showDiff && (mergeFocused || !activeFile);
   const showFile = !showDiff && !showMerge && !showConfig;
+  const shownFileId = showFile && filesVisible ? (activeFile?.id ?? null) : null;
+  const shownFileIdRef = useRef(shownFileId);
+  // Child layout effects can report a jump before the parent layout effect runs.
+  useInsertionEffect(() => {
+    shownFileIdRef.current = shownFileId;
+  }, [shownFileId]);
+
+  // Mount each file in the same commit that first shows it. Keep the last
+  // shown file first while another surface covers it, and forget closed tabs.
+  const [visitedIds, setVisitedIds] = useState<string[]>(() => (shownFileId ? [shownFileId] : []));
+  const filesById = useMemo(() => new Map(openFiles.map((file) => [file.id, file])), [openFiles]);
+  const visitedFiles = visitedIds
+    .map((id) => filesById.get(id))
+    .filter((file) => file !== undefined);
+  if ((shownFileId && shownFileId !== visitedIds[0]) || visitedFiles.length !== visitedIds.length) {
+    const retained = visitedFiles.map((file) => file.id).filter((id) => id !== shownFileId);
+    if (shownFileId) retained.unshift(shownFileId);
+    setVisitedIds(retained);
+  }
+
+  // A hidden view can still report a cursor when its document changes.
+  const handleCursorChange = useCallback(
+    (fileId: string, line: number, column: number) => {
+      setFileCursorPosition(fileId, { line, column });
+      if (fileId === shownFileIdRef.current) setCursorPosition({ line, column });
+    },
+    [setCursorPosition, setFileCursorPosition]
+  );
+  const handleScrollChange = useCallback(
+    (fileId: string, scrollTop: number) => setScrollPosition(fileId, scrollTop),
+    [setScrollPosition]
+  );
+  const handleFocusLost = useCallback(() => undefined, []);
+
   const selectedTabId = showConfig
     ? 'tab-golem-config'
     : showMerge
@@ -381,6 +396,21 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
     </div>
   );
 
+  // Keep one live region across the welcome screen and every file switch.
+  const family = shownFileId && activeFile ? lspFamilyForFile(activeFile.name) : '';
+  const setupStatus = useLSPStore((state) =>
+    shownFileId && family
+      ? findServerStatusForFile(state.serverStatuses, shownFileId, family)
+      : undefined
+  );
+  const setupCard = (
+    <LSPSetupCard
+      key="lsp-setup-card"
+      status={setupStatus}
+      workspacePath={setupStatus?.workspace ?? ''}
+    />
+  );
+
   // Welcome screen when no editor surface at all is open
   if (openFiles.length === 0 && !diffSession && !mergeSession && !configTabOpen) {
     // Filter out the currently open workspace from recent list
@@ -389,6 +419,7 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
     return (
       <div ref={editorRef} className={styles.editor} tabIndex={-1}>
         {queueAnnouncer}
+        {setupCard}
         <div className={styles.welcome}>
           <img src={firnLogo} alt="Firn IDE" className={styles.welcomeLogo} />
           <div className={styles.shortcuts}>
@@ -436,6 +467,7 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
   return (
     <div ref={editorRef} className={styles.editor} tabIndex={-1}>
       {queueAnnouncer}
+      {setupCard}
       {/* Tab bar */}
       <div className={styles.tabStrip}>
         <div
@@ -700,26 +732,35 @@ export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: 
             <GolemConfigWorkspace onClose={closeConfigTab} />
           </div>
         )}
-        {activeFile && (
-          <div className={styles.editorContent} style={{ display: showFile ? undefined : 'none' }}>
-            <CodeMirrorEditor
-              fileId={activeFile.id}
-              visible={showFile}
-              focusRequest={fileFocusRequest}
-              onFocusRequestDone={finishFileFocusRequest}
-              filename={activeFile.name}
-              content={activeFile.content || ''}
-              openFileIds={openFiles.map((f) => f.id)}
-              gitBaseline={gitBaseline}
-              onContentChange={handleContentChange}
-              onCursorChange={handleCursorChange}
-              onScrollChange={handleScrollChange}
-              initialScrollTop={scrollPositions[activeFile.id]}
-              initialCursorLine={cursorPositions[activeFile.id]?.line}
-              initialCursorColumn={cursorPositions[activeFile.id]?.column}
-            />
-          </div>
-        )}
+        <div className={styles.editorContent} style={{ display: showFile ? undefined : 'none' }}>
+          {visitedFiles.map((file) => {
+            const shown = file.id === shownFileId;
+            return (
+              <div
+                key={file.id}
+                className={styles.filePane}
+                data-testid="file-editor"
+                data-file-id={file.id}
+                data-shown={shown ? 'true' : 'false'}
+                style={shown ? undefined : { display: 'none' }}
+              >
+                <CodeMirrorEditor
+                  fileId={file.id}
+                  shown={shown}
+                  focusRequest={fileFocusRequest?.fileId === file.id ? fileFocusRequest : null}
+                  onFocusRequestDone={finishFileFocusRequest}
+                  filename={file.name}
+                  content={file.content || ''}
+                  gitBaseline={shown ? gitBaseline : undefined}
+                  onContentChange={handleContentChange}
+                  onCursorChange={handleCursorChange}
+                  onScrollChange={handleScrollChange}
+                  onFocusLost={handleFocusLost}
+                />
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
