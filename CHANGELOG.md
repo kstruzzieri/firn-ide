@@ -177,6 +177,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Switching from one folder to another in the same Firn window no longer stops
+  file watching for the new folder. External changes keep reloading open files,
+  updating the file tree, refreshing Source Control and re-detecting run
+  profiles after a workspace switch. (#778)
+
 - Switching file tabs keeps your exact place, selection, undo history, Find
   panel and folded code. If text is inserted above the lines you were reading
   while a tab was hidden, returning usually brings those lines back into view.
