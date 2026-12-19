@@ -8,6 +8,7 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
   let restoreFrame: number | undefined;
   let reportFrame: number | undefined;
   let cancelJump: (() => void) | undefined;
+  let pendingJump: EditorNavigationRequest | undefined;
   let lastTop = useIDEStore.getState().scrollPositions[fileId] ?? 0;
 
   function reportScroll() {
@@ -40,7 +41,11 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     if (!shown || !isNavigationCurrent(nav)) return;
     retireRestore();
     cancelJump?.();
-    cancelJump = applyNavigation(view, nav, scheduleReport);
+    pendingJump = nav;
+    cancelJump = applyNavigation(view, nav, () => {
+      if (pendingJump === nav) pendingJump = undefined;
+      scheduleReport();
+    });
   }
 
   function hide() {
@@ -71,6 +76,9 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
         view.scrollDOM.scrollTop = lastTop;
         reportScroll();
       });
+    },
+    pending() {
+      return { nav: pendingJump, savedScrollPending: restoreFrame !== undefined };
     },
     destroy() {
       hide();

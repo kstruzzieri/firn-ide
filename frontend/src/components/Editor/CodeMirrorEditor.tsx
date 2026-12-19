@@ -33,8 +33,8 @@ import {
   setGitBaseline,
 } from './codemirror';
 import { useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
-
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
+import { isNavigationCurrent } from './applyNavigation';
 import { editorViewport } from './editorViewport';
 import { filePathToURI } from '../../utils/lspUri';
 import { editorIntentMayTakeFocus, type EditorIntent } from '../../utils/editorIntent';
@@ -127,47 +127,65 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     onFocusLost,
   };
   const pristine = useRef(true);
+  const replay = useRef<
+    | ({
+        state: EditorState;
+        host: HTMLDivElement;
+        snapshot: ReturnType<EditorView['scrollSnapshot']>;
+        hadFocus: boolean;
+      } & ReturnType<ReturnType<typeof editorViewport>['pending']>)
+    | null
+  >(null);
 
   // The parent keys this component by file. Its state, including history,
   // selection, folds and the search panel, lives as long as that tab.
   useLayoutEffect(() => {
     const parent = containerRef.current;
     if (!parent) return;
-    const host = document.createElement('div');
+    const previous = replay.current;
+    replay.current = null;
+    const host = previous?.host ?? document.createElement('div');
     host.dataset.editorPopups = fileId;
-    document.body.appendChild(host);
+    if (!previous) document.body.appendChild(host);
     popupHost.current = host;
     const store = useIDEStore.getState();
-    let state = EditorState.create({
-      doc: content,
-      extensions: createEditorExtensions({
-        filename,
-        filePath: fileId,
-        readOnly,
-        tabSize,
-        tooltipParent: host,
-        syntaxThemeId: store.editorSyntaxTheme,
-        wordWrap: store.editorWordWrap,
-        onChange: (text) => {
-          if (syncing.current) return;
-          viewport.current?.retireRestore();
-          callbacks.current.onContentChange?.(fileId, text);
-        },
-        onCursorChange: (line, column) => {
-          pristine.current = false;
-          callbacks.current.onCursorChange?.(fileId, line, column);
-        },
-      }),
-    });
+    let state =
+      previous?.state ??
+      EditorState.create({
+        doc: content,
+        extensions: createEditorExtensions({
+          filename,
+          filePath: fileId,
+          readOnly,
+          tabSize,
+          tooltipParent: host,
+          syntaxThemeId: store.editorSyntaxTheme,
+          wordWrap: store.editorWordWrap,
+          onChange: (text) => {
+            if (syncing.current) return;
+            viewport.current?.retireRestore();
+            callbacks.current.onContentChange?.(fileId, text);
+          },
+          onCursorChange: (line, column) => {
+            pristine.current = false;
+            callbacks.current.onCursorChange?.(fileId, line, column);
+          },
+        }),
+      });
     const saved = store.cursorPositions[fileId];
-    if (saved) {
+    if (!previous && saved) {
       pristine.current = false;
       state = state.update({ selection: savedSelection(state, saved) }).state;
       const actual = cursorLineColumn(state);
       if (actual.line !== saved.line || actual.column !== saved.column)
         store.setFileCursorPosition(fileId, actual);
     }
-    const view = new EditorView({ state, parent });
+    const jump = previous?.nav && isNavigationCurrent(previous.nav) ? previous.nav : undefined;
+    const view = new EditorView({
+      state,
+      parent,
+      scrollTo: jump || previous?.savedScrollPending ? undefined : previous?.snapshot,
+    });
     editorRef.current = view;
     const scroll = editorViewport(view, fileId, (top) =>
       callbacks.current.onScrollChange?.(fileId, top)
@@ -175,7 +193,13 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     viewport.current = scroll;
     if (shown) {
       scroll.show();
-      scroll.restore();
+      if (jump) scroll.jump(jump);
+      else if (!previous || previous.savedScrollPending) scroll.restore();
+      if (
+        previous?.hadFocus &&
+        (!document.activeElement || document.activeElement === document.body)
+      )
+        view.focus();
     }
 
     const existing = useLSPStore.getState().diagnostics.get(filePathToURI(fileId));
@@ -187,10 +211,25 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     return () => {
       view.contentDOM.removeEventListener('focus', focus);
       view.contentDOM.removeEventListener('blur', blur);
+      // StrictMode replays the mount synchronously in this commit. Capture
+      // the pending jump before cancellation calls its settlement callback.
+      const stash = {
+        state: view.state,
+        host,
+        snapshot: view.scrollSnapshot(),
+        hadFocus: view.hasFocus,
+        ...scroll.pending(),
+      };
+      replay.current = stash;
       scroll.destroy();
       viewport.current = null;
       view.destroy();
-      host.remove();
+      void Promise.resolve().then(() => {
+        if (replay.current === stash) {
+          host.remove();
+          replay.current = null;
+        }
+      });
       popupHost.current = null;
       editorRef.current = null;
     };
