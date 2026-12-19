@@ -186,6 +186,41 @@ describe('IDEShell center pair', () => {
     );
   });
 
+  // #772: a reveal can land late, after a slow file read, when the user has
+  // gone back to type somewhere else. Files comes back, the typing stays put.
+  it('leaves focus outside the pair where it is when a reveal brings Files back', () => {
+    render(
+      <IDEShell
+        header={() => <div />}
+        sidebar={<div />}
+        leftPanel={<input aria-label="Search" />}
+        centerPanel={<div data-testid="editor" />}
+        golemPanel={() => <div data-testid="golem" />}
+        bottomPanel={<div />}
+        rightPanel={<div />}
+        statusBar={<div />}
+      />
+    );
+    act(() => useIDEStore.getState().setFilesPanelCollapsed(true));
+    const search = screen.getByRole('textbox', { name: 'Search' });
+    act(() => search.focus());
+
+    act(() => focusEditorSurface('file'));
+
+    expect(filesColumn()).not.toHaveStyle({ display: 'none' });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('moves focus into Files when its rail is clicked', () => {
+    render(shell());
+    act(() => useIDEStore.getState().setFilesPanelCollapsed(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Files panel' }));
+
+    expect(filesColumn()).not.toHaveStyle({ display: 'none' });
+    expect(filesColumn()).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it('recovers a responsively railed Files column for focused run output', () => {
     setViewport(1024);
     useIDEStore.getState().setPanelSize('left', 180);
