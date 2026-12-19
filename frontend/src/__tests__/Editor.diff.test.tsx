@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { useIDEStore } from '../stores/ideStore';
 import { useGitStore, type DiffSession, type MergeSession } from '../stores/gitStore';
 import { beginEditorIntent } from '../utils/editorIntent';
-import type { workspace } from '../wails/bindings';
+import { GitConflictState, type workspace } from '../wails/bindings';
 
 jest.mock('../wails/bindings', () => ({
   OpenFolderDialog: jest.fn(),
@@ -19,6 +19,7 @@ jest.mock('../wails/bindings', () => ({
   GitCommitMessageAvailable: jest.fn(),
   GitGenerateCommitMessage: jest.fn(),
   GitFileAtRev: jest.fn(),
+  GitConflictState: jest.fn(),
   ReadFile: jest.fn(),
 }));
 
@@ -633,6 +634,52 @@ describe('Editor git diff tab', () => {
     await user.keyboard(' ');
 
     await waitFor(() => expect(document.getElementById('main-content')).toHaveFocus());
+  });
+
+  // #772: with no file left, the diff is shown in its place. A merge whose open
+  // the user overtook by closing that file lands behind it.
+  it('keeps the diff selected when an overtaken merge open lands', async () => {
+    let answer!: (state: unknown) => void;
+    (GitConflictState as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    useGitStore.setState({
+      root: '/repo',
+      status: { isRepo: true, repoRoot: '/repo', files: [] } as never,
+      diffSession: session,
+      diffFocused: false,
+    });
+    useIDEStore.setState({ openFiles: [openFile('f1', 'x.ts')], activeFileId: 'f1' });
+    render(<Editor />);
+
+    let opening!: Promise<boolean>;
+    act(() => {
+      opening = useGitStore.getState().openMergeResolution('clash.go', ['clash.go']);
+    });
+    act(() => {
+      beginEditorIntent();
+      useIDEStore.getState().closeFile('f1');
+    });
+    const side = { hash: 'abc', mode: '100644', size: 1 };
+    await act(async () => {
+      answer({
+        stages: { path: 'clash.go', binary: true, ours: side, theirs: side },
+        heads: mergeSession.labels,
+        sourceVersion: 'v1',
+      });
+      await opening;
+    });
+
+    expect(screen.getByRole('tab', { name: /clash\.go.*merge/i })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
+    expect(screen.getByRole('tab', { name: /a\.ts.*diff/i })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
   });
 });
 

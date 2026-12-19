@@ -48,6 +48,7 @@ import type { git } from '../wails/bindings';
 import { CancellablePromise } from '../wails/runtime';
 import { useGitStore, type DiffSession } from './gitStore';
 import { useIDEStore, type EditorFile } from './ideStore';
+import { useGolemStore } from './golemStore';
 import { writeFileSerialized } from '../utils/fileWrites';
 import {
   beginEditorIntent,
@@ -513,29 +514,61 @@ describe('openMergeResolution', () => {
 
   // #772: with no file left to show, the editor shows the diff in its place,
   // and a merge session would take that place. An open the user overtook while
-  // it read must not do that when it lands.
-  it('drops an overtaken open while the diff is shown in place of a closed file', async () => {
-    useIDEStore.setState({
-      openFiles: [openFile({ id: 'f2', name: 'x.ts', path: '/repo/x.ts' })],
-      activeFileId: 'f2',
-    });
-    useGitStore.setState({
-      diffSession: { path: 'x.ts', absPath: '/repo/x.ts' } as DiffSession,
-      diffFocused: false,
-    });
-    const read = deferred<git.ConflictState>();
-    mockState.mockReturnValueOnce(read.promise);
+  // it read waits behind the diff instead.
+  describe('an overtaken open with a diff in place of a closed file (#772)', () => {
+    const openOvertakenByClose = async () => {
+      useIDEStore.setState({
+        openFiles: [openFile({ id: 'f2', name: 'x.ts', path: '/repo/x.ts' })],
+        activeFileId: 'f2',
+      });
+      useGitStore.setState({
+        diffSession: { path: 'x.ts', absPath: '/repo/x.ts' } as DiffSession,
+        diffFocused: false,
+      });
+      const read = deferred<git.ConflictState>();
+      mockState.mockReturnValueOnce(read.promise);
 
-    const open = useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
-    // Closing the tab in front is the user's newer action, and leaves the diff shown.
-    beginEditorIntent();
-    useIDEStore.getState().closeFile('f2');
-    read.resolve(conflictState());
+      const open = useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
+      // Closing the tab in front is the user's newer action, and leaves the diff shown.
+      beginEditorIntent();
+      useIDEStore.getState().closeFile('f2');
+      return { open, read };
+    };
 
-    expect(await open).toBe(false);
-    expect(useGitStore.getState().mergeSession).toBeNull();
-    expect(useGitStore.getState().diffSession?.path).toBe('x.ts');
-    expect(useIDEStore.getState().activeFileId).toBeNull();
+    afterEach(() => useGolemStore.setState({ configTabOpen: false, configTabFocused: false }));
+
+    it('waits behind the diff, which stays in front', async () => {
+      const { open, read } = await openOvertakenByClose();
+      read.resolve(conflictState());
+
+      expect(await open).toBe(true);
+      expect(useGitStore.getState().mergeSession?.path).toBe('file.txt');
+      expect(useGitStore.getState().mergeFocused).toBe(false);
+      expect(useGitStore.getState().diffFocused).toBe(true);
+      expect(useIDEStore.getState().activeFileId).toBeNull();
+    });
+
+    it('still reports a text session without conflict markers', async () => {
+      const { open, read } = await openOvertakenByClose();
+      read.resolve(conflictState({ snapshot: snapshot({ regions: [] }) }));
+
+      expect(await open).toBe(false);
+      expect(useIDEStore.getState().toast?.message).toMatch(/No conflict markers/);
+      expect(useGitStore.getState().diffFocused).toBe(false);
+    });
+
+    // The configuration tab, not the diff, is in front then: focusing the diff
+    // would bring it forward over the tab the user picked.
+    it('leaves the diff unfocused while the configuration tab is in front', async () => {
+      const { open, read } = await openOvertakenByClose();
+      useGolemStore.setState({ configTabOpen: true, configTabFocused: true });
+      read.resolve(conflictState());
+
+      expect(await open).toBe(true);
+      expect(useGitStore.getState().mergeSession?.path).toBe('file.txt');
+      expect(useGitStore.getState().mergeFocused).toBe(false);
+      expect(useGitStore.getState().diffFocused).toBe(false);
+    });
   });
 });
 
@@ -2766,6 +2799,25 @@ describe('queue advance', () => {
     // The user is not on the merge surface, so a screen reader must not be told
     // about a file they are not looking at.
     expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
+  });
+
+  // #772: a diff picked while the finalize ran stays in front, and the next
+  // file still opens, behind it.
+  it("the queue's next file opens behind a diff picked during the finalize", async () => {
+    await openQueue('file.txt', ['file.txt', 'other.txt']);
+    useGitStore.setState({ diffSession: { path: 'x.ts', absPath: '/repo/x.ts' } as DiffSession });
+    const write = deferred<git.ConflictGuardResult>();
+    mockGuardedWrite.mockReturnValueOnce(write.promise);
+
+    const finalize = useGitStore.getState().mergeFinalizeAndStage('resolved\n');
+    beginEditorIntent();
+    useGitStore.getState().setEditorFocus('diff');
+    write.resolve(writeApplied());
+
+    expect(await finalize).toBe(true);
+    expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
+    expect(useGitStore.getState().mergeFocused).toBe(false);
+    expect(useGitStore.getState().diffFocused).toBe(true);
   });
 
   // A refused click changes nothing on screen, so it is not the user's newest

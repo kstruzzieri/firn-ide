@@ -47,6 +47,7 @@ import {
   withFileWriteLock,
 } from '../utils/fileWrites';
 import { useIDEStore } from './ideStore';
+import { useGolemStore } from './golemStore';
 
 /** Which pair of revisions a diff shows. Staged rows compare HEAD to the
  * index; unstaged (and untracked) rows compare the index to the worktree. */
@@ -1009,12 +1010,19 @@ export const useGitStore = create<GitStore>()(
           if (!isCurrent()) return false;
           if (!fileStayedStable()) return false;
           // The user's newer action overtook this open while it read: the
-          // session still installs, behind what they picked since, unless a
-          // diff is on screen. A diff shown because no file is left gives its
-          // place to any merge session, so there the open is dropped, as an
-          // overtaken diff open is.
+          // session still installs, behind what they picked since. A diff
+          // shown only because no file is left would give its place to the
+          // merge session, so the same update focuses it to keep it in front
+          // (#772). Not under the configuration tab: the diff is not what the
+          // user sees there, and focusing it would bring it forward.
           const focused = isEditorIntentCurrent(intent);
-          const focus = focused ? { diffFocused: false, mergeFocused: true } : {};
+          const diffShownInPlace =
+            !get().diffFocused && diffInFront(get()) && !useGolemStore.getState().configTabFocused;
+          const focus = focused
+            ? { diffFocused: false, mergeFocused: true }
+            : diffShownInPlace
+              ? { diffFocused: true }
+              : {};
           if (!state.stages.base && !state.stages.ours && !state.stages.theirs) {
             useIDEStore.getState().showToast(`${path} is not conflicted`, 'info');
             return false;
@@ -1028,7 +1036,6 @@ export const useGitStore = create<GitStore>()(
               );
             return false;
           }
-          if (!focused && diffInFront(get())) return false;
 
           const base = {
             path,
