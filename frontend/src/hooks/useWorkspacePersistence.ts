@@ -198,20 +198,22 @@ async function restoreWorkspaceState(
         }
       }
 
-      // #271: one normalized, atomic apply. Direct setters alone would not make
-      // a malformed both-collapsed pair order-independent, so the normalizer
-      // decides the whole pair first.
-      store.applyCenterLayout(
-        normalizeCenterLayout({
-          centerOrder: state.layout.centerOrder,
-          golemWidth: state.layout.panelSizes?.golem,
-          golemCollapsed: state.layout.golemCollapsed,
-          filesCollapsed: state.layout.filesCollapsed,
-        })
-      );
-      // A Files reveal the user asked for while the state loaded keeps its
-      // column open over the saved layout.
-      if (filesRevealedSince(restoreTicket)) store.revealCenterPanel('files');
+      const layout = normalizeCenterLayout({
+        centerOrder: state.layout.centerOrder,
+        golemWidth: state.layout.panelSizes?.golem,
+        golemCollapsed: state.layout.golemCollapsed,
+        filesCollapsed: state.layout.filesCollapsed,
+      });
+      // The reset above starts with Files open. A collapse since then is the
+      // user's, even if the saved layout would close Golem instead. Apply the
+      // pair once so a late layout never briefly hides the requested panel.
+      if (useIDEStore.getState().isFilesPanelCollapsed) {
+        layout.isFilesPanelCollapsed = true;
+        layout.isGolemPanelCollapsed = false;
+      } else if (filesRevealedSince(restoreTicket)) {
+        layout.isFilesPanelCollapsed = false;
+      }
+      store.applyCenterLayout(layout);
 
       // Restore collapsed states — only toggle if a real boolean differs, so an
       // absent legacy field cannot toggle a default panel closed.
@@ -302,18 +304,22 @@ async function restoreWorkspaceState(
       // closed it.
       const restoredIds: string[] = [];
 
+      // A tab opened by the user keeps its own contents and still counts
+      // toward the fallback. If they closed it, skip the saved copy too.
+      // Check on both sides of the read, including a close before our turn.
+      const skipSavedCopy = (path: string) => {
+        const { openFiles, closedDuringRestore } = useIDEStore.getState();
+        const open = openFiles.find((f) => pathsReferToSameFile(f.id, path));
+        if (open) {
+          restoredIds.push(open.id);
+          return true;
+        }
+        return closedDuringRestore.some((id) => pathsReferToSameFile(id, path));
+      };
+
       for (const fileState of state.editor.openFiles) {
         if (signal.aborted) return;
-        // Already opened by the user: theirs, not read again, so closing it
-        // during what would have been its read cannot bring it back. Still a
-        // saved tab that is open, so the fallback below may pick it.
-        const openBefore = useIDEStore
-          .getState()
-          .openFiles.find((f) => pathsReferToSameFile(f.id, fileState.path));
-        if (openBefore) {
-          restoredIds.push(openBefore.id);
-          continue;
-        }
+        if (skipSavedCopy(fileState.path)) continue;
         try {
           const fileContent = await ReadFile(fileState.path);
           if (signal.aborted) return;
@@ -326,16 +332,8 @@ async function restoreWorkspaceState(
           }
           if (fileContent.isBinary) continue;
 
+          if (skipSavedCopy(fileState.path)) continue;
           const editorFile = createEditorFile(fileState.path, fileContent);
-          // Opened by the user while the restore ran, perhaps spelled
-          // differently: theirs as it is.
-          const open = useIDEStore
-            .getState()
-            .openFiles.find((f) => pathsReferToSameFile(f.id, editorFile.id));
-          if (open) {
-            restoredIds.push(open.id);
-            continue;
-          }
 
           // Use the normalized file ID for view-state keys so they match the
           // tab's ID (important on Windows where createEditorFile normalizes

@@ -190,9 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scrolls, but leaves keyboard focus where you moved it, for example in the
   terminal. Bringing the Files column back for an open no longer moves
   keyboard focus out of the control you are in, such as the search box or
-  the Golem message box, and
-  finishing the last merge conflict no longer takes focus from a tab you
-  clicked while it was being staged. If you switch to another tab right after
+  the Golem message box. A late merge no longer replaces the configuration
+  tab or welcome screen when you close the last file. Finishing the last
+  conflict leaves focus in the tab or input you moved to during staging.
+  If you switch to another tab right after
   finishing a merge file, a screen reader no longer announces the next one. A
   file read that was still pending when you opened another folder, or
   reopened this one, no longer opens a tab afterwards. (#772)
@@ -203,10 +204,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   saved cursor and place. If the saved active file cannot be read, the last
   restored tab that is still open becomes active. A file you opened yourself
   during the restore is not added a second time, also when its path is spelled
-  differently, for example in another letter case on Windows. While a
-  workspace is restoring, opening something from search or Source Control now
-  shows the Files column even if the saved layout had it collapsed, unless you
-  collapsed it yourself afterwards. Before, the restore kept it collapsed. (#772)
+  differently, for example in another letter case on Windows. If you close
+  that tab, the restore leaves it closed. Opening something from search or
+  Source Control during restore shows Files even if you saved it collapsed.
+  If you collapse Files afterwards, it stays collapsed regardless of the
+  saved layout. (#772)
 
 - Clicking a tab while no tab is active, as happens during a restore, now puts
   keyboard focus in that file's editor. Before, the first click opened the

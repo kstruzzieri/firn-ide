@@ -1,4 +1,9 @@
-import { beginEditorIntent, filesRevealedSince, noteFilesReveal } from '../../utils/editorIntent';
+import {
+  beginEditorIntent,
+  currentEditorTicket,
+  filesRevealedSince,
+  noteFilesReveal,
+} from '../../utils/editorIntent';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FilesCommandBar } from '../../components/layout/FilesCommandBar';
 import { useIDEStore } from '../../stores/ideStore';
@@ -36,12 +41,11 @@ it('reports the empty state and collapses the Files panel', () => {
   expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
 });
 
-// #772: the collapse is the user's newest action, so an open still reading
-// behind it joins as a background tab and does not bring Files back.
-// #772: the collapse also cancels a Files reveal a pending restore would replay.
 it('records the collapse so a pending restore does not reopen Files', () => {
-  const t = beginEditorIntent().ticket;
+  const t = currentEditorTicket();
+  beginEditorIntent();
   noteFilesReveal();
+  expect(filesRevealedSince(t)).toBe(true);
   render(<FilesCommandBar />);
   fireEvent.click(screen.getByRole('button', { name: 'Collapse Files panel' }));
   expect(filesRevealedSince(t)).toBe(false);

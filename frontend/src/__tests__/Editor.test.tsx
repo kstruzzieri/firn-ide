@@ -11,10 +11,17 @@ import { focusConfigTab, focusEditorSurface } from '../utils/editorSurface';
 import { ensureEditorFileOpen } from '../utils/editorNavigation';
 import { beginEditorIntent } from '../utils/editorIntent';
 import { registerConfigCloseHandler } from '../components/GolemConfig/configCloseGuard';
-import { GitFileAtRev, GitFileHunks, LoadWorkspaceState, ReadFile } from '../wails/bindings';
+import {
+  GitConflictState,
+  GitFileAtRev,
+  GitFileHunks,
+  LoadWorkspaceState,
+  ReadFile,
+} from '../wails/bindings';
 
 jest.mock('../wails/bindings', () => ({
   ReadFile: jest.fn(),
+  GitConflictState: jest.fn(),
   GitFileAtRev: jest.fn(),
   GitFileHunks: jest.fn(),
   // The restore tests run the real workspace restore beside the editor.
@@ -1396,6 +1403,63 @@ describe('an overtaken diff open and the fallback (#772)', () => {
       'aria-selected',
       'false'
     );
+  });
+});
+
+describe('an overtaken merge after closing the last file (#772)', () => {
+  let answerRead!: (state: unknown) => void;
+  let opening: Promise<boolean>;
+
+  beforeEach(async () => {
+    (GitConflictState as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerRead = resolve;
+      })
+    );
+    useGitStore.setState({ root: '/repo' });
+    useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+    opening = useGitStore.getState().openMergeResolution('clash.go', ['clash.go']);
+    await waitFor(() => expect(GitConflictState).toHaveBeenCalled());
+  });
+
+  afterEach(() => {
+    act(() => useGitStore.setState({ root: null }));
+  });
+
+  const finishRead = () =>
+    act(async () => {
+      answerRead({
+        stages: { path: 'clash.go', ours: { hash: 'abc' }, theirs: { hash: 'def' }, binary: true },
+        heads: mergeSession.labels,
+        sourceVersion: 'v1',
+      });
+      await opening;
+    });
+
+  it('keeps the configuration tab selected and adds the merge behind it', async () => {
+    useGolemStore.setState({ configTabOpen: true, configTabFocused: false });
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close other.ts' }));
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    await finishRead();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /clash\.go.*merge/i })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
+  });
+
+  it('leaves the welcome screen in place when there is no tab to wait behind', async () => {
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close other.ts' }));
+    expect(screen.getByText('Open Folder')).toBeVisible();
+    await finishRead();
+
+    expect(screen.getByText('Open Folder')).toBeVisible();
+    expect(useGitStore.getState().mergeSession).toBeNull();
   });
 });
 

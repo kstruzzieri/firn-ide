@@ -140,6 +140,14 @@ const openFile = (over: Partial<EditorFile> = {}): EditorFile => ({
   ...over,
 });
 
+// A background merge needs a foreground tab. A ticket alone would leave the
+// editor empty when the previous merge closes, so the next one would be shown.
+function pickAnotherFile() {
+  beginEditorIntent();
+  useIDEStore.getState().openFile(openFile({ id: '/repo/x.ts', name: 'x.ts', path: '/repo/x.ts' }));
+  useGitStore.getState().setEditorFocus('file');
+}
+
 /** The version the fake backend currently reports. Tests that simulate an
  * external change move it; everything else never touches it. */
 let sourceVersion = 'v1:initial';
@@ -2642,10 +2650,11 @@ describe('explicit overwrite consent', () => {
     mockState.mockReturnValueOnce(read.promise);
 
     const overwrite = useGitStore.getState().mergeOverwriteAndStage('resolved\n');
-    beginEditorIntent();
+    pickAnotherFile();
     read.resolve(conflictState({ sourceVersion: 'v1:confirm-time' }));
 
     expect(await overwrite).toBe(true);
+    expect(useIDEStore.getState().activeFileId).toBe('/repo/x.ts');
     expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
     expect(useGitStore.getState().mergeFocused).toBe(false);
     expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
@@ -2790,14 +2799,37 @@ describe('queue advance', () => {
     mockGuardedWrite.mockReturnValueOnce(write.promise);
 
     const finalize = useGitStore.getState().mergeFinalizeAndStage('resolved\n');
-    beginEditorIntent();
+    pickAnotherFile();
     write.resolve(writeApplied());
 
     expect(await finalize).toBe(true);
+    expect(useIDEStore.getState().activeFileId).toBe('/repo/x.ts');
     expect(useGitStore.getState().mergeSession?.path).toBe('other.txt');
     expect(useGitStore.getState().mergeFocused).toBe(false);
     // The user is not on the merge surface, so a screen reader must not be told
     // about a file they are not looking at.
+    expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
+  });
+
+  it('leaves the editor empty if the last tab closes while the next conflict loads', async () => {
+    await openQueue('file.txt', ['file.txt', 'other.txt']);
+    const read = deferred<git.ConflictState>();
+    const started = deferred<void>();
+    mockState.mockImplementationOnce(() => {
+      started.resolve();
+      return read.promise;
+    });
+
+    const finalize = useGitStore.getState().mergeFinalizeAndStage('resolved\n');
+    await started.promise;
+    pickAnotherFile();
+    beginEditorIntent();
+    useIDEStore.getState().closeFile('/repo/x.ts');
+    read.resolve(conflictState());
+
+    expect(await finalize).toBe(true);
+    expect(useGitStore.getState().mergeSession).toBeNull();
+    expect(useGitStore.getState().mergeAdvancePending).toBe(false);
     expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
   });
 

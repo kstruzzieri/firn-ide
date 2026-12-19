@@ -1016,6 +1016,59 @@ describe('useWorkspacePersistence', () => {
       expect(openIds()).toEqual(['/ws/b.ts']);
     });
 
+    it('does not read or reselect a saved tab opened and closed before its turn', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/c.ts', [
+          { path: '/ws/a.ts' },
+          { path: '/ws/slow.ts' },
+          { path: '/ws/c.ts' },
+        ])
+      );
+      const slow = holdRead('/ws/slow.ts');
+      startRestore();
+      await waitFor(() => expect(openIds()).toEqual(['/ws/a.ts']));
+      await act(async () => {
+        await ensureEditorFileOpen('/ws/c.ts');
+      });
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/c.ts');
+      act(() => useIDEStore.getState().closeFile('/ws/c.ts'));
+      expect(openIds()).toEqual(['/ws/a.ts']);
+
+      await slow.answer();
+      await restoreDone();
+      expect(mockReadFile.mock.calls.map(([path]) => path)).toEqual([
+        '/ws/a.ts',
+        '/ws/slow.ts',
+        '/ws/c.ts',
+      ]);
+      expect(openIds()).toEqual(['/ws/a.ts', '/ws/slow.ts']);
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/slow.ts');
+    });
+
+    it('ignores a saved read if the file was opened and closed under another spelling', async () => {
+      const saved = 'C:\\ws\\C.ts';
+      mockLoadWorkspaceState.mockResolvedValueOnce(savedSession(saved, [{ path: saved }]));
+      const pending = holdRead(saved);
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith(saved));
+      await act(async () => {
+        const file = await ensureEditorFileOpen('c:/ws/c.ts');
+        expect(file).not.toBeNull();
+        useIDEStore.getState().closeFile(file!.id);
+      });
+
+      await pending.answer();
+      await restoreDone();
+      expect(openIds()).toEqual([]);
+      expect(useIDEStore.getState().activeFileId).toBeNull();
+
+      // Only the old restore was cancelled for this file.
+      await act(async () => {
+        await ensureEditorFileOpen('c:/ws/c.ts');
+      });
+      expect(openIds()).toHaveLength(1);
+    });
+
     it('restore keeps a tab the user picked during the restore', async () => {
       mockLoadWorkspaceState.mockResolvedValueOnce(
         savedSession('/ws/a.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }, { path: '/ws/c.ts' }])
@@ -1248,7 +1301,11 @@ describe('useWorkspacePersistence', () => {
       expect(useIDEStore.getState().activeFileId).toBe('/ws/x.ts');
     });
 
-    it('a Files collapse after that open is not undone by the saved layout', async () => {
+    it.each([
+      { filesCollapsed: true, golemCollapsed: false },
+      { filesCollapsed: false, golemCollapsed: false },
+      { filesCollapsed: false, golemCollapsed: true },
+    ])('keeps a Files collapse over saved layout %j', async (savedLayout) => {
       let answerLoad!: (state: unknown) => void;
       mockLoadWorkspaceState.mockReturnValueOnce(
         new Promise((resolve) => {
@@ -1276,14 +1333,15 @@ describe('useWorkspacePersistence', () => {
             rightCollapsed: false,
             bottomCollapsed: false,
             centerOrder: 'files-first',
-            golemCollapsed: false,
-            filesCollapsed: true,
+            ...savedLayout,
           })
         )
       );
       await restoreDone();
 
       expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
+      expect(useIDEStore.getState().isGolemPanelCollapsed).toBe(false);
+      expect(useIDEStore.getState().centerReveal).toBe('golem');
     });
   });
 

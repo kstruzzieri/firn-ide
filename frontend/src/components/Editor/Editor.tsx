@@ -289,6 +289,10 @@ export function Editor() {
       const closeTicket = restoreFocusAfterCloseRef.current;
       restoreFocusAfterCloseRef.current = null;
       if (closeTicket !== currentEditorTicket()) return;
+      // Moving to another control while Finish stages takes no editor ticket.
+      // Restore only focus lost when the closing surface was removed.
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
       const selectedTab = editorRef.current?.querySelector<HTMLElement>(
         '[role="tab"][aria-selected="true"]'
       );

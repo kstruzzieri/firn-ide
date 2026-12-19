@@ -298,6 +298,7 @@ interface IDEState {
 
   // Workspace persistence
   isRestoringWorkspace: boolean;
+  closedDuringRestore: string[];
 
   // Recent workspaces
   recentWorkspaces: workspace.Summary[];
@@ -1115,6 +1116,7 @@ export const useIDEStore = create<IDEStore>()(
       runStartTimestamps: {},
       stopRequestTimestamps: {},
       isRestoringWorkspace: false,
+      closedDuringRestore: [],
       recentWorkspaces: [],
       recentWorkspacesVersion: 0,
       editorSyntaxTheme: loadInitialSyntaxTheme(),
@@ -1380,11 +1382,19 @@ export const useIDEStore = create<IDEStore>()(
         set(
           (state) => {
             const newFiles = state.openFiles.filter((f) => f.id !== fileId);
+            if (newFiles.length === state.openFiles.length) return state;
             const newActiveId =
               state.activeFileId === fileId
                 ? (newFiles[newFiles.length - 1]?.id ?? null)
                 : state.activeFileId;
-            return { openFiles: newFiles, activeFileId: newActiveId };
+            return {
+              openFiles: newFiles,
+              activeFileId: newActiveId,
+              // A saved read may still be queued or in flight for this tab.
+              closedDuringRestore: state.isRestoringWorkspace
+                ? [...state.closedDuringRestore, fileId]
+                : state.closedDuringRestore,
+            };
           },
           false,
           'closeFile'
@@ -2709,7 +2719,7 @@ export const useIDEStore = create<IDEStore>()(
 
       // Workspace persistence actions
       setRestoringWorkspace: (isRestoringWorkspace) =>
-        set({ isRestoringWorkspace }, false, 'setRestoringWorkspace'),
+        set({ isRestoringWorkspace, closedDuringRestore: [] }, false, 'setRestoringWorkspace'),
 
       resetWorkspaceSession: () => {
         // Slow opens and jumps from before this reset check the session and drop themselves.

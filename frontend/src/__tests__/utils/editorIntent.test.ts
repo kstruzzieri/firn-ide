@@ -77,8 +77,10 @@ describe('editorIntent', () => {
   });
 
   it('a Files collapse newer than the reveal cancels it, and a newer reveal wins again', () => {
-    const t = beginEditorIntent().ticket;
+    const t = currentEditorTicket();
+    beginEditorIntent();
     noteFilesReveal();
+    expect(filesRevealedSince(t)).toBe(true);
     beginEditorIntent();
     noteFilesCollapse();
     expect(filesRevealedSince(t)).toBe(false);

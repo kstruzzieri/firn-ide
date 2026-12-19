@@ -386,8 +386,8 @@ interface GitActions {
    * file's dirty editor buffer to disk first so markers are parsed from the
    * bytes the session will display. Resolves false (with a user-facing toast
    * where actionable) when no session could be built. Takes `intent` (the queue
-   * advance passes the Finish click's) or begins one; an open a newer intent
-   * overtook still installs, behind what the user picked since. */
+   * advance passes the Finish click's) or begins one. An overtaken open
+   * installs only if it can stay in the background. */
   openMergeResolution: (
     path: string,
     fileQueue: string[],
@@ -1016,20 +1016,6 @@ export const useGitStore = create<GitStore>()(
           const state = await GitConflictState(repoRoot, path);
           if (!isCurrent()) return false;
           if (!fileStayedStable()) return false;
-          // The user's newer action overtook this open while it read: the
-          // session still installs, behind what they picked since. A diff
-          // shown only because no file is left would give its place to the
-          // merge session, so the same update focuses it to keep it in front
-          // (#772). Not under the configuration tab: the diff is not what the
-          // user sees there, and focusing it would bring it forward.
-          const focused = isEditorIntentCurrent(intent);
-          const diffShownInPlace =
-            !get().diffFocused && diffInFront(get()) && !useGolemStore.getState().configTabFocused;
-          const focus = focused
-            ? { diffFocused: false, mergeFocused: true }
-            : diffShownInPlace
-              ? { diffFocused: true }
-              : {};
           if (!state.stages.base && !state.stages.ours && !state.stages.theirs) {
             useIDEStore.getState().showToast(`${path} is not conflicted`, 'info');
             return false;
@@ -1042,6 +1028,28 @@ export const useGitStore = create<GitStore>()(
                 'error'
               );
             return false;
+          }
+
+          const snap = state.snapshot;
+          if (snap && !snap.regions?.length) {
+            useIDEStore.getState().showToast(`No conflict markers found in ${path}`, 'info');
+            return false;
+          }
+
+          // With no active file, Editor shows the diff or configuration tab
+          // by default. Keep that tab selected before adding an overtaken
+          // merge, which would otherwise replace it. A visible empty editor
+          // has nothing for the merge to wait behind (#772).
+          const focused = isEditorIntentCurrent(intent);
+          const focus = focused ? { diffFocused: false, mergeFocused: true } : {};
+          if (!focused) {
+            const ide = useIDEStore.getState();
+            const golem = useGolemStore.getState();
+            if (!golem.configTabFocused && !ide.openFiles.some((f) => f.id === ide.activeFileId)) {
+              if (get().diffSession) focus.diffFocused = true;
+              else if (golem.configTabOpen) golem.setConfigTabFocused(true);
+              else if (!ide.isFilesPanelCollapsed) return false;
+            }
           }
 
           const base = {
@@ -1059,7 +1067,7 @@ export const useGitStore = create<GitStore>()(
             reloadPending: false,
             closeRequested: false,
           };
-          if (!state.snapshot) {
+          if (!snap) {
             set(
               { mergeSession: { kind: 'sides', ...base }, ...focus },
               false,
@@ -1069,11 +1077,6 @@ export const useGitStore = create<GitStore>()(
             return true;
           }
 
-          const snap = state.snapshot;
-          if (!snap.regions || snap.regions.length === 0) {
-            useIDEStore.getState().showToast(`No conflict markers found in ${path}`, 'info');
-            return false;
-          }
           set(
             {
               mergeSession: {

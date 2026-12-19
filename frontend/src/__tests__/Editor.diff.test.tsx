@@ -258,7 +258,10 @@ describe('Editor merge-resolution tab', () => {
       await waitFor(() => expect(screen.getByRole('tab', { name: /other\.ts/i })).toHaveFocus());
     });
 
-    it('leaves focus alone after a tab click while staging ran', async () => {
+    it.each([
+      ['picks a tab', true],
+      ['moves directly to an input', false],
+    ] as const)('leaves focus alone when the user %s while staging runs', async (_, pickTab) => {
       useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
       useGitStore.setState({ mergeSession, mergeFocused: true });
       render(
@@ -268,9 +271,13 @@ describe('Editor merge-resolution tab', () => {
         </>
       );
       await finish();
-      fireEvent.click(screen.getByRole('tab', { name: /other\.ts/i }));
       const typing = screen.getByRole('textbox', { name: 'Typing here' });
-      typing.focus();
+      // A bare click leaves focus on the page in jsdom, so only the newer
+      // ticket can stop the restore. Focusing the input takes no ticket.
+      if (pickTab) fireEvent.click(screen.getByRole('tab', { name: /other\.ts/i }));
+      else typing.focus();
+      const destination = pickTab ? document.body : typing;
+      expect(destination).toHaveFocus();
 
       act(() => {
         useGitStore.setState({ mergeSession: null, mergeFocused: false });
@@ -279,7 +286,7 @@ describe('Editor merge-resolution tab', () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
       });
 
-      expect(typing).toHaveFocus();
+      expect(destination).toHaveFocus();
     });
   });
 
