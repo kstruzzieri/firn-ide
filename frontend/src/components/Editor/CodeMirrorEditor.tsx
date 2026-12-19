@@ -146,6 +146,16 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     [onContentChange]
   );
 
+  // The store hands the editor's own cursor reports back as initialCursorLine/
+  // Column. Once the open file has reported a cursor, its live cursor wins over
+  // any later prop: that prop is usually the echo, and applying it would
+  // collapse a range selection to its head. A saved cursor that arrives while
+  // the file is on screen, before any report, still applies.
+  const reportCursor = (line: number, column: number) => {
+    hasAppliedInitialCursorRef.current = true;
+    onCursorChange?.(line, column);
+  };
+
   const applyInitialCursor = useCallback(() => {
     const view = editorRef.current;
     if (!view || initialCursorLine === undefined || initialCursorLine <= 0) return;
@@ -187,7 +197,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
           syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
           wordWrap: useIDEStore.getState().editorWordWrap,
           onChange: handleContentChange,
-          onCursorChange,
+          onCursorChange: reportCursor,
         }),
       }),
       parent: containerRef.current,
@@ -196,6 +206,9 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     editorRef.current = view;
     prevFileIdRef.current = fileId;
 
+    // A new view opens its file afresh. StrictMode builds the view twice in
+    // dev, and the first one's cursor reports must not close the second's slot.
+    hasAppliedInitialCursorRef.current = false;
     applyInitialCursor();
     applyInitialScroll();
 
@@ -285,7 +298,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
             syntaxThemeId: useIDEStore.getState().editorSyntaxTheme,
             wordWrap: useIDEStore.getState().editorWordWrap,
             onChange: handleContentChange,
-            onCursorChange,
+            onCursorChange: reportCursor,
           }),
         })
       );
