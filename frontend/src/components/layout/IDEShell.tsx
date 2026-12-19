@@ -330,19 +330,18 @@ export function IDEShell({
     // focus — which is a better target than whatever this pair would pick.
     if (previous.undocked !== center.undocked) return;
 
-    // Only the pair's own focus is the pair's to move: `focusin` never fires
-    // when focus *leaves*, so a recorded element outlives its turn.
-    const activeElement = document.activeElement;
-    const ours =
-      activeElement === null ||
-      activeElement === document.body ||
-      (activeElement instanceof HTMLElement && pairRef.current?.contains(activeElement) === true);
-
     // Moving a DOM node drops the focus it held, so a reorder restores the
-    // control the user was on by identity once the move has committed — but
-    // never yanks focus back out of the dock the user has moved on to.
+    // control the user was on by identity once the move has committed. Only
+    // the pair's own focus is the pair's to restore: `focusin` never fires when
+    // focus *leaves*, so the recorded element outlives its turn, and a reorder
+    // must not yank focus back out of the dock the user has moved on to.
     if (previous.order !== centerOrder) {
       const held = lastFocusedInPair.current;
+      const activeElement = document.activeElement;
+      const ours =
+        activeElement === null ||
+        activeElement === document.body ||
+        (activeElement instanceof HTMLElement && pairRef.current?.contains(activeElement) === true);
       if (ours && held?.isConnected && activeElement !== held) held.focus();
     }
 
@@ -373,15 +372,17 @@ export function IDEShell({
       // recovery rail owns focus for that gesture, not the newly opened peer.
       if (explicitCollapse) continue;
       // Automatic widening never steals focus; only a preference change or an
-      // explicit reveal of this panel does, and only while focus is still the
-      // pair's. A reveal can land late, after a slow file read, when the user
-      // has gone to type somewhere else; that control keeps its focus (#772).
-      // A rail click passes: the rail's own button unmounted with the expand.
+      // explicit reveal of this panel does, and only while nothing holds focus.
+      // A control that took focus keeps it, in the pair or out of it: a reveal
+      // can land late, after a slow file read, while the user types elsewhere
+      // (#772). Every expand meant to move focus arrives with focus on the
+      // body: the rail's own button unmounts with the expand, Golem's openers
+      // ask for the composer themselves, and a jump focuses the editor.
       const explicitExpand =
         (wasPreferredCollapsed && !preferredCollapsed) ||
         (centerReveal === panel && previous.reveal !== panel);
-      if (!explicitExpand || !root || !ours) continue;
-      if (root.contains(document.activeElement)) continue;
+      const focused = document.activeElement;
+      if (!explicitExpand || !root || (focused !== null && focused !== document.body)) continue;
       const remembered = lastFocused.current[panel];
       if (remembered?.isConnected && root.contains(remembered) && !isDisabled(remembered)) {
         remembered.focus();
