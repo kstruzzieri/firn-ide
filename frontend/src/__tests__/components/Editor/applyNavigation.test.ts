@@ -206,6 +206,27 @@ describe('applyNavigation', () => {
     expect(reasserts).toBe(1);
   });
 
+  // #772: the retries belong to the jump; a newer action takes the viewport.
+  it('stops re-asserting once a newer action overtakes the jump', () => {
+    const view = makeFakeView(DOC);
+    let reasserts = 0;
+    withGeometry(view, () => false);
+    const inner = view.dispatch;
+    view.dispatch = jest.fn((spec: NavDispatchSpec) => {
+      if (spec.effects) reasserts += 1;
+      return inner(spec);
+    }) as typeof view.dispatch;
+
+    applyNavigation(view as never, { ...nav(12), intent: beginEditorIntent() });
+    flushRaf();
+    expect(reasserts).toBe(1);
+
+    beginEditorIntent();
+    for (let i = 0; i < 10; i += 1) flushRaf();
+
+    expect(reasserts).toBe(1);
+  });
+
   // Line wrapping is enabled, and search results routinely match long lines, so
   // a wrapped match can be taller than the viewport. Requiring the WHOLE line to
   // fit would be unsatisfiable there and burn every retry frame; the line's start

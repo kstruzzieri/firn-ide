@@ -34,7 +34,7 @@ export function applyNavigation(view: EditorView, nav: EditorNavigationRequest):
   // since asking stays where they put it.
   if (!nav.intent || editorIntentMayTakeFocus(nav.intent)) view.focus();
 
-  scheduleScrollAssert(view, pos, doc, MAX_SCROLL_ASSERT_FRAMES);
+  scheduleScrollAssert(view, pos, doc, MAX_SCROLL_ASSERT_FRAMES, nav);
 }
 
 /**
@@ -82,15 +82,17 @@ function isPosInView(view: EditorView, pos: number): boolean {
  * visible.
  *
  * Guards: bail if the view was torn down, if a file switch replaced the
- * document, or if follow-up navigation moved the selection off `pos`, so we
- * never yank a view the user has moved on to. Wheel and pointer input cancel
- * the sequence immediately so an explicit user interaction also wins.
+ * document, if follow-up navigation moved the selection off `pos`, or if a
+ * newer user action overtook the jump (#772), so we never yank a view the user
+ * has moved on to. Wheel and pointer input cancel the sequence immediately so
+ * an explicit user interaction also wins.
  */
 function scheduleScrollAssert(
   view: EditorView,
   pos: number,
   doc: EditorView['state']['doc'],
-  attemptsLeft: number
+  attemptsLeft: number,
+  nav: EditorNavigationRequest
 ): void {
   let frameId: number | null = null;
   let finished = false;
@@ -114,6 +116,7 @@ function scheduleScrollAssert(
         !view.dom.isConnected ||
         view.state.doc !== doc ||
         view.state.selection.main.head !== pos ||
+        !isNavigationCurrent(nav) ||
         isPosInView(view, pos)
       ) {
         cleanup();
