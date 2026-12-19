@@ -232,6 +232,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       }
       return;
     }
+    if (host.style.display === 'none') closeEditorPopups(view);
     host.style.display = '';
     viewport.current?.show();
     useIDEStore.getState().setCursorPosition(cursorLineColumn(view.state));

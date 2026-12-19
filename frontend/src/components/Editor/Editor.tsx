@@ -247,7 +247,28 @@ export function Editor({ filesVisible = true }: { filesVisible?: boolean }) {
     (fileId: string, scrollTop: number) => setScrollPosition(fileId, scrollTop),
     [setScrollPosition]
   );
-  const handleFocusLost = useCallback(() => undefined, []);
+  const filesVisibleRef = useRef(filesVisible);
+  useLayoutEffect(() => {
+    filesVisibleRef.current = filesVisible;
+  }, [filesVisible]);
+
+  const handleFocusLost = useCallback(() => {
+    const ticket = currentEditorTicket();
+    // Let a tab click, jump, close or another control claim focus first.
+    window.setTimeout(() => {
+      if (
+        !editorRef.current ||
+        ticket !== currentEditorTicket() ||
+        restoreFocusAfterCloseRef.current !== null
+      )
+        return;
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const target = filesVisibleRef.current
+        ? editorRef.current.querySelector<HTMLElement>('#editor-tabpanel')
+        : document.querySelector<HTMLElement>('button[data-panel="files"]');
+      target?.focus();
+    }, 0);
+  }, []);
 
   const selectedTabId = showConfig
     ? 'tab-golem-config'
