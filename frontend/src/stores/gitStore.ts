@@ -34,6 +34,7 @@ import { pathsReferToSameFile } from '../utils/lspUri';
 import {
   beginEditorIntent,
   isEditorIntentCurrent,
+  markBackgroundActivation,
   noteFilesReveal,
   type EditorIntent,
 } from '../utils/editorIntent';
@@ -1868,7 +1869,16 @@ async function finalizeMergeSession(
               if (after.isModified) {
                 warningAfter = `${session.path}: the chosen side was applied and staged, but the open tab has unsaved edits from during the apply. They were kept — review the tab before saving.`;
               } else {
-                useIDEStore.getState().closeFile(after.id);
+                // Closing the tab in front brings the last tab forward, as
+                // closeFile picks it. After a newer action, that is a
+                // background activation, so a surface the user picked while
+                // staging ran stays in front (#772).
+                const ide = useIDEStore.getState();
+                const next = ide.openFiles.filter((f) => f.id !== after.id).at(-1);
+                if (ide.activeFileId === after.id && next && !isEditorIntentCurrent(intent)) {
+                  markBackgroundActivation(next.id);
+                }
+                ide.closeFile(after.id);
               }
             } else if (before) {
               warningAfter = `${session.path}: the editor tab closed while the side was being applied. If it had unsaved edits they were auto-saved and may conflict with the staged resolution — check the file's git status before committing.`;

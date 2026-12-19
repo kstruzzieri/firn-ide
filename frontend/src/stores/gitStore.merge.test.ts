@@ -49,7 +49,11 @@ import { CancellablePromise } from '../wails/runtime';
 import { useGitStore, type DiffSession } from './gitStore';
 import { useIDEStore, type EditorFile } from './ideStore';
 import { writeFileSerialized } from '../utils/fileWrites';
-import { beginEditorIntent, isEditorIntentCurrent } from '../utils/editorIntent';
+import {
+  beginEditorIntent,
+  isEditorIntentCurrent,
+  takeBackgroundActivation,
+} from '../utils/editorIntent';
 
 const mockStages = GitConflictStages as jest.MockedFunction<typeof GitConflictStages>;
 const mockGitStage = GitStage as jest.MockedFunction<typeof GitStage>;
@@ -1036,6 +1040,47 @@ describe('mergeFinalizeAndStage', () => {
 
     expect(ok).toBe(true);
     expect(useIDEStore.getState().openFiles).toHaveLength(0);
+  });
+
+  // #772: closing the merged file's tab brings the tab beside it forward. The
+  // editor marks that a background activation when the user picked a surface
+  // (a diff, the configuration tab) while staging ran, so it stays in front.
+  describe('closing the merged tab after staging (#772)', () => {
+    const finalizeWithStagingHeld = async (whileStaging: () => void) => {
+      useIDEStore.setState({
+        openFiles: [
+          openFile({ id: 'f0', name: 'other.ts', path: '/repo/other.ts' }),
+          openFile({ isModified: false }),
+        ],
+        activeFileId: 'f1',
+      });
+      await openSidesSession();
+      useGitStore.getState().selectMergeSide('theirs');
+      const stage = deferred<git.ConflictGuardResult>();
+      mockGuardedStage.mockReturnValueOnce(stage.promise);
+
+      const finalize = useGitStore.getState().mergeFinalizeAndStage();
+      for (let i = 0; i < 50 && mockGuardedStage.mock.calls.length === 0; i++) {
+        await Promise.resolve();
+      }
+      expect(mockGuardedStage).toHaveBeenCalled();
+      whileStaging();
+      stage.resolve(writeApplied());
+      expect(await finalize).toBe(true);
+      expect(useIDEStore.getState().activeFileId).toBe('f0');
+    };
+
+    it('leaves a surface picked while staging ran in front', async () => {
+      await finalizeWithStagingHeld(() => beginEditorIntent());
+
+      expect(takeBackgroundActivation('f0')).toBe(true);
+    });
+
+    it('brings the next tab to the front when nothing happened while staging ran', async () => {
+      await finalizeWithStagingHeld(() => undefined);
+
+      expect(takeBackgroundActivation('f0')).toBe(false);
+    });
   });
 
   it('surfaces the unsupported-format reason when finalizing a read-only session', async () => {
