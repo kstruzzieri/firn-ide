@@ -177,6 +177,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Switching file tabs keeps your exact place, selection, undo history, Find
+  panel and folded code. If text is inserted above the lines you were reading
+  while a tab was hidden, returning usually brings those lines back into view.
+  Hidden files no longer receive your keystrokes or leave popups on screen.
+  (#772, #766)
+
 - Only your newest action now changes what is in front. This covers opening a
   file from the file tree, a search result, run output, Problems, Back or
   Forward or a hover link, clicking a tab, opening a diff or merge from Source

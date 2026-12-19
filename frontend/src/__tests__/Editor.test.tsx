@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { render, renderHook, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { cssRule } from './helpers/cssRule';
 import { useIDEStore } from '../stores/ideStore';
+import { useLSPStore } from '../stores/lspStore';
 import { useGitStore, type DiffSession, type MergeSession } from '../stores/gitStore';
 import { __resetGolemStore, useGolemStore } from '../stores/golemStore';
 import { showGolemConfiguration } from '../utils/commands';
@@ -21,6 +22,7 @@ import {
 
 jest.mock('../wails/bindings', () => ({
   ReadFile: jest.fn(),
+  LSPDoctor: jest.fn(() => Promise.resolve({ candidates: ['/repo/a/.venv/bin/python'] })),
   GitConflictState: jest.fn(),
   GitFileAtRev: jest.fn(),
   GitFileHunks: jest.fn(),
@@ -44,12 +46,24 @@ jest.mock('../wails/runtime', () => ({
   EventsOn: jest.fn(() => jest.fn()),
 }));
 
-// The real CodeMirrorEditor drags the full CM6 + LSP extension graph into
-// jsdom; the suppression tests below only need the Editor shell to mount.
+// Stand in for each mounted view, including reports from a hidden file.
 jest.mock('../components/Editor/CodeMirrorEditor', () => {
   const mockReact = require('react');
   return {
-    CodeMirrorEditor: () => mockReact.createElement('div', { 'data-testid': 'codemirror-mock' }),
+    CodeMirrorEditor: ({
+      fileId,
+      onCursorChange,
+      onScrollChange,
+    }: {
+      fileId: string;
+      onCursorChange: (id: string, line: number, column: number) => void;
+      onScrollChange: (id: string, top: number) => void;
+    }) =>
+      mockReact.createElement('div', {
+        'data-testid': 'codemirror-mock',
+        onClick: () => onCursorChange(fileId, 4, 2),
+        onScroll: () => onScrollChange(fileId, 120),
+      }),
   };
 });
 
@@ -104,6 +118,7 @@ beforeEach(() => {
     mergeFocused: false,
     mergeAdvancePending: false,
   });
+  useLSPStore.setState({ serverStatuses: new Map() });
   __resetGolemStore();
 });
 
@@ -157,6 +172,105 @@ const otherMergeSession = {
 } as unknown as MergeSession;
 
 const configTab = () => screen.getByRole('tab', { name: 'Golem Configuration' });
+
+describe('Editor file panes', () => {
+  const a = { ...openFile('/repo/a/app.py', 'app.py'), path: '/repo/a/app.py' };
+  const b = { ...openFile('/repo/b/main.py', 'main.py'), path: '/repo/b/main.py' };
+
+  beforeEach(() => {
+    useIDEStore.setState({ cursorPositions: {}, scrollPositions: {} });
+  });
+
+  it('waits for Files to be visible before mounting an editor and retains it through a collapse', () => {
+    useIDEStore.setState({ openFiles: [a, b], activeFileId: a.id });
+    const { rerender } = render(<Editor filesVisible={false} />);
+    expect(screen.queryByTestId('codemirror-mock')).toBeNull();
+
+    rerender(<Editor filesVisible />);
+    const first = screen.getByTestId('codemirror-mock');
+    expect(first).toBeVisible();
+
+    rerender(<Editor filesVisible={false} />);
+    act(() => useIDEStore.getState().setActiveFile(b.id));
+    expect(screen.getByTestId('codemirror-mock')).toBe(first);
+    expect(first).not.toBeVisible();
+
+    rerender(<Editor filesVisible />);
+    expect(screen.getAllByTestId('codemirror-mock')).toHaveLength(2);
+    expect(first).not.toBeVisible();
+    act(() => useIDEStore.getState().setActiveFile(a.id));
+    expect(first).toBeVisible();
+  });
+
+  it('cursor reports from a hidden file go to that file only', () => {
+    useIDEStore.setState({ openFiles: [a, b], activeFileId: a.id });
+    render(<Editor />);
+    const first = screen.getByTestId('codemirror-mock');
+    act(() => useIDEStore.getState().setActiveFile(b.id));
+    const current = { line: 2, column: 1 };
+    act(() => useIDEStore.getState().setCursorPosition(current));
+
+    fireEvent.click(first);
+    fireEvent.scroll(first);
+    expect(useIDEStore.getState().cursorPositions).toEqual({ [a.id]: { line: 4, column: 2 } });
+    expect(useIDEStore.getState().scrollPositions).toEqual({ [a.id]: 120 });
+    expect(useIDEStore.getState().cursorPosition).toEqual(current);
+
+    act(() => useIDEStore.getState().setActiveFile(a.id));
+    fireEvent.click(first);
+    expect(useIDEStore.getState().cursorPosition).toEqual({ line: 4, column: 2 });
+  });
+
+  const setupCard = () => {
+    const queue = screen.getByTestId('merge-queue-announcement');
+    const cards = screen.getAllByRole('status', { hidden: true }).filter((node) => node !== queue);
+    expect(cards).toHaveLength(1);
+    return cards[0];
+  };
+
+  it('one setup card, fed by the shown file', async () => {
+    useIDEStore.setState({ openFiles: [a, b], activeFileId: a.id });
+    render(<Editor />);
+    act(() => {
+      useLSPStore.getState().setServerStatus({
+        family: 'python',
+        workspace: '/repo/a',
+        state: 'ready',
+        setupState: 'missing_interpreter',
+        action: 'create_venv',
+      });
+      useLSPStore.getState().setServerStatus({
+        family: 'python',
+        workspace: '/repo/b',
+        state: 'ready',
+        setupState: 'misconfigured_env',
+      });
+    });
+    expect(setupCard()).toHaveTextContent(/no python interpreter/i);
+    await screen.findByRole('option', { name: '/repo/a/.venv/bin/python' });
+
+    act(() => useIDEStore.getState().setActiveFile(b.id));
+    expect(setupCard()).toHaveTextContent(/python environment looks incomplete/i);
+    act(() => useGitStore.setState({ diffSession, diffFocused: true }));
+    expect(setupCard()).toBeEmptyDOMElement();
+  });
+
+  it('opening the first file does not mount the card with its text', () => {
+    useLSPStore.getState().setServerStatus({
+      family: 'python',
+      workspace: '/repo/a',
+      state: 'ready',
+      setupState: 'missing_interpreter',
+    });
+    render(<Editor />);
+    const card = setupCard();
+    expect(card).toBeEmptyDOMElement();
+
+    act(() => useIDEStore.getState().openFile(a));
+    expect(setupCard()).toBe(card);
+    expect(card).toHaveTextContent(/no python interpreter/i);
+  });
+});
 
 describe('Editor Welcome Screen', () => {
   it('should show keyboard shortcuts when no files are open', () => {

@@ -38,8 +38,11 @@ export function CommandPalette({
     if (!restorePendingRef.current) return;
     restorePendingRef.current = false;
     const previous = previousFocusRef.current;
-    const target = previous?.isConnected ? previous : document.getElementById('main-content');
-    target?.focus();
+    if (previous?.isConnected && isAvailable(previous)) {
+      previous.focus();
+      if (document.activeElement === previous) return;
+    }
+    document.getElementById('main-content')?.focus();
   }, []);
 
   useEffect(() => {
@@ -195,4 +198,13 @@ export function CommandPalette({
       </div>
     </dialog>
   );
+}
+
+// A retained tab can still contain the opener while another tab is shown.
+function isAvailable(element: HTMLElement): boolean {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (node.hidden || node.hasAttribute('inert') || getComputedStyle(node).display === 'none')
+      return false;
+  }
+  return true;
 }

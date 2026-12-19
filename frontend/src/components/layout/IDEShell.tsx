@@ -66,12 +66,9 @@ interface IDEShellProps {
   header: (openCommandPalette: () => void) => ReactNode;
   sidebar: ReactNode;
   leftPanel: ReactNode;
-  centerPanel: ReactNode;
-  /**
-   * The Golem island's host. A render callback rather than a node because the
-   * host needs the *effective* visibility — a saved-open island is still a rail
-   * under window pressure — and that derived truth must not enter the store.
-   */
+  // Both hosts need effective visibility. A panel saved as open can still
+  // collapse to a rail when the window narrows.
+  centerPanel: (filesVisible: boolean) => ReactNode;
   golemPanel: (visible: boolean) => ReactNode;
   rightPanel: ReactNode;
   bottomPanel: ReactNode;
@@ -615,9 +612,12 @@ export function IDEShell({
   const expandFiles = useCallback(() => expandCenter('files'), [expandCenter]);
   const expandGolem = useCallback(() => expandCenter('golem'), [expandCenter]);
 
-  // The island's tree depends on nothing but its visibility, and the shell
-  // around it re-renders per animation frame during a drag and per `dragover`
-  // during a reorder. Holding the element identity keeps the chat out of both.
+  // The shell re-renders per animation frame during a drag and per `dragover`
+  // during a reorder. Keep both trees stable until their visibility changes.
+  const centerContent = useMemo(
+    () => centerPanel(!center.filesCollapsed),
+    [centerPanel, center.filesCollapsed]
+  );
   const golemIsland = useMemo(
     () => golemPanel(!center.golemCollapsed),
     [golemPanel, center.golemCollapsed]
@@ -638,7 +638,7 @@ export function IDEShell({
       >
         <section className={styles.centerPanel}>
           <FilesCommandBar />
-          {centerPanel}
+          {centerContent}
         </section>
         <ResizeHandle
           direction="vertical"

@@ -5,13 +5,6 @@
  * seamlessly with the Firn Glacier theme.
  */
 
-.editorRoot {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
 .container {
   flex: 1;
   min-height: 0;

@@ -42,7 +42,7 @@ const createShell = (accent?: 'project' | 'general') => (
     header={() => <div />}
     sidebar={<div />}
     leftPanel={<div />}
-    centerPanel={<div />}
+    centerPanel={() => <div />}
     golemPanel={() => <div />}
     bottomPanel={<div />}
     rightPanel={<div />}
@@ -57,7 +57,7 @@ it('applies data-accent="general"', () => {
       header={() => <div />}
       sidebar={<div />}
       leftPanel={<div />}
-      centerPanel={<div />}
+      centerPanel={() => <div />}
       golemPanel={() => <div />}
       bottomPanel={<div />}
       rightPanel={<div />}
@@ -73,7 +73,7 @@ it('renders a skip link before the shell chrome and a focusable main target', ()
       header={() => <div />}
       sidebar={<div />}
       leftPanel={<div />}
-      centerPanel={<div />}
+      centerPanel={() => <div />}
       golemPanel={() => <div />}
       bottomPanel={<div />}
       rightPanel={<div />}

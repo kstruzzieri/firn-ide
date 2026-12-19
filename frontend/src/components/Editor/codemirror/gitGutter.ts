@@ -130,13 +130,15 @@ function hunkForLine(baseline: string, current: string, line: number): LineHunk 
 }
 
 const setHunkTooltip = StateEffect.define<Tooltip | null>();
+export const closeHunkTooltip = setHunkTooltip.of(null);
 
 const hunkTooltipField = StateField.define<Tooltip | null>({
   create: () => null,
   update(value, tr) {
-    // Any edit (including the revert itself) invalidates the hunk, so drop it.
-    if (tr.docChanged) value = null;
+    // A hunk belongs to one pair of documents.
+    if (tr.docChanged) return null;
     for (const effect of tr.effects) {
+      if (effect.is(setGitBaseline)) return null;
       if (effect.is(setHunkTooltip)) value = effect.value;
     }
     return value;
@@ -295,7 +297,10 @@ function makeHunkTooltip(
       // being a type) and drops colors the canvas shows — then slice the hunk
       // out and strip the shared indent, classes riding along. Reverts still
       // use the raw baseline text.
-      const currentText = view.state.doc.toString();
+      const doc = view.state.doc;
+      const currentText = doc.toString();
+      const popupIsCurrent = () =>
+        view.state.doc === doc && view.state.field(gitGutterField).baseline === baseline;
       const oldRaw = sliceLines(
         { text: baseline, classes: charClasses(view, baseline) },
         hunk.fromA,
@@ -353,6 +358,7 @@ function makeHunkTooltip(
         revertLine.title = `Revert only line ${clickedLine}`;
         revertLine.addEventListener('click', (e) => {
           e.preventDefault();
+          if (!popupIsCurrent()) return;
           applyRevert(lineChange);
         });
         actions.appendChild(revertLine);
@@ -365,7 +371,8 @@ function makeHunkTooltip(
       revert.title = 'Revert this change';
       revert.addEventListener('click', (e) => {
         e.preventDefault();
-        applyRevert(revertHunkChange(view.state.doc.toString(), baseline, hunk));
+        if (!popupIsCurrent()) return;
+        applyRevert(revertHunkChange(currentText, baseline, hunk));
       });
       actions.appendChild(revert);
 
@@ -386,7 +393,7 @@ function openHunkTooltip(view: EditorView, lineFrom: number): boolean {
   const hunk = hunkForLine(baseline, current, line);
   if (hunk === null) {
     if (view.state.field(hunkTooltipField) !== null) {
-      view.dispatch({ effects: setHunkTooltip.of(null) });
+      view.dispatch({ effects: closeHunkTooltip });
     }
     return false;
   }
@@ -401,7 +408,7 @@ const dismissHunkTooltipOnClick = EditorView.domEventHandlers({
     if (view.state.field(hunkTooltipField) === null) return false;
     const target = event.target as HTMLElement | null;
     if (target?.closest('.firn-git-hunk') || target?.closest('.cm-gitGutter')) return false;
-    view.dispatch({ effects: setHunkTooltip.of(null) });
+    view.dispatch({ effects: closeHunkTooltip });
     return false;
   },
 });
