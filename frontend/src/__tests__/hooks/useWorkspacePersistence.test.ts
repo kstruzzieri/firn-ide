@@ -53,7 +53,7 @@ import * as ensurePathLoadedModule from '../../hooks/useEnsurePathLoaded';
 import { useWorkspacePersistence } from '../../hooks/useWorkspacePersistence';
 import { trackRunHistoryClear } from '../../hooks/useRunOutput';
 import { openWorkspaceByPath } from '../../utils/workspace';
-import { beginEditorIntent, recordFilePick } from '../../utils/editorIntent';
+import { beginEditorIntent, noteFilesCollapse, recordFilePick } from '../../utils/editorIntent';
 import { focusEditorSurface } from '../../utils/editorSurface';
 import { ensureEditorFileOpen } from '../../utils/editorNavigation';
 import { useGitStore } from '../../stores/gitStore';
@@ -1246,6 +1246,44 @@ describe('useWorkspacePersistence', () => {
       expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
       expect(useIDEStore.getState().centerReveal).toBe('files');
       expect(useIDEStore.getState().activeFileId).toBe('/ws/x.ts');
+    });
+
+    it('a Files collapse after that open is not undone by the saved layout', async () => {
+      let answerLoad!: (state: unknown) => void;
+      mockLoadWorkspaceState.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerLoad = resolve;
+        })
+      );
+      mockReadFile.mockImplementation((path: string) => Promise.resolve(readResult(path)));
+
+      startRestore();
+      await waitFor(() => expect(mockLoadWorkspaceState).toHaveBeenCalledWith('/ws'));
+      await act(async () => {
+        await ensureEditorFileOpen('/ws/x.ts');
+      });
+      // The FILES header's collapse button: the user's newest word on Files.
+      act(() => {
+        beginEditorIntent();
+        noteFilesCollapse();
+        useIDEStore.getState().setFilesPanelCollapsed(true);
+      });
+      await act(async () =>
+        answerLoad(
+          savedSession('', [], {
+            panelSizes: { left: 260, right: 280, bottom: 200, golem: 400 },
+            leftCollapsed: false,
+            rightCollapsed: false,
+            bottomCollapsed: false,
+            centerOrder: 'files-first',
+            golemCollapsed: false,
+            filesCollapsed: true,
+          })
+        )
+      );
+      await restoreDone();
+
+      expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
     });
   });
 

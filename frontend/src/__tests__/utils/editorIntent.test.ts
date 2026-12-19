@@ -7,6 +7,7 @@ import {
   isEditorIntentCurrent,
   isEditorIntentSessionCurrent,
   markBackgroundActivation,
+  noteFilesCollapse,
   noteFilesReveal,
   recordFilePick,
   startWorkspaceSession,
@@ -73,6 +74,17 @@ describe('editorIntent', () => {
     noteFilesReveal();
     expect(filesRevealedSince(t)).toBe(true);
     expect(filesRevealedSince(a.ticket)).toBe(false);
+  });
+
+  it('a Files collapse newer than the reveal cancels it, and a newer reveal wins again', () => {
+    const t = beginEditorIntent().ticket;
+    noteFilesReveal();
+    beginEditorIntent();
+    noteFilesCollapse();
+    expect(filesRevealedSince(t)).toBe(false);
+    beginEditorIntent();
+    noteFilesReveal();
+    expect(filesRevealedSince(t)).toBe(true);
   });
 
   it('a background activation is taken once', () => {

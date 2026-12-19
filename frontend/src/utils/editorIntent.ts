@@ -15,6 +15,7 @@ let session = 0;
 let focusOrigin: Element | null = null;
 let lastFilePick: { ticket: number; fileId: string } | null = null;
 let lastFilesReveal = 0;
+let lastFilesCollapse = 0;
 let backgroundActivation: { ticket: number; fileId: string } | null = null;
 
 export function beginEditorIntent(): EditorIntent {
@@ -60,8 +61,13 @@ export function noteFilesReveal(): void {
   lastFilesReveal = latestTicket;
 }
 
+// The user's own Files collapse cancels an older reveal a restore would replay.
+export function noteFilesCollapse(): void {
+  lastFilesCollapse = latestTicket;
+}
+
 export function filesRevealedSince(ticket: number): boolean {
-  return lastFilesReveal > ticket;
+  return lastFilesReveal > ticket && lastFilesReveal >= lastFilesCollapse;
 }
 
 // A restore that ends after any user action since it began activates its

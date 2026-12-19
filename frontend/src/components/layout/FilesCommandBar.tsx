@@ -1,7 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
 import { selectGolemUndocked, useGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
-import { beginEditorIntent } from '../../utils/editorIntent';
+import { beginEditorIntent, noteFilesCollapse } from '../../utils/editorIntent';
 import { FilesIcon } from '../icons';
 import { PanelCommandBar } from './PanelCommandBar';
 
@@ -38,6 +38,7 @@ export function FilesCommandBar() {
               // The user's newest action: an open still reading must not
               // land in front and bring Files back (#772).
               beginEditorIntent();
+              noteFilesCollapse();
               setFilesPanelCollapsed(true);
             }
       }

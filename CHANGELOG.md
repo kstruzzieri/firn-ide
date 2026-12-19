@@ -205,8 +205,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   during the restore is not added a second time, also when its path is spelled
   differently, for example in another letter case on Windows. While a
   workspace is restoring, opening something from search or Source Control now
-  shows the Files column even if the saved layout had it collapsed. Before,
-  the restore kept it collapsed. (#772)
+  shows the Files column even if the saved layout had it collapsed, unless you
+  collapsed it yourself afterwards. Before, the restore kept it collapsed. (#772)
 
 - Clicking a tab while no tab is active, as happens during a restore, now puts
   keyboard focus in that file's editor. Before, the first click opened the
