@@ -177,6 +177,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a file changes above and below your selection, typing after a reload
+  now replaces the selected text. Undo keeps earlier edits between the changes
+  in the editor and the editable diff pane. For large rewrites, Firn may still
+  lose the selection or earlier undo steps, but you can keep typing. (#775)
+
 - Only your newest action now changes what is in front. This covers opening a
   file from the file tree, a search result, run output, Problems, Back or
   Forward or a hover link, clicking a tab, opening a diff or merge from Source
