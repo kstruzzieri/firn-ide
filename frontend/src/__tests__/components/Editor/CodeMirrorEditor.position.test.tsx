@@ -16,6 +16,7 @@ const mount = () => {
   const view = EditorView.findFromDOM(result.container.querySelector<HTMLElement>('.cm-editor')!)!;
   return {
     view,
+    show: () => result.rerender(<CodeMirrorEditor {...props} shown onScrollChange={onScroll} />),
     hide: () =>
       result.rerender(<CodeMirrorEditor {...props} shown={false} onScrollChange={onScroll} />),
   };
@@ -104,4 +105,17 @@ it('reports the latest changed offset once per frame only while shown', () => {
   scroll(0);
   frame();
   expect(onScroll.mock.calls).toEqual([[id, 30]]);
+});
+
+it('reports a scroll interrupted by a hide once the file is visible again', () => {
+  const { view, hide, show } = mount();
+  frame();
+  view.scrollDOM.scrollTop = 40;
+  fireEvent.scroll(view.scrollDOM);
+  hide();
+  frame();
+  expect(onScroll).not.toHaveBeenCalled();
+  show();
+  frame();
+  expect(useIDEStore.getState().scrollPositions[id]).toBe(40);
 });

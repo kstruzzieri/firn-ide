@@ -264,7 +264,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const owned = heldFocus.current || inside(document.activeElement);
       heldFocus.current = false;
       pristine.current = false;
-      place.hide(view);
+      place.hide();
       closeEditorPopups(view);
       viewport.current?.hide();
       host.style.display = 'none';

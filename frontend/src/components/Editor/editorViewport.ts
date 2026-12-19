@@ -6,6 +6,7 @@ import { applyNavigation, isNavigationCurrent } from './applyNavigation';
 export function editorViewport(view: EditorView, fileId: string, report: (top: number) => void) {
   let shown = false;
   let restoreFrame: number | undefined;
+  let reportOnReturn = false;
   let reportFrame: number | undefined;
   let cancelJump: (() => void) | undefined;
   let pendingJump: EditorNavigationRequest | undefined;
@@ -42,13 +43,20 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     retireRestore();
     cancelJump?.();
     pendingJump = nav;
-    cancelJump = applyNavigation(view, nav, () => {
-      if (pendingJump === nav) pendingJump = undefined;
+    const cancel = applyNavigation(view, nav, () => {
+      if (pendingJump !== nav) return;
+      pendingJump = undefined;
+      cancelJump = undefined;
       scheduleReport();
     });
+    // The request may already have settled synchronously.
+    if (pendingJump === nav) cancelJump = cancel;
   }
 
   function hide() {
+    // Never sample a hidden scroller. If the frame lost the race with
+    // a switch, re-read the retained offset on the next visible frame.
+    reportOnReturn ||= reportFrame !== undefined || pendingJump !== undefined;
     shown = false;
     cancelJump?.();
     retireRestore();
@@ -66,6 +74,10 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     retireRestore,
     show() {
       shown = true;
+      if (reportOnReturn) {
+        reportOnReturn = false;
+        scheduleReport();
+      }
     },
     restore() {
       const nav = useIDEStore.getState().pendingEditorNavigation;
