@@ -177,6 +177,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Only your newest action now changes what is in front. This covers opening a
+  file from the file tree, a search result, run output, Problems, Back or
+  Forward or a hover link, clicking a tab, opening a diff or merge from Source
+  Control, and Go to Definition with F12, or Cmd+click (Ctrl+click on Linux
+  and Windows). A slower earlier open or jump that finishes after you did
+  something else still opens its file, but as a tab in the background, and no
+  longer switches the tab, scrolls, reveals Files or takes keyboard focus. A
+  slower diff that finishes while another diff is in front no longer replaces
+  it, and a diff you closed stays closed when an update to it finishes later.
+  A late Go to Definition that is still your newest action switches and
+  scrolls, but leaves keyboard focus where you moved it, for example in the
+  terminal. Bringing the Files column back for an open no longer moves
+  keyboard focus out of the control you are in, such as the search box or
+  the Golem message box. A late merge no longer replaces the configuration
+  tab or welcome screen when you close the last file. Finishing the last
+  conflict leaves focus in the tab or input you moved to during staging.
+  If you switch to another tab right after
+  finishing a merge file, a screen reader no longer announces the next one. A
+  file read that was still pending when you opened another folder, or
+  reopened this one, no longer opens a tab afterwards. (#772)
+
+- Reopening a workspace brings its tabs back in the background while their
+  files are read. A tab you pick meanwhile stays picked, and a diff, merge or
+  configuration tab you choose stays in front. Each tab comes back with its
+  saved cursor and place. If the saved active file cannot be read, the last
+  restored tab that is still open becomes active. A file you opened yourself
+  during the restore is not added a second time, also when its path is spelled
+  differently, for example in another letter case on Windows. If you close
+  that tab, the restore leaves it closed. Opening something from search or
+  Source Control during restore shows Files even if you saved it collapsed.
+  If you collapse Files afterwards, it stays collapsed regardless of the
+  saved layout. (#772)
+
+- Clicking a tab while no tab is active, as happens during a restore, now puts
+  keyboard focus in that file's editor. Before, the first click opened the
+  editor without focusing it. While tabs are open and none is active, the
+  first tab can be reached with Tab. (#772)
+
+- Jump to failure in a run group now opens the failing file when it is not
+  already open. Before, nothing happened. (#772)
+
+- A file saved with Windows (CRLF) or old Mac (CR) line endings no longer has
+  its whole text replaced when it changes on disk. Only the changed lines are
+  updated, so your cursor and undo stay put. (#772)
+
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to
   take gigabytes of memory or run until the search timed out. Firn now reads

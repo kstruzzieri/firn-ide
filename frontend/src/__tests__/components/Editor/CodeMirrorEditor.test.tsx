@@ -37,6 +37,7 @@ class FakeDoc {
 
 let lastEditorView: {
   dispatch: jest.Mock<void, [DispatchSpec]>;
+  focus: jest.Mock;
   scrollDOM: { scrollTop: number; addEventListener: jest.Mock; removeEventListener: jest.Mock };
 } | null = null;
 
@@ -140,6 +141,7 @@ import { CodeMirrorEditor } from '../../../components/Editor/CodeMirrorEditor';
 import { applyEditorTheme } from '../../../components/Editor/codemirror';
 import { useIDEStore } from '../../../stores/ideStore';
 import { useLSPStore } from '../../../stores/lspStore';
+import { beginEditorIntent } from '../../../utils/editorIntent';
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -505,7 +507,7 @@ describe('CodeMirrorEditor', () => {
 
     // Queue a navigation to background B, then activate B (as a search-result click does).
     act(() => {
-      useIDEStore.getState().requestEditorNavigation(B, 40, 1);
+      useIDEStore.getState().requestEditorNavigation(B, 40, 1, beginEditorIntent());
     });
     rerender(<CodeMirrorEditor fileId={B} filename="b.ts" content={bContent} {...shared} />);
 
@@ -517,6 +519,76 @@ describe('CodeMirrorEditor', () => {
     // ...and the cached scroll must NOT be restored on top of it, or the target
     // line stays off-screen. The pending navigation owns the viewport.
     expect(lastEditorView!.scrollDOM.scrollTop).not.toBe(CACHED_SCROLL);
+  });
+
+  describe('a jump some newer action overtook', () => {
+    const X = '/p/x.ts';
+    const xProps = {
+      fileId: X,
+      filename: 'x.ts',
+      content: 'one\ntwo\nthree\nfour',
+      openFileIds: [X],
+    };
+    const movedSelection = () =>
+      lastEditorView!.dispatch.mock.calls.some((c) => (c[0] as DispatchSpec).selection);
+
+    it('a superseded pending jump is dropped, not applied later', () => {
+      // A diff is in front of X, so the jump waits for X to be shown.
+      const { rerender } = render(<CodeMirrorEditor {...xProps} visible={false} />);
+      lastEditorView!.dispatch.mockClear();
+      act(() => {
+        useIDEStore.getState().requestEditorNavigation(X, 3, 1, beginEditorIntent());
+      });
+      // The user picks something else (or closes X and reopens it).
+      beginEditorIntent();
+
+      rerender(<CodeMirrorEditor {...xProps} visible />);
+
+      expect(movedSelection()).toBe(false);
+      expect(lastEditorView!.focus).not.toHaveBeenCalled();
+      expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
+    });
+
+    it('is dropped when it reaches a visible editor', () => {
+      render(<CodeMirrorEditor {...xProps} />);
+      lastEditorView!.dispatch.mockClear();
+      const overtaken = beginEditorIntent();
+      beginEditorIntent();
+
+      act(() => {
+        useIDEStore.getState().requestEditorNavigation(X, 3, 1, overtaken);
+      });
+
+      expect(movedSelection()).toBe(false);
+      expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
+    });
+
+    it('leaves a background tab its own scroll', () => {
+      const A = '/p/a.ts';
+      const B = '/p/b.ts';
+      const bContent = Array.from({ length: 50 }, (_, i) => `b line ${i + 1}`).join('\n');
+      const shared = { openFileIds: [A, B] };
+      const CACHED_SCROLL = 120;
+
+      const { rerender } = render(
+        <CodeMirrorEditor fileId={A} filename="a.ts" content={'a\nb\nc'} {...shared} />
+      );
+      rerender(<CodeMirrorEditor fileId={B} filename="b.ts" content={bContent} {...shared} />);
+      lastEditorView!.scrollDOM.scrollTop = CACHED_SCROLL;
+      rerender(<CodeMirrorEditor fileId={A} filename="a.ts" content={'a\nb\nc'} {...shared} />);
+      lastEditorView!.scrollDOM.scrollTop = 0;
+      lastEditorView!.dispatch.mockClear();
+
+      act(() => {
+        useIDEStore.getState().requestEditorNavigation(B, 40, 1, beginEditorIntent());
+      });
+      // The user's own click on B's tab overtakes the jump into B.
+      beginEditorIntent();
+      rerender(<CodeMirrorEditor fileId={B} filename="b.ts" content={bContent} {...shared} />);
+
+      expect(movedSelection()).toBe(false);
+      expect(lastEditorView!.scrollDOM.scrollTop).toBe(CACHED_SCROLL);
+    });
   });
 });
 

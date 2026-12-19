@@ -9,6 +9,7 @@ import { MergedView } from '../RunOutput/MergedView';
 import { SourceTimelineView } from '../RunOutput/SourceTimelineView';
 import type { TimelineSource } from '../RunOutput/SourceTimelineView';
 import { resolveFileReferencePath } from '../../utils/parseFileReferences';
+import { navigateToEditorLocation } from '../../utils/editorNavigation';
 import { useIDEStore, useWorkspace, useRunOutputAutoScroll } from '../../stores/ideStore';
 import { stopProfile } from '../../utils/profileActions';
 import type { CompoundRun, CompoundStep, CompoundStepState } from '../../types/runOutput';
@@ -97,7 +98,6 @@ export function CompoundExecutionView({ compound }: CompoundExecutionViewProps) 
   const workspacePath = workspace?.path;
   const autoScroll = useRunOutputAutoScroll();
   const runControlsDisabled = useIDEStore((s) => s.runEventsPaused || s.isLoadingProfiles);
-  const requestEditorNavigation = useIDEStore((s) => s.requestEditorNavigation);
   const defaultSelectedStepIdx = initialSelectedStepIdx(compound);
   const currentInitialViewState = useMemo(
     () => createInitialViewState(compound.compoundId, defaultSelectedStepIdx),
@@ -181,7 +181,7 @@ export function CompoundExecutionView({ compound }: CompoundExecutionViewProps) 
     stopProfile(compound.compoundId, compound.name);
   };
 
-  const handleJumpToFailure = () => {
+  const handleJumpToFailure = async () => {
     if (!compound.failedReference) return;
     const failedStep = compound.steps.find((s) => s.idx === compound.failedReference!.stepIdx);
     const resolvedPath = resolveFileReferencePath(
@@ -189,11 +189,17 @@ export function CompoundExecutionView({ compound }: CompoundExecutionViewProps) 
       failedStep?.workingDir,
       workspacePath
     );
-    requestEditorNavigation(
-      resolvedPath,
-      compound.failedReference.line,
-      compound.failedReference.column
-    );
+    // The file may not be open yet, so open it, not just ask an editor to scroll.
+    try {
+      await navigateToEditorLocation(
+        resolvedPath,
+        compound.failedReference.line,
+        compound.failedReference.column
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      useIDEStore.getState().showToast(`Failed to jump to failure: ${message}`, 'error');
+    }
   };
 
   const timelineSources: TimelineSource[] = useMemo(

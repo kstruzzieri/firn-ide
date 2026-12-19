@@ -104,6 +104,7 @@ jest.mock('../../../wails/bindings', () => ({
 }));
 
 import { MergeResolutionView } from '../../../components/Editor/MergeResolutionView';
+import { beginEditorIntent, isEditorIntentCurrent } from '../../../utils/editorIntent';
 import { GitConflictStages, GitFileAtRev } from '../../../wails/bindings';
 import { CancellablePromise } from '../../../wails/runtime';
 
@@ -1163,6 +1164,15 @@ describe('MergeResolutionView external-change notice', () => {
     expect(requestMergeClose).toHaveBeenCalledTimes(1);
   });
 
+  it("the resolved-outside notice's Close supersedes an earlier action (#772)", () => {
+    render(<MergeResolutionView session={resolvedOutside()} visible />);
+    const earlier = beginEditorIntent();
+
+    fireEvent.click(screen.getByRole('button', { name: /^close$/i }));
+
+    expect(isEditorIntentCurrent(earlier)).toBe(false);
+  });
+
   it('offers Retry for a failed check and blocks finalizing', () => {
     render(<MergeResolutionView session={checkFailed()} visible />);
     act(() =>
@@ -1379,6 +1389,17 @@ describe('MergeResolutionView escape', () => {
     expect(requestMergeClose).toHaveBeenCalledTimes(1);
     expect(mergeFinalizeAndStage).not.toHaveBeenCalled();
     expect(confirmMergeClose).not.toHaveBeenCalled();
+  });
+
+  // #772: closing the surface in front changes what is shown, so it is the
+  // user's newest action, as the tab X's close is.
+  it('supersedes an earlier action when it closes the shown view', () => {
+    render(<MergeResolutionView session={textSession} visible />);
+    const earlier = beginEditorIntent();
+
+    fireEvent.keyDown(surface(), { key: 'Escape' });
+
+    expect(isEditorIntentCurrent(earlier)).toBe(false);
   });
 
   it('handles Escape raised inside the editor', () => {

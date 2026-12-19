@@ -1,8 +1,11 @@
+import { StrictMode } from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EditorView } from '@codemirror/view';
 import { undo, redo } from '@codemirror/commands';
 import { Editor } from '../../../components/Editor';
+import { CodeMirrorEditor } from '../../../components/Editor/CodeMirrorEditor';
+import { beginEditorIntent } from '../../../utils/editorIntent';
 import { useIDEStore, type EditorFile } from '../../../stores/ideStore';
 import { useGitStore } from '../../../stores/gitStore';
 
@@ -284,5 +287,75 @@ describe('file tab input focus (#507)', () => {
     await user.keyboard('{ArrowLeft} ');
     expect(useIDEStore.getState().activeFileId).toBe('/w/a.ts');
     expect(first).toHaveFocus();
+  });
+});
+
+// Dev builds render under StrictMode, which runs mount effects twice and keeps
+// refs across the replay, so these do too (#772).
+describe('tab click focus under StrictMode (#772)', () => {
+  function renderStrict() {
+    return render(
+      <StrictMode>
+        <Editor />
+      </StrictMode>
+    );
+  }
+
+  it('a tab click that mounts the editor focuses it', async () => {
+    const user = userEvent.setup();
+    // A restore publishes its tabs before it activates any.
+    useIDEStore.setState({ activeFileId: null });
+    const { container } = renderStrict();
+    expect(container.querySelector('.cm-editor')).toBeNull();
+
+    await user.click(screen.getByRole('tab', { name: 'a.ts' }));
+
+    const view = getView(container);
+    expect(view.state.doc.toString()).toBe('alpha');
+    expect(view.contentDOM).toHaveFocus();
+  });
+
+  it('an old click is not replayed after every tab closed and a file opened again', async () => {
+    const user = userEvent.setup();
+    const { container } = renderStrict();
+    await user.click(screen.getByRole('tab', { name: 'a.ts' }));
+    expect(getView(container).contentDOM).toHaveFocus();
+
+    // The welcome screen takes nothing, so focus falls to the body, where a
+    // request still pending would be allowed to take it.
+    act(() => useIDEStore.setState({ openFiles: [], activeFileId: null }));
+    expect(document.body).toHaveFocus();
+    act(() => useIDEStore.getState().openFile(file('/w/a.ts', 'alpha')));
+
+    expect(getView(container).contentDOM).not.toHaveFocus();
+  });
+
+  it('a click request handled after focus moved to another control leaves it there', () => {
+    const editorFor = (focusRequest: Parameters<typeof CodeMirrorEditor>[0]['focusRequest']) => (
+      <StrictMode>
+        <button>Tab</button>
+        <input aria-label="Terminal" />
+        <CodeMirrorEditor
+          fileId="/w/a.ts"
+          filename="a.ts"
+          content="alpha"
+          openFileIds={['/w/a.ts']}
+          focusRequest={focusRequest}
+          onFocusRequestDone={done}
+        />
+      </StrictMode>
+    );
+    const done = jest.fn();
+    const { container, rerender } = render(editorFor(null));
+    act(() => screen.getByRole('button', { name: 'Tab' }).focus());
+    const request = { fileId: '/w/a.ts', intent: beginEditorIntent() };
+    // The user clicks into the terminal before the editor handles the click.
+    act(() => screen.getByRole('textbox', { name: 'Terminal' }).focus());
+
+    rerender(editorFor(request));
+
+    expect(screen.getByRole('textbox', { name: 'Terminal' })).toHaveFocus();
+    expect(getView(container).contentDOM).not.toHaveFocus();
+    expect(done).toHaveBeenCalledWith(request);
   });
 });

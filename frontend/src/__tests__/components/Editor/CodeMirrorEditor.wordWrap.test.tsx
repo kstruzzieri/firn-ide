@@ -6,6 +6,8 @@ import { undo } from '@codemirror/commands';
 import { Editor } from '../../../components/Editor';
 import { useIDEStore, type EditorFile } from '../../../stores/ideStore';
 import { useGitStore } from '../../../stores/gitStore';
+import { beginEditorIntent } from '../../../utils/editorIntent';
+import { focusEditorSurface } from '../../../utils/editorSurface';
 
 jest.mock('../../../wails/bindings', () => ({
   OpenFolderDialog: jest.fn(),
@@ -42,6 +44,19 @@ function getView(container: HTMLElement): EditorView {
 const wraps = (view: EditorView) => view.contentDOM.classList.contains('cm-lineWrapping');
 const switchToTab = (name: RegExp) => fireEvent.click(screen.getByRole('tab', { name }));
 const toggleWrap = () => act(() => useIDEStore.getState().toggleEditorWordWrap());
+
+/** A search result's jump into an open tab, as navigateToEditorLocation makes
+ * it: one action requests the jump and then brings the tab to the front. A tab
+ * click would be a newer action and drop the jump. */
+function jumpTo(fileId: string, line: number, column: number) {
+  const intent = beginEditorIntent();
+  act(() => useIDEStore.getState().requestEditorNavigation(fileId, line, column, intent));
+  return () =>
+    act(() => {
+      useIDEStore.getState().setActiveFile(fileId);
+      focusEditorSurface('file');
+    });
+}
 
 function showDiff() {
   act(() =>
@@ -190,9 +205,9 @@ describe('editor word wrap', () => {
     act(() => switchToTab(/b\.ts/));
     const anchor = scroll.mock.results[0].value;
     toggleWrap();
-    act(() => useIDEStore.getState().requestEditorNavigation('/w/a.ts', 1, 5));
+    const bringToFront = jumpTo('/w/a.ts', 1, 5);
     const update = jest.spyOn(view, 'update');
-    act(() => switchToTab(/a\.ts/));
+    bringToFront();
     expect(update.mock.calls.some(([trs]) => trs.some((tr) => tr.effects.includes(anchor)))).toBe(
       false
     );
@@ -223,9 +238,9 @@ describe('editor word wrap', () => {
     const view = getView(container);
     showDiff();
     toggleWrap();
-    act(() => useIDEStore.getState().requestEditorNavigation('/w/a.ts', 1, 4));
+    const bringToFront = jumpTo('/w/a.ts', 1, 4);
     expect(useIDEStore.getState().pendingEditorNavigation).not.toBeNull();
-    act(() => switchToTab(/^a\.ts$/));
+    bringToFront();
     expect(wraps(view)).toBe(false);
     expect(view.state.selection.main.head).toBe(3);
     expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();

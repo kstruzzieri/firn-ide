@@ -341,3 +341,39 @@ test('falls back to main content when prior focus disconnects', async () => {
   await waitFor(() => expect(main).toHaveFocus());
   main.remove();
 });
+
+// #772: a command that jumps begins its intent where focus is when it runs,
+// and only takes focus while focus is still there; so focus has to be back
+// where the user was before the command runs, not on the palette's input.
+test('runs a command with focus already restored to where it was', async () => {
+  const onClose = jest.fn();
+  let focusedWhenRun: Element | null = null;
+  const jump: Command = {
+    id: 'go-back',
+    title: 'Go Back',
+    run: () => {
+      focusedWhenRun = document.activeElement;
+    },
+  };
+  const { rerender } = render(
+    <>
+      <button type="button">Open palette</button>
+      <CommandPalette open={false} commands={[jump]} onClose={onClose} />
+    </>
+  );
+  const opener = screen.getByRole('button', { name: 'Open palette' });
+  opener.focus();
+  rerender(
+    <>
+      <button type="button">Open palette</button>
+      <CommandPalette open commands={[jump]} onClose={onClose} />
+    </>
+  );
+  const combobox = screen.getByRole('combobox', { name: 'Command palette' });
+  await waitFor(() => expect(combobox).toHaveFocus());
+
+  fireEvent.keyDown(combobox, { key: 'Enter' });
+
+  expect(focusedWhenRun).toBe(opener);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

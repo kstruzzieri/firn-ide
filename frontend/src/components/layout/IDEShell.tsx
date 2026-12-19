@@ -372,12 +372,17 @@ export function IDEShell({
       // recovery rail owns focus for that gesture, not the newly opened peer.
       if (explicitCollapse) continue;
       // Automatic widening never steals focus; only a preference change or an
-      // explicit reveal of this panel does.
+      // explicit reveal of this panel does, and only while nothing holds focus.
+      // A control that took focus keeps it, in the pair or out of it: a reveal
+      // can land late, after a slow file read, while the user types elsewhere
+      // (#772). Every expand meant to move focus arrives with focus on the
+      // body: the rail's own button unmounts with the expand, Golem's openers
+      // ask for the composer themselves, and a jump focuses the editor.
       const explicitExpand =
         (wasPreferredCollapsed && !preferredCollapsed) ||
         (centerReveal === panel && previous.reveal !== panel);
-      if (!explicitExpand || !root) continue;
-      if (root.contains(document.activeElement)) continue;
+      const focused = document.activeElement;
+      if (!explicitExpand || !root || (focused !== null && focused !== document.body)) continue;
       const remembered = lastFocused.current[panel];
       if (remembered?.isConnected && root.contains(remembered) && !isDisabled(remembered)) {
         remembered.focus();

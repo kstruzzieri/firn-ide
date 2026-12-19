@@ -5,6 +5,7 @@ import type { filesystem, runhistory, workspace } from '../wails/bindings';
 import type { RunProfile, RunProfileUIState } from '../types/runProfile';
 import type { FormState } from '../utils/runProfileForm';
 import { LineAssembler } from '../utils/lineAssembler';
+import { startWorkspaceSession, type EditorIntent } from '../utils/editorIntent';
 import {
   DEFAULT_CENTER_LAYOUT,
   initialCenterReveal,
@@ -122,6 +123,8 @@ export interface EditorNavigationRequest {
   line: number;
   column: number;
   revision: number;
+  /** The action that asked for the jump; once a newer one exists, the jump is dropped. */
+  intent?: EditorIntent;
 }
 
 export interface NavigationLocation {
@@ -295,6 +298,7 @@ interface IDEState {
 
   // Workspace persistence
   isRestoringWorkspace: boolean;
+  closedDuringRestore: string[];
 
   // Recent workspaces
   recentWorkspaces: workspace.Summary[];
@@ -361,7 +365,8 @@ interface IDEActions {
   setCenterDrag: (panel: CenterPanel | null) => void;
 
   // Editor actions
-  openFile: (file: EditorFile) => void;
+  /** `activate: false` adds the tab behind whatever is in front. */
+  openFile: (file: EditorFile, options?: { activate?: boolean }) => void;
   closeFile: (fileId: string) => void;
   setActiveFile: (fileId: string | null) => void;
   requestEditorTabReveal: () => void;
@@ -448,7 +453,12 @@ interface IDEActions {
   toggleEditorWordWrap: () => void;
 
   // Editor navigation actions
-  requestEditorNavigation: (fileId: string, line: number, column: number) => void;
+  requestEditorNavigation: (
+    fileId: string,
+    line: number,
+    column: number,
+    intent: EditorIntent
+  ) => void;
   clearPendingEditorNavigation: (fileId: string, revision: number) => void;
 
   // Navigation history actions
@@ -1106,6 +1116,7 @@ export const useIDEStore = create<IDEStore>()(
       runStartTimestamps: {},
       stopRequestTimestamps: {},
       isRestoringWorkspace: false,
+      closedDuringRestore: [],
       recentWorkspaces: [],
       recentWorkspacesVersion: 0,
       editorSyntaxTheme: loadInitialSyntaxTheme(),
@@ -1350,16 +1361,17 @@ export const useIDEStore = create<IDEStore>()(
       setCenterDrag: (centerDrag) => set({ centerDrag }, false, 'setCenterDrag'),
 
       // Editor actions
-      openFile: (file) =>
+      openFile: (file, options) =>
         set(
           (state) => {
+            const activate = options?.activate !== false;
             const exists = state.openFiles.some((f) => f.id === file.id);
             if (exists) {
-              return { activeFileId: file.id };
+              return activate ? { activeFileId: file.id } : {};
             }
             return {
               openFiles: [...state.openFiles, file],
-              activeFileId: file.id,
+              activeFileId: activate ? file.id : state.activeFileId,
             };
           },
           false,
@@ -1370,11 +1382,19 @@ export const useIDEStore = create<IDEStore>()(
         set(
           (state) => {
             const newFiles = state.openFiles.filter((f) => f.id !== fileId);
+            if (newFiles.length === state.openFiles.length) return state;
             const newActiveId =
               state.activeFileId === fileId
                 ? (newFiles[newFiles.length - 1]?.id ?? null)
                 : state.activeFileId;
-            return { openFiles: newFiles, activeFileId: newActiveId };
+            return {
+              openFiles: newFiles,
+              activeFileId: newActiveId,
+              // A saved read may still be queued or in flight for this tab.
+              closedDuringRestore: state.isRestoringWorkspace
+                ? [...state.closedDuringRestore, fileId]
+                : state.closedDuringRestore,
+            };
           },
           false,
           'closeFile'
@@ -2699,9 +2719,11 @@ export const useIDEStore = create<IDEStore>()(
 
       // Workspace persistence actions
       setRestoringWorkspace: (isRestoringWorkspace) =>
-        set({ isRestoringWorkspace }, false, 'setRestoringWorkspace'),
+        set({ isRestoringWorkspace, closedDuringRestore: [] }, false, 'setRestoringWorkspace'),
 
-      resetWorkspaceSession: () =>
+      resetWorkspaceSession: () => {
+        // Slow opens and jumps from before this reset check the session and drop themselves.
+        startWorkspaceSession();
         set(
           (state) => ({
             ...createDefaultWorkspaceSessionState(),
@@ -2710,7 +2732,8 @@ export const useIDEStore = create<IDEStore>()(
           }),
           false,
           'resetWorkspaceSession'
-        ),
+        );
+      },
 
       // Recent workspaces actions
       setRecentWorkspaces: (recentWorkspaces) =>
@@ -2753,7 +2776,7 @@ export const useIDEStore = create<IDEStore>()(
       },
 
       // Editor navigation actions
-      requestEditorNavigation: (fileId, line, column) =>
+      requestEditorNavigation: (fileId, line, column, intent) =>
         set(
           (state) => ({
             pendingEditorNavigation: {
@@ -2761,6 +2784,7 @@ export const useIDEStore = create<IDEStore>()(
               line,
               column,
               revision: (state.pendingEditorNavigation?.revision ?? 0) + 1,
+              intent,
             },
           }),
           false,

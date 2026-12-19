@@ -7,6 +7,7 @@ import { getLoadedLanguageSupport } from './languages';
 import { decodeLSPContent } from '../../../utils/lspContent';
 import { fileURIToPath } from '../../../utils/lspUri';
 import { navigateToEditorLocation } from '../../../utils/editorNavigation';
+import { beginEditorIntent, isEditorIntentCurrent } from '../../../utils/editorIntent';
 import { useIDEStore } from '../../../stores/ideStore';
 import { flushLSPDocumentChange } from '../../../utils/lspDocumentSync';
 
@@ -118,20 +119,25 @@ function createHoverTooltipDOM(
   goToDef.href = '#';
   goToDef.addEventListener('click', (e) => {
     e.preventDefault();
+    // Same as F12: the click takes the ticket, and an answer that arrives
+    // after the user moved on neither jumps nor records a Back entry.
+    const intent = beginEditorIntent();
     flushLSPDocumentChange(filePath)
       .then(() => LSPDefinition(filePath, line, character))
       .then((locations) => {
         if (!locations || locations.length === 0) return;
         const loc = locations[0];
         const path = fileURIToPath(loc.uri);
-        if (path) {
+        if (path && isEditorIntentCurrent(intent)) {
           // Push current position so Back works after hover-initiated navigation
           useIDEStore.getState().pushNavigationHistory({
             fileId: filePath,
             line: line + 1, // Convert LSP 0-based to 1-based
             column: character + 1,
           });
-          navigateToEditorLocation(path, loc.range.start.line + 1, loc.range.start.character + 1);
+          navigateToEditorLocation(path, loc.range.start.line + 1, loc.range.start.character + 1, {
+            intent,
+          });
         }
       })
       .catch(() => {

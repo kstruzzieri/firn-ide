@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { StrictMode } from 'react';
 import { render, renderHook, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { cssRule } from './helpers/cssRule';
 import { useIDEStore } from '../stores/ideStore';
@@ -7,9 +8,25 @@ import { useGitStore, type DiffSession, type MergeSession } from '../stores/gitS
 import { __resetGolemStore, useGolemStore } from '../stores/golemStore';
 import { showGolemConfiguration } from '../utils/commands';
 import { focusConfigTab, focusEditorSurface } from '../utils/editorSurface';
+import { ensureEditorFileOpen } from '../utils/editorNavigation';
+import { beginEditorIntent } from '../utils/editorIntent';
 import { registerConfigCloseHandler } from '../components/GolemConfig/configCloseGuard';
+import {
+  GitConflictState,
+  GitFileAtRev,
+  GitFileHunks,
+  LoadWorkspaceState,
+  ReadFile,
+} from '../wails/bindings';
 
 jest.mock('../wails/bindings', () => ({
+  ReadFile: jest.fn(),
+  GitConflictState: jest.fn(),
+  GitFileAtRev: jest.fn(),
+  GitFileHunks: jest.fn(),
+  // The restore tests run the real workspace restore beside the editor.
+  LoadWorkspaceState: jest.fn(() => Promise.resolve(null)),
+  SaveWorkspaceState: jest.fn(() => Promise.resolve()),
   OpenFolderDialog: jest.fn(),
   ListRecentWorkspaces: jest.fn(() => Promise.resolve([])),
   CancelGolemRun: jest.fn(),
@@ -67,6 +84,7 @@ jest.mock('../components/GolemConfig/GolemConfigWorkspace', () => {
 
 import { Editor } from '../components/Editor';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { useWorkspacePersistence } from '../hooks/useWorkspacePersistence';
 import * as platform from '../utils/platform';
 
 beforeEach(() => {
@@ -714,6 +732,24 @@ describe('Editor tab strip overflow (#406)', () => {
     return render(<Editor />);
   }
 
+  // A workspace restore publishes its tabs before it activates one (#772); a
+  // read that hangs must not leave the strip out of keyboard reach.
+  it("with tabs open and none active, the first tab is the strip's tab stop", () => {
+    useIDEStore.setState({
+      openFiles: [openFile('f0', 'file0.ts'), openFile('f1', 'file1.ts')],
+      activeFileId: null,
+    });
+    render(
+      <StrictMode>
+        <Editor />
+      </StrictMode>
+    );
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.getAttribute('tabindex'))).toEqual(['0', '-1']);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'false');
+  });
+
   it('shows no scroll control while every tab fits', () => {
     renderWithFiles(3);
     setStripMetrics(300, 300);
@@ -1063,4 +1099,456 @@ describe('Editor tab strip overflow (#406)', () => {
       expect(stripScrolledTo()).toBe(420 - (300 - CONTROL));
     });
   });
+});
+
+// #772: every tab pick, and a close that changes the tab in front, is the
+// user's newest action, so an open still reading its file must not pull its
+// tab to the front once it lands.
+describe('tab picks overtake a pending open (#772)', () => {
+  const A = '/repo/src/a.ts';
+  const B = '/repo/src/b.ts';
+  const C = '/repo/src/c.ts';
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function renderAWithB() {
+    useIDEStore.setState({
+      openFiles: [openFile(A, 'a.ts'), openFile(B, 'b.ts')],
+      activeFileId: A,
+    });
+    return render(<Editor />);
+  }
+
+  /** Starts opening C with its read held until the returned call. */
+  async function startSlowOpenOfC() {
+    let resolveRead!: (value: unknown) => void;
+    jest.mocked(ReadFile).mockReturnValue(
+      new Promise((resolve) => {
+        resolveRead = resolve;
+      }) as never
+    );
+    const opening = ensureEditorFileOpen(C);
+    await waitFor(() => expect(ReadFile).toHaveBeenCalled());
+    return async () => {
+      await act(async () => {
+        resolveRead({
+          content: 'c',
+          encoding: 'utf-8',
+          lineEndings: 'LF',
+          size: 1,
+          isBinary: false,
+        });
+        await opening;
+      });
+    };
+  }
+
+  const openIds = () => useIDEStore.getState().openFiles.map((f) => f.id);
+
+  it.each([
+    ['click', (tab: HTMLElement) => fireEvent.click(tab)],
+    ['Enter', (tab: HTMLElement) => fireEvent.keyDown(tab, { key: 'Enter' })],
+  ])('a tab %s supersedes a pending open', async (_how, pick) => {
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    pick(screen.getByRole('tab', { name: /b\.ts/ }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(B);
+    expect(openIds()).toEqual([A, B, C]);
+  });
+
+  it('closing the active tab supersedes a pending open', async () => {
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(B);
+    expect(openIds()).toEqual([B, C]);
+  });
+
+  it('closing a background tab does not', async () => {
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close b.ts' }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(C);
+  });
+
+  // The active file behind a diff is not in front, but closing it still puts
+  // the next file in front of the diff, so that close is the newest action.
+  it('closing the active file behind a diff supersedes a pending open', async () => {
+    act(() => useGitStore.setState({ diffSession, diffFocused: true }));
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(B);
+    expect(screen.getByRole('tab', { name: /^b\.ts$/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('closing the last file behind a diff does not', async () => {
+    act(() => useGitStore.setState({ diffSession, diffFocused: true }));
+    useIDEStore.setState({ openFiles: [openFile(A, 'a.ts')], activeFileId: A });
+    render(<Editor />);
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(C);
+    expect(screen.getByRole('tab', { name: /^c\.ts$/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  // Closing the diff, merge or configuration tab in front changes what is
+  // shown, so it is the newest action too; closing one behind the file is not.
+  it.each([
+    ['diff', 'Close diff', () => useGitStore.setState({ diffSession, diffFocused: true })],
+    [
+      'merge',
+      'Close merge resolution',
+      () => useGitStore.setState({ mergeSession, mergeFocused: true }),
+    ],
+    [
+      'configuration',
+      'Close Golem Configuration',
+      () => useGolemStore.setState({ configTabOpen: true, configTabFocused: true }),
+    ],
+    [
+      'configuration (from its pane)',
+      'Close configuration',
+      () => useGolemStore.setState({ configTabOpen: true, configTabFocused: true }),
+    ],
+  ])('closing the %s tab in front supersedes a pending open', async (_tab, close, show) => {
+    act(show);
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: close }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(A);
+    expect(openIds()).toEqual([A, B, C]);
+  });
+
+  it.each([
+    ['diff', 'Close diff', () => useGitStore.setState({ diffSession })],
+    ['merge', 'Close merge resolution', () => useGitStore.setState({ mergeSession })],
+    [
+      'configuration',
+      'Close Golem Configuration',
+      () => useGolemStore.setState({ configTabOpen: true }),
+    ],
+  ])('closing the %s tab behind the file does not', async (_tab, close, open) => {
+    act(open);
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    fireEvent.click(screen.getByRole('button', { name: close }));
+    await finishOpen();
+
+    expect(useIDEStore.getState().activeFileId).toBe(C);
+  });
+
+  it('the close-time focus restore yields to a newer intent', () => {
+    jest.useFakeTimers();
+    renderAWithB();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close a.ts' }));
+    // The user acts elsewhere before the restore's zero-delay timer runs.
+    beginEditorIntent();
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+
+    expect(screen.getByRole('tab', { name: /b\.ts/ })).not.toHaveFocus();
+  });
+
+  it('the focus restore after a merge closes yields to a newer intent too', () => {
+    jest.useFakeTimers();
+    useGitStore.setState({ mergeSession, mergeFocused: true });
+    renderAWithB();
+
+    act(() => {
+      useGitStore.setState({ mergeSession: null, mergeFocused: false });
+    });
+    beginEditorIntent();
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+
+    expect(screen.getByRole('tab', { name: /a\.ts/ })).not.toHaveFocus();
+  });
+
+  it.each([
+    ['diff', 'tab-git-diff', (tab: HTMLElement) => fireEvent.click(tab)],
+    [
+      'merge',
+      'tab-merge-resolution',
+      (tab: HTMLElement) => fireEvent.keyDown(tab, { key: 'Enter' }),
+    ],
+  ])('picking the %s tab supersedes a pending open', async (surface, tabId, pick) => {
+    useGitStore.setState({ diffSession, mergeSession });
+    const { container } = renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    pick(container.querySelector<HTMLElement>(`#${tabId}`)!);
+    await finishOpen();
+
+    expect(container.querySelector(`#${tabId}`)).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId(`${surface}-mock`)).toBeVisible();
+  });
+
+  it('focusConfigTab supersedes a pending open', async () => {
+    renderAWithB();
+    const finishOpen = await startSlowOpenOfC();
+
+    act(() => {
+      focusConfigTab();
+    });
+    await finishOpen();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+// #772: a diff open the user overtook still joins as a tab, but never where
+// the editor's fallback would show it with nothing else in front.
+describe('an overtaken diff open and the fallback (#772)', () => {
+  let answerRead!: (rev: unknown) => void;
+
+  beforeEach(() => {
+    (GitFileAtRev as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerRead = resolve;
+      })
+    );
+    (GitFileHunks as jest.Mock).mockResolvedValue({ hunks: [] });
+    (ReadFile as jest.Mock).mockResolvedValue({
+      content: 'new',
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      isBinary: false,
+    });
+    useGitStore.setState({
+      root: '/repo',
+      status: { isRepo: true, repoRoot: '/repo', files: [] } as never,
+    });
+  });
+
+  afterEach(() => {
+    act(() => useGitStore.setState({ root: null, status: null }));
+  });
+
+  /** A Source Control row click whose index read waits for the returned call. */
+  const startSlowDiff = (path: string) => {
+    let opening!: Promise<void>;
+    act(() => {
+      opening = useGitStore.getState().openDiff({ path, index: '.', worktree: 'M' }, 'unstaged');
+    });
+    return () =>
+      act(async () => {
+        answerRead({ content: 'old', binary: false, truncated: false });
+        await opening;
+      });
+  };
+
+  it('a click on the diff row does not bring the diff back after it is closed', async () => {
+    useGitStore.setState({ diffSession, diffFocused: true });
+    render(<Editor />);
+    const finishRead = startSlowDiff('src/a.ts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close diff' }));
+    await finishRead();
+
+    expect(useGitStore.getState().diffSession).toBeNull();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+  });
+
+  it('a slower diff does not replace the configuration tab a close left in front', async () => {
+    useGolemStore.setState({ configTabOpen: true, configTabFocused: false });
+    useGitStore.setState({ diffSession, diffFocused: true });
+    render(<Editor />);
+    const finishRead = startSlowDiff('src/b.ts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close diff' }));
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    await finishRead();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: /b\.ts.*diff/i })).not.toBeInTheDocument();
+  });
+
+  it('a slower diff still joins behind a configuration tab the user picked', async () => {
+    useGolemStore.setState({ configTabOpen: true, configTabFocused: true });
+    render(<Editor />);
+    const finishRead = startSlowDiff('src/b.ts');
+
+    act(() => {
+      beginEditorIntent();
+    });
+    await finishRead();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /b\.ts.*diff/i })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
+  });
+});
+
+describe('an overtaken merge after closing the last file (#772)', () => {
+  let answerRead!: (state: unknown) => void;
+  let opening: Promise<boolean>;
+
+  beforeEach(async () => {
+    (GitConflictState as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerRead = resolve;
+      })
+    );
+    useGitStore.setState({ root: '/repo' });
+    useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+    opening = useGitStore.getState().openMergeResolution('clash.go', ['clash.go']);
+    await waitFor(() => expect(GitConflictState).toHaveBeenCalled());
+  });
+
+  afterEach(() => {
+    act(() => useGitStore.setState({ root: null }));
+  });
+
+  const finishRead = () =>
+    act(async () => {
+      answerRead({
+        stages: { path: 'clash.go', ours: { hash: 'abc' }, theirs: { hash: 'def' }, binary: true },
+        heads: mergeSession.labels,
+        sourceVersion: 'v1',
+      });
+      await opening;
+    });
+
+  it('keeps the configuration tab selected and adds the merge behind it', async () => {
+    useGolemStore.setState({ configTabOpen: true, configTabFocused: false });
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close other.ts' }));
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    await finishRead();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /clash\.go.*merge/i })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
+  });
+
+  it('leaves the welcome screen in place when there is no tab to wait behind', async () => {
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close other.ts' }));
+    expect(screen.getByText('Open Folder')).toBeVisible();
+    await finishRead();
+
+    expect(screen.getByText('Open Folder')).toBeVisible();
+    expect(useGitStore.getState().mergeSession).toBeNull();
+  });
+});
+
+// #772: the restore activates its saved tab in the background. A diff, merge
+// or configuration tab the user picked while it ran stays in front; with no
+// action since it began, the restored tab comes to the front as before. These
+// run the real restore, which activates the tab and clears its restoring flag
+// in the same tick.
+describe('a workspace restore and the tab in front (#772)', () => {
+  const A = '/repo/src/a.ts';
+  // The diff of src/a.ts is a tab too, named after the same file.
+  const fileTab = () => screen.getByRole('tab', { name: /^a\.ts$/ });
+  let answerLoad!: (state: unknown) => void;
+
+  function startRestore() {
+    jest.mocked(LoadWorkspaceState).mockReturnValue(
+      new Promise((resolve) => {
+        answerLoad = resolve;
+      }) as never
+    );
+    jest.mocked(ReadFile).mockResolvedValue({
+      content: 'a',
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      size: 1,
+      isBinary: false,
+    } as never);
+    useIDEStore.setState({ workspace: { name: 'repo', path: '/repo' } });
+    const rendered = render(<Editor />);
+    renderHook(() => useWorkspacePersistence());
+    return rendered;
+  }
+
+  async function finishRestore() {
+    await waitFor(() => expect(LoadWorkspaceState).toHaveBeenCalledWith('/repo'));
+    await act(async () =>
+      answerLoad({
+        workspacePath: '/repo',
+        workspaceName: 'repo',
+        layout: null,
+        editor: {
+          activeFilePath: A,
+          openFiles: [{ path: A, scrollTop: 0, cursorLine: 0, cursorColumn: 0 }],
+        },
+      })
+    );
+    await waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+  }
+
+  afterEach(() => {
+    // Back to the mock factory's answer: mockReset would leave it returning
+    // undefined, and mockClear would keep this describe's last restore.
+    jest.mocked(LoadWorkspaceState).mockImplementation(() => Promise.resolve(null) as never);
+    useIDEStore.setState({ isRestoringWorkspace: false });
+  });
+
+  it.each([
+    ['diff', 'tab-git-diff', () => useGitStore.setState({ diffSession })],
+    ['merge', 'tab-merge-resolution', () => useGitStore.setState({ mergeSession })],
+    ['configuration', 'tab-golem-config', () => useGolemStore.setState({ configTabOpen: true })],
+  ])(
+    'keeps the %s tab the user picked during the restore in front',
+    async (_surface, tabId, open) => {
+      act(open);
+      const { container } = startRestore();
+      await waitFor(() => expect(LoadWorkspaceState).toHaveBeenCalledWith('/repo'));
+
+      fireEvent.click(container.querySelector<HTMLElement>(`#${tabId}`)!);
+      await finishRestore();
+
+      expect(useIDEStore.getState().activeFileId).toBe(A);
+      expect(container.querySelector(`#${tabId}`)).toHaveAttribute('aria-selected', 'true');
+      expect(fileTab()).toHaveAttribute('aria-selected', 'false');
+    }
+  );
+
+  it.each([
+    ['configuration', 'tab-golem-config', () => focusConfigTab()],
+    ['diff', 'tab-git-diff', () => useGitStore.setState({ diffSession, diffFocused: true })],
+  ])(
+    'brings the restored tab in front of a %s tab left from before the restore',
+    async (_surface, tabId, focusBefore) => {
+      act(focusBefore);
+      const { container } = startRestore();
+
+      await finishRestore();
+
+      expect(fileTab()).toHaveAttribute('aria-selected', 'true');
+      expect(container.querySelector(`#${tabId}`)).toHaveAttribute('aria-selected', 'false');
+    }
+  );
 });

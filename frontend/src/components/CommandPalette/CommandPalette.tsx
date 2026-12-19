@@ -82,8 +82,10 @@ export function CommandPalette({
   const execute = useCallback(
     (command: Command | undefined) => {
       if (!command || command.enabled?.() === false) return;
-      command.run();
+      // Close first, which puts focus back where the user was: a command that
+      // jumps takes focus only while it is still where the command began.
       closePalette();
+      command.run();
     },
     [closePalette]
   );

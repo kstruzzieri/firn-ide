@@ -53,6 +53,10 @@ import * as ensurePathLoadedModule from '../../hooks/useEnsurePathLoaded';
 import { useWorkspacePersistence } from '../../hooks/useWorkspacePersistence';
 import { trackRunHistoryClear } from '../../hooks/useRunOutput';
 import { openWorkspaceByPath } from '../../utils/workspace';
+import { beginEditorIntent, noteFilesCollapse, recordFilePick } from '../../utils/editorIntent';
+import { focusEditorSurface } from '../../utils/editorSurface';
+import { ensureEditorFileOpen } from '../../utils/editorNavigation';
+import { useGitStore } from '../../stores/gitStore';
 
 const entry = (path: string, isDir = true, children?: filesystem.FileEntry[]) =>
   ({
@@ -890,6 +894,455 @@ describe('useWorkspacePersistence', () => {
     // Nothing beneath an unreadable root can be checked against a fresh parent.
     expect(readPaths()).toEqual(['/ws']);
     expect(useIDEStore.getState().dirtyPaths.has('/ws')).toBe(true);
+  });
+
+  // #772: the restore adds the saved tabs behind whatever the user is doing,
+  // and activates the saved tab at the end only if the user has not picked one.
+  describe('restores tabs in the background (#772)', () => {
+    const readResult = (content: string) => ({
+      content,
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      size: content.length,
+      isBinary: false,
+    });
+    type SavedTab = {
+      path: string;
+      scrollTop?: number;
+      cursorLine?: number;
+      cursorColumn?: number;
+    };
+    const savedSession = (activeFilePath: string, tabs: SavedTab[], layout: unknown = null) => ({
+      workspacePath: '/ws',
+      workspaceName: 'ws',
+      layout,
+      editor: {
+        activeFilePath,
+        openFiles: tabs.map((tab) => ({ scrollTop: 0, cursorLine: 0, cursorColumn: 0, ...tab })),
+      },
+      explorer: { expandedPaths: [], rootExpanded: true },
+      activeSidebar: 'explorer',
+      hiddenProfileIds: [],
+    });
+    /** Every read answers at once except `held`'s, which waits for the returned calls. */
+    const holdRead = (held: string) => {
+      let answer!: (value: unknown) => void;
+      let fail!: (reason: Error) => void;
+      const read = new Promise((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      });
+      mockReadFile.mockImplementation((path: string) =>
+        path === held ? read : Promise.resolve(readResult(path))
+      );
+      return { answer: () => act(async () => answer(readResult(held))), fail };
+    };
+    const startRestore = () => {
+      useIDEStore.setState({
+        workspace: { name: 'ws', path: '/ws' },
+        directoryTree: [],
+        isLoadingTree: false,
+      });
+      renderHook(() => useWorkspacePersistence());
+    };
+    const restoreDone = () =>
+      waitFor(() => expect(useIDEStore.getState().isRestoringWorkspace).toBe(false));
+    // A tab click: the user's newest action, recorded as a pick of that file.
+    const pickTab = (id: string) =>
+      act(() => {
+        recordFilePick(beginEditorIntent(), id);
+        useIDEStore.getState().setActiveFile(id);
+      });
+    const openIds = () => useIDEStore.getState().openFiles.map((f) => f.id);
+
+    afterEach(() => {
+      useGitStore.setState({ diffSession: null, diffFocused: false });
+    });
+
+    // A tab shown before its saved place arrives would be cached by the editor
+    // at the top and keep that place (#766); one held back until every read
+    // finished would miss changes on disk meanwhile.
+    it('restored tabs join without being activated, with their saved cursor and scroll', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/b.ts', [
+          { path: '/ws/a.ts', scrollTop: 325, cursorLine: 12, cursorColumn: 4 },
+          { path: '/ws/b.ts' },
+        ])
+      );
+      const b = holdRead('/ws/b.ts');
+      // Every state the editor could render: a.ts never open without its place.
+      const withoutPlace: string[] = [];
+      const unsubscribe = useIDEStore.subscribe((state) => {
+        const a = state.openFiles.find((f) => f.path === '/ws/a.ts');
+        if (
+          a &&
+          (state.scrollPositions[a.id] !== 325 || state.cursorPositions[a.id]?.line !== 12)
+        ) {
+          withoutPlace.push(a.id);
+        }
+      });
+
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/b.ts'));
+      await act(async () => {});
+      // a.ts is a tab already, with its saved place, but not shown yet.
+      expect(openIds()).toEqual(['/ws/a.ts']);
+      expect(useIDEStore.getState().scrollPositions['/ws/a.ts']).toBe(325);
+      expect(useIDEStore.getState().cursorPositions['/ws/a.ts']).toEqual({ line: 12, column: 4 });
+      expect(useIDEStore.getState().activeFileId).toBeNull();
+
+      await b.answer();
+      await restoreDone();
+      unsubscribe();
+
+      expect(openIds()).toEqual(['/ws/a.ts', '/ws/b.ts']);
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/b.ts');
+      expect(withoutPlace).toEqual([]);
+    });
+
+    it('keeps a tab closed that the user closed while the restore was still reading', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/b.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }])
+      );
+      const b = holdRead('/ws/b.ts');
+
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/b.ts'));
+      await waitFor(() => expect(openIds()).toHaveLength(1));
+      act(() => useIDEStore.getState().closeFile('/ws/a.ts'));
+
+      await b.answer();
+      await restoreDone();
+      expect(openIds()).toEqual(['/ws/b.ts']);
+    });
+
+    it('does not read or reselect a saved tab opened and closed before its turn', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/c.ts', [
+          { path: '/ws/a.ts' },
+          { path: '/ws/slow.ts' },
+          { path: '/ws/c.ts' },
+        ])
+      );
+      const slow = holdRead('/ws/slow.ts');
+      startRestore();
+      await waitFor(() => expect(openIds()).toEqual(['/ws/a.ts']));
+      await act(async () => {
+        await ensureEditorFileOpen('/ws/c.ts');
+      });
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/c.ts');
+      act(() => useIDEStore.getState().closeFile('/ws/c.ts'));
+      expect(openIds()).toEqual(['/ws/a.ts']);
+
+      await slow.answer();
+      await restoreDone();
+      expect(mockReadFile.mock.calls.map(([path]) => path)).toEqual([
+        '/ws/a.ts',
+        '/ws/slow.ts',
+        '/ws/c.ts',
+      ]);
+      expect(openIds()).toEqual(['/ws/a.ts', '/ws/slow.ts']);
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/slow.ts');
+    });
+
+    it('ignores a saved read if the file was opened and closed under another spelling', async () => {
+      const saved = 'C:\\ws\\C.ts';
+      mockLoadWorkspaceState.mockResolvedValueOnce(savedSession(saved, [{ path: saved }]));
+      const pending = holdRead(saved);
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith(saved));
+      await act(async () => {
+        const file = await ensureEditorFileOpen('c:/ws/c.ts');
+        expect(file).not.toBeNull();
+        useIDEStore.getState().closeFile(file!.id);
+      });
+
+      await pending.answer();
+      await restoreDone();
+      expect(openIds()).toEqual([]);
+      expect(useIDEStore.getState().activeFileId).toBeNull();
+
+      // Only the old restore was cancelled for this file.
+      await act(async () => {
+        await ensureEditorFileOpen('c:/ws/c.ts');
+      });
+      expect(openIds()).toHaveLength(1);
+    });
+
+    it('restore keeps a tab the user picked during the restore', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/a.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }, { path: '/ws/c.ts' }])
+      );
+      const c = holdRead('/ws/c.ts');
+
+      startRestore();
+      await waitFor(() => expect(openIds()).toEqual(['/ws/a.ts', '/ws/b.ts']));
+      pickTab('/ws/b.ts');
+      await c.answer();
+      await restoreDone();
+
+      expect(openIds()).toEqual(['/ws/a.ts', '/ws/b.ts', '/ws/c.ts']);
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/b.ts');
+    });
+
+    it('restore activates the saved tab when the user’s pick was closed', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/c.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }, { path: '/ws/c.ts' }])
+      );
+      const c = holdRead('/ws/c.ts');
+
+      startRestore();
+      await waitFor(() => expect(openIds()).toEqual(['/ws/a.ts', '/ws/b.ts']));
+      pickTab('/ws/b.ts');
+      // Closing it puts a.ts in front, but that was the close, not a pick.
+      act(() => useIDEStore.getState().closeFile('/ws/b.ts'));
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/a.ts');
+      await c.answer();
+      await restoreDone();
+
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/c.ts');
+    });
+
+    it('restore activates the saved tab when only a surface was picked', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/a.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }])
+      );
+      const b = holdRead('/ws/b.ts');
+      useGitStore.setState({
+        diffSession: {
+          path: 'a.ts',
+          absPath: '/ws/a.ts',
+          context: 'unstaged',
+          left: { label: 'Index', content: 'old' },
+          right: { label: 'Working Tree', content: 'new' },
+          binary: false,
+          truncated: false,
+          hunks: [],
+        },
+      });
+
+      startRestore();
+      await waitFor(() => expect(openIds()).toEqual(['/ws/a.ts']));
+      // The diff tab click.
+      act(() => {
+        beginEditorIntent();
+        focusEditorSurface('diff');
+      });
+      await b.answer();
+      await restoreDone();
+
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/a.ts');
+      expect(useGitStore.getState().diffFocused).toBe(true);
+    });
+
+    it('restore falls back to the last restored tab still open', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/b.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }, { path: '/ws/c.ts' }])
+      );
+      const c = holdRead('/ws/c.ts');
+
+      startRestore();
+      await waitFor(() => expect(openIds()).toHaveLength(2));
+      act(() => useIDEStore.getState().closeFile('/ws/b.ts'));
+      // The restore logs the failed read; restored after so later tests still warn.
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await act(async () => c.fail(new Error('gone')));
+        await restoreDone();
+      } finally {
+        warn.mockRestore();
+      }
+
+      expect(openIds()).toEqual(['/ws/a.ts']);
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/a.ts');
+    });
+
+    // Drive-letter paths compare without case and either slash.
+    it('restore skips a file the user opened under another spelling', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('C:\\ws\\A.ts', [
+          { path: 'C:\\ws\\A.ts', scrollTop: 90 },
+          { path: '/ws/b.ts' },
+        ])
+      );
+      const a = holdRead('C:\\ws\\A.ts');
+      const usersTab = {
+        id: 'c:/ws/a.ts',
+        name: 'a.ts',
+        path: 'c:/ws/a.ts',
+        content: 'mine',
+        isModified: false,
+        language: 'typescript',
+        encoding: 'utf-8',
+        lineEndings: 'LF',
+      };
+
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('C:\\ws\\A.ts'));
+      act(() => {
+        recordFilePick(beginEditorIntent(), usersTab.id);
+        useIDEStore.getState().openFile(usersTab);
+      });
+      await a.answer();
+      await restoreDone();
+
+      expect(openIds()).toEqual(['c:/ws/a.ts', '/ws/b.ts']);
+      expect(useIDEStore.getState().openFiles[0].content).toBe('mine');
+      expect(useIDEStore.getState().activeFileId).toBe('c:/ws/a.ts');
+    });
+
+    // Reading it anyway would add it back if the user closed it during the read.
+    it('restore does not read a file the user opened before it got there', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/a.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }, { path: '/ws/c.ts' }])
+      );
+      const answers = new Map<string, () => void>();
+      mockReadFile.mockImplementation(
+        (path: string) =>
+          new Promise((resolve) => answers.set(path, () => resolve(readResult(path))))
+      );
+      const answer = (path: string) => act(async () => answers.get(path)?.());
+
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/a.ts'));
+      act(() => {
+        recordFilePick(beginEditorIntent(), '/ws/b.ts');
+        useIDEStore.getState().openFile({
+          id: '/ws/b.ts',
+          name: 'b.ts',
+          path: '/ws/b.ts',
+          content: 'mine',
+          isModified: false,
+          language: 'typescript',
+          encoding: 'utf-8',
+          lineEndings: 'LF',
+        });
+      });
+      await answer('/ws/a.ts');
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledTimes(2));
+      expect(mockReadFile).not.toHaveBeenCalledWith('/ws/b.ts');
+
+      act(() => useIDEStore.getState().closeFile('/ws/b.ts'));
+      await answer('/ws/b.ts');
+      await answer('/ws/c.ts');
+      await restoreDone();
+
+      expect(openIds()).toEqual(['/ws/a.ts', '/ws/c.ts']);
+    });
+
+    // With the saved active tab gone, the restore falls back to the last saved
+    // tab still open. A saved tab the user opened first counts, though it was
+    // not read again.
+    it.each([
+      ['alone', ['/ws/a.ts', '/ws/b.ts'], ['/ws/b.ts']],
+      ['among several', ['/ws/a.ts', '/ws/c.ts', '/ws/b.ts'], ['/ws/b.ts', '/ws/c.ts']],
+    ])(
+      'falls back to a saved tab the user opened first when the saved active tab is gone (%s)',
+      async (_, saved, open) => {
+        mockLoadWorkspaceState.mockResolvedValueOnce(
+          savedSession(
+            '/ws/a.ts',
+            saved.map((path) => ({ path }))
+          )
+        );
+        const a = holdRead('/ws/a.ts');
+
+        startRestore();
+        await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/a.ts'));
+        // The user opens b.ts and acts again before it lands: it joins behind.
+        await act(async () => {
+          const opening = ensureEditorFileOpen('/ws/b.ts');
+          beginEditorIntent();
+          await opening;
+        });
+        expect(openIds()).toEqual(['/ws/b.ts']);
+        expect(useIDEStore.getState().activeFileId).toBeNull();
+
+        await act(async () => a.fail(new Error('gone')));
+        await restoreDone();
+
+        expect(openIds()).toEqual(open);
+        expect(useIDEStore.getState().activeFileId).toBe('/ws/b.ts');
+      }
+    );
+
+    it('a Files reveal during the state read survives the saved layout', async () => {
+      let answerLoad!: (state: unknown) => void;
+      mockLoadWorkspaceState.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerLoad = resolve;
+        })
+      );
+      mockReadFile.mockImplementation((path: string) => Promise.resolve(readResult(path)));
+
+      startRestore();
+      await waitFor(() => expect(mockLoadWorkspaceState).toHaveBeenCalledWith('/ws'));
+      // An open from the tree lands while the saved state is still loading.
+      await act(async () => {
+        await ensureEditorFileOpen('/ws/x.ts');
+      });
+      await act(async () =>
+        answerLoad(
+          savedSession('', [], {
+            panelSizes: { left: 260, right: 280, bottom: 200, golem: 400 },
+            leftCollapsed: false,
+            rightCollapsed: false,
+            bottomCollapsed: false,
+            centerOrder: 'files-first',
+            golemCollapsed: false,
+            filesCollapsed: true,
+          })
+        )
+      );
+      await restoreDone();
+
+      expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
+      expect(useIDEStore.getState().centerReveal).toBe('files');
+      expect(useIDEStore.getState().activeFileId).toBe('/ws/x.ts');
+    });
+
+    it.each([
+      { filesCollapsed: true, golemCollapsed: false },
+      { filesCollapsed: false, golemCollapsed: false },
+      { filesCollapsed: false, golemCollapsed: true },
+    ])('keeps a Files collapse over saved layout %j', async (savedLayout) => {
+      let answerLoad!: (state: unknown) => void;
+      mockLoadWorkspaceState.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerLoad = resolve;
+        })
+      );
+      mockReadFile.mockImplementation((path: string) => Promise.resolve(readResult(path)));
+
+      startRestore();
+      await waitFor(() => expect(mockLoadWorkspaceState).toHaveBeenCalledWith('/ws'));
+      await act(async () => {
+        await ensureEditorFileOpen('/ws/x.ts');
+      });
+      // The FILES header's collapse button: the user's newest word on Files.
+      act(() => {
+        beginEditorIntent();
+        noteFilesCollapse();
+        useIDEStore.getState().setFilesPanelCollapsed(true);
+      });
+      await act(async () =>
+        answerLoad(
+          savedSession('', [], {
+            panelSizes: { left: 260, right: 280, bottom: 200, golem: 400 },
+            leftCollapsed: false,
+            rightCollapsed: false,
+            bottomCollapsed: false,
+            centerOrder: 'files-first',
+            ...savedLayout,
+          })
+        )
+      );
+      await restoreDone();
+
+      expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
+      expect(useIDEStore.getState().isGolemPanelCollapsed).toBe(false);
+      expect(useIDEStore.getState().centerReveal).toBe('golem');
+    });
   });
 
   // A disk read that has not answered (a hung network or FUSE mount) must not

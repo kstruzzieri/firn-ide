@@ -186,6 +186,41 @@ describe('IDEShell center pair', () => {
     );
   });
 
+  // #772: a reveal can land late, after a slow file read, when the user has
+  // gone back to type somewhere else. Files comes back, the typing stays put.
+  it('leaves focus outside the pair where it is when a reveal brings Files back', () => {
+    render(
+      <IDEShell
+        header={() => <div />}
+        sidebar={<div />}
+        leftPanel={<input aria-label="Search" />}
+        centerPanel={<div data-testid="editor" />}
+        golemPanel={() => <div data-testid="golem" />}
+        bottomPanel={<div />}
+        rightPanel={<div />}
+        statusBar={<div />}
+      />
+    );
+    act(() => useIDEStore.getState().setFilesPanelCollapsed(true));
+    const search = screen.getByRole('textbox', { name: 'Search' });
+    act(() => search.focus());
+
+    act(() => focusEditorSurface('file'));
+
+    expect(filesColumn()).not.toHaveStyle({ display: 'none' });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('moves focus into Files when its rail is clicked', () => {
+    render(shell());
+    act(() => useIDEStore.getState().setFilesPanelCollapsed(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Files panel' }));
+
+    expect(filesColumn()).not.toHaveStyle({ display: 'none' });
+    expect(filesColumn()).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it('recovers a responsively railed Files column for focused run output', () => {
     setViewport(1024);
     useIDEStore.getState().setPanelSize('left', 180);
@@ -835,6 +870,20 @@ describe('IDEShell center focus', () => {
 
     act(() => useIDEStore.getState().setGolemPanelCollapsed(true));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Expand Golem panel' }));
+  });
+
+  // #772: a control that already holds focus keeps it, inside the pair too. A
+  // late Files reveal lands while the user is typing to Golem.
+  it('leaves focus in the composer when a reveal brings Files back', () => {
+    render(hostedShell());
+    act(() => useIDEStore.getState().setFilesPanelCollapsed(true));
+    act(() => composer().focus());
+    expect(document.activeElement).toBe(composer());
+
+    act(() => focusEditorSurface('file'));
+
+    expect(filesColumn()).not.toHaveStyle({ display: 'none' });
+    expect(document.activeElement).toBe(composer());
   });
 
   it('keeps focus on the Files rail when its collapse also expands Golem', () => {
