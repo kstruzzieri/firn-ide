@@ -13,15 +13,24 @@ export function isNavigationCurrent(nav: EditorNavigationRequest): boolean {
 
 /**
  * Move the cursor to a navigation target and scroll it into view.
+ * Returns a function to cancel pending scroll retries. onSettled runs once
+ * when retries end, including cancellation, or immediately for a line below 1.
  *
  * Lives in its own module (rather than inside CodeMirrorEditor) so it can be
  * unit tested without the component's heavy CodeMirror mock, and so the
  * component file only exports React components (fast-refresh friendly).
  */
-export function applyNavigation(view: EditorView, nav: EditorNavigationRequest): void {
+export function applyNavigation(
+  view: EditorView,
+  nav: EditorNavigationRequest,
+  onSettled?: () => void
+): () => void {
   const doc = view.state.doc;
   const lineNum = Math.min(nav.line, doc.lines);
-  if (lineNum <= 0) return;
+  if (lineNum < 1) {
+    onSettled?.();
+    return () => undefined;
+  }
   const line = doc.line(lineNum);
   const col = Math.min((nav.column ?? 1) - 1, line.length);
   const pos = line.from + col;
@@ -34,7 +43,7 @@ export function applyNavigation(view: EditorView, nav: EditorNavigationRequest):
   // since asking stays where they put it.
   if (!nav.intent || editorIntentMayTakeFocus(nav.intent)) view.focus();
 
-  scheduleScrollAssert(view, pos, doc, MAX_SCROLL_ASSERT_FRAMES, nav);
+  return scheduleScrollAssert(view, pos, doc, MAX_SCROLL_ASSERT_FRAMES, nav, onSettled);
 }
 
 /**
@@ -92,8 +101,9 @@ function scheduleScrollAssert(
   pos: number,
   doc: EditorView['state']['doc'],
   attemptsLeft: number,
-  nav: EditorNavigationRequest
-): void {
+  nav: EditorNavigationRequest,
+  onSettled?: () => void
+): () => void {
   let frameId: number | null = null;
   let finished = false;
 
@@ -106,6 +116,7 @@ function scheduleScrollAssert(
     }
     view.scrollDOM.removeEventListener('wheel', cleanup);
     view.scrollDOM.removeEventListener('pointerdown', cleanup);
+    onSettled?.();
   };
 
   const schedule = (remainingAttempts: number) => {
@@ -136,4 +147,5 @@ function scheduleScrollAssert(
   view.scrollDOM.addEventListener('wheel', cleanup);
   view.scrollDOM.addEventListener('pointerdown', cleanup);
   schedule(attemptsLeft);
+  return cleanup;
 }
