@@ -11,15 +11,13 @@
  * - Proper cleanup on unmount
  */
 
-import { useEffect, useRef, useLayoutEffect, memo } from 'react';
+import { useEffect, useRef, useLayoutEffect, useState, memo } from 'react';
 import {
   EditorView,
   EditorState,
   createEditorExtensions,
   applyEditorTheme,
-  applyEditorWordWrap,
   closeEditorPopups,
-  wordWrapOf,
   cursorLineColumn,
   languageCompartment,
   loadLanguageSupport,
@@ -35,6 +33,7 @@ import {
 import { useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
 import { isNavigationCurrent } from './applyNavigation';
+import { editorPlace } from './editorPlace';
 import { editorViewport } from './editorViewport';
 import { filePathToURI } from '../../utils/lspUri';
 import { editorIntentMayTakeFocus, type EditorIntent } from '../../utils/editorIntent';
@@ -126,6 +125,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     onBlur,
     onFocusLost,
   };
+  const [place] = useState(editorPlace);
   const pristine = useRef(true);
   const replay = useRef<
     | ({
@@ -153,24 +153,27 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       previous?.state ??
       EditorState.create({
         doc: content,
-        extensions: createEditorExtensions({
-          filename,
-          filePath: fileId,
-          readOnly,
-          tabSize,
-          tooltipParent: host,
-          syntaxThemeId: store.editorSyntaxTheme,
-          wordWrap: store.editorWordWrap,
-          onChange: (text) => {
-            if (syncing.current) return;
-            viewport.current?.retireRestore();
-            callbacks.current.onContentChange?.(fileId, text);
-          },
-          onCursorChange: (line, column) => {
-            pristine.current = false;
-            callbacks.current.onCursorChange?.(fileId, line, column);
-          },
-        }),
+        extensions: [
+          place.extensions,
+          createEditorExtensions({
+            filename,
+            filePath: fileId,
+            readOnly,
+            tabSize,
+            tooltipParent: host,
+            syntaxThemeId: store.editorSyntaxTheme,
+            wordWrap: store.editorWordWrap,
+            onChange: (text) => {
+              if (syncing.current) return;
+              viewport.current?.retireRestore();
+              callbacks.current.onContentChange?.(fileId, text);
+            },
+            onCursorChange: (line, column) => {
+              pristine.current = false;
+              callbacks.current.onCursorChange?.(fileId, line, column);
+            },
+          }),
+        ],
       });
     const saved = store.cursorPositions[fileId];
     if (!previous && saved) {
@@ -221,6 +224,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
         ...scroll.pending(),
       };
       replay.current = stash;
+      place.destroy();
       scroll.destroy();
       viewport.current = null;
       view.destroy();
@@ -260,6 +264,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       const owned = heldFocus.current || inside(document.activeElement);
       heldFocus.current = false;
       pristine.current = false;
+      place.hide(view);
       closeEditorPopups(view);
       viewport.current?.hide();
       host.style.display = 'none';
@@ -282,15 +287,15 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
     remember();
     document.addEventListener('focusin', remember);
     return () => document.removeEventListener('focusin', remember);
-  }, [shown, fileId]);
+  }, [shown, fileId, place]);
 
   const editorWordWrap = useEditorWordWrap();
   useLayoutEffect(() => {
     const view = editorRef.current;
-    if (shown && view && wordWrapOf(view.state) !== editorWordWrap) {
-      applyEditorWordWrap(view, editorWordWrap);
-    }
-  }, [shown, editorWordWrap]);
+    if (!shown || !view) return;
+    const nav = useIDEStore.getState().pendingEditorNavigation;
+    place.show(view, editorWordWrap, nav?.fileId === fileId && isNavigationCurrent(nav));
+  }, [shown, editorWordWrap, fileId, place]);
 
   useEffect(() => {
     if (!shown || !focusRequest || focusRequest.fileId !== fileId) return;

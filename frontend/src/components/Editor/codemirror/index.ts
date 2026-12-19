@@ -32,6 +32,7 @@ export {
   closeEditorPopups,
   applyEditorTheme,
   applyEditorWordWrap,
+  firstVisiblePos,
   wordWrapAnchor,
   withWordWrap,
   wordWrapOf,

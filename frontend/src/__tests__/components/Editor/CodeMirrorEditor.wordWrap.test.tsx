@@ -179,12 +179,16 @@ describe('editor word wrap', () => {
     expect(wraps(a)).toBe(!wrap);
   });
 
-  it('keeps the first visible character when wrap changes behind the diff', () => {
+  it('keeps the first visible character when wrap changes behind the diff', async () => {
     const { container } = render(<Editor />);
     const view = getView(container);
     const rect = jest.spyOn(view.scrollDOM, 'getBoundingClientRect');
-    jest.spyOn(view, 'posAtCoords').mockReturnValue(3);
+    rect.mockReturnValue(new DOMRect(0, 100, 600, 400));
+    Object.defineProperty(view.scrollDOM, 'clientWidth', { value: 600 });
+    const top = jest.spyOn(view, 'posAtCoords').mockReturnValue(3);
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
     showDiff();
+    top.mockReturnValue(0);
     expect(view.contentDOM).not.toBeVisible();
     rect.mockReturnValue(new DOMRect());
     toggleWrap();
