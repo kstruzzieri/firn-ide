@@ -1,6 +1,7 @@
 import {
   commonIndent,
   diffLines,
+  diffSequences,
   gitLineMarkers,
   inlineWordDiff,
   revertChangeIsSafe,
@@ -10,6 +11,45 @@ import {
 } from './lineDiff';
 
 const markers = (a: string, b: string): GitLineMarker[] => gitLineMarkers(a, b);
+
+describe('Myers trace budget', () => {
+  it('counts the working array and every snapshot before allocating them', () => {
+    const original = globalThis.Int32Array;
+    let bytes = 0;
+    // TypedArray.slice also constructs its copy through this subclass.
+    globalThis.Int32Array = class extends original {
+      constructor(length: number) {
+        super(length);
+        bytes += this.byteLength;
+      }
+    } as Int32ArrayConstructor;
+    try {
+      const a = ['old', 'middle', 'end'];
+      const b = ['new', 'middle', 'END'];
+      const row = (2 * (a.length + b.length) + 1) * original.BYTES_PER_ELEMENT;
+      for (const limit of [row - 1, row * 3]) {
+        bytes = 0;
+        const hunks = diffSequences(a, b, limit);
+        expect(bytes).toBeLessThanOrEqual(limit);
+        expect(hunks).toEqual([{ fromA: 0, toA: 3, fromB: 0, toB: 3 }]);
+      }
+      bytes = 0;
+      // Four edits need the working array plus snapshots at depths 0..4.
+      const hunks = diffSequences(a, b, row * 6);
+      expect(bytes).toBeLessThanOrEqual(row * 6);
+      expect(hunks).toHaveLength(2);
+
+      const large = Array.from({ length: 5000 }, (_, i) => String(i));
+      const rewrite = large.map((line, i) => (i % 10 === 1 ? line : 'new' + line));
+      bytes = 0;
+      const coarse = diffSequences(large, rewrite, 64 * 1024);
+      expect(bytes).toBeLessThanOrEqual(64 * 1024);
+      expect(coarse).toEqual([{ fromA: 0, toA: 5000, fromB: 0, toB: 5000 }]);
+    } finally {
+      globalThis.Int32Array = original;
+    }
+  });
+});
 
 describe('diffLines / markersFromHunks', () => {
   it('returns no markers for identical content', () => {

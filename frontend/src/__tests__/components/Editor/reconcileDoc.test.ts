@@ -1,4 +1,4 @@
-import { EditorState, type Extension } from '@codemirror/state';
+import { EditorSelection, EditorState, type Extension, type Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { history, undo } from '@codemirror/commands';
 
@@ -10,7 +10,92 @@ function makeView(doc: string, extensions: Extension[] = []): EditorView {
   });
 }
 
+function changesIn(tr: Transaction) {
+  const changes: { from: number; to: number; insert: string }[] = [];
+  tr.changes.iterChanges((from, to, _fromB, _toB, insert) => {
+    changes.push({ from, to, insert: insert.toString() });
+  });
+  return changes;
+}
+
 describe('reconcileDoc', () => {
+  it.each([
+    ['', 'abc'],
+    ['abc', ''],
+    ['', '\n'],
+    ['\n', ''],
+    ['x', 'x\n'],
+    ['x\n', 'x'],
+    ['x', 'x\ny'],
+    ['x\n', 'x\ny\n'],
+    ['a\nb', 'a\n\nb'],
+    ['one\ntwo', 'ONE\r\ntwo\r\n'],
+    ['one\ntwo', 'ONE\rtwo\r'],
+    ['😀\nx\ny\nz\nend', '😇🥝\nx\n字\nz\nlast\n'],
+  ])('reconstructs %j → %j exactly', (before, after) => {
+    const view = makeView(before);
+    reconcileDoc(view, after);
+    expect(view.state.doc.toString()).toBe(after.replace(/\r\n?/g, '\n'));
+    view.destroy();
+  });
+
+  it('trims both ends of each change in one transaction and maps UTF-16 offsets', () => {
+    const view = makeView('😀abc\nkeep\ndef');
+    const update = jest.spyOn(view, 'update');
+    reconcileDoc(view, '😀aXXc\nkeep\ndYf');
+    expect(update).toHaveBeenCalledTimes(1);
+    const [transactions] = update.mock.calls[0];
+    expect(transactions).toHaveLength(1);
+    expect(changesIn(transactions[0])).toEqual([
+      { from: 3, to: 4, insert: 'XX' },
+      { from: 12, to: 13, insert: 'Y' },
+    ]);
+    view.destroy();
+  });
+
+  it('preserves selection and undo beside a change on the same line', () => {
+    const view = makeView('alpha beta');
+    view.dispatch({ changes: { from: 5, insert: '!' }, userEvent: 'input.type' });
+    view.dispatch({ selection: { anchor: 10, head: 7 } });
+    reconcileDoc(view, 'alpha! Xbeta');
+    expect(view.state.selection.main).toMatchObject({ anchor: 11, head: 8 });
+    undo(view);
+    expect(view.state.doc.toString()).toBe('alpha Xbeta');
+    view.destroy();
+  });
+
+  it('keeps all ranges usable when a small trace budget forces a coarse rewrite', () => {
+    // Two 200-line rewrites fit the default depth and byte limits. Only
+    // the injected budget should force the unchanged middle into the edit.
+    const lines = (prefix: string) =>
+      Array.from({ length: 5000 }, (_, i) => (i < 200 || i >= 4800 ? prefix : 'keep') + i).join(
+        '\n'
+      );
+    const view = makeView(lines('before'), [EditorState.allowMultipleSelections.of(true)]);
+    view.dispatch({
+      selection: EditorSelection.create(
+        [
+          EditorSelection.range(1, 4),
+          EditorSelection.range(3012, 3009),
+          EditorSelection.cursor(6000),
+        ],
+        1
+      ),
+    });
+    const update = jest.spyOn(view, 'update');
+    const after = lines('after');
+    reconcileDoc(view, after, 64);
+    expect(changesIn(update.mock.calls[0][0][0])).toHaveLength(1);
+    expect(view.state.doc.toString()).toBe(after);
+    for (const { from, to } of view.state.selection.ranges) {
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(from).toBeLessThanOrEqual(to);
+      expect(to).toBeLessThanOrEqual(after.length);
+    }
+    view.dispatch(view.state.replaceSelection('!'));
+    view.destroy();
+  });
+
   it('is a no-op when content already matches', () => {
     const view = makeView('hello');
     reconcileDoc(view, 'hello');
@@ -54,14 +139,13 @@ describe('reconcileDoc', () => {
   // endings is the same document, and only lines that really changed are spliced.
   it.each(['\r\n', '\r'])('reads %j line endings as the line breaks they are', (eol) => {
     const view = makeView('one\ntwo\nthree');
-    const dispatch = jest.spyOn(view, 'dispatch');
+    const update = jest.spyOn(view, 'update');
 
     reconcileDoc(view, ['one', 'two', 'three'].join(eol));
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
 
     reconcileDoc(view, ['one', 'TWO', 'three'].join(eol));
-    const [spec] = dispatch.mock.calls[0] as [{ changes: unknown }];
-    expect(spec.changes).toEqual({ from: 4, to: 7, insert: 'TWO' });
+    expect(changesIn(update.mock.calls[0][0][0])).toEqual([{ from: 4, to: 7, insert: 'TWO' }]);
     expect(view.state.doc.toString()).toBe('one\nTWO\nthree');
   });
 });

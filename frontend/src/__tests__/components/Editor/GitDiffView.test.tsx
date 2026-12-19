@@ -1,23 +1,23 @@
-// @codemirror/* ships untransformed ESM that jest does not transpile (the
-// same reason CodeMirrorEditor has no direct render test). Mock the merge
-// module and verify the component's construction/teardown contract instead.
+// Mock the merge panes for wiring tests. reloadSelection.test.tsx covers real views.
+import { type ChangeSet } from '@codemirror/state';
+
 const destroyMock = jest.fn();
 let fakeSideBDoc = '';
 const fakeSideADispatch = jest.fn();
-const fakeDispatch = jest.fn(
-  (transaction: { changes?: { from: number; to: number; insert: string } }) => {
-    if (!transaction.changes) return;
-    const { from, to, insert } = transaction.changes;
-    fakeSideBDoc = `${fakeSideBDoc.slice(0, from)}${insert}${fakeSideBDoc.slice(to)}`;
-  }
-);
+const fakeDispatch = jest.fn(({ changes }: { changes?: ChangeSet }) => {
+  if (changes) fakeSideBDoc = changes.apply(fakeSideB.state.doc).toString();
+});
 const fakeSideA = {
   state: {},
   dispatch: fakeSideADispatch,
   requestMeasure: jest.fn(),
 };
 const fakeSideB = {
-  state: { doc: { toString: () => fakeSideBDoc }, selection: { main: { head: 0 } } },
+  get state() {
+    const { EditorState } =
+      jest.requireActual<typeof import('@codemirror/state')>('@codemirror/state');
+    return EditorState.create({ doc: fakeSideBDoc });
+  },
   dispatch: (transaction: unknown) => fakeDispatch(transaction as never),
   focus: jest.fn(),
   requestMeasure: jest.fn(),
@@ -64,6 +64,7 @@ jest.mock('@codemirror/view', () => ({
 }));
 const compartmentReconfigureMocks: jest.Mock[] = [];
 jest.mock('@codemirror/state', () => ({
+  EditorSelection: jest.requireActual('@codemirror/state').EditorSelection,
   Annotation: { define: jest.fn(() => ({ of: jest.fn(() => 'EXTERNAL_DOC_UPDATE') })) },
   EditorState: { readOnly: { of: jest.fn(() => 'READONLY') } },
   RangeSet: { of: jest.fn() },
