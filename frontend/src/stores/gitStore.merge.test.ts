@@ -952,6 +952,20 @@ describe('mergeFinalizeAndStage', () => {
     useGitStore.setState({ opInFlight: null });
   });
 
+  // #772: the refused click changes nothing on screen, so an open the user
+  // started before it still comes to the front when it lands.
+  it('a Finish refused by another git operation does not supersede an earlier action', async () => {
+    await openTextSession();
+    resolveTextSessionForFinalize();
+    const earlier = beginEditorIntent();
+    useGitStore.setState({ opInFlight: 'pull' });
+
+    expect(await useGitStore.getState().mergeFinalizeAndStage(RESOLVED)).toBe(false);
+
+    expect(isEditorIntentCurrent(earlier)).toBe(true);
+    useGitStore.setState({ opInFlight: null });
+  });
+
   it('runs a single write and stage for concurrent finalize calls', async () => {
     await openTextSession();
     resolveTextSessionForFinalize();

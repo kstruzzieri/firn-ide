@@ -915,8 +915,12 @@ export const useGitStore = create<GitStore>()(
         await get().openDiff(change, context, { focus: false });
       },
 
-      closeDiff: () =>
-        set({ diffSession: null, diffSource: null, diffFocused: false }, false, 'git/closeDiff'),
+      closeDiff: () => {
+        // A read still in flight (a refresh, or an older open) would bring the
+        // closed diff back when it lands (#772).
+        diffRequestRevision++;
+        set({ diffSession: null, diffSource: null, diffFocused: false }, false, 'git/closeDiff');
+      },
 
       setDiffFocused: (diffFocused) => get().setEditorFocus(diffFocused ? 'diff' : 'file'),
 
@@ -1651,9 +1655,23 @@ async function finalizeMergeSession(
   // unverifiable. The overwrite path supplies its own freshly read version and
   // is the only way past this.
   if (session.external && expectedVersionOverride === null) return false;
+  // Fail BEFORE the write when staging would be refused anyway — runOp's
+  // opInFlight gate is silent and by then markers are gone. Nothing awaits
+  // between here and the write path's start, so this is that check, made
+  // before the ticket.
+  if (get().opInFlight) {
+    useIDEStore
+      .getState()
+      .showToast(
+        `Cannot finalize ${session.path}: another git operation is running — retry when it finishes.`,
+        'error'
+      );
+    return false;
+  }
   // The Finish click's ticket, carried to the queue's next file: it comes to
   // the front only while the user has done nothing newer (#772). Taken after
-  // the refusals, so a repeated click cannot overtake the finalize running.
+  // the refusals, so a repeated or refused click cannot overtake what the user
+  // did before it.
   const intent = clickIntent ?? beginEditorIntent();
 
   // The version every guarded mutation must present. The backend re-derives it
@@ -1735,14 +1753,6 @@ async function finalizeMergeSession(
       return invalidateChangedSession(
         `Cannot finalize ${session.path}: the file changed after this merge session opened. Reopen it and re-resolve.`
       );
-    }
-    // Fail BEFORE the write when staging would be refused anyway —
-    // runOp's opInFlight gate is silent and by then markers are gone.
-    if (get().opInFlight) {
-      showError(
-        `Cannot finalize ${session.path}: another git operation is running — retry when it finishes.`
-      );
-      return false;
     }
 
     if (session.kind === 'sides') {

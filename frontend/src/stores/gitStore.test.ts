@@ -963,6 +963,31 @@ describe('gitStore diff sessions', () => {
     expect(useGitStore.getState().diffFocused).toBe(false);
   });
 
+  // #772: a refresh that was still reading when the user closed the diff must
+  // not bring the closed diff back when it lands.
+  it('a refresh that lands after closeDiff does not reopen the diff', async () => {
+    useGitStore.setState({
+      status: repoStatus({ files: [{ path: 'src/a.ts', index: '.', worktree: 'M' }] }),
+    });
+    await useGitStore
+      .getState()
+      .openDiff({ path: 'src/a.ts', index: '.', worktree: 'M' }, 'unstaged');
+    let release!: (v: Awaited<ReturnType<typeof ReadFile>>) => void;
+    mockReadFile.mockReturnValueOnce(
+      new CancellablePromise((res) => {
+        release = res;
+      })
+    );
+
+    const refreshing = useGitStore.getState().refreshOpenDiff();
+    useGitStore.getState().closeDiff();
+    release({ content: 'later' } as Awaited<ReturnType<typeof ReadFile>>);
+    await refreshing;
+
+    expect(useGitStore.getState().diffSession).toBeNull();
+    expect(useGitStore.getState().diffFocused).toBe(false);
+  });
+
   it('resetForWorkspace drops any open diff session', async () => {
     await useGitStore
       .getState()
