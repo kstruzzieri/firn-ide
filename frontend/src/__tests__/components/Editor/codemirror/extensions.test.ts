@@ -8,8 +8,8 @@ jest.mock('../../../../utils/lspDocumentSync', () => ({
   flushLSPDocumentChange: jest.fn(() => Promise.resolve(false)),
 }));
 
-import { EditorState } from '@codemirror/state';
-import { EditorView, runScopeHandlers } from '@codemirror/view';
+import { EditorState, StateField } from '@codemirror/state';
+import { EditorView, runScopeHandlers, showTooltip, type Tooltip } from '@codemirror/view';
 import { undo, undoDepth } from '@codemirror/commands';
 import {
   createEditorExtensions,
@@ -59,6 +59,44 @@ describe('editor theme wiring', () => {
     });
     expect(() => applyEditorTheme(view, 'reef')).not.toThrow();
     view.destroy();
+  });
+});
+
+describe('editor tooltips', () => {
+  const tooltip = StateField.define<Tooltip>({
+    create: () => ({ pos: 0, create: () => ({ dom: document.createElement('div') }) }),
+    update: (value) => value,
+    provide: (field) => showTooltip.from(field),
+  });
+  const makeView = (tooltipParent?: HTMLElement) =>
+    new EditorView({
+      parent: document.body,
+      extensions: [
+        createEditorExtensions({ filename: 'a.ts', filePath: '/a.ts', tooltipParent }),
+        tooltip,
+      ],
+    });
+
+  it('tooltips mount in the given parent', () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const view = makeView(host);
+    try {
+      expect(host.contains(document.querySelector('.cm-tooltip'))).toBe(true);
+    } finally {
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it('without a parent they mount in document.body outside the editor', () => {
+    const view = makeView();
+    try {
+      const popup = document.querySelector('.cm-tooltip');
+      expect(document.body.contains(popup)).toBe(true);
+      expect(view.dom.contains(popup)).toBe(false);
+    } finally {
+      view.destroy();
+    }
   });
 });
 
