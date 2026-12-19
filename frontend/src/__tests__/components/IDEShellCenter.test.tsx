@@ -28,12 +28,12 @@ const setViewport = (width: number) => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
 };
 
-const shell = () => (
+const shell = (centerPanel = () => <div data-testid="editor" />) => (
   <IDEShell
     header={() => <div />}
     sidebar={<div />}
     leftPanel={<div />}
-    centerPanel={<div data-testid="editor" />}
+    centerPanel={centerPanel}
     golemPanel={() => <div data-testid="golem" />}
     bottomPanel={<div data-testid="terminal" />}
     rightPanel={<div data-testid="runs" />}
@@ -122,11 +122,11 @@ describe('IDEShell center pair', () => {
         header={() => <div />}
         sidebar={<div />}
         leftPanel={<div />}
-        centerPanel={
+        centerPanel={() => (
           <button type="button" data-testid="editor">
             Editor action
           </button>
-        }
+        )}
         golemPanel={() => <div data-testid="golem" />}
         bottomPanel={<div />}
         rightPanel={<button type="button">Runs action</button>}
@@ -169,6 +169,36 @@ describe('IDEShell center pair', () => {
     expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
   });
 
+  it('centerPanel receives false when width pressure collapses Files', () => {
+    setViewport(1024);
+    useIDEStore.getState().setPanelSize('left', 180);
+    useIDEStore.getState().setPanelSize('right', 180);
+    const centerPanel = jest.fn(() => <div />);
+    render(shell(centerPanel));
+
+    act(() => useIDEStore.getState().revealCenterPanel('golem'));
+    expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(false);
+    expect(centerPanel).toHaveBeenLastCalledWith(false);
+
+    act(() => {
+      setViewport(1440);
+      window.dispatchEvent(new Event('resize'));
+      jest.advanceTimersByTime(32);
+    });
+    expect(centerPanel).toHaveBeenLastCalledWith(true);
+  });
+
+  it('the center panel is not re-created on an unrelated shell render', () => {
+    const centerPanel = jest.fn(() => <div />);
+    render(shell(centerPanel));
+    expect(centerPanel).toHaveBeenCalledWith(true);
+    centerPanel.mockClear();
+
+    act(() => useIDEStore.getState().setPanelSize('left', 300));
+    expect(cssVar('--panel-left-width')).toBe('300px');
+    expect(centerPanel).not.toHaveBeenCalled();
+  });
+
   // §6.3, rendered rather than flag-deep: an explicit editor intent has to put
   // the Files column back on screen, whichever way it was hidden.
   it('brings a railed Files column back on screen for an explicit editor focus', () => {
@@ -194,7 +224,7 @@ describe('IDEShell center pair', () => {
         header={() => <div />}
         sidebar={<div />}
         leftPanel={<input aria-label="Search" />}
-        centerPanel={<div data-testid="editor" />}
+        centerPanel={() => <div data-testid="editor" />}
         golemPanel={() => <div data-testid="golem" />}
         bottomPanel={<div />}
         rightPanel={<div />}
@@ -254,7 +284,7 @@ describe('IDEShell center pair', () => {
         header={() => <div />}
         sidebar={<div />}
         leftPanel={<div />}
-        centerPanel={<Sentinel id="editor-state" />}
+        centerPanel={() => <Sentinel id="editor-state" />}
         golemPanel={() => <Sentinel id="golem-state" />}
         bottomPanel={<Sentinel id="terminal-state" />}
         rightPanel={<div />}
@@ -612,7 +642,7 @@ describe('IDEShell center reorder by drag', () => {
         header={() => <div />}
         sidebar={<div />}
         leftPanel={<div />}
-        centerPanel={<div data-testid="editor" />}
+        centerPanel={() => <div data-testid="editor" />}
         golemPanel={golemPanel}
         bottomPanel={<div />}
         rightPanel={<div />}
@@ -695,7 +725,7 @@ describe('IDEShell layout announcements', () => {
         header={() => <div />}
         sidebar={<div />}
         leftPanel={<div />}
-        centerPanel={<div data-testid="editor" />}
+        centerPanel={() => <div data-testid="editor" />}
         golemPanel={() => (
           <button type="button" data-testid="golem-action">
             Golem action
@@ -740,7 +770,7 @@ describe('IDEShell layout announcements', () => {
         header={() => <div />}
         sidebar={<div />}
         leftPanel={<div />}
-        centerPanel={<div data-testid="editor" />}
+        centerPanel={() => <div data-testid="editor" />}
         golemPanel={() => (
           <button type="button" data-testid="golem-action">
             Golem action
@@ -803,7 +833,7 @@ describe('IDEShell center focus', () => {
       header={() => <div />}
       sidebar={<div />}
       leftPanel={<div />}
-      centerPanel={<div data-testid="editor" />}
+      centerPanel={() => <div data-testid="editor" />}
       golemPanel={(visible) => <GolemPanel visible={visible} />}
       bottomPanel={<div />}
       rightPanel={<div />}
@@ -919,7 +949,7 @@ describe('IDEShell center pair, undocked', () => {
       header={() => <div />}
       sidebar={<div />}
       leftPanel={<div />}
-      centerPanel={<div data-testid="editor" />}
+      centerPanel={() => <div data-testid="editor" />}
       golemPanel={(visible) => {
         visibility.push(visible);
         return <div data-testid="golem" data-visible={String(visible)} />;

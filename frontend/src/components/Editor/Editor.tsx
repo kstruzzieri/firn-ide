@@ -51,7 +51,7 @@ import { accentVar } from '../../utils/accent';
 import type { workspace as workspaceModels } from '../../wails/bindings';
 import firnLogo from '../../assets/branding/banner-transparent.svg';
 
-export function Editor() {
+export function Editor({ filesVisible: _filesVisible = true }: { filesVisible?: boolean }) {
   const openFiles = useOpenFiles();
   const activeFile = useActiveFile();
   const workspace = useWorkspace();
