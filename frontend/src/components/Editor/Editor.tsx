@@ -252,6 +252,13 @@ export function Editor() {
   const queueAnnouncementRequest = useMemo(() => ({ text: queueText }), [queueText]);
   // The next merge view owns Result focus; publish after its focus change settles.
   const publishedQueueAnnouncement = useLiveAnnouncement(queueAnnouncementRequest, true);
+  // Each hand-off is read once: leaving its merge surface spends it, read or
+  // not, so picking that tab again does not read it a second time (#772).
+  useEffect(() => {
+    if (queueAnnouncement && !showMerge && !mergeAdvancePending) {
+      useGitStore.setState({ mergeQueueAnnouncement: '' });
+    }
+  }, [queueAnnouncement, showMerge, mergeAdvancePending]);
 
   // Any close of the merge surface — Escape, the tab X, the resolved-outside
   // notice, or a confirmed discard — ends with the session becoming null. One

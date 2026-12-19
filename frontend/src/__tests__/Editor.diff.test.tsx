@@ -886,4 +886,57 @@ describe('Editor merge queue hand-off', () => {
 
     expect(screen.getByTestId('merge-queue-announcement')).toBeEmptyDOMElement();
   });
+
+  // #772: each hand-off is read once, on the merge surface it describes.
+  // Leaving that surface spends it, read or not.
+  it('does not read a cancelled queue announcement when the merge tab is picked again', () => {
+    jest.useFakeTimers();
+    useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+    useGitStore.setState({
+      mergeSession,
+      mergeFocused: true,
+      mergeQueueAnnouncement: 'Now resolving clash.go. 1 conflicted file remaining.',
+    });
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /other\.ts/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /clash\.go.*merge/i }));
+    act(() => jest.advanceTimersByTime(400));
+
+    expect(screen.getByTestId('merge-queue-announcement')).toBeEmptyDOMElement();
+  });
+
+  it('does not read a queue announcement again on returning to the merge tab', () => {
+    jest.useFakeTimers();
+    useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+    useGitStore.setState({
+      mergeSession,
+      mergeFocused: true,
+      mergeQueueAnnouncement: 'Now resolving clash.go. 1 conflicted file remaining.',
+    });
+    render(<Editor />);
+    const region = screen.getByTestId('merge-queue-announcement');
+    act(() => jest.advanceTimersByTime(400));
+    expect(region).toHaveTextContent('Now resolving clash.go. 1 conflicted file remaining.');
+
+    fireEvent.click(screen.getByRole('tab', { name: /other\.ts/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /clash\.go.*merge/i }));
+    act(() => jest.advanceTimersByTime(400));
+    expect(region).toBeEmptyDOMElement();
+
+    // The next hand-off is read as usual.
+    act(() => {
+      useGitStore.setState({ mergeSession: null, mergeFocused: false, mergeAdvancePending: true });
+    });
+    act(() => {
+      useGitStore.setState({
+        mergeSession: { ...mergeSession, path: 'next.go' },
+        mergeFocused: true,
+        mergeAdvancePending: false,
+        mergeQueueAnnouncement: 'Now resolving next.go. 1 conflicted file remaining.',
+      });
+    });
+    act(() => jest.advanceTimersByTime(400));
+    expect(region).toHaveTextContent('Now resolving next.go. 1 conflicted file remaining.');
+  });
 });

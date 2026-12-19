@@ -340,8 +340,9 @@ interface GitState {
    * than a close, so focus does not bounce through the fallback surface. */
   mergeAdvancePending: boolean;
   /** Politely announced when the queue hands off to the next conflicted file.
-   * Owned here because the store owns the queue; the editor only keeps the live
-   * region mounted. */
+   * Owned here because the store owns the queue; the editor keeps the live
+   * region mounted, and clears this once the merge surface it describes is no
+   * longer shown, so it is read at most once. */
   mergeQueueAnnouncement: string;
 }
 
