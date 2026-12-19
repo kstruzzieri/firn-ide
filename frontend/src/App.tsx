@@ -58,9 +58,9 @@ function GolemIsland({ visible }: { visible: boolean }) {
   return <GolemPanel visible={visible} frozen={frozen} />;
 }
 
-// Module scope, not an inline arrow: IDEShell memoizes the Golem island on this
-// callback's identity, and a fresh function per App render would throw that
-// memo away every time App re-renders (sidebar view, workspace, …).
+// IDEShell memoizes both panels by callback identity. Keep the callbacks
+// stable when App re-renders for a sidebar or workspace change.
+const renderCenterPanel = (filesVisible: boolean) => <Editor filesVisible={filesVisible} />;
 const renderGolemPanel = (visible: boolean) => <GolemIsland visible={visible} />;
 
 function App() {
@@ -285,7 +285,7 @@ function App() {
             <FileExplorer />
           )
         }
-        centerPanel={<Editor />}
+        centerPanel={renderCenterPanel}
         golemPanel={renderGolemPanel}
         bottomPanel={<Terminal />}
         rightPanel={<RunProfiles />}

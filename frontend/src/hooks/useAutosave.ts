@@ -106,6 +106,7 @@ export function useAutosave() {
   // Also save dirty files that are being closed (removed from openFiles)
   useEffect(() => {
     return useIDEStore.subscribe((state, prevState) => {
+      if (state.openFiles === prevState.openFiles) return;
       // Schedule saves for newly modified files
       state.openFiles.forEach((file) => {
         const prevFile = prevState.openFiles.find((f) => f.id === file.id);

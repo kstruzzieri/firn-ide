@@ -192,7 +192,7 @@ const currentEditorLocation = (
   const fileId = state.activeFileId;
   if (!fileId) return null;
 
-  const cursor = state.cursorPositions[fileId] ?? state.cursorPosition;
+  const cursor = state.cursorPositions[fileId] ?? { line: 1, column: 1 };
   return { fileId, line: cursor.line, column: cursor.column };
 };
 

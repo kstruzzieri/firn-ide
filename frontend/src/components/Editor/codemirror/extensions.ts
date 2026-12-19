@@ -8,6 +8,7 @@
 import { Extension, Compartment, EditorState, StateEffect } from '@codemirror/state';
 import {
   EditorView,
+  closeHoverTooltips,
   keymap,
   highlightSpecialChars,
   drawSelection,
@@ -33,13 +34,14 @@ import {
 } from '@codemirror/language';
 import {
   acceptCompletion,
+  closeCompletion,
   completionKeymap,
   closeBrackets,
   closeBracketsKeymap,
 } from '@codemirror/autocomplete';
 import { lintKeymap } from '@codemirror/lint';
 import { inFileSearchExtensions, inFileSearchKeymap } from './search';
-import { gitGutterExtension } from './gitGutter';
+import { closeHunkTooltip, gitGutterExtension } from './gitGutter';
 export { inFileSearchKeymap } from './search';
 
 import { buildTheme } from './theme';
@@ -157,7 +159,7 @@ export function keymapExtensions(): Extension[] {
 /**
  * Editor behavior extensions.
  */
-export function behaviorExtensions(): Extension[] {
+export function behaviorExtensions(tooltipParent?: HTMLElement): Extension[] {
   return [
     // 2-space indentation by default
     indentUnit.of('  '),
@@ -167,7 +169,7 @@ export function behaviorExtensions(): Extension[] {
     // their available space to the visible editor viewport so panels such as
     // the bottom terminal don't end up covering the lower portion.
     tooltips({
-      parent: typeof document === 'undefined' ? undefined : document.body,
+      parent: tooltipParent ?? document.body,
       tooltipSpace: editorTooltipSpace,
     }),
 
@@ -178,6 +180,11 @@ export function behaviorExtensions(): Extension[] {
       }
     }),
   ];
+}
+
+export function closeEditorPopups(view: EditorView): void {
+  view.dispatch({ effects: [closeHoverTooltips, closeHunkTooltip] });
+  closeCompletion(view);
 }
 
 export function editorTooltipSpace(view: EditorView): Rect {
@@ -224,7 +231,7 @@ export function cursorLineColumn(state: EditorState): { line: number; column: nu
   return { line: line.number, column: pos - line.from + 1 };
 }
 
-/** Whether a state wraps long lines: what a cached tab was last shown with. */
+/** Whether this file currently wraps long lines. */
 export function wordWrapOf(state: EditorState): boolean {
   return wordWrapCompartment.get(state) === EditorView.lineWrapping;
 }
@@ -243,6 +250,7 @@ export function tabSize(size: number): Extension {
 export function createEditorExtensions(options: {
   filename: string;
   filePath: string;
+  tooltipParent?: HTMLElement;
   readOnly?: boolean;
   tabSize?: number;
   placeholder?: string;
@@ -254,6 +262,7 @@ export function createEditorExtensions(options: {
   const {
     filename,
     filePath,
+    tooltipParent,
     readOnly: isReadOnly = false,
     tabSize: tabs = 2,
     placeholder,
@@ -282,7 +291,7 @@ export function createEditorExtensions(options: {
     ...keymapExtensions(),
 
     // Behavior
-    ...behaviorExtensions(),
+    ...behaviorExtensions(tooltipParent),
 
     // Word wrap (compartment: one app-wide setting, changed under open files)
     wordWrapCompartment.of(wordWrap(wrap)),
@@ -348,21 +357,29 @@ export function createEditorExtensions(options: {
 
 // Capture this while the file is still visible. Pixel offsets into a wrapped
 // line can point many lines further down once that line occupies a single row.
-export function wordWrapAnchor(view: EditorView): StateEffect<unknown> | null {
+export function firstVisiblePos(view: EditorView): number | null {
   const scroller = view.scrollDOM.getBoundingClientRect();
   if (scroller.height === 0) return null;
   // The content box slides left when scrolled sideways. Sample below the top
   // padding, where CodeMirror would otherwise return 0 at any horizontal offset.
   const left = view.contentDOM.getBoundingClientRect().left + view.scrollDOM.scrollLeft;
   const y = Math.max(scroller.top, view.documentTop) + 1;
-  const top = view.posAtCoords({ x: left + 1, y }, false);
-  return EditorView.scrollIntoView(top, { y: 'start', x: 'start', yMargin: 0 });
+  return view.posAtCoords({ x: left + 1, y }, false);
+}
+
+export function wordWrapAnchor(
+  view: EditorView,
+  pos: number | null = firstVisiblePos(view)
+): StateEffect<unknown> | null {
+  return pos === null
+    ? null
+    : EditorView.scrollIntoView(pos, { y: 'start', x: 'start', yMargin: 0 });
 }
 
 /** Keep the first visible character at the top without changing the selection. */
-export function applyEditorWordWrap(view: EditorView, on: boolean): void {
+export function applyEditorWordWrap(view: EditorView, on: boolean, pos?: number | null): void {
   const wrap = wordWrapCompartment.reconfigure(wordWrap(on));
-  const anchor = wordWrapAnchor(view);
+  const anchor = wordWrapAnchor(view, pos);
   view.dispatch({ effects: anchor ? [wrap, anchor] : [wrap] });
 }
 

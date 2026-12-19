@@ -771,3 +771,16 @@ describe('Golem chat colour commands (#684)', () => {
     expect(localStorage.getItem('firn.golemChatSurface')).toBe('quiet');
   });
 });
+
+test('history starts an unvisited file at 1,1 regardless of the previous cursor', () => {
+  useIDEStore.setState({
+    activeFileId: '/new.ts',
+    cursorPositions: {},
+    cursorPosition: { line: 9, column: 4 },
+  });
+  useIDEStore.getState().pushNavigationHistory({ fileId: '/source.ts', line: 3, column: 2 });
+  commandById('navigate-back').run();
+  expect(useIDEStore.getState().navigationForward).toEqual([
+    { fileId: '/new.ts', line: 1, column: 1 },
+  ]);
+});

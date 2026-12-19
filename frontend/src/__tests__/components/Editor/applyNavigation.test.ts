@@ -137,11 +137,13 @@ describe('applyNavigation', () => {
 
   it('skips the deferred re-scroll if the view was torn down', () => {
     const view = makeFakeView(DOC, /* connected */ false);
+    const onSettled = jest.fn();
 
-    applyNavigation(view as never, nav(8));
+    applyNavigation(view as never, nav(8), onSettled);
     flushRaf();
 
     expect(view.dispatch).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
   // A jump far into a large document resolves against ESTIMATED line heights
@@ -162,6 +164,34 @@ describe('applyNavigation', () => {
       isVisible() ? { top: 200, bottom: 210 } : { top: 15596, bottom: 15606 };
     return extended;
   }
+
+  it('cancel stops the scroll retries and settles the jump once', () => {
+    const view = withGeometry(makeFakeView(DOC), () => false);
+    const onSettled = jest.fn();
+    const cancel = applyNavigation(view as never, nav(12), onSettled);
+    flushRaf();
+    expect(view.dispatch).toHaveBeenCalledTimes(2);
+    expect(onSettled).not.toHaveBeenCalled();
+
+    cancel();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(rafCallbacks.size).toBe(0);
+    cancel();
+    flushRaf();
+    expect(view.dispatch).toHaveBeenCalledTimes(2);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles on the first frame when in view, even if cancelled later', () => {
+    const view = withGeometry(makeFakeView(DOC), () => true);
+    const onSettled = jest.fn();
+    const cancel = applyNavigation(view as never, nav(12), onSettled);
+    expect(onSettled).not.toHaveBeenCalled();
+    flushRaf();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    cancel();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
 
   it('keeps re-asserting the scroll until the target line is really in view', () => {
     const view = makeFakeView(DOC);
@@ -196,14 +226,17 @@ describe('applyNavigation', () => {
       return inner(spec);
     }) as typeof view.dispatch;
 
-    applyNavigation(view as never, nav(12));
+    const onSettled = jest.fn();
+    applyNavigation(view as never, nav(12), onSettled);
     flushRaf();
     expect(reasserts).toBe(1);
 
     view.scrollDOM.dispatchEvent(new Event(eventType));
+    expect(onSettled).toHaveBeenCalledTimes(1);
     for (let i = 0; i < 10; i += 1) flushRaf();
 
     expect(reasserts).toBe(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
   // #772: the retries belong to the jump; a newer action takes the viewport.
@@ -217,14 +250,17 @@ describe('applyNavigation', () => {
       return inner(spec);
     }) as typeof view.dispatch;
 
-    applyNavigation(view as never, { ...nav(12), intent: beginEditorIntent() });
+    const onSettled = jest.fn();
+    applyNavigation(view as never, { ...nav(12), intent: beginEditorIntent() }, onSettled);
     flushRaf();
     expect(reasserts).toBe(1);
+    expect(onSettled).not.toHaveBeenCalled();
 
     beginEditorIntent();
     for (let i = 0; i < 10; i += 1) flushRaf();
 
     expect(reasserts).toBe(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
   // Line wrapping is enabled, and search results routinely match long lines, so
@@ -263,12 +299,14 @@ describe('applyNavigation', () => {
       return inner(spec);
     }) as typeof view.dispatch;
 
-    applyNavigation(view as never, nav(12));
+    const onSettled = jest.fn();
+    applyNavigation(view as never, nav(12), onSettled);
     for (let i = 0; i < 25; i += 1) flushRaf();
 
     // Bounded: never spins forever.
     expect(reasserts).toBeGreaterThan(1);
     expect(reasserts).toBeLessThanOrEqual(8);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 
   it('clamps to the last line and ignores non-positive lines', () => {
@@ -280,8 +318,12 @@ describe('applyNavigation', () => {
     });
 
     const view2 = makeFakeView(DOC);
-    applyNavigation(view2 as never, nav(0));
+    const onSettled = jest.fn();
+    const cancel = applyNavigation(view2 as never, nav(0), onSettled);
     expect(view2.dispatch).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    cancel();
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 });
 

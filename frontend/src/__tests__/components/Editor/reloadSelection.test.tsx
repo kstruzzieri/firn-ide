@@ -34,12 +34,7 @@ it.each(['editor', 'working tree'])(
   (pane) => {
     const component = (content: string) =>
       pane === 'editor' ? (
-        <CodeMirrorEditor
-          openFileIds={['/w/a.txt']}
-          fileId="/w/a.txt"
-          filename="a.txt"
-          content={content}
-        />
+        <CodeMirrorEditor shown fileId="/w/a.txt" filename="a.txt" content={content} />
       ) : (
         <GitDiffView session={diff(content)} />
       );

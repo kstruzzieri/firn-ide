@@ -177,6 +177,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Switching file tabs keeps your exact place, selection, undo history, Find
+  panel and folded code. If text is inserted above the lines you were reading
+  while a tab was hidden, returning usually brings those lines back into view.
+  Hidden files no longer receive your keystrokes or leave popups on screen.
+  (#772, #766)
+
 - When a file changes above and below your selection, typing after a reload
   now replaces the selected text. Undo keeps earlier edits between the changes
   in the editor and the editable diff pane. For large rewrites, Firn may still
