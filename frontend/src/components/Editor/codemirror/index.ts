@@ -29,8 +29,10 @@ export {
 // Extensions and utilities
 export {
   createEditorExtensions,
+  closeEditorPopups,
   applyEditorTheme,
   applyEditorWordWrap,
+  firstVisiblePos,
   wordWrapAnchor,
   withWordWrap,
   wordWrapOf,
