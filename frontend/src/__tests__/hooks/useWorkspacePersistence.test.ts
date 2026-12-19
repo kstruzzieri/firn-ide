@@ -1177,6 +1177,42 @@ describe('useWorkspacePersistence', () => {
       expect(openIds()).toEqual(['/ws/a.ts', '/ws/c.ts']);
     });
 
+    // With the saved active tab gone, the restore falls back to the last saved
+    // tab still open. A saved tab the user opened first counts, though it was
+    // not read again.
+    it.each([
+      ['alone', ['/ws/a.ts', '/ws/b.ts'], ['/ws/b.ts']],
+      ['among several', ['/ws/a.ts', '/ws/c.ts', '/ws/b.ts'], ['/ws/b.ts', '/ws/c.ts']],
+    ])(
+      'falls back to a saved tab the user opened first when the saved active tab is gone (%s)',
+      async (_, saved, open) => {
+        mockLoadWorkspaceState.mockResolvedValueOnce(
+          savedSession(
+            '/ws/a.ts',
+            saved.map((path) => ({ path }))
+          )
+        );
+        const a = holdRead('/ws/a.ts');
+
+        startRestore();
+        await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/a.ts'));
+        // The user opens b.ts and acts again before it lands: it joins behind.
+        await act(async () => {
+          const opening = ensureEditorFileOpen('/ws/b.ts');
+          beginEditorIntent();
+          await opening;
+        });
+        expect(openIds()).toEqual(['/ws/b.ts']);
+        expect(useIDEStore.getState().activeFileId).toBeNull();
+
+        await act(async () => a.fail(new Error('gone')));
+        await restoreDone();
+
+        expect(openIds()).toEqual(open);
+        expect(useIDEStore.getState().activeFileId).toBe('/ws/b.ts');
+      }
+    );
+
     it('a Files reveal during the state read survives the saved layout', async () => {
       let answerLoad!: (state: unknown) => void;
       mockLoadWorkspaceState.mockReturnValueOnce(

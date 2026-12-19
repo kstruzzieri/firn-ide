@@ -305,10 +305,13 @@ async function restoreWorkspaceState(
       for (const fileState of state.editor.openFiles) {
         if (signal.aborted) return;
         // Already opened by the user: theirs, not read again, so closing it
-        // during what would have been its read cannot bring it back.
-        if (
-          useIDEStore.getState().openFiles.some((f) => pathsReferToSameFile(f.id, fileState.path))
-        ) {
+        // during what would have been its read cannot bring it back. Still a
+        // saved tab that is open, so the fallback below may pick it.
+        const openBefore = useIDEStore
+          .getState()
+          .openFiles.find((f) => pathsReferToSameFile(f.id, fileState.path));
+        if (openBefore) {
+          restoredIds.push(openBefore.id);
           continue;
         }
         try {
