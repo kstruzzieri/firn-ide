@@ -202,6 +202,29 @@ describe('Editor file panes', () => {
     expect(first).toBeVisible();
   });
 
+  it('keeps mounted file panes in stable DOM order across repeated switches', () => {
+    useIDEStore.setState({ openFiles: [a, b], activeFileId: a.id });
+    render(<Editor />);
+    act(() => useIDEStore.getState().setActiveFile(b.id));
+
+    const panes = screen.getAllByTestId('file-editor');
+    expect(panes.map((el) => el.dataset.fileId)).toEqual([a.id, b.id]);
+    const host = panes[0].parentElement!;
+    const insertBefore = jest.spyOn(host, 'insertBefore');
+    const appendChild = jest.spyOn(host, 'appendChild');
+
+    act(() => useIDEStore.getState().setActiveFile(a.id));
+    act(() => useIDEStore.getState().setActiveFile(b.id));
+    act(() => useIDEStore.getState().setActiveFile(a.id));
+
+    expect(insertBefore).not.toHaveBeenCalled();
+    expect(appendChild).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId('file-editor').map((el) => el.dataset.fileId)).toEqual([
+      a.id,
+      b.id,
+    ]);
+  });
+
   it('cursor reports from a hidden file go to that file only', () => {
     useIDEStore.setState({ openFiles: [a, b], activeFileId: a.id });
     render(<Editor />);

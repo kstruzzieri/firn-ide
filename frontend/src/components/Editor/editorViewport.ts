@@ -5,6 +5,7 @@ import { applyNavigation, isNavigationCurrent } from './applyNavigation';
 /** One file's pending work. Switching back never re-applies the saved pixels. */
 export function editorViewport(view: EditorView, fileId: string, report: (top: number) => void) {
   let shown = false;
+  let restorePending = false;
   let restoreFrame: number | undefined;
   let reportOnReturn = false;
   let reportFrame: number | undefined;
@@ -14,7 +15,7 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
 
   function reportScroll() {
     reportFrame = undefined;
-    if (!shown || restoreFrame !== undefined) return;
+    if (!shown || restorePending || restoreFrame !== undefined) return;
     const top = view.scrollDOM.scrollTop;
     if (top !== lastTop) {
       lastTop = top;
@@ -26,14 +27,29 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     if (shown && reportFrame === undefined) reportFrame = requestAnimationFrame(reportScroll);
   }
 
+  function scheduleRestore() {
+    if (!shown || !restorePending || restoreFrame !== undefined) return;
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = undefined;
+      if (!shown || !restorePending) return;
+      restorePending = false;
+      view.scrollDOM.scrollTop = lastTop;
+      reportScroll();
+    });
+  }
+
   function retireRestore() {
-    if (restoreFrame === undefined) return;
-    cancelAnimationFrame(restoreFrame);
-    restoreFrame = undefined;
+    if (!restorePending && restoreFrame === undefined) return;
+    restorePending = false;
+    if (restoreFrame !== undefined) {
+      cancelAnimationFrame(restoreFrame);
+      restoreFrame = undefined;
+    }
     scheduleReport();
   }
 
   function onScroll() {
+    if (!shown) return;
     retireRestore();
     scheduleReport();
   }
@@ -56,10 +72,14 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
   function hide() {
     // Never sample a hidden scroller. If the frame lost the race with
     // a switch, re-read the retained offset on the next visible frame.
+    // A saved-scroll restore that never ran stays pending for return.
     reportOnReturn ||= reportFrame !== undefined || pendingJump !== undefined;
     shown = false;
     cancelJump?.();
-    retireRestore();
+    if (restoreFrame !== undefined) {
+      cancelAnimationFrame(restoreFrame);
+      restoreFrame = undefined;
+    }
     if (reportFrame !== undefined) cancelAnimationFrame(reportFrame);
     reportFrame = undefined;
   }
@@ -74,6 +94,14 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     retireRestore,
     show() {
       shown = true;
+      if (restorePending) {
+        const nav = useIDEStore.getState().pendingEditorNavigation;
+        if (nav?.fileId === fileId && isNavigationCurrent(nav)) {
+          restorePending = false;
+        } else {
+          scheduleRestore();
+        }
+      }
       if (reportOnReturn) {
         reportOnReturn = false;
         scheduleReport();
@@ -82,18 +110,15 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     restore() {
       const nav = useIDEStore.getState().pendingEditorNavigation;
       if (lastTop <= 0 || (nav?.fileId === fileId && isNavigationCurrent(nav))) return;
-      restoreFrame = requestAnimationFrame(() => {
-        restoreFrame = undefined;
-        if (!shown) return;
-        view.scrollDOM.scrollTop = lastTop;
-        reportScroll();
-      });
+      restorePending = true;
+      scheduleRestore();
     },
     pending() {
-      return { nav: pendingJump, savedScrollPending: restoreFrame !== undefined };
+      return { nav: pendingJump, savedScrollPending: restorePending };
     },
     destroy() {
       hide();
+      restorePending = false;
       view.scrollDOM.removeEventListener('scroll', onScroll);
       for (const event of ['wheel', 'pointerdown', 'keydown']) {
         view.scrollDOM.removeEventListener(event, retireRestore, true);

@@ -222,16 +222,21 @@ export function Editor({ filesVisible = true }: { filesVisible?: boolean }) {
     shownFileIdRef.current = shownFileId;
   }, [shownFileId]);
 
-  // Mount each file in the same commit that first shows it. Keep the last
-  // shown file first while another surface covers it, and forget closed tabs.
+  // Mount each file in the same commit that first shows it. Keep existing
+  // pane order stable so React never moves a mounted DOM subtree (which
+  // resets its scroller's offsets in WebKit and Chromium), and forget closed tabs.
   const [visitedIds, setVisitedIds] = useState<string[]>(() => (shownFileId ? [shownFileId] : []));
   const filesById = useMemo(() => new Map(openFiles.map((file) => [file.id, file])), [openFiles]);
   const visitedFiles = visitedIds
     .map((id) => filesById.get(id))
     .filter((file) => file !== undefined);
-  if ((shownFileId && shownFileId !== visitedIds[0]) || visitedFiles.length !== visitedIds.length) {
-    const retained = visitedFiles.map((file) => file.id).filter((id) => id !== shownFileId);
-    if (shownFileId) retained.unshift(shownFileId);
+  const addId =
+    shownFileId && filesById.has(shownFileId) && !visitedIds.includes(shownFileId)
+      ? shownFileId
+      : null;
+  if (addId || visitedFiles.length !== visitedIds.length) {
+    const retained = visitedFiles.map((file) => file.id);
+    if (addId) retained.push(addId);
     setVisitedIds(retained);
   }
 

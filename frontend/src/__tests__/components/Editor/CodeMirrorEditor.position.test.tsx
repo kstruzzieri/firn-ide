@@ -119,3 +119,27 @@ it('reports a scroll interrupted by a hide once the file is visible again', () =
   frame();
   expect(useIDEStore.getState().scrollPositions[id]).toBe(40);
 });
+
+it('preserves a pending saved scroll when hidden before its first frame', () => {
+  const { view, hide, show } = mount();
+  hide();
+  frame();
+  expect(view.scrollDOM.scrollTop).toBe(0);
+  expect(onScroll).not.toHaveBeenCalled();
+  show();
+  frame();
+  expect(view.scrollDOM.scrollTop).toBe(400);
+  expect(useIDEStore.getState().scrollPositions[id]).toBe(400);
+});
+
+it('a jump arriving before return supersedes a deferred saved scroll', () => {
+  const { view, hide, show } = mount();
+  const setter = jest.spyOn(view.scrollDOM, 'scrollTop', 'set');
+  hide();
+  frame();
+  act(() => jump(50));
+  show();
+  frame();
+  expect(setter).not.toHaveBeenCalledWith(400);
+  expect(view.state.selection.main.head).toBe(view.state.doc.line(50).from);
+});

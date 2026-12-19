@@ -30,7 +30,7 @@ function file(id: string, content: string): EditorFile {
 }
 
 function getView(container: HTMLElement): EditorView {
-  const dom = container.querySelector('.cm-editor');
+  const dom = container.querySelector('[data-shown="true"] .cm-editor');
   const view = dom ? EditorView.findFromDOM(dom as HTMLElement) : null;
   if (!view) throw new Error('CodeMirror view not found');
   return view;
