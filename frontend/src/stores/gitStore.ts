@@ -1219,6 +1219,18 @@ export const useGitStore = create<GitStore>()(
         // Only a worktree-scoped change can be knowingly overwritten. A moved
         // head or stage means the user reviewed different sides entirely.
         if (external?.kind !== 'changed' || external.scope !== 'worktree') return false;
+        // Refused before the ticket, as Finish is: a refused click must not
+        // push the action before it into the background. The finalize checks
+        // again after the read below.
+        if (get().opInFlight) {
+          useIDEStore
+            .getState()
+            .showToast(
+              `Cannot finalize ${session.path}: another git operation is running — retry when it finishes.`,
+              'error'
+            );
+          return false;
+        }
         // The confirm click's ticket, taken before the read below (#772).
         const intent = beginEditorIntent();
 

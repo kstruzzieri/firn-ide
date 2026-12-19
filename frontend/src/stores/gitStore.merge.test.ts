@@ -2546,6 +2546,21 @@ describe('explicit overwrite consent', () => {
     expect(useGitStore.getState().mergeQueueAnnouncement).toBe('');
   });
 
+  // #772: the refused confirm click changes nothing on screen, so an open the
+  // user started before it still comes to the front when it lands.
+  it('an overwrite refused by another git operation does not supersede an earlier action', async () => {
+    await openDirtyWithWorktreeChange();
+    const earlier = beginEditorIntent();
+    useGitStore.setState({ opInFlight: 'pull' });
+
+    expect(await useGitStore.getState().mergeOverwriteAndStage('resolved\n')).toBe(false);
+
+    expect(isEditorIntentCurrent(earlier)).toBe(true);
+    expect(useIDEStore.getState().toast?.message).toContain('another git operation is running');
+    expect(mockGuardedWrite).not.toHaveBeenCalled();
+    useGitStore.setState({ opInFlight: null });
+  });
+
   it('is still refused when the file moves between the read and the write', async () => {
     await openDirtyWithWorktreeChange();
     mockState.mockResolvedValue(conflictState({ sourceVersion: 'v1:confirm-time' }));
