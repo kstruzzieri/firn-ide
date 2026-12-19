@@ -335,6 +335,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as that language in its editor tab's tooltip, and the editor and Structure
   panel no longer treat it as having language-server support. (#617)
 
+- Right after you switch between file tabs, or open a file after closing every
+  tab, the status bar shows that file's line and column. It used to keep the
+  previous file's `Ln` and `Col` until you moved the cursor. (#771)
+
 - Reload in the Run Profiles panel now updates the workspace list too. When a
   project's `package.json` gained or lost a frontend framework while the folder
   was open, Reload moved its run profiles to a workspace the list did not have,
