@@ -319,6 +319,40 @@ describe('useFileWatcher', () => {
     errorSpy.mockRestore();
   });
 
+  it('retries A after A -> B -> A when the original start for A fails', async () => {
+    const firstStart = deferred();
+    const failure = new Error('transient watch failure');
+    mockStartWatching.mockReturnValueOnce(firstStart.promise);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { rerender, unmount } = renderHook((path: string) => useFileWatcher(path, jest.fn()), {
+      initialProps: '/ws/a',
+    });
+
+    try {
+      await act(async () => flushMicrotasks());
+      expect(mockStartWatching.mock.calls).toEqual([['/ws/a']]);
+
+      rerender('/ws/b');
+      rerender('/ws/a');
+      await act(async () => flushMicrotasks());
+      expect(mockStartWatching).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        firstStart.reject(failure);
+        await flushMicrotasks();
+      });
+
+      expect(errorSpy).toHaveBeenCalledWith('Failed to start file watching:', failure);
+      expect(mockStartWatching.mock.calls).toEqual([['/ws/a'], ['/ws/a']]);
+      expect(mockStopWatching).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      unmount();
+      await act(async () => flushMicrotasks());
+    }
+    expect(mockStopWatching).toHaveBeenCalledTimes(1);
+  });
+
   it('re-watches A when switching A -> B -> A while StartWatching(B) is in flight', async () => {
     const startB = deferred();
 

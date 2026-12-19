@@ -16,14 +16,12 @@ let nextOwnerId = 0;
 let activeOwnerId = 0;
 let desiredPath: string | null = null;
 let watchedPath: string | null = null;
-let failedPath: string | null = null;
+let failedOwnerId: number | null = null;
 let reconcilePromise: Promise<void> | null = null;
 let flushScheduled = false;
 
 function needsReconcile(): boolean {
-  if (desiredPath === watchedPath) return false;
-  if (desiredPath !== null && desiredPath === failedPath) return false;
-  return true;
+  return desiredPath !== watchedPath && activeOwnerId !== failedOwnerId;
 }
 
 function scheduleReconcile(): void {
@@ -49,15 +47,17 @@ function runReconcile(): void {
         }
         watchedPath = null;
       } else {
+        const ownerId = activeOwnerId;
         try {
           await StartWatching(target);
           watchedPath = target;
-          failedPath = null;
         } catch (err: unknown) {
           // FSNotifyWatcher.Watch stops any prior watcher before adding the
           // new tree, so a failed start leaves the backend unwatched.
           watchedPath = null;
-          failedPath = target;
+          // Suppress retries only for this request. A -> B -> A can give the
+          // same path a new owner while the first start is still in flight.
+          failedOwnerId = ownerId;
           console.error('Failed to start file watching:', err);
         }
       }
@@ -76,7 +76,7 @@ export function _resetFileWatcherState(): void {
   activeOwnerId = 0;
   desiredPath = null;
   watchedPath = null;
-  failedPath = null;
+  failedOwnerId = null;
   reconcilePromise = null;
   flushScheduled = false;
 }
@@ -104,7 +104,6 @@ export function useFileWatcher(
     const ownerId = ++nextOwnerId;
     activeOwnerId = ownerId;
     desiredPath = path;
-    failedPath = null;
 
     // Subscribe to file change events from the backend
     const cleanup = EventsOn('file:changed', (event: FileEvent) => {
@@ -119,7 +118,6 @@ export function useFileWatcher(
       if (activeOwnerId === ownerId) {
         activeOwnerId = 0;
         desiredPath = null;
-        failedPath = null;
         scheduleReconcile();
       }
     };
