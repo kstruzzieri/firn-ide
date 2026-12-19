@@ -988,6 +988,38 @@ describe('gitStore diff sessions', () => {
     expect(useGitStore.getState().diffFocused).toBe(false);
   });
 
+  // #772: closing a diff in the background is not an action, so it must not
+  // cancel a diff the user clicked just before.
+  it('a diff clicked before closing a background diff still opens', async () => {
+    useIDEStore.setState({
+      openFiles: [
+        { id: '/repo/x.ts', name: 'x.ts', path: '/repo/x.ts', content: '', isModified: false },
+      ] as unknown as ReturnType<typeof useIDEStore.getState>['openFiles'],
+      activeFileId: '/repo/x.ts',
+    });
+    await useGitStore
+      .getState()
+      .openDiff({ path: 'src/a.ts', index: '.', worktree: 'M' }, 'unstaged');
+    useGitStore.getState().setDiffFocused(false);
+    let release!: (v: Awaited<ReturnType<typeof GitFileAtRev>>) => void;
+    mockFileAtRev.mockReturnValueOnce(
+      new CancellablePromise((res) => {
+        release = res;
+      })
+    );
+
+    const opening = useGitStore
+      .getState()
+      .openDiff({ path: 'src/b.ts', index: '.', worktree: 'M' }, 'unstaged');
+    useGitStore.getState().closeDiff();
+    release(rev('b index'));
+    await opening;
+
+    expect(useGitStore.getState().diffSession?.path).toBe('src/b.ts');
+    expect(useGitStore.getState().diffFocused).toBe(true);
+    useIDEStore.setState({ openFiles: [], activeFileId: null });
+  });
+
   it('resetForWorkspace drops any open diff session', async () => {
     await useGitStore
       .getState()

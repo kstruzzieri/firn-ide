@@ -758,6 +758,11 @@ export const useGitStore = create<GitStore>()(
         const intent = focus ? beginEditorIntent() : null;
         const requestRevision = ++diffRequestRevision;
         const untracked = classifyChange(change).untracked;
+        // A refresh only updates the diff that is open. Once that diff is
+        // closed, its result would bring it back (#772). Closing does not bump
+        // the revision instead: a background close is no action, and must not
+        // cancel a diff the user clicked just before it.
+        const refreshOfClosedDiff = () => intent === null && get().diffSession === null;
         if (focus) userDiffRequestsInFlight++;
 
         try {
@@ -833,6 +838,7 @@ export const useGitStore = create<GitStore>()(
           }
 
           if (get().epoch !== epoch || requestRevision !== diffRequestRevision) return;
+          if (refreshOfClosedDiff()) return;
           // The user's newer action overtook this open while it read: the
           // session still loads, behind what they picked since. The editor has
           // one diff surface, so while a diff is on screen the open is dropped
@@ -877,7 +883,11 @@ export const useGitStore = create<GitStore>()(
           // background refresh (focus:false) changes nothing the user asked for.
           if (focused) revealFilesColumn();
         } catch (err) {
-          if (get().epoch === epoch && requestRevision === diffRequestRevision) {
+          if (
+            get().epoch === epoch &&
+            requestRevision === diffRequestRevision &&
+            !refreshOfClosedDiff()
+          ) {
             useIDEStore.getState().showToast(`Diff failed: ${toErrorMessage(err)}`, 'error');
           }
         } finally {
@@ -916,9 +926,6 @@ export const useGitStore = create<GitStore>()(
       },
 
       closeDiff: () => {
-        // A read still in flight (a refresh, or an older open) would bring the
-        // closed diff back when it lands (#772).
-        diffRequestRevision++;
         set({ diffSession: null, diffSource: null, diffFocused: false }, false, 'git/closeDiff');
       },
 
