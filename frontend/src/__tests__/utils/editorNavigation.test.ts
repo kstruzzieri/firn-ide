@@ -11,7 +11,7 @@ import { useGitStore } from '../../stores/gitStore';
 import { toNativeLocalPath } from '../../utils/lspUri';
 import { ReadFile, WriteFile } from '../../wails/bindings';
 import { CancellablePromise } from '../../wails/runtime';
-import { queueWorkingTreeEdit } from '../../utils/fileWrites';
+import { flushWorkingTreeEdit, queueWorkingTreeEdit } from '../../utils/fileWrites';
 
 jest.mock('../../wails/bindings', () => ({
   ReadFile: jest.fn(),
@@ -505,23 +505,26 @@ describe('workspace sessions drop stale opens and jumps', () => {
   });
 
   it('a stale jump is retracted', async () => {
-    useIDEStore.getState().openFile({
-      id: '/a/x.ts',
-      name: 'x.ts',
-      path: '/a/x.ts',
-      language: 'typescript',
-      encoding: 'utf-8',
-      lineEndings: 'LF',
-      content: 'old',
-      isModified: false,
-    });
+    // A diff edit to x.ts is already on its way to disk when the user opens
+    // x.ts and jumps into it, so the jump waits for that write. (An edit queued
+    // while x.ts is open goes into its buffer instead and holds nothing.)
     const write = deferred<void>();
     mockWriteFile.mockReturnValue(write.promise as CancellablePromise<void>);
     queuePendingEdit('/a/x.ts');
+    void flushWorkingTreeEdit('/a/x.ts');
+    await waitFor(() => expect(mockWriteFile).toHaveBeenCalledTimes(1));
+    openTestFile('/a/x.ts');
     mockReadFile.mockResolvedValue(createReadFileResult('old workspace') as never);
 
     const jumping = navigateToEditorLocation('/a/x.ts', 3, 1);
+    let settled = false;
+    void jumping.then(() => {
+      settled = true;
+    });
     expect(useIDEStore.getState().pendingEditorNavigation).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The jump is still held by the write when the workspace changes.
+    expect(settled).toBe(false);
     useIDEStore.getState().resetWorkspaceSession();
     write.resolve();
     await jumping;
