@@ -11,10 +11,12 @@ import { focusConfigTab, focusEditorSurface } from '../utils/editorSurface';
 import { ensureEditorFileOpen } from '../utils/editorNavigation';
 import { beginEditorIntent } from '../utils/editorIntent';
 import { registerConfigCloseHandler } from '../components/GolemConfig/configCloseGuard';
-import { LoadWorkspaceState, ReadFile } from '../wails/bindings';
+import { GitFileAtRev, GitFileHunks, LoadWorkspaceState, ReadFile } from '../wails/bindings';
 
 jest.mock('../wails/bindings', () => ({
   ReadFile: jest.fn(),
+  GitFileAtRev: jest.fn(),
+  GitFileHunks: jest.fn(),
   // The restore tests run the real workspace restore beside the editor.
   LoadWorkspaceState: jest.fn(() => Promise.resolve(null)),
   SaveWorkspaceState: jest.fn(() => Promise.resolve()),
@@ -1309,6 +1311,89 @@ describe('tab picks overtake a pending open (#772)', () => {
     await finishOpen();
 
     expect(configTab()).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+// #772: a diff open the user overtook still joins as a tab, but never where
+// the editor's fallback would show it with nothing else in front.
+describe('an overtaken diff open and the fallback (#772)', () => {
+  let answerRead!: (rev: unknown) => void;
+
+  beforeEach(() => {
+    (GitFileAtRev as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerRead = resolve;
+      })
+    );
+    (GitFileHunks as jest.Mock).mockResolvedValue({ hunks: [] });
+    (ReadFile as jest.Mock).mockResolvedValue({
+      content: 'new',
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      isBinary: false,
+    });
+    useGitStore.setState({
+      root: '/repo',
+      status: { isRepo: true, repoRoot: '/repo', files: [] } as never,
+    });
+  });
+
+  afterEach(() => useGitStore.setState({ root: null, status: null }));
+
+  /** A Source Control row click whose index read waits for the returned call. */
+  const startSlowDiff = (path: string) => {
+    let opening!: Promise<void>;
+    act(() => {
+      opening = useGitStore.getState().openDiff({ path, index: '.', worktree: 'M' }, 'unstaged');
+    });
+    return () =>
+      act(async () => {
+        answerRead({ content: 'old', binary: false, truncated: false });
+        await opening;
+      });
+  };
+
+  it('a click on the diff row does not bring the diff back after it is closed', async () => {
+    useGitStore.setState({ diffSession, diffFocused: true });
+    render(<Editor />);
+    const finishRead = startSlowDiff('src/a.ts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close diff' }));
+    await finishRead();
+
+    expect(useGitStore.getState().diffSession).toBeNull();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+  });
+
+  it('a slower diff does not replace the configuration tab a close left in front', async () => {
+    useGolemStore.setState({ configTabOpen: true, configTabFocused: false });
+    useGitStore.setState({ diffSession, diffFocused: true });
+    render(<Editor />);
+    const finishRead = startSlowDiff('src/b.ts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close diff' }));
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    await finishRead();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: /b\.ts.*diff/i })).not.toBeInTheDocument();
+  });
+
+  it('a slower diff still joins behind a configuration tab the user picked', async () => {
+    useGolemStore.setState({ configTabOpen: true, configTabFocused: true });
+    render(<Editor />);
+    const finishRead = startSlowDiff('src/b.ts');
+
+    act(() => {
+      beginEditorIntent();
+    });
+    await finishRead();
+
+    expect(configTab()).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /b\.ts.*diff/i })).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
   });
 });
 

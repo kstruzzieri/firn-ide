@@ -464,8 +464,8 @@ let mergeRevalidationGeneration = 0;
 export const getDiffRequestRevision = () => diffRequestRevision;
 
 /** Whether the editor shows the diff: the Editor's `showDiff` rule, read from
- * store state. It leaves out the configuration tab, which this store does not
- * know about, so a diff behind that tab counts as shown. */
+ * store state. It leaves out the configuration tab, so a diff behind that tab
+ * counts as shown. */
 function diffInFront(state: GitState): boolean {
   if (!state.diffSession) return false;
   if (state.diffFocused) return true;
@@ -844,11 +844,18 @@ export const useGitStore = create<GitStore>()(
           if (get().epoch !== epoch || requestRevision !== diffRequestRevision) return;
           if (refreshOfClosedDiff()) return;
           // The user's newer action overtook this open while it read: the
-          // session still loads, behind what they picked since. The editor has
-          // one diff surface, so while a diff is on screen the open is dropped
-          // rather than replacing the diff the user is looking at.
+          // session still loads, behind what they picked since. Where it would
+          // be on screen instead, it is dropped: while a diff is on screen (the
+          // editor has one diff surface, and this would replace it), and when
+          // nothing would be in front of it (no file, no merge, the
+          // configuration tab not picked), where the editor's fallback shows it.
           const focused = intent !== null && isEditorIntentCurrent(intent);
-          if (intent !== null && !focused && diffInFront(get())) return;
+          const ide = useIDEStore.getState();
+          const shownThroughFallback =
+            !get().mergeSession &&
+            !ide.openFiles.some((f) => f.id === ide.activeFileId) &&
+            !useGolemStore.getState().configTabFocused;
+          if (intent !== null && !focused && (diffInFront(get()) || shownThroughFallback)) return;
           const next: DiffSession = {
             path: change.path,
             absPath: abs,

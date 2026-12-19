@@ -119,8 +119,14 @@ describe('openDiff reveal (#271 §6.3)', () => {
     expect(filesCollapsed()).toBe(true);
   });
 
-  // #772: the user picked something else while the diff read its sides.
+  // #772: the user picked something else while the diff read its sides. A file
+  // is in front: with nothing in front, the diff would be on screen, and is
+  // dropped (see the Editor suite).
   it('a diff that loads after a newer intent stays in the background', async () => {
+    useIDEStore.setState({
+      openFiles: [{ id: '/repo/src/f.ts', name: 'f.ts', path: '/repo/src/f.ts' }] as never,
+      activeFileId: '/repo/src/f.ts',
+    });
     railFiles();
     let finishRead!: (value: unknown) => void;
     mockReadFile.mockReturnValueOnce(
