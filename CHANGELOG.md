@@ -177,6 +177,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Switching from one folder to another in the same Firn window no longer stops
+  file watching for the new folder. External changes keep reloading open files,
+  updating the file tree, refreshing Source Control and re-detecting run
+  profiles after a workspace switch. (#778)
+
 - When a file changes above and below your selection, typing after a reload
   now replaces the selected text. Undo keeps earlier edits between the changes
   in the editor and the editable diff pane. For large rewrites, Firn may still
