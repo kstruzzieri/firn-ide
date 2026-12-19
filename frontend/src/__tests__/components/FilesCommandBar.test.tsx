@@ -1,7 +1,13 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { FilesCommandBar } from '../../components/layout/FilesCommandBar';
 import { useIDEStore } from '../../stores/ideStore';
 import type { EditorFile } from '../../stores/ideStore';
+import { ensureEditorFileOpen } from '../../utils/editorNavigation';
+import { ReadFile } from '../../wails/bindings';
+
+jest.mock('../../wails/bindings', () => ({ ReadFile: jest.fn(), WriteFile: jest.fn() }));
+
+const mockReadFile = ReadFile as jest.MockedFunction<typeof ReadFile>;
 
 const file = (id: string, isModified = false): EditorFile => ({
   id,
@@ -27,4 +33,35 @@ it('reports the empty state and collapses the Files panel', () => {
   expect(screen.getByText('no files open')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Collapse Files panel' }));
   expect(useIDEStore.getState().isFilesPanelCollapsed).toBe(true);
+});
+
+// #772: the collapse is the user's newest action, so an open still reading
+// behind it joins as a background tab and does not bring Files back.
+it('keeps Files collapsed when an earlier open lands after the collapse', async () => {
+  let answer!: (value: Awaited<ReturnType<typeof ReadFile>>) => void;
+  mockReadFile.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }) as ReturnType<typeof ReadFile>
+  );
+  render(<FilesCommandBar />);
+  const opening = ensureEditorFileOpen('/repo/x.ts');
+  await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
+
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse Files panel' }));
+  await act(async () => {
+    answer({
+      content: 'x',
+      encoding: 'utf-8',
+      lineEndings: 'LF',
+      size: 1,
+      isBinary: false,
+    } as Awaited<ReturnType<typeof ReadFile>>);
+    await opening;
+  });
+
+  const state = useIDEStore.getState();
+  expect(state.isFilesPanelCollapsed).toBe(true);
+  expect(state.openFiles.map((f) => f.id)).toEqual(['/repo/x.ts']);
+  expect(state.activeFileId).toBeNull();
 });
