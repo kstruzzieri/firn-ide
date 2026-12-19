@@ -2,6 +2,7 @@ import { render, screen, fireEvent, act, createEvent, waitFor } from '@testing-l
 import userEvent from '@testing-library/user-event';
 import { useIDEStore } from '../stores/ideStore';
 import { useGitStore, type DiffSession, type MergeSession } from '../stores/gitStore';
+import { beginEditorIntent } from '../utils/editorIntent';
 import type { workspace } from '../wails/bindings';
 
 jest.mock('../wails/bindings', () => ({
@@ -229,6 +230,56 @@ describe('Editor merge-resolution tab', () => {
 
     await waitFor(() => expect(main).toHaveFocus());
     main.remove();
+  });
+
+  // #772: Finish on the last conflict ends the session only after its write
+  // and stage. The close belongs to the Finish click, so focus comes back for
+  // it alone, and not after a tab the user clicked while staging ran.
+  describe('focus after Finish closes the last merge (#772)', () => {
+    // The real view raises the flag, then calls the store, which takes the
+    // Finish click's ticket before its first await.
+    const finish = () =>
+      act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Start deferred finalize' }));
+        beginEditorIntent();
+      });
+
+    it('restores focus when nothing happened while staging ran', async () => {
+      useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+      useGitStore.setState({ mergeSession, mergeFocused: true });
+      render(<Editor />);
+      await finish();
+
+      act(() => {
+        useGitStore.setState({ mergeSession: null, mergeFocused: false });
+      });
+
+      await waitFor(() => expect(screen.getByRole('tab', { name: /other\.ts/i })).toHaveFocus());
+    });
+
+    it('leaves focus alone after a tab click while staging ran', async () => {
+      useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+      useGitStore.setState({ mergeSession, mergeFocused: true });
+      render(
+        <>
+          <input aria-label="Typing here" />
+          <Editor />
+        </>
+      );
+      await finish();
+      fireEvent.click(screen.getByRole('tab', { name: /other\.ts/i }));
+      const typing = screen.getByRole('textbox', { name: 'Typing here' });
+      typing.focus();
+
+      act(() => {
+        useGitStore.setState({ mergeSession: null, mergeFocused: false });
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+
+      expect(typing).toHaveFocus();
+    });
   });
 
   it('keeps an explicitly focused diff selected when a merge session is installed', () => {
@@ -815,6 +866,24 @@ describe('Editor merge queue hand-off', () => {
       useGitStore.setState({ mergeSession: null, mergeFocused: false });
     });
     act(() => jest.advanceTimersByTime(400));
+    expect(screen.getByTestId('merge-queue-announcement')).toBeEmptyDOMElement();
+  });
+
+  // #772: the announcement describes the merge surface, so it is dropped once
+  // the user picks another tab before it is read out.
+  it('cancels a delayed queue announcement when another tab is picked', () => {
+    jest.useFakeTimers();
+    useIDEStore.setState({ openFiles: [openFile('f1', 'other.ts')], activeFileId: 'f1' });
+    useGitStore.setState({
+      mergeSession,
+      mergeFocused: true,
+      mergeQueueAnnouncement: 'Now resolving clash.go. 1 conflicted file remaining.',
+    });
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /other\.ts/i }));
+    act(() => jest.advanceTimersByTime(400));
+
     expect(screen.getByTestId('merge-queue-announcement')).toBeEmptyDOMElement();
   });
 });

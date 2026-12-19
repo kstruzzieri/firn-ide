@@ -103,6 +103,23 @@ export function Editor() {
   // runs a moment later and yields if the user acted in between (#772).
   const restoreFocusAfterCloseRef = useRef<number | null>(null);
   const [mergeFinalizing, setMergeFinalizing] = useState(false);
+  // The Finish click's ticket while its write and stage run. The session ends
+  // only after them, so a tab the user clicked meanwhile is newer than the
+  // close, not the close itself (#772).
+  const finalizeTicketRef = useRef<number | null>(null);
+  const handleFinalizingChange = useCallback((finalizing: boolean) => {
+    setMergeFinalizing(finalizing);
+    if (finalizing) {
+      // The flag goes up just before the store call that takes the click's
+      // ticket, synchronously before its first await; read it after that call.
+      queueMicrotask(() => {
+        finalizeTicketRef.current = currentEditorTicket();
+      });
+    } else if (useGitStore.getState().mergeSession) {
+      // Refused, failed, or handed off to the next queued file: no close.
+      finalizeTicketRef.current = null;
+    }
+  }, []);
   // State, not a ref: StrictMode replays an editor's mount effects, and the
   // replay must see the request too. The editor hands it back once handled.
   const [fileFocusRequest, setFileFocusRequest] = useState<EditorFocusRequest | null>(null);
@@ -229,7 +246,9 @@ export function Editor() {
   const diffOwner = diffSession ? resolveWorkspace(diffSession.absPath) : null;
   const mergeOwner = mergeSession ? resolveWorkspace(mergeSession.absPath) : null;
 
-  const queueText = mergeSession && !mergeAdvancePending ? queueAnnouncement : '';
+  // It describes the merge surface, so picking another tab before it is read
+  // out drops it (#772).
+  const queueText = showMerge && !mergeAdvancePending ? queueAnnouncement : '';
   const queueAnnouncementRequest = useMemo(() => ({ text: queueText }), [queueText]);
   // The next merge view owns Result focus; publish after its focus change settles.
   const publishedQueueAnnouncement = useLiveAnnouncement(queueAnnouncementRequest, true);
@@ -248,7 +267,8 @@ export function Editor() {
       hadMergeSessionRef.current = false;
     }
     if (had && mergeSession === null && !mergeAdvancePending) {
-      restoreFocusAfterCloseRef.current = currentEditorTicket();
+      restoreFocusAfterCloseRef.current = finalizeTicketRef.current ?? currentEditorTicket();
+      finalizeTicketRef.current = null;
     }
   }, [mergeSession, mergeAdvancePending]);
 
@@ -657,7 +677,7 @@ export function Editor() {
             <MergeResolutionView
               session={mergeSession}
               visible={showMerge}
-              onFinalizingChange={setMergeFinalizing}
+              onFinalizingChange={handleFinalizingChange}
             />
           </div>
         )}
