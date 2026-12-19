@@ -1007,7 +1007,10 @@ export const useGitStore = create<GitStore>()(
           if (!isCurrent()) return false;
           if (!fileStayedStable()) return false;
           // The user's newer action overtook this open while it read: the
-          // session still installs, behind what they picked since.
+          // session still installs, behind what they picked since, unless a
+          // diff is on screen. A diff shown because no file is left gives its
+          // place to any merge session, so there the open is dropped, as an
+          // overtaken diff open is.
           const focused = isEditorIntentCurrent(intent);
           const focus = focused ? { diffFocused: false, mergeFocused: true } : {};
           if (!state.stages.base && !state.stages.ours && !state.stages.theirs) {
@@ -1023,6 +1026,7 @@ export const useGitStore = create<GitStore>()(
               );
             return false;
           }
+          if (!focused && diffInFront(get())) return false;
 
           const base = {
             path,

@@ -46,7 +46,7 @@ import {
 } from '../wails/bindings';
 import type { git } from '../wails/bindings';
 import { CancellablePromise } from '../wails/runtime';
-import { useGitStore } from './gitStore';
+import { useGitStore, type DiffSession } from './gitStore';
 import { useIDEStore, type EditorFile } from './ideStore';
 import { writeFileSerialized } from '../utils/fileWrites';
 import { beginEditorIntent, isEditorIntentCurrent } from '../utils/editorIntent';
@@ -505,6 +505,33 @@ describe('openMergeResolution', () => {
     expect(await open).toBe(false);
     expect(useGitStore.getState().mergeSession).toBeNull();
     expect(useIDEStore.getState().toast?.message).toMatch(/changed|try again/i);
+  });
+
+  // #772: with no file left to show, the editor shows the diff in its place,
+  // and a merge session would take that place. An open the user overtook while
+  // it read must not do that when it lands.
+  it('drops an overtaken open while the diff is shown in place of a closed file', async () => {
+    useIDEStore.setState({
+      openFiles: [openFile({ id: 'f2', name: 'x.ts', path: '/repo/x.ts' })],
+      activeFileId: 'f2',
+    });
+    useGitStore.setState({
+      diffSession: { path: 'x.ts', absPath: '/repo/x.ts' } as DiffSession,
+      diffFocused: false,
+    });
+    const read = deferred<git.ConflictState>();
+    mockState.mockReturnValueOnce(read.promise);
+
+    const open = useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
+    // Closing the tab in front is the user's newer action, and leaves the diff shown.
+    beginEditorIntent();
+    useIDEStore.getState().closeFile('f2');
+    read.resolve(conflictState());
+
+    expect(await open).toBe(false);
+    expect(useGitStore.getState().mergeSession).toBeNull();
+    expect(useGitStore.getState().diffSession?.path).toBe('x.ts');
+    expect(useIDEStore.getState().activeFileId).toBeNull();
   });
 });
 
