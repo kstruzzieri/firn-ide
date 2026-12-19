@@ -304,6 +304,13 @@ async function restoreWorkspaceState(
 
       for (const fileState of state.editor.openFiles) {
         if (signal.aborted) return;
+        // Already opened by the user: theirs, not read again, so closing it
+        // during what would have been its read cannot bring it back.
+        if (
+          useIDEStore.getState().openFiles.some((f) => pathsReferToSameFile(f.id, fileState.path))
+        ) {
+          continue;
+        }
         try {
           const fileContent = await ReadFile(fileState.path);
           if (signal.aborted) return;

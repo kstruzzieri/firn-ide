@@ -1138,6 +1138,45 @@ describe('useWorkspacePersistence', () => {
       expect(useIDEStore.getState().activeFileId).toBe('c:/ws/a.ts');
     });
 
+    // Reading it anyway would add it back if the user closed it during the read.
+    it('restore does not read a file the user opened before it got there', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/a.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }, { path: '/ws/c.ts' }])
+      );
+      const answers = new Map<string, () => void>();
+      mockReadFile.mockImplementation(
+        (path: string) =>
+          new Promise((resolve) => answers.set(path, () => resolve(readResult(path))))
+      );
+      const answer = (path: string) => act(async () => answers.get(path)?.());
+
+      startRestore();
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledWith('/ws/a.ts'));
+      act(() => {
+        recordFilePick(beginEditorIntent(), '/ws/b.ts');
+        useIDEStore.getState().openFile({
+          id: '/ws/b.ts',
+          name: 'b.ts',
+          path: '/ws/b.ts',
+          content: 'mine',
+          isModified: false,
+          language: 'typescript',
+          encoding: 'utf-8',
+          lineEndings: 'LF',
+        });
+      });
+      await answer('/ws/a.ts');
+      await waitFor(() => expect(mockReadFile).toHaveBeenCalledTimes(2));
+      expect(mockReadFile).not.toHaveBeenCalledWith('/ws/b.ts');
+
+      act(() => useIDEStore.getState().closeFile('/ws/b.ts'));
+      await answer('/ws/b.ts');
+      await answer('/ws/c.ts');
+      await restoreDone();
+
+      expect(openIds()).toEqual(['/ws/a.ts', '/ws/c.ts']);
+    });
+
     it('a Files reveal during the state read survives the saved layout', async () => {
       let answerLoad!: (state: unknown) => void;
       mockLoadWorkspaceState.mockReturnValueOnce(
