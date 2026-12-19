@@ -53,6 +53,28 @@ describe('reconcileDoc', () => {
     view.destroy();
   });
 
+  it('does not split UTF-16 surrogate pairs when trimming hunk boundaries', () => {
+    // Shared high surrogate (\uD83D): 😀 (\uD83D\uDE00) -> 😇 (\uD83D\uDE07).
+    const view = makeView('x');
+    view.dispatch({ changes: { from: 1, insert: '😀' }, userEvent: 'input.type' });
+    const update = jest.spyOn(view, 'update');
+    reconcileDoc(view, 'x😇');
+    expect(changesIn(update.mock.calls[0][0][0])).toEqual([{ from: 1, to: 3, insert: '😇' }]);
+    undo(view);
+    expect(view.state.doc.toString()).toBe('x😇');
+    view.destroy();
+
+    // Shared low surrogate (\uDC00): \uD83D\uDC00 -> \uD83E\uDC00.
+    const view2 = makeView('\uD83D\uDC00');
+    const update2 = jest.spyOn(view2, 'update');
+    reconcileDoc(view2, '\uD83E\uDC00');
+    expect(changesIn(update2.mock.calls[0][0][0])).toEqual([
+      { from: 0, to: 2, insert: '\uD83E\uDC00' },
+    ]);
+    expect(view2.state.doc.toString()).toBe('\uD83E\uDC00');
+    view2.destroy();
+  });
+
   it('preserves selection and undo beside a change on the same line', () => {
     const view = makeView('alpha beta');
     view.dispatch({ changes: { from: 5, insert: '!' }, userEvent: 'input.type' });

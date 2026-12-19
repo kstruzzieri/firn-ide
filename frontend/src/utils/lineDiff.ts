@@ -26,7 +26,8 @@ export function splitLines(text: string): string[] {
 }
 
 // Shared byte budget for the Myers working array and all retained Int32Array
-// snapshots. The depth limit separately bounds work on dissimilar inputs.
+// snapshots (bounds depth to 1,446 at 16 MiB). MAX_MYERS_D caps depth if a
+// caller supplies a larger budget.
 const MAX_TRACE_BYTES = 16 * 1024 * 1024;
 const MAX_MYERS_D = 2000;
 
@@ -118,15 +119,23 @@ function slideHunkDown(a: string[], b: string[], h: LineHunk): LineHunk {
 }
 
 function myersTrace(a: string[], b: string[], maxTraceBytes: number): Int32Array[] | null {
+  if (!(maxTraceBytes > 0)) return null;
   const n = a.length;
   const m = b.length;
-  // Only diagonals -D..D are reachable. Reserve one row for the working
-  // array and one snapshot per depth, including depth zero, before allocating.
-  const offset = Math.min(n + m, MAX_MYERS_D);
+  // Only diagonals -D..D are reachable up to depth D. Size the row width to
+  // the largest depth D <= min(n + m, MAX_MYERS_D) whose working array plus
+  // D + 1 snapshots fit within maxTraceBytes before allocating.
+  const cap = Math.min(n + m, MAX_MYERS_D);
+  const bytesForDepth = (d: number) => (d + 2) * (2 * d + 1) * Int32Array.BYTES_PER_ELEMENT;
+  const ints = Math.floor(maxTraceBytes / Int32Array.BYTES_PER_ELEMENT);
+  let max = Math.min(cap, Math.floor((-5 + Math.sqrt(9 + 8 * ints)) / 4));
+  while (max > 0 && bytesForDepth(max) > maxTraceBytes) max--;
+  while (max < cap && bytesForDepth(max + 1) <= maxTraceBytes) max++;
+  // diffSequences already handled equal inputs, so a valid trace needs d >= 1
+  // (which also keeps offset + 1 in bounds at d = 0).
+  if (max < 1) return null;
+  const offset = max;
   const width = 2 * offset + 1;
-  const rows = Math.floor(maxTraceBytes / (width * Int32Array.BYTES_PER_ELEMENT));
-  const max = Math.min(offset, rows - 2);
-  if (max < 0) return null;
   const v = new Int32Array(width);
   const trace: Int32Array[] = [];
 

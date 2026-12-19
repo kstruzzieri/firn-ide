@@ -26,17 +26,25 @@ describe('Myers trace budget', () => {
     try {
       const a = ['old', 'middle', 'end'];
       const b = ['new', 'middle', 'END'];
-      const row = (2 * (a.length + b.length) + 1) * original.BYTES_PER_ELEMENT;
-      for (const limit of [row - 1, row * 3]) {
+      const bytesForDepth = (d: number) => (d + 2) * (2 * d + 1) * original.BYTES_PER_ELEMENT;
+      for (const limit of [0, bytesForDepth(1) - 1]) {
+        bytes = 0;
+        const hunks = diffSequences(a, b, limit);
+        expect(bytes).toBe(0);
+        expect(hunks).toEqual([{ fromA: 0, toA: 3, fromB: 0, toB: 3 }]);
+      }
+      for (const limit of [bytesForDepth(1), bytesForDepth(3)]) {
         bytes = 0;
         const hunks = diffSequences(a, b, limit);
         expect(bytes).toBeLessThanOrEqual(limit);
         expect(hunks).toEqual([{ fromA: 0, toA: 3, fromB: 0, toB: 3 }]);
       }
       bytes = 0;
-      // Four edits need the working array plus snapshots at depths 0..4.
-      const hunks = diffSequences(a, b, row * 6);
-      expect(bytes).toBeLessThanOrEqual(row * 6);
+      // Four edits need the working array plus snapshots at depths 0..4 with
+      // width 2*4+1 (tighter than sizing rows to n + m).
+      const exactBudget = bytesForDepth(4);
+      const hunks = diffSequences(a, b, exactBudget);
+      expect(bytes).toBeLessThanOrEqual(exactBudget);
       expect(hunks).toHaveLength(2);
 
       const large = Array.from({ length: 5000 }, (_, i) => String(i));
@@ -45,6 +53,19 @@ describe('Myers trace budget', () => {
       const coarse = diffSequences(large, rewrite, 64 * 1024);
       expect(bytes).toBeLessThanOrEqual(64 * 1024);
       expect(coarse).toEqual([{ fromA: 0, toA: 5000, fromB: 0, toB: 5000 }]);
+
+      // With row width sized to the reachable depth, 1,200 edits across a large
+      // file (beyond the old 1,046 cap) still fit inside the default 16 MiB budget.
+      const mediumRewrite = large.map((line, i) =>
+        i < 300 || i >= 4700 ? 'changed' + line : line
+      );
+      bytes = 0;
+      const exactMedium = diffSequences(large, mediumRewrite);
+      expect(bytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+      expect(exactMedium).toEqual([
+        { fromA: 0, toA: 300, fromB: 0, toB: 300 },
+        { fromA: 4700, toA: 5000, fromB: 4700, toB: 5000 },
+      ]);
     } finally {
       globalThis.Int32Array = original;
     }

@@ -14,6 +14,9 @@ function linesWithOffsets(text: string) {
   return { lines, offsets };
 }
 
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
 /** Apply external edits together, preserving history in the unchanged gaps. */
 export function reconcileDoc(view: EditorView, content: string, maxTraceBytes?: number): void {
   // The document keeps every line break as \n, so a file saved with \r\n or \r
@@ -27,8 +30,10 @@ export function reconcileDoc(view: EditorView, content: string, maxTraceBytes?: 
   const hunks = diffSequences(a.lines, b.lines, maxTraceBytes);
   const changes = view.state.changes(
     hunks.map(({ fromA, toA, fromB, toB }) => {
-      let from = a.offsets[fromA];
-      let to = a.offsets[toA];
+      const hunkFrom = a.offsets[fromA];
+      const hunkTo = a.offsets[toA];
+      let from = hunkFrom;
+      let to = hunkTo;
       let start = b.offsets[fromB];
       let end = b.offsets[toB];
       // Preserve selection and undo beside an edit on the same line.
@@ -36,9 +41,19 @@ export function reconcileDoc(view: EditorView, content: string, maxTraceBytes?: 
         from++;
         start++;
       }
+      // Do not split a UTF-16 surrogate pair when two code points share a high surrogate.
+      if (from > hunkFrom && isHighSurrogate(cur.charCodeAt(from - 1))) {
+        from--;
+        start--;
+      }
       while (to > from && end > start && cur[to - 1] === nextContent[end - 1]) {
         to--;
         end--;
+      }
+      // Do not split a UTF-16 surrogate pair when two code points share a low surrogate.
+      if (to < hunkTo && isLowSurrogate(cur.charCodeAt(to))) {
+        to++;
+        end++;
       }
       return { from, to, insert: nextContent.slice(start, end) };
     })
