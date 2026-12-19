@@ -185,10 +185,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   something else still opens its file, but as a tab in the background, and no
   longer switches the tab, scrolls, reveals Files or takes keyboard focus. A
   slower diff that finishes while another diff is in front no longer replaces
-  it. A late Go to Definition that is still your newest action switches and
+  it, and a diff you closed stays closed when an update to it finishes later.
+  A late Go to Definition that is still your newest action switches and
   scrolls, but leaves keyboard focus where you moved it, for example in the
-  terminal. A file read that was still pending when you opened another folder,
-  or reopened this one, no longer opens a tab afterwards. (#772)
+  terminal. Bringing the Files column back for an open no longer moves
+  keyboard focus out of a control outside it, such as the search box, and
+  finishing the last merge conflict no longer takes focus from a tab you
+  clicked while it was being staged. If you switch to another tab right after
+  finishing a merge file, a screen reader no longer announces the next one. A
+  file read that was still pending when you opened another folder, or
+  reopened this one, no longer opens a tab afterwards. (#772)
 
 - Reopening a workspace brings its tabs back in the background while their
   files are read. A tab you pick meanwhile stays picked, and a diff, merge or
