@@ -25,12 +25,12 @@ export function splitLines(text: string): string[] {
   return lines;
 }
 
-/**
- * Myers O(ND) diff over lines, returning maximal change hunks. The 1MB backend
- * cap bounds N (sequence length) but not D (edit distance); MAX_MYERS_D bounds
- * the other axis, degrading a near-total rewrite to one coarse whole-file hunk
- * instead of allocating O(D*(N+M)) trace memory on every keystroke.
- */
+// Shared byte budget for the Myers working array and all retained Int32Array
+// snapshots (bounds depth to 1,446 at 16 MiB). MAX_MYERS_D caps depth if a
+// caller supplies a larger budget.
+const MAX_TRACE_BYTES = 16 * 1024 * 1024;
+const MAX_MYERS_D = 2000;
+
 export function diffLines(baseline: string, current: string): LineHunk[] {
   return diffSequences(splitLines(baseline), splitLines(current));
 }
@@ -39,7 +39,11 @@ export function diffLines(baseline: string, current: string): LineHunk[] {
  * Myers diff over two token sequences (lines or characters), returning change
  * hunks with 0-based ranges into each side.
  */
-export function diffSequences(a: string[], b: string[]): LineHunk[] {
+export function diffSequences(
+  a: string[],
+  b: string[],
+  maxTraceBytes = MAX_TRACE_BYTES
+): LineHunk[] {
   const n = a.length;
   const m = b.length;
 
@@ -56,9 +60,9 @@ export function diffSequences(a: string[], b: string[]): LineHunk[] {
 
   const subA = a.slice(start, endA);
   const subB = b.slice(start, endB);
-  const trace = myersTrace(subA, subB);
+  const trace = myersTrace(subA, subB, maxTraceBytes);
   if (trace === null) {
-    // Edit distance exceeded MAX_MYERS_D: degrade to one coarse hunk covering
+    // Depth or memory limit reached: degrade to one coarse hunk covering
     // everything between the common prefix and suffix.
     return [{ fromA: start, toA: endA, fromB: start, toB: endB }];
   }
@@ -114,20 +118,25 @@ function slideHunkDown(a: string[], b: string[], h: LineHunk): LineHunk {
   return h;
 }
 
-/** Bound on the Myers search depth (= edit distance): the trace stores one
- * O(N+M) snapshot per depth step, so an unbounded D on a near-total rewrite of
- * a large file balloons to gigabytes. Past this, callers fall back to a single
- * coarse hunk. Ordinary editing sits far below it. */
-const MAX_MYERS_D = 2000;
-
-/** Returns the Myers trace, or null when the edit distance exceeds
- * MAX_MYERS_D and the caller should degrade to a whole-range hunk. */
-function myersTrace(a: string[], b: string[]): Int32Array[] | null {
+function myersTrace(a: string[], b: string[], maxTraceBytes: number): Int32Array[] | null {
+  if (!(maxTraceBytes > 0)) return null;
   const n = a.length;
   const m = b.length;
-  const max = Math.min(n + m, MAX_MYERS_D);
-  const offset = n + m;
-  const v = new Int32Array(2 * (n + m) + 1);
+  // Only diagonals -D..D are reachable up to depth D. Size the row width to
+  // the largest depth D <= min(n + m, MAX_MYERS_D) whose working array plus
+  // D + 1 snapshots fit within maxTraceBytes before allocating.
+  const cap = Math.min(n + m, MAX_MYERS_D);
+  const bytesForDepth = (d: number) => (d + 2) * (2 * d + 1) * Int32Array.BYTES_PER_ELEMENT;
+  const ints = Math.floor(maxTraceBytes / Int32Array.BYTES_PER_ELEMENT);
+  let max = Math.min(cap, Math.floor((-5 + Math.sqrt(9 + 8 * ints)) / 4));
+  while (max > 0 && bytesForDepth(max) > maxTraceBytes) max--;
+  while (max < cap && bytesForDepth(max + 1) <= maxTraceBytes) max++;
+  // diffSequences already handled equal inputs, so a valid trace needs d >= 1
+  // (which also keeps offset + 1 in bounds at d = 0).
+  if (max < 1) return null;
+  const offset = max;
+  const width = 2 * offset + 1;
+  const v = new Int32Array(width);
   const trace: Int32Array[] = [];
 
   for (let d = 0; d <= max; d++) {
@@ -145,24 +154,21 @@ function myersTrace(a: string[], b: string[]): Int32Array[] | null {
         y++;
       }
       v[offset + k] = x;
-      if (x >= n && y >= m) {
-        trace.push(v.slice());
-        return trace;
-      }
+      if (x >= n && y >= m) return trace;
     }
   }
   return null;
 }
 
 function backtrackHunks(trace: Int32Array[], a: string[], b: string[]): LineHunk[] {
-  const offset = a.length + b.length;
+  const offset = (trace[0].length - 1) / 2;
   let x = a.length;
   let y = b.length;
   // Collect edit points (deleted a-lines, inserted b-lines) walking backwards.
   const deletedA = new Set<number>();
   const insertedB = new Set<number>();
 
-  for (let d = trace.length - 2; d >= 0 && (x > 0 || y > 0); d--) {
+  for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d--) {
     const v = trace[d];
     const k = x - y;
     let prevK: number;
