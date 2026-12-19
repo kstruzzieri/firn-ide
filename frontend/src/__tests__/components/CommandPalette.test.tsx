@@ -377,3 +377,28 @@ test('runs a command with focus already restored to where it was', async () => {
   expect(focusedWhenRun).toBe(opener);
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+test.each(['display', 'hidden', 'inert', 'disabled'])(
+  'falls back to main when the opener is unavailable (%s)',
+  async (reason) => {
+    const opener = document.createElement('button');
+    const wrapper = document.createElement('div');
+    const main = document.createElement('main');
+    main.id = 'main-content';
+    main.tabIndex = -1;
+    wrapper.append(opener);
+    document.body.append(wrapper, main);
+    try {
+      opener.focus();
+      const { rerender } = renderPalette();
+      await waitFor(() => expect(screen.getByRole('combobox')).toHaveFocus());
+      if (reason === 'display') wrapper.style.display = 'none';
+      else if (reason === 'disabled') opener.disabled = true;
+      else wrapper.setAttribute(reason, '');
+      rerender(<CommandPalette open={false} commands={commands} onClose={jest.fn()} />);
+      expect(main).toHaveFocus();
+    } finally {
+      wrapper.remove();
+      main.remove();
+    }
+  }
+);
