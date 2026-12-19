@@ -760,11 +760,12 @@ export const useGitStore = create<GitStore>()(
         const intent = focus ? beginEditorIntent() : null;
         const requestRevision = ++diffRequestRevision;
         const untracked = classifyChange(change).untracked;
-        // A refresh only updates the diff that is open. Once that diff is
+        // A refresh updates the diff open when it started. Once that diff is
         // closed, its result would bring it back (#772). Closing does not bump
         // the revision instead: a background close is no action, and must not
         // cancel a diff the user clicked just before it.
-        const refreshOfClosedDiff = () => intent === null && get().diffSession === null;
+        const refreshed = intent === null ? get().diffSession : null;
+        const refreshOfClosedDiff = () => refreshed !== null && get().diffSession === null;
         if (focus) userDiffRequestsInFlight++;
 
         try {
