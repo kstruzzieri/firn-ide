@@ -189,7 +189,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A late Go to Definition that is still your newest action switches and
   scrolls, but leaves keyboard focus where you moved it, for example in the
   terminal. Bringing the Files column back for an open no longer moves
-  keyboard focus out of a control outside it, such as the search box, and
+  keyboard focus out of the control you are in, such as the search box or
+  the Golem message box, and
   finishing the last merge conflict no longer takes focus from a tab you
   clicked while it was being staged. If you switch to another tab right after
   finishing a merge file, a screen reader no longer announces the next one. A
