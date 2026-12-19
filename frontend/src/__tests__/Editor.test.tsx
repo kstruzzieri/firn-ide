@@ -1338,7 +1338,9 @@ describe('an overtaken diff open and the fallback (#772)', () => {
     });
   });
 
-  afterEach(() => useGitStore.setState({ root: null, status: null }));
+  afterEach(() => {
+    act(() => useGitStore.setState({ root: null, status: null }));
+  });
 
   /** A Source Control row click whose index read waits for the returned call. */
   const startSlowDiff = (path: string) => {
