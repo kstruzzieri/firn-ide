@@ -21,10 +21,7 @@ describe('menu Undo and Redo go to the focused editor', () => {
     view.contentDOM.dispatchEvent(event);
     return event;
   };
-  const focus = (view: EditorView) => {
-    jest.spyOn(view, 'hasFocus', 'get').mockReturnValue(true);
-    view.contentDOM.focus();
-  };
+  const focus = (view: EditorView) => view.contentDOM.focus();
 
   beforeEach(() => {
     hidden = make('hidden');
@@ -61,6 +58,15 @@ describe('menu Undo and Redo go to the focused editor', () => {
     expect(event.defaultPrevented).toBe(true);
     expect(hidden.state.doc.toString()).toBe('hiddenQ');
     expect(front.state.doc.toString()).toBe('front7');
+  });
+
+  it('the editor holding the cursor undoes even while the window reports no focus', () => {
+    focus(front);
+    jest.spyOn(document, 'hasFocus').mockReturnValue(false);
+    expect(front.hasFocus).toBe(false);
+    menu(front, 'historyUndo');
+    expect(front.state.doc.toString()).toBe('front');
+    expect(hidden.state.doc.toString()).toBe('hiddenQ');
   });
 
   it('the focused editor still undoes its own typing', () => {

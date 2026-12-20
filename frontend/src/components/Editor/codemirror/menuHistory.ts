@@ -9,10 +9,12 @@ import { EditorView } from '@codemirror/view';
  * view that element can be a hidden editor. `history()` would then undo there
  * and autosave would write a file the user is not looking at (#784).
  *
- * Only the focused editor acts on these events. Any other view cancels the
- * event and hands the command to the focused editor, or drops it when no
- * editor has focus. Keyboard Cmd+Z never gets here: the keymap handles it in
- * the focused view first.
+ * Only the editor holding the page's focus acts on these events. Any other
+ * view cancels the event and hands the command to that editor, or drops it
+ * when no editor has focus. This compares document.activeElement rather than
+ * view.hasFocus, which is also false whenever the window itself is inactive.
+ * Keyboard Cmd+Z never gets here: the keymap handles it in the focused view
+ * first.
  */
 export function focusedMenuHistory(): Extension {
   return Prec.highest(
@@ -24,10 +26,11 @@ export function focusedMenuHistory(): Extension {
             : event.inputType === 'historyRedo'
               ? redo
               : null;
-        if (!command || view.hasFocus) return false;
-        event.preventDefault();
+        if (!command) return false;
         const focused = focusedEditor();
-        if (focused && focused !== view) command(focused);
+        if (focused === view) return false;
+        event.preventDefault();
+        if (focused) command(focused);
         return true;
       },
     })
