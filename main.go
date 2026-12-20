@@ -57,6 +57,16 @@ func (a *App) menuEvent(event string) {
 	a.emit(event, nil)
 }
 
+// editEvent hands Edit > Undo or Redo to the window the user is in, and only
+// to it (#786). Unlike menuEvent it raises nothing: Undo in the undocked Golem
+// window's message box acts there. The page decides what to undo from its own
+// focus; with no Firn window in front the event goes nowhere.
+func editEvent(to application.Window, event string) {
+	if to = asLiveWindow(to); to != nil {
+		to.DispatchWailsEvent(&application.CustomEvent{Name: event})
+	}
+}
+
 func buildAppMenu(app *App, wapp *application.App) *application.Menu {
 	menu := wapp.Menu.New()
 
@@ -66,7 +76,29 @@ func buildAppMenu(app *App, wapp *application.App) *application.Menu {
 	// Other platforms handle clipboard natively and need no menu entry.
 	if goruntime.GOOS == "darwin" {
 		menu.AddRole(application.AppMenu)
-		menu.AddRole(application.EditMenu)
+
+		// The Edit role's Undo and Redo send WebKit's undo:/redo:, which keeps
+		// one undo list for the whole page and can replay typing in a hidden
+		// editor, or spend its entry when that is refused (#784, #786). So
+		// those two are Firn's own; everything else is the role's items, in
+		// its order. An editor takes Cmd+Z itself; elsewhere the key reaches
+		// these items.
+		edit := menu.AddSubmenu("Edit")
+		edit.Add("Undo").SetAccelerator("CmdOrCtrl+z").OnClick(func(_ *application.Context) {
+			editEvent(wapp.Window.Current(), "edit:undo")
+		})
+		edit.Add("Redo").SetAccelerator("CmdOrCtrl+Shift+z").OnClick(func(_ *application.Context) {
+			editEvent(wapp.Window.Current(), "edit:redo")
+		})
+		edit.AddSeparator()
+		for _, role := range []application.Role{
+			application.Cut, application.Copy, application.Paste,
+			application.PasteAndMatchStyle, application.Delete, application.SelectAll,
+		} {
+			edit.AddRole(role)
+		}
+		edit.AddSeparator()
+		edit.AddRole(application.SpeechMenu)
 	}
 
 	navigateMenu := menu.AddSubmenu("Navigate")
