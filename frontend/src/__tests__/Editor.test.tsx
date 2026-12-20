@@ -57,12 +57,12 @@ jest.mock('../components/Editor/CodeMirrorEditor', () => {
     }: {
       fileId: string;
       onCursorChange: (id: string, line: number, column: number) => void;
-      onScrollChange: (id: string, top: number) => void;
+      onScrollChange: (id: string, place: { scrollTop: number; topLine: number }) => void;
     }) =>
       mockReact.createElement('div', {
         'data-testid': 'codemirror-mock',
         onClick: () => onCursorChange(fileId, 4, 2),
-        onScroll: () => onScrollChange(fileId, 120),
+        onScroll: () => onScrollChange(fileId, { scrollTop: 120, topLine: 7 }),
       }),
   };
 });
@@ -236,7 +236,9 @@ describe('Editor file panes', () => {
     fireEvent.click(first);
     fireEvent.scroll(first);
     expect(useIDEStore.getState().cursorPositions).toEqual({ [a.id]: { line: 4, column: 2 } });
-    expect(useIDEStore.getState().scrollPositions).toEqual({ [a.id]: 120 });
+    expect(useIDEStore.getState().scrollPositions).toEqual({
+      [a.id]: { scrollTop: 120, topLine: 7 },
+    });
     expect(useIDEStore.getState().cursorPosition).toEqual(current);
 
     act(() => useIDEStore.getState().setActiveFile(a.id));

@@ -80,12 +80,20 @@ export class Explorer {
 
 /**
  * FileState captures per-file cursor and scroll position.
+ * 
+ * A file reopens with TopLine and TopColumn (1-based), its first visible
+ * character, at the top, scrolled sideways by ScrollLeft pixels. ScrollTop, in
+ * pixels, is still written for older builds. A file saved before TopLine
+ * existed has only ScrollTop (TopLine 0).
  */
 export class FileState {
     "path": string;
     "cursorLine": number;
     "cursorColumn": number;
     "scrollTop": number;
+    "topLine"?: number;
+    "topColumn"?: number;
+    "scrollLeft"?: number;
 
     /** Creates a new FileState instance. */
     constructor($$source: Partial<FileState> = {}) {

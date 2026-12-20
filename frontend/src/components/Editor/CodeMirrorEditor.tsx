@@ -30,11 +30,11 @@ import {
   updateEditorDiagnostics,
   setGitBaseline,
 } from './codemirror';
-import { useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
+import { useEditorWordWrap, useIDEStore, type EditorScrollPlace } from '../../stores/ideStore';
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
 import { isNavigationCurrent } from './applyNavigation';
 import { editorPlace } from './editorPlace';
-import { editorViewport } from './editorViewport';
+import { editorViewport, viewportHooks } from './editorViewport';
 import { filePathToURI } from '../../utils/lspUri';
 import { editorIntentMayTakeFocus, type EditorIntent } from '../../utils/editorIntent';
 import { lspFamilyForFile } from '../../utils/lspLanguageId';
@@ -76,8 +76,8 @@ interface CodeMirrorEditorProps {
   onFocus?: () => void;
   /** Callback when editor is blurred */
   onBlur?: () => void;
-  /** Callback when scroll position changes */
-  onScrollChange?: (fileId: string, scrollTop: number) => void;
+  /** Callback when the place the file is scrolled to changes */
+  onScrollChange?: (fileId: string, place: EditorScrollPlace) => void;
   onFocusLost?: (fileId: string) => void;
   /** HEAD content for the git change gutter; null renders no markers. */
   gitBaseline?: string | null;
@@ -155,6 +155,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
         doc: content,
         extensions: [
           place.extensions,
+          viewportHooks(() => viewport.current),
           createEditorExtensions({
             filename,
             filePath: fileId,
@@ -190,8 +191,8 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
       scrollTo: jump || previous?.savedScrollPending ? undefined : previous?.snapshot,
     });
     editorRef.current = view;
-    const scroll = editorViewport(view, fileId, (top) =>
-      callbacks.current.onScrollChange?.(fileId, top)
+    const scroll = editorViewport(view, fileId, (next) =>
+      callbacks.current.onScrollChange?.(fileId, next)
     );
     viewport.current = scroll;
     if (shown) {

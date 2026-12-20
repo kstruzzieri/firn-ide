@@ -327,7 +327,7 @@ describe('useWorkspacePersistence', () => {
       ],
       activeFileId: '/workspace/new-workspace/main.ts',
       cursorPosition: { line: 9, column: 4 },
-      scrollPositions: { '/workspace/new-workspace/main.ts': 48 },
+      scrollPositions: { '/workspace/new-workspace/main.ts': { scrollTop: 48 } },
       cursorPositions: { '/workspace/new-workspace/main.ts': { line: 9, column: 4 } },
     });
 
@@ -909,6 +909,9 @@ describe('useWorkspacePersistence', () => {
     type SavedTab = {
       path: string;
       scrollTop?: number;
+      topLine?: number;
+      topColumn?: number;
+      scrollLeft?: number;
       cursorLine?: number;
       cursorColumn?: number;
     };
@@ -976,7 +979,8 @@ describe('useWorkspacePersistence', () => {
         const a = state.openFiles.find((f) => f.path === '/ws/a.ts');
         if (
           a &&
-          (state.scrollPositions[a.id] !== 325 || state.cursorPositions[a.id]?.line !== 12)
+          (state.scrollPositions[a.id]?.scrollTop !== 325 ||
+            state.cursorPositions[a.id]?.line !== 12)
         ) {
           withoutPlace.push(a.id);
         }
@@ -987,7 +991,7 @@ describe('useWorkspacePersistence', () => {
       await act(async () => {});
       // a.ts is a tab already, with its saved place, but not shown yet.
       expect(openIds()).toEqual(['/ws/a.ts']);
-      expect(useIDEStore.getState().scrollPositions['/ws/a.ts']).toBe(325);
+      expect(useIDEStore.getState().scrollPositions['/ws/a.ts']).toEqual({ scrollTop: 325 });
       expect(useIDEStore.getState().cursorPositions['/ws/a.ts']).toEqual({ line: 12, column: 4 });
       expect(useIDEStore.getState().activeFileId).toBeNull();
 
@@ -998,6 +1002,71 @@ describe('useWorkspacePersistence', () => {
       expect(openIds()).toEqual(['/ws/a.ts', '/ws/b.ts']);
       expect(useIDEStore.getState().activeFileId).toBe('/ws/b.ts');
       expect(withoutPlace).toEqual([]);
+    });
+
+    // Pixels point into estimated line heights until the lines are drawn, so a
+    // wrapped file reopened from them lands lines away (#772). A file saved
+    // before the character place existed has pixels only.
+    it('restores each place by its first visible character, or by pixels when that is all it has', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/a.ts', [
+          { path: '/ws/a.ts', scrollTop: 9000, topLine: 412, topColumn: 361 },
+          { path: '/ws/b.ts', scrollTop: 2700, topLine: 151, topColumn: 1, scrollLeft: 240 },
+          { path: '/ws/c.ts', scrollTop: 325 },
+          { path: '/ws/d.ts' },
+        ])
+      );
+      mockReadFile.mockImplementation((path: string) => Promise.resolve(readResult(path)));
+
+      startRestore();
+      await restoreDone();
+
+      expect(useIDEStore.getState().scrollPositions).toEqual({
+        '/ws/a.ts': { scrollTop: 9000, topLine: 412, topColumn: 361, scrollLeft: 0 },
+        '/ws/b.ts': { scrollTop: 2700, topLine: 151, topColumn: 1, scrollLeft: 240 },
+        '/ws/c.ts': { scrollTop: 325 },
+      });
+    });
+
+    it('saves each place by its first visible character next to the pixels older builds read', async () => {
+      mockLoadWorkspaceState.mockResolvedValueOnce(
+        savedSession('/ws/a.ts', [{ path: '/ws/a.ts' }, { path: '/ws/b.ts' }])
+      );
+      mockReadFile.mockImplementation((path: string) => Promise.resolve(readResult(path)));
+      startRestore();
+      await restoreDone();
+
+      jest.useFakeTimers();
+      try {
+        act(() =>
+          useIDEStore.getState().setScrollPosition('/ws/a.ts', {
+            scrollTop: 2700,
+            topLine: 151,
+            topColumn: 1,
+            scrollLeft: 240,
+          })
+        );
+        act(() => {
+          jest.advanceTimersByTime(2000);
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+      await waitFor(() => expect(mockSaveWorkspaceState).toHaveBeenCalled());
+
+      const saved = lastSavedWorkspaceState as { editor: { openFiles: unknown[] } };
+      expect(saved.editor.openFiles).toEqual([
+        {
+          path: '/ws/a.ts',
+          cursorLine: 1,
+          cursorColumn: 1,
+          scrollTop: 2700,
+          topLine: 151,
+          topColumn: 1,
+          scrollLeft: 240,
+        },
+        { path: '/ws/b.ts', cursorLine: 1, cursorColumn: 1, scrollTop: 0 },
+      ]);
     });
 
     it('keeps a tab closed that the user closed while the restore was still reading', async () => {

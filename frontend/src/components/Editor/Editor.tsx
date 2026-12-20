@@ -25,6 +25,7 @@ import {
   useRecentWorkspaces,
   useWorkspace,
   useWorkspaces,
+  type EditorScrollPlace,
 } from '../../stores/ideStore';
 import { FileIcon } from '../FileExplorer/FileIcon';
 import { ChevronRightIcon, FolderOutlineIcon, GitBranchIcon, SettingsIcon } from '../icons';
@@ -249,7 +250,7 @@ export function Editor({ filesVisible = true }: { filesVisible?: boolean }) {
     [setCursorPosition, setFileCursorPosition]
   );
   const handleScrollChange = useCallback(
-    (fileId: string, scrollTop: number) => setScrollPosition(fileId, scrollTop),
+    (fileId: string, place: EditorScrollPlace) => setScrollPosition(fileId, place),
     [setScrollPosition]
   );
   const filesVisibleRef = useRef(filesVisible);

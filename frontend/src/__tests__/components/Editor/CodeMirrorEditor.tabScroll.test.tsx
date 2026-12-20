@@ -1,4 +1,5 @@
 import { render, fireEvent, act } from '@testing-library/react';
+import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { wordWrapCompartment } from '../../../components/Editor/codemirror/extensions';
 import { beginEditorIntent } from '../../../utils/editorIntent';
@@ -380,6 +381,21 @@ describe('the first visible character after a hidden change', () => {
     });
   });
 
+  // Wrapped text reflows without a scroll event, so what is at the top can
+  // change while the offsets stay put.
+  it('a visible width change saves the new first visible character', () => {
+    const { a, box, pos } = open();
+    pos.mockReturnValue(initial + 8);
+    box.width -= 100;
+    a.requestMeasure();
+    frames();
+    const line = a.state.doc.lineAt(initial + 8);
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({
+      topLine: line.number,
+      topColumn: initial + 8 - line.from + 1,
+    });
+  });
+
   it('pins the sampled position after a hidden width change', () => {
     const { box } = open();
     show(B);
@@ -429,5 +445,211 @@ describe('the first visible character after a hidden change', () => {
     expect(wrap).toHaveBeenCalledTimes(1);
     expect(scroll).not.toHaveBeenCalled();
     expect(a.state.selection.main.head).toBe(a.state.doc.line(65).from);
+  });
+});
+
+// Rows created as a file scrolls use the wrapping of their own editor.
+function measureRows() {
+  const original = Element.prototype.getBoundingClientRect;
+  jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: Element
+  ) {
+    if (!this.classList.contains('cm-line')) return original.call(this);
+    if (this.closest('[style*="display: none"]')) return new DOMRect();
+    const perRow = Math.floor(WIDTH / CHAR);
+    const rows = this.closest('.cm-lineWrapping')
+      ? Math.max(1, Math.ceil((this.textContent ?? '').length / perRow))
+      : 1;
+    return new DOMRect(0, 0, WIDTH, rows * LINE);
+  });
+}
+
+// Pixels point into estimated line heights until the lines are drawn, so a
+// wrapped file reopened from them lands lines away (#772). A saved place
+// names its first visible character instead, plus the sideways offset.
+describe('a saved place', () => {
+  const wide = lines(1000, (n) => 'x'.repeat(200) + n);
+  const wrapped = lines(1000, (n) => 'x'.repeat(n % 7 === 2 ? 440 : 6) + n);
+  const pinned = (scroll: jest.SpyInstance) =>
+    scroll.mock.calls.map(([target, options]) => ({
+      head: typeof target === 'number' ? target : target.head,
+      assoc: typeof target === 'number' ? 0 : target.assoc,
+      options,
+    }));
+
+  beforeEach(measureRows);
+
+  function open(text: string, wrap: boolean) {
+    useIDEStore.setState({ openFiles: [file(A, text), file(B, 'beta')], editorWordWrap: wrap });
+    const { scroll } = observePositioning();
+    const { container } = render(<Editor />);
+    const a = getView(container, A);
+    simulateLayout(a);
+    const pixels = jest.spyOn(a.scrollDOM, 'scrollTop', 'set');
+    const update = jest.spyOn(a, 'update');
+    frames();
+    frames();
+    return { a, container, scroll, pixels, update };
+  }
+
+  it('pins its first visible character to the top and restores the sideways offset', () => {
+    useIDEStore.setState({
+      scrollPositions: { [A]: { scrollTop: 9999, topLine: 151, topColumn: 1, scrollLeft: 240 } },
+    });
+    const { a, scroll, pixels, update } = open(wide, false);
+
+    const top = a.state.doc.line(151).from;
+    expect(pinned(scroll)).toEqual([{ head: top, assoc: 1, options: { y: 'start', yMargin: 0 } }]);
+    const pin = scroll.mock.results[0].value;
+    expect(update.mock.calls.some(([trs]) => trs.some((tr) => tr.effects.includes(pin)))).toBe(
+      true
+    );
+    // The place moves the view, never the cursor.
+    expect(a.state.selection.main.head).toBe(0);
+    expect(pixels).not.toHaveBeenCalledWith(9999);
+    expect(a.scrollDOM.scrollLeft).toBe(240);
+  });
+
+  it('a place saved as pixels only is restored from its pixels, then saved by character', () => {
+    useIDEStore.setState({ scrollPositions: { [A]: { scrollTop: 2718 } } });
+    const { a, scroll, pixels } = open(wide, false);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(pixels).toHaveBeenCalledWith(2718);
+    expect(a.scrollDOM.scrollTop).toBe(2718);
+    const top = a.lineBlockAtHeight(2718 - a.documentPadding.top + 1).from;
+    expect(useIDEStore.getState().scrollPositions[A]).toEqual({
+      scrollTop: 2718,
+      scrollLeft: 0,
+      topLine: a.state.doc.lineAt(top).number,
+      topColumn: 1,
+    });
+  });
+
+  it('saves the column of a first visible character inside a wrapped line', () => {
+    const { a } = open(wrapped, true);
+    const line = a.state.doc.line(408);
+    jest.spyOn(a, 'posAtCoords').mockReturnValue(line.from + 42);
+    a.scrollDOM.scrollTop = 900;
+    fireEvent.scroll(a.scrollDOM);
+    frames();
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({
+      topLine: 408,
+      topColumn: 43,
+    });
+  });
+
+  it('pins a character inside a wrapped line, clamped to the text that is there now', () => {
+    const line = 408; // 443 characters, many rows when wrapped
+    useIDEStore.setState({
+      scrollPositions: { [A]: { scrollTop: 9999, topLine: line, topColumn: 301, scrollLeft: 0 } },
+    });
+    const { a, scroll } = open(wrapped, true);
+    expect(pinned(scroll)).toEqual([
+      { head: a.state.doc.line(line).from + 300, assoc: 1, options: { y: 'start', yMargin: 0 } },
+    ]);
+  });
+
+  it('clamps a place past the end of a file that got shorter', () => {
+    useIDEStore.setState({
+      scrollPositions: { [A]: { scrollTop: 9999, topLine: 5000, topColumn: 900, scrollLeft: 0 } },
+    });
+    const { a, scroll } = open(wide, false);
+    expect(pinned(scroll)).toEqual([
+      { head: a.state.doc.length, assoc: 1, options: { y: 'start', yMargin: 0 } },
+    ]);
+  });
+
+  it('reports the first visible character with both offsets as the user scrolls', () => {
+    const { a } = open(wide, false);
+    for (let pass = 0; pass < 2; pass++) {
+      a.scrollDOM.scrollTop = 150 * LINE + a.documentPadding.top;
+      a.scrollDOM.scrollLeft = 240;
+      fireEvent.scroll(a.scrollDOM);
+      a.requestMeasure();
+      frames();
+    }
+    expect(useIDEStore.getState().scrollPositions[A]).toEqual({
+      scrollTop: a.scrollDOM.scrollTop,
+      scrollLeft: 240,
+      topLine: 151,
+      topColumn: 1,
+    });
+  });
+
+  // A branch switch can rewrite a file whose tab is behind another one.
+  it('a hidden tab follows a change on disk, so reopening it lands on the same text', () => {
+    const { a, container } = open(wide, false);
+    for (let pass = 0; pass < 2; pass++) {
+      a.scrollDOM.scrollTop = 150 * LINE + a.documentPadding.top;
+      fireEvent.scroll(a.scrollDOM);
+      a.requestMeasure();
+      frames();
+    }
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({ topLine: 151 });
+    show(B);
+    const changed = 'new\n'.repeat(10) + wide;
+    act(() => useIDEStore.getState().updateFileContent(A, changed));
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({
+      topLine: 161,
+      topColumn: 1,
+    });
+
+    act(() => useIDEStore.getState().closeFile(A));
+    const { scroll } = observePositioning();
+    act(() => {
+      beginEditorIntent();
+      useIDEStore.getState().openFile(file(A, changed));
+    });
+    const reopened = getView(container, A);
+    simulateLayout(reopened);
+    frames();
+    frames();
+    expect(pinned(scroll).map((call) => call.head)).toEqual([reopened.state.doc.line(161).from]);
+  });
+
+  it('a reopened tab returns to its place and cursor, and drops an older jump', () => {
+    const { a, container } = open(wide, false);
+    for (let pass = 0; pass < 2; pass++) {
+      a.scrollDOM.scrollTop = 150 * LINE + a.documentPadding.top;
+      a.scrollDOM.scrollLeft = 240;
+      fireEvent.scroll(a.scrollDOM);
+      a.requestMeasure();
+      frames();
+    }
+    const cursor = a.state.doc.line(160).from + 4;
+    act(() => a.dispatch({ selection: { anchor: cursor } }));
+    const place = useIDEStore.getState().scrollPositions[A];
+    const saved = useIDEStore.getState().cursorPositions[A];
+    expect(place).toMatchObject({ topLine: 151, scrollLeft: 240 });
+
+    show(B);
+    // An older jump into the hidden tab, overtaken by the close.
+    act(() => useIDEStore.getState().requestEditorNavigation(A, 900, 1, beginEditorIntent()));
+    act(() => useIDEStore.getState().closeFile(A));
+    expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
+    const { scroll } = observePositioning();
+
+    // Opening it again from Files: a newer action, reading the file afresh.
+    act(() => {
+      beginEditorIntent();
+      useIDEStore.getState().openFile(file(A, wide));
+    });
+    const reopened = getView(container, A);
+    expect(reopened).not.toBe(a);
+    simulateLayout(reopened);
+    frames();
+    frames();
+
+    expect(pinned(scroll)).toEqual([
+      {
+        head: reopened.state.doc.line(151).from,
+        assoc: 1,
+        options: { y: 'start', yMargin: 0 },
+      },
+    ]);
+    expect(reopened.scrollDOM.scrollLeft).toBe(240);
+    expect(reopened.state.selection.main).toEqual(EditorSelection.cursor(cursor));
+    expect(useIDEStore.getState().cursorPositions[A]).toEqual(saved);
+    expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
   });
 });
