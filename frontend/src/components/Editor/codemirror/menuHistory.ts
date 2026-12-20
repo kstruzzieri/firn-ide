@@ -51,8 +51,8 @@ function focusedEditor(): EditorView | null {
 
 const TEXT_INPUTS = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number']);
 
-// A field WebKit's own undo serves. Not a button or checkbox: with focus there
-// WebKit would still undo the newest typing anywhere on the page.
+// A field WebKit's own undo serves. Not a button or checkbox: WebKit's undo
+// list is page-wide, so from there it would undo typing somewhere else.
 function isTextField(el: Element | null): boolean {
   if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled;
   if (el instanceof HTMLInputElement) {

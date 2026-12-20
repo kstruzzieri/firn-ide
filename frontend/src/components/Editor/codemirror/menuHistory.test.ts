@@ -11,10 +11,10 @@ jest.mock('../../../wails/runtime', () => ({
   },
 }));
 
-// macOS Edit > Undo is the native undo: action. WebKit replays it as a
-// beforeinput historyUndo/historyRedo on the element that took the typing,
-// which can be a hidden editor (#784).
-describe('menu Undo and Redo go to the focused editor', () => {
+// WebKit's own undo (the old Edit menu role, and still a text field's undo)
+// replays as a beforeinput historyUndo/historyRedo on the element that took
+// the typing, which can be a hidden editor (#784).
+describe("WebKit's Undo and Redo go to the focused editor", () => {
   let hidden: EditorView;
   let front: EditorView;
 

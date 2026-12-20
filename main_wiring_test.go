@@ -33,8 +33,9 @@ import (
 //   - wapp.Menu.Set(buildAppMenu(app, wapp)), inside
 //     `if goruntime.GOOS != "linux"`: the only registration of the global
 //     menu. Absent, Navigate/Workspace vanish on macOS and Windows, and macOS
-//     also loses the AppMenu/EditMenu roles that wire Cmd+C/V/X/A into the
-//     webview's responder chain. Unguarded, GTK3 draws it as a classic menu
+//     also loses the App menu and the Edit menu's clipboard roles that wire
+//     Cmd+C/V/X/A into the webview's responder chain, and Firn's own Undo and
+//     Redo (#786). Unguarded, GTK3 draws it as a classic menu
 //     bar under Linux's title bar (#645).
 //   - preferDarkGTKTheme(wapp): without it GTK3 draws a light title bar over
 //     Firn's dark-only window on Linux (#645).

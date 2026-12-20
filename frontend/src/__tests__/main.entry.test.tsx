@@ -130,6 +130,28 @@ it('mounts the terminal window without importing the IDE owner graph', async () 
   expect(document.body).toHaveTextContent('Dock in main window');
 });
 
+// The application menu is shared, so Edit > Undo and Redo reach whichever
+// window is in front (#786): every root must listen, not only the IDE.
+it.each(['/', '/#/golem-window', '/#/terminal-window'])(
+  'listens for Edit > Undo and Redo in the %s window',
+  async (path) => {
+    const installMenuHistory = jest.fn();
+    jest.doMock('../components/Editor/codemirror/menuHistory', () => ({ installMenuHistory }));
+    jest.doMock('../App', () => ({ __esModule: true, default: () => null }));
+    jest.doMock('../components/GolemWindow/GolemWindowRoot', () => ({
+      GolemWindowRoot: () => null,
+    }));
+    jest.doMock('../components/TerminalWindow/TerminalWindowRoot', () => ({
+      TerminalWindowRoot: () => null,
+    }));
+    goTo(path);
+
+    await mountFresh();
+
+    expect(installMenuHistory).toHaveBeenCalledTimes(1);
+  }
+);
+
 it('mounts the IDE for every other route without importing the satellite root', async () => {
   jest.doMock('../App', () => ({
     __esModule: true,
