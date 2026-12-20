@@ -11,8 +11,9 @@ import { EditorView } from '@codemirror/view';
  *
  * Only the editor holding the page's focus acts on these events. Any other
  * view cancels the event and hands the command to that editor, or drops it
- * when no editor has focus. This compares document.activeElement rather than
- * view.hasFocus, which is also false whenever the window itself is inactive.
+ * when no editor's text has focus. This compares document.activeElement
+ * rather than view.hasFocus, which is also false whenever the window itself is
+ * inactive.
  * Keyboard Cmd+Z never gets here: the keymap handles it in the focused view
  * first.
  */
@@ -37,7 +38,11 @@ export function focusedMenuHistory(): Extension {
   );
 }
 
+// The editor whose text holds focus. Focus in a field inside an editor (its
+// Find box) counts as none, so a menu Undo never edits text the user is not in.
 function focusedEditor(): EditorView | null {
-  const editor = document.activeElement?.closest('.cm-editor');
-  return editor instanceof HTMLElement ? EditorView.findFromDOM(editor) : null;
+  const active = document.activeElement;
+  const editor = active?.closest('.cm-editor');
+  const view = editor instanceof HTMLElement ? EditorView.findFromDOM(editor) : null;
+  return view?.contentDOM === active ? view : null;
 }

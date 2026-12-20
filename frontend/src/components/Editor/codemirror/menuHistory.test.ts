@@ -69,6 +69,15 @@ describe('menu Undo and Redo go to the focused editor', () => {
     expect(hidden.state.doc.toString()).toBe('hiddenQ');
   });
 
+  it('with focus in a field inside an editor (its Find box), a menu Undo changes nothing', () => {
+    const field = document.createElement('input');
+    front.dom.appendChild(field);
+    field.focus();
+    menu(hidden, 'historyUndo');
+    expect(hidden.state.doc.toString()).toBe('hiddenQ');
+    expect(front.state.doc.toString()).toBe('front7');
+  });
+
   it('the focused editor still undoes its own typing', () => {
     focus(front);
     menu(front, 'historyUndo');
