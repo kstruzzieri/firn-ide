@@ -52,22 +52,35 @@ function focusedEditor(): EditorView | null {
 const TEXT_INPUTS = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number']);
 
 // A field WebKit's own undo serves. Not a button or checkbox: WebKit's undo
-// list is page-wide, so from there it would undo typing somewhere else.
+// list is page-wide, so from there it would undo typing somewhere else. Not a
+// terminal either: its hidden textarea has nothing of its own to undo.
 function isTextField(el: Element | null): boolean {
-  if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled;
+  if (el instanceof HTMLTextAreaElement) {
+    return !el.readOnly && !el.disabled && !el.classList.contains('xterm-helper-textarea');
+  }
   if (el instanceof HTMLInputElement) {
     return TEXT_INPUTS.has(el.type) && !el.readOnly && !el.disabled;
   }
   return el instanceof HTMLElement && el.isContentEditable;
 }
 
+// When focus last moved, in Unix ms like the menu's own stamp.
+let focusMovedAt = 0;
+const noteFocusMove = () => {
+  focusMovedAt = Date.now();
+};
+
 /**
  * Edit > Undo or Redo from the macOS menu bar, which Go sends as edit:undo or
- * edit:redo to the window in front (#786). An editor's text runs CodeMirror's
- * own command, so the menu does exactly what Cmd+Z does there; any other text
- * field gets WebKit's undo, as before; with no text focus nothing happens.
+ * edit:redo to the window in front, stamped with when the item ran (#786). An
+ * editor's text runs CodeMirror's own command, so the menu does exactly what
+ * Cmd+Z does there; any other text field gets WebKit's undo, as before; with
+ * no text focus nothing happens. Wails can deliver the event late (behind a
+ * large one), so a command that arrives after focus has moved is dropped
+ * rather than applied to whatever has focus now.
  */
-export function runMenuHistory(kind: 'undo' | 'redo'): void {
+export function runMenuHistory(kind: 'undo' | 'redo', sentAt: number): void {
+  if (focusMovedAt > sentAt) return;
   const editor = focusedEditor();
   if (editor) {
     (kind === 'undo' ? undo : redo)(editor);
@@ -78,9 +91,13 @@ export function runMenuHistory(kind: 'undo' | 'redo'): void {
 
 /** Once per window: every Firn window shares the application menu. */
 export function installMenuHistory(): () => void {
-  const offUndo = EventsOn('edit:undo', () => runMenuHistory('undo'));
-  const offRedo = EventsOn('edit:redo', () => runMenuHistory('redo'));
+  document.addEventListener('focusin', noteFocusMove, true);
+  document.addEventListener('focusout', noteFocusMove, true);
+  const offUndo = EventsOn<number>('edit:undo', (sentAt) => runMenuHistory('undo', sentAt));
+  const offRedo = EventsOn<number>('edit:redo', (sentAt) => runMenuHistory('redo', sentAt));
   return () => {
+    document.removeEventListener('focusin', noteFocusMove, true);
+    document.removeEventListener('focusout', noteFocusMove, true);
     offUndo();
     offRedo();
   };

@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	goruntime "runtime"
+	"time"
 
 	"firn/internal/loginenv"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -60,11 +61,14 @@ func (a *App) menuEvent(event string) {
 // editEvent hands Edit > Undo or Redo to the window the user is in, and only
 // to it (#786). Unlike menuEvent it raises nothing: Undo in the undocked Golem
 // window's message box acts there. The page decides what to undo from its own
-// focus. When the key window is not a Firn window (Wails then reports none),
-// such as the Open Folder sheet, its text fields get the system's own undo.
+// focus, and the payload is when the menu item ran (Unix ms): Wails can queue
+// an event behind a large one, so the page drops a command that arrives after
+// focus has moved on. When the key window is not a Firn window (Wails then
+// reports none), such as the Open Folder sheet, its text fields get the
+// system's own undo.
 func editEvent(to application.Window, event string, native func()) {
 	if to = asLiveWindow(to); to != nil {
-		to.DispatchWailsEvent(&application.CustomEvent{Name: event})
+		to.DispatchWailsEvent(&application.CustomEvent{Name: event, Data: time.Now().UnixMilli()})
 		return
 	}
 	native()

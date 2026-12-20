@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -576,6 +577,84 @@ func TestEveryMenuHandlerRoutesThroughMenuEvent(t *testing.T) {
 	}
 }
 
+// editMenuItems maps each `Add(label).SetAccelerator(key).OnClick(fn)` chain
+// in buildAppMenu whose handler calls editEvent to "label key" and that call's
+// arguments, rendered as source.
+func editMenuItems(t *testing.T) map[string][]string {
+	t.Helper()
+
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, mainWiringFile, nil, 0)
+	if err != nil {
+		t.Fatalf("parser.ParseFile(%s) error = %v, want nil", mainWiringFile, err)
+	}
+	source, err := os.ReadFile(mainWiringFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) error = %v, want nil", mainWiringFile, err)
+	}
+	text := func(n ast.Node) string {
+		return string(source[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	}
+	// The argument of the call named `method` that `expr` is, or "".
+	argOf := func(expr ast.Expr, method string) (string, ast.Expr) {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return "", nil
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != method {
+			return "", nil
+		}
+		return text(call.Args[0]), sel.X
+	}
+
+	items := map[string][]string{}
+	for _, decl := range parsed.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "buildAppMenu" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "OnClick" || len(call.Args) != 1 {
+				return true
+			}
+			key, rest := argOf(sel.X, "SetAccelerator")
+			label, _ := argOf(rest, "Add")
+			ast.Inspect(call.Args[0], func(m ast.Node) bool {
+				inner, ok := m.(*ast.CallExpr)
+				if ok && selectorPath(inner.Fun) == "editEvent" {
+					for _, arg := range inner.Args {
+						items[label+" "+key] = append(items[label+" "+key], text(arg))
+					}
+				}
+				return true
+			})
+			return true
+		})
+	}
+	return items
+}
+
+// Undo and Redo must each keep the system's key, send their own event to the
+// window in front, and fall back to their own native action (#786). Swapping
+// any of these would still pass a count of handlers.
+func TestEditMenuItemsSendTheirOwnCommand(t *testing.T) {
+	t.Parallel()
+
+	want := map[string][]string{
+		`"Undo" "CmdOrCtrl+z"`:       {"wapp.Window.Current()", `"edit:undo"`, "nativeUndo"},
+		`"Redo" "CmdOrCtrl+Shift+z"`: {"wapp.Window.Current()", `"edit:redo"`, "nativeRedo"},
+	}
+	if got := editMenuItems(t); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("Edit menu items = %v, want %v", got, want)
+	}
+}
+
 // #786: Edit > Undo in the undocked Golem window must act in that window. So
 // editEvent goes to the one window it is given and raises nothing, unlike
 // menuEvent. With no Firn window in front (a native sheet is key) it falls
@@ -587,7 +666,9 @@ func TestEditEventGoesOnlyToTheWindowInFront(t *testing.T) {
 	natives := 0
 	native := func() { natives++ }
 
+	before := time.Now().UnixMilli()
 	editEvent(satellite, "edit:undo", native)
+	after := time.Now().UnixMilli()
 	if natives != 0 {
 		t.Fatalf("editEvent fell back to the native undo %d times with a window in front, want 0", natives)
 	}
@@ -597,8 +678,13 @@ func TestEditEventGoesOnlyToTheWindowInFront(t *testing.T) {
 	if calls := satellite.recorded(); len(calls) != 0 {
 		t.Fatalf("editEvent made window calls %v, want none", calls)
 	}
-	if len(satellite.dispatched) != 1 || satellite.dispatched[0].Name != "edit:undo" || satellite.dispatched[0].Data != nil {
-		t.Fatalf("editEvent dispatched %+v, want one edit:undo with no payload", satellite.dispatched)
+	if len(satellite.dispatched) != 1 || satellite.dispatched[0].Name != "edit:undo" {
+		t.Fatalf("editEvent dispatched %+v, want one edit:undo", satellite.dispatched)
+	}
+	// The page compares this with its last focus change, so it must be the
+	// moment the item ran, in Unix milliseconds.
+	if at, ok := satellite.dispatched[0].Data.(int64); !ok || at < before || at > after {
+		t.Fatalf("edit:undo payload = %#v, want the Unix ms it was sent (%d..%d)", satellite.dispatched[0].Data, before, after)
 	}
 	if natives != 2 {
 		t.Fatalf("editEvent fell back to the native undo %d times with no window, want 2", natives)

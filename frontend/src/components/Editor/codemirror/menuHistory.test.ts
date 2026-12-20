@@ -2,10 +2,10 @@ import { history } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { focusedMenuHistory, installMenuHistory, runMenuHistory } from './menuHistory';
 
-const handlers = new Map<string, () => void>();
+const handlers = new Map<string, (sentAt: number) => void>();
 const unsubscribed: string[] = [];
 jest.mock('../../../wails/runtime', () => ({
-  EventsOn: (name: string, cb: () => void) => {
+  EventsOn: (name: string, cb: (sentAt: number) => void) => {
     handlers.set(name, cb);
     return () => unsubscribed.push(name);
   },
@@ -136,19 +136,61 @@ describe('Edit menu Undo and Redo follow focus', () => {
     hidden.destroy();
     front.destroy();
     document.body.replaceChildren();
+    jest.restoreAllMocks();
+  });
+
+  // #786's own steps: Undo in a file with nothing to undo must not spend
+  // anything, so the next Undo in the file that was typed in still works.
+  it('Undo in an editor with nothing to undo changes nothing, then the typed file undoes', () => {
+    const blank = make('blank');
+    blank.contentDOM.focus();
+    runMenuHistory('undo', Date.now());
+    expect(execCommand).not.toHaveBeenCalled();
+    expect([...docs(), blank.state.doc.toString()]).toEqual(['hiddenQ', 'front7', 'blank']);
+    front.contentDOM.focus();
+    runMenuHistory('undo', Date.now());
+    expect(docs()).toEqual(['hiddenQ', 'front']);
+    runMenuHistory('redo', Date.now());
+    expect(docs()).toEqual(['hiddenQ', 'front7']);
+    blank.destroy();
+  });
+
+  it("Undo in an editable element that is not an editor uses WebKit's undo", () => {
+    const box = field('div');
+    box.contentEditable = 'true';
+    box.tabIndex = 0;
+    // jsdom does not compute isContentEditable.
+    Object.defineProperty(box, 'isContentEditable', { value: true });
+    box.focus();
+    runMenuHistory('undo', Date.now());
+    expect(execCommand.mock.calls).toEqual([['undo']]);
+  });
+
+  it('a command that arrives after focus has moved is dropped', () => {
+    const stop = installMenuHistory();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    front.contentDOM.focus();
+    const sentAt = 2_000;
+    now.mockReturnValue(3_000);
+    hidden.contentDOM.focus();
+    handlers.get('edit:undo')?.(sentAt);
+    expect(docs()).toEqual(['hiddenQ', 'front7']);
+    handlers.get('edit:undo')?.(3_000);
+    expect(docs()).toEqual(['hidden', 'front7']);
+    stop();
   });
 
   it("Undo in an editor runs its own undo, never WebKit's", () => {
     front.contentDOM.focus();
-    runMenuHistory('undo');
+    runMenuHistory('undo', Date.now());
     expect(docs()).toEqual(['hiddenQ', 'front']);
     expect(execCommand).not.toHaveBeenCalled();
   });
 
   it('Redo in an editor runs its own redo', () => {
     front.contentDOM.focus();
-    runMenuHistory('undo');
-    runMenuHistory('redo');
+    runMenuHistory('undo', Date.now());
+    runMenuHistory('redo', Date.now());
     expect(docs()).toEqual(['hiddenQ', 'front7']);
     expect(execCommand).not.toHaveBeenCalled();
   });
@@ -160,8 +202,8 @@ describe('Edit menu Undo and Redo follow focus', () => {
     ['a field inside an editor (its Find box)', () => field('input', front.dom)],
   ])("Undo and Redo in %s use WebKit's undo for that field", (_name, make) => {
     make().focus();
-    runMenuHistory('undo');
-    runMenuHistory('redo');
+    runMenuHistory('undo', Date.now());
+    runMenuHistory('redo', Date.now());
     expect(execCommand.mock.calls).toEqual([['undo'], ['redo']]);
     expect(docs()).toEqual(['hiddenQ', 'front7']);
   });
@@ -172,9 +214,13 @@ describe('Edit menu Undo and Redo follow focus', () => {
     ['a checkbox', () => Object.assign(field('input'), { type: 'checkbox' }).focus()],
     ['a read-only textarea', () => Object.assign(field('textarea'), { readOnly: true }).focus()],
     ['a disabled input', () => Object.assign(field('input'), { disabled: true }).focus()],
+    [
+      "a terminal's hidden textarea",
+      () => Object.assign(field('textarea'), { className: 'xterm-helper-textarea' }).focus(),
+    ],
   ])('with focus on %s, Undo does nothing', (_name, focus) => {
     focus();
-    runMenuHistory('undo');
+    runMenuHistory('undo', Date.now());
     expect(execCommand).not.toHaveBeenCalled();
     expect(docs()).toEqual(['hiddenQ', 'front7']);
   });
@@ -182,11 +228,11 @@ describe('Edit menu Undo and Redo follow focus', () => {
   it('listens for edit:undo and edit:redo until cleaned up', () => {
     const stop = installMenuHistory();
     front.contentDOM.focus();
-    handlers.get('edit:undo')?.();
+    handlers.get('edit:undo')?.(Date.now());
     expect(front.state.doc.toString()).toBe('front');
-    handlers.get('edit:redo')?.();
+    handlers.get('edit:redo')?.(Date.now());
     expect(front.state.doc.toString()).toBe('front7');
     stop();
-    expect(unsubscribed).toEqual(['edit:undo', 'edit:redo']);
+    expect(unsubscribed.slice(-2)).toEqual(['edit:undo', 'edit:redo']);
   });
 });
