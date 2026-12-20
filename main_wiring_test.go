@@ -546,23 +546,52 @@ func menuHandlerBodies(t *testing.T, file, fn string) []ast.Node {
 }
 
 // Structural, because buildAppMenu needs a live application.App: every menu
-// handler must route through the one helper the two tests above pin, and none
-// may emit on its own.
+// handler must route through one of the two helpers the tests above and below
+// pin, and none may emit on its own. Edit > Undo and Redo (macOS only) use
+// editEvent (#786); the rest use menuEvent.
 func TestEveryMenuHandlerRoutesThroughMenuEvent(t *testing.T) {
 	t.Parallel()
 
 	bodies := menuHandlerBodies(t, mainWiringFile, "buildAppMenu")
 
-	if len(bodies) < 3 {
-		t.Fatalf("buildAppMenu registered %d OnClick handlers, want the three menu items", len(bodies))
+	if len(bodies) != 5 {
+		t.Fatalf("buildAppMenu registered %d OnClick handlers, want the five menu items", len(bodies))
 	}
+	edits := 0
 	for i, body := range bodies {
-		if !containsCallTo(body, "app.menuEvent") {
-			t.Errorf("menu handler %d does not call app.menuEvent", i)
+		viaMenu, viaEdit := containsCallTo(body, "app.menuEvent"), containsCallTo(body, "editEvent")
+		if viaMenu == viaEdit {
+			t.Errorf("menu handler %d must call exactly one of app.menuEvent and editEvent", i)
+		}
+		if viaEdit {
+			edits++
 		}
 		if containsCallTo(body, "app.emit") {
 			t.Errorf("menu handler %d emits directly, bypassing the focus helper", i)
 		}
+	}
+	if edits != 2 {
+		t.Errorf("buildAppMenu routes %d handlers through editEvent, want Undo and Redo", edits)
+	}
+}
+
+// #786: Edit > Undo in the undocked Golem window must act in that window. So
+// editEvent goes to the one window it is given and raises nothing, unlike
+// menuEvent, and with no window in front it goes nowhere.
+func TestEditEventGoesOnlyToTheWindowInFront(t *testing.T) {
+	t.Parallel()
+
+	satellite := newFakeNative(2, golemWindowNameGolem)
+
+	editEvent(satellite, "edit:undo")
+	editEvent(nil, "edit:redo")
+	editEvent((*application.WebviewWindow)(nil), "edit:redo")
+
+	if calls := satellite.recorded(); len(calls) != 0 {
+		t.Fatalf("editEvent made window calls %v, want none", calls)
+	}
+	if len(satellite.dispatched) != 1 || satellite.dispatched[0].Name != "edit:undo" || satellite.dispatched[0].Data != nil {
+		t.Fatalf("editEvent dispatched %+v, want one edit:undo with no payload", satellite.dispatched)
 	}
 }
 
