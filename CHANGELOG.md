@@ -182,6 +182,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updating the file tree, refreshing Source Control and re-detecting run
   profiles after a workspace switch. (#778)
 
+- After a restart, and when you reopen a tab you closed, each file comes back
+  with the same line at the top and the same sideways scroll. Before, Firn
+  restored a pixel offset, which in a file with wrapped lines could land
+  several lines away. A workspace saved by an earlier Firn reopens from its
+  pixel offset once, and an earlier Firn can still open a workspace saved by
+  this one. (#772, #766)
+
 - Switching file tabs keeps your exact place, selection, undo history, Find
   panel and folded code. If text is inserted above the lines you were reading
   while a tab was hidden, returning usually brings those lines back into view.

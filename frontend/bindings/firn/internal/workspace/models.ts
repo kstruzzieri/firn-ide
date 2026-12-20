@@ -81,10 +81,10 @@ export class Explorer {
 /**
  * FileState captures per-file cursor and scroll position.
  * 
- * A file reopens at TopLine and TopColumn (1-based), the first visible
- * character, and is scrolled sideways by ScrollLeft pixels. ScrollTop, in
- * pixels, is kept for older builds, and is the only place a file saved before
- * TopLine existed has (TopLine 0).
+ * A file reopens with TopLine and TopColumn (1-based), its first visible
+ * character, at the top, scrolled sideways by ScrollLeft pixels. ScrollTop, in
+ * pixels, is still written for older builds. A file saved before TopLine
+ * existed has only ScrollTop (TopLine 0).
  */
 export class FileState {
     "path": string;

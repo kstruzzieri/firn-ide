@@ -471,24 +471,28 @@ describe('a saved place', () => {
     const a = getView(container, A);
     simulateLayout(a);
     const pixels = jest.spyOn(a.scrollDOM, 'scrollTop', 'set');
+    const update = jest.spyOn(a, 'update');
     frames();
     frames();
-    return { a, container, scroll, pixels };
+    return { a, container, scroll, pixels, update };
   }
 
   it('pins its first visible character to the top and restores the sideways offset', () => {
     useIDEStore.setState({
       scrollPositions: { [A]: { scrollTop: 9999, topLine: 151, topColumn: 1, scrollLeft: 240 } },
     });
-    const { a, scroll, pixels } = open(wide, false);
+    const { a, scroll, pixels, update } = open(wide, false);
 
     const top = a.state.doc.line(151).from;
     expect(pinned(scroll)).toEqual([{ head: top, assoc: 1, options: { y: 'start', yMargin: 0 } }]);
     const pin = scroll.mock.results[0].value;
+    expect(update.mock.calls.some(([trs]) => trs.some((tr) => tr.effects.includes(pin)))).toBe(
+      true
+    );
+    // The place moves the view, never the cursor.
     expect(a.state.selection.main.head).toBe(0);
     expect(pixels).not.toHaveBeenCalledWith(9999);
     expect(a.scrollDOM.scrollLeft).toBe(240);
-    expect(pin).toBeDefined();
   });
 
   it('a place saved as pixels only is restored from its pixels', () => {
