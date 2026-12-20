@@ -191,6 +191,31 @@ describe('a place saved by its first visible character (#772)', () => {
     expect(onScroll).toHaveBeenCalledWith(id, { scrollTop: 0, scrollLeft: 120 });
   });
 
+  // The pixels are only kept for older builds; the character decides.
+  it.each([
+    ['a later line', { scrollTop: 0, topLine: 40, topColumn: 1 }, 40, 1],
+    ['a later column of the first line', { scrollTop: 0, topLine: 1, topColumn: 4 }, 1, 4],
+  ])('restores %s even when its pixels read 0', (_name, place, line, column) => {
+    useIDEStore.setState({ scrollPositions: { [id]: place } });
+    const pin = pins();
+    const { view } = mount();
+    frame();
+    expect(heads(pin)).toEqual([view.state.doc.line(line).from + column - 1]);
+  });
+
+  it('leaves the very start of the file alone', () => {
+    useIDEStore.setState({
+      scrollPositions: { [id]: { scrollTop: 3, topLine: 1, topColumn: 1, scrollLeft: 0 } },
+    });
+    const pin = pins();
+    const { view } = mount();
+    const setter = jest.spyOn(view.scrollDOM, 'scrollTop', 'set');
+    frame();
+    frame();
+    expect(pin).not.toHaveBeenCalled();
+    expect(setter).not.toHaveBeenCalled();
+  });
+
   it('a key press before the sideways offset lands keeps the user in charge', () => {
     const { view } = mount();
     frame();

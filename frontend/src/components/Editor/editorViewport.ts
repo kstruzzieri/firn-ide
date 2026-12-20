@@ -177,8 +177,12 @@ export function editorViewport(
     },
     restore() {
       const nav = useIDEStore.getState().pendingEditorNavigation;
-      // A place at the very top and left has nothing to restore.
-      const moved = last.scrollTop > 0 || (last.scrollLeft ?? 0) > 0;
+      // The start of the file, not scrolled sideways, has nothing to restore.
+      // Pixels decide only for a place saved without its first character.
+      const moved =
+        last.topLine === undefined
+          ? last.scrollTop > 0
+          : last.topLine > 1 || (last.topColumn ?? 1) > 1 || (last.scrollLeft ?? 0) > 0;
       if (!moved || (nav?.fileId === fileId && isNavigationCurrent(nav))) return;
       restorePending = true;
       scheduleRestore();
