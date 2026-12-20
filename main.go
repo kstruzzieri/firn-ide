@@ -60,11 +60,14 @@ func (a *App) menuEvent(event string) {
 // editEvent hands Edit > Undo or Redo to the window the user is in, and only
 // to it (#786). Unlike menuEvent it raises nothing: Undo in the undocked Golem
 // window's message box acts there. The page decides what to undo from its own
-// focus; with no Firn window in front the event goes nowhere.
-func editEvent(to application.Window, event string) {
+// focus. When the key window is not a Firn window (Wails then reports none),
+// such as the Open Folder sheet, its text fields get the system's own undo.
+func editEvent(to application.Window, event string, native func()) {
 	if to = asLiveWindow(to); to != nil {
 		to.DispatchWailsEvent(&application.CustomEvent{Name: event})
+		return
 	}
+	native()
 }
 
 func buildAppMenu(app *App, wapp *application.App) *application.Menu {
@@ -85,10 +88,10 @@ func buildAppMenu(app *App, wapp *application.App) *application.Menu {
 		// these items.
 		edit := menu.AddSubmenu("Edit")
 		edit.Add("Undo").SetAccelerator("CmdOrCtrl+z").OnClick(func(_ *application.Context) {
-			editEvent(wapp.Window.Current(), "edit:undo")
+			editEvent(wapp.Window.Current(), "edit:undo", nativeUndo)
 		})
 		edit.Add("Redo").SetAccelerator("CmdOrCtrl+Shift+z").OnClick(func(_ *application.Context) {
-			editEvent(wapp.Window.Current(), "edit:redo")
+			editEvent(wapp.Window.Current(), "edit:redo", nativeRedo)
 		})
 		edit.AddSeparator()
 		for _, role := range []application.Role{

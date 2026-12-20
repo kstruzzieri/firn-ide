@@ -578,21 +578,30 @@ func TestEveryMenuHandlerRoutesThroughMenuEvent(t *testing.T) {
 
 // #786: Edit > Undo in the undocked Golem window must act in that window. So
 // editEvent goes to the one window it is given and raises nothing, unlike
-// menuEvent, and with no window in front it goes nowhere.
+// menuEvent. With no Firn window in front (a native sheet is key) it falls
+// back to the system's own undo, and only then.
 func TestEditEventGoesOnlyToTheWindowInFront(t *testing.T) {
 	t.Parallel()
 
 	satellite := newFakeNative(2, golemWindowNameGolem)
+	natives := 0
+	native := func() { natives++ }
 
-	editEvent(satellite, "edit:undo")
-	editEvent(nil, "edit:redo")
-	editEvent((*application.WebviewWindow)(nil), "edit:redo")
+	editEvent(satellite, "edit:undo", native)
+	if natives != 0 {
+		t.Fatalf("editEvent fell back to the native undo %d times with a window in front, want 0", natives)
+	}
+	editEvent(nil, "edit:redo", native)
+	editEvent((*application.WebviewWindow)(nil), "edit:redo", native)
 
 	if calls := satellite.recorded(); len(calls) != 0 {
 		t.Fatalf("editEvent made window calls %v, want none", calls)
 	}
 	if len(satellite.dispatched) != 1 || satellite.dispatched[0].Name != "edit:undo" || satellite.dispatched[0].Data != nil {
 		t.Fatalf("editEvent dispatched %+v, want one edit:undo with no payload", satellite.dispatched)
+	}
+	if natives != 2 {
+		t.Fatalf("editEvent fell back to the native undo %d times with no window, want 2", natives)
 	}
 }
 
