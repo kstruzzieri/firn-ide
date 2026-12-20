@@ -28,6 +28,7 @@ import type { InlineDiffSegment } from '../../../utils/lineDiff';
 import type { MergeDecision, TextMergeSession } from '../../../stores/gitStore';
 import { DEFAULT_SYNTAX_THEME_ID, getSyntaxPalette, type SyntaxThemeId } from './palettes';
 import { sideWordMarks, type SideWordMarks } from './mergeWordMarks';
+import { focusedMenuHistory } from './menuHistory';
 import { inFileSearchExtensions, inFileSearchKeymap } from './search';
 import { buildChrome } from './theme';
 
@@ -740,6 +741,7 @@ export function createMergeResolutionEditor(
         // are block-replaced ranges, so their marker lines share a single gutter slot
         // until the conflict is resolved and the real result lines take their place.
         lineNumbers(),
+        focusedMenuHistory(),
         history(),
         ...inFileSearchExtensions(),
         ...support.extension,

@@ -10,6 +10,7 @@ import { ensureEditorFileOpen } from '../../utils/editorNavigation';
 import { buildTheme, gitGutterExtension, loadLanguageSupport, setGitBaseline } from './codemirror';
 import { hunkStagingGutter } from './codemirror/hunkStagingGutter';
 import { isWorkingTreeEditable, workingTreeEditListener } from './codemirror/editableWorkingTree';
+import { focusedMenuHistory } from './codemirror/menuHistory';
 import { pinnedScrollbar } from './codemirror/pinnedScrollbar';
 import { reconcileDoc } from './codemirror/reconcileDoc';
 import styles from './GitDiffView.module.css';
@@ -237,6 +238,7 @@ export function GitDiffView({
                 // through the same update listener as typed ones, and external
                 // reconciles are annotated addToHistory:false (reconcileDoc) so
                 // undo never un-applies a refresh.
+                focusedMenuHistory(),
                 history(),
                 keymap.of(historyKeymap),
                 // Standard editing keys, matching the main editor. Enter MUST
