@@ -1,4 +1,4 @@
-import { EditorSelection } from '@codemirror/state';
+import { EditorSelection, type SelectionRange } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import {
   useIDEStore,
@@ -50,6 +50,11 @@ export function editorViewport(
   let restoreFrame: number | undefined;
   // Set from placing the saved character until its sideways offset is restored.
   let pinning = false;
+  // A pin the user overtook. CodeMirror keeps a scroll target until its next
+  // measure, and a scroll event measures at once, so the pin would otherwise
+  // undo the user's own scroll.
+  let overtakenPin: number | undefined;
+  let pinPos: number | undefined;
   let reportOnReturn = false;
   let reportFrame: number | undefined;
   let cancelJump: (() => void) | undefined;
@@ -101,7 +106,8 @@ export function editorViewport(
       // CodeMirror draws the lines around the character, then puts it at the
       // top. The sideways offset can reach only as far as the lines drawn, so
       // it follows a frame later, after that measure.
-      const top = EditorSelection.cursor(topOf(view, topLine, topColumn), 1);
+      pinPos = topOf(view, topLine, topColumn);
+      const top = EditorSelection.cursor(pinPos, 1);
       view.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) });
       pinning = true;
       restoreFrame = requestAnimationFrame(() =>
@@ -112,6 +118,7 @@ export function editorViewport(
 
   function retireRestore() {
     if (!restorePending && restoreFrame === undefined) return;
+    if (pinning) overtakenPin = pinPos;
     restorePending = false;
     cancelRestoreFrame();
     scheduleReport();
@@ -190,6 +197,15 @@ export function editorViewport(
     pending() {
       return { nav: pendingJump, savedScrollPending: restorePending };
     },
+    /** True to skip the scroll: it is a restore pin the user overtook. */
+    claimScroll(range: SelectionRange, y: string | undefined) {
+      if (overtakenPin === undefined || range.head !== overtakenPin) return false;
+      if (range.assoc !== 1 || y !== 'start') return false;
+      overtakenPin = undefined;
+      return true;
+    },
+    /** Wrapped text reflows without a scroll event; what is at the top may change. */
+    reflowed: scheduleReport,
     destroy() {
       hide();
       restorePending = false;
@@ -199,4 +215,16 @@ export function editorViewport(
       }
     },
   };
+}
+
+/** Lets the view's own scroll and layout events reach its file's viewport. */
+export function viewportHooks(current: () => ReturnType<typeof editorViewport> | null) {
+  return [
+    EditorView.scrollHandler.of(
+      (_view, range, options) => current()?.claimScroll(range, options.y) ?? false
+    ),
+    EditorView.updateListener.of((update) => {
+      if (update.geometryChanged) current()?.reflowed();
+    }),
+  ];
 }

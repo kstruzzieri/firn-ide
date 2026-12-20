@@ -381,6 +381,21 @@ describe('the first visible character after a hidden change', () => {
     });
   });
 
+  // Wrapped text reflows without a scroll event, so what is at the top can
+  // change while the offsets stay put.
+  it('a visible width change saves the new first visible character', () => {
+    const { a, box, pos } = open();
+    pos.mockReturnValue(initial + 8);
+    box.width -= 100;
+    a.requestMeasure();
+    frames();
+    const line = a.state.doc.lineAt(initial + 8);
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({
+      topLine: line.number,
+      topColumn: initial + 8 - line.from + 1,
+    });
+  });
+
   it('pins the sampled position after a hidden width change', () => {
     const { box } = open();
     show(B);
@@ -495,12 +510,32 @@ describe('a saved place', () => {
     expect(a.scrollDOM.scrollLeft).toBe(240);
   });
 
-  it('a place saved as pixels only is restored from its pixels', () => {
+  it('a place saved as pixels only is restored from its pixels, then saved by character', () => {
     useIDEStore.setState({ scrollPositions: { [A]: { scrollTop: 2718 } } });
     const { a, scroll, pixels } = open(wide, false);
     expect(scroll).not.toHaveBeenCalled();
     expect(pixels).toHaveBeenCalledWith(2718);
     expect(a.scrollDOM.scrollTop).toBe(2718);
+    const top = a.lineBlockAtHeight(2718 - a.documentPadding.top + 1).from;
+    expect(useIDEStore.getState().scrollPositions[A]).toEqual({
+      scrollTop: 2718,
+      scrollLeft: 0,
+      topLine: a.state.doc.lineAt(top).number,
+      topColumn: 1,
+    });
+  });
+
+  it('saves the column of a first visible character inside a wrapped line', () => {
+    const { a } = open(wrapped, true);
+    const line = a.state.doc.line(408);
+    jest.spyOn(a, 'posAtCoords').mockReturnValue(line.from + 42);
+    a.scrollDOM.scrollTop = 900;
+    fireEvent.scroll(a.scrollDOM);
+    frames();
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({
+      topLine: 408,
+      topColumn: 43,
+    });
   });
 
   it('pins a character inside a wrapped line, clamped to the text that is there now', () => {
@@ -560,6 +595,7 @@ describe('a saved place', () => {
     // An older jump into the hidden tab, overtaken by the close.
     act(() => useIDEStore.getState().requestEditorNavigation(A, 900, 1, beginEditorIntent()));
     act(() => useIDEStore.getState().closeFile(A));
+    expect(useIDEStore.getState().pendingEditorNavigation).toBeNull();
     const { scroll } = observePositioning();
 
     // Opening it again from Files: a newer action, reading the file afresh.

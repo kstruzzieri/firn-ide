@@ -1,5 +1,8 @@
 import { render, act, fireEvent } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
+import type { SelectionRange } from '@codemirror/state';
+
+type ScrollOptions = Parameters<Parameters<typeof EditorView.scrollHandler.of>[0]>[2];
 import { CodeMirrorEditor } from '../../../components/Editor/CodeMirrorEditor';
 import { useIDEStore, type EditorScrollPlace } from '../../../stores/ideStore';
 import { beginEditorIntent } from '../../../utils/editorIntent';
@@ -214,6 +217,32 @@ describe('a place saved by its first visible character (#772)', () => {
     frame();
     expect(pin).not.toHaveBeenCalled();
     expect(setter).not.toHaveBeenCalled();
+  });
+
+  it('restores a sideways offset at the very first line', () => {
+    useIDEStore.setState({
+      scrollPositions: { [id]: { scrollTop: 0, topLine: 1, topColumn: 1, scrollLeft: 120 } },
+    });
+    const { view } = mount();
+    frame();
+    frame();
+    expect(view.scrollDOM.scrollLeft).toBe(120);
+  });
+
+  // CodeMirror keeps a scroll target until its next measure, and a scroll
+  // event measures at once: the pin must not undo the user's own scroll.
+  it('a wheel before CodeMirror places the character cancels the pin', () => {
+    const pin = pins();
+    const { view } = mount();
+    frame();
+    const [range, options] = pin.mock.calls[0] as unknown as [SelectionRange, ScrollOptions];
+    const handlers = view.state.facet(EditorView.scrollHandler);
+    const claimed = () => handlers.some((handle) => handle(view, range, options));
+    expect(claimed()).toBe(false);
+    fireEvent.wheel(view.scrollDOM);
+    expect(claimed()).toBe(true);
+    // Only that one pin: a later scroll to the same character goes ahead.
+    expect(claimed()).toBe(false);
   });
 
   it('a key press before the sideways offset lands keeps the user in charge', () => {

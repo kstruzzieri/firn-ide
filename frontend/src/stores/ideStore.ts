@@ -1409,6 +1409,11 @@ export const useIDEStore = create<IDEStore>()(
               closedDuringRestore: state.isRestoringWorkspace
                 ? [...state.closedDuringRestore, fileId]
                 : state.closedDuringRestore,
+              // A reopened file starts without the jumps its closed tab was waiting for.
+              pendingEditorNavigation:
+                state.pendingEditorNavigation?.fileId === fileId
+                  ? null
+                  : state.pendingEditorNavigation,
             };
           },
           false,

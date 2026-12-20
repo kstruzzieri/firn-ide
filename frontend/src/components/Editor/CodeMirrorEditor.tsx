@@ -34,7 +34,7 @@ import { useEditorWordWrap, useIDEStore, type EditorScrollPlace } from '../../st
 import { useLSPStore, findServerStatusForFile } from '../../stores/lspStore';
 import { isNavigationCurrent } from './applyNavigation';
 import { editorPlace } from './editorPlace';
-import { editorViewport } from './editorViewport';
+import { editorViewport, viewportHooks } from './editorViewport';
 import { filePathToURI } from '../../utils/lspUri';
 import { editorIntentMayTakeFocus, type EditorIntent } from '../../utils/editorIntent';
 import { lspFamilyForFile } from '../../utils/lspLanguageId';
@@ -155,6 +155,7 @@ export const CodeMirrorEditor = memo(function CodeMirrorEditor({
         doc: content,
         extensions: [
           place.extensions,
+          viewportHooks(() => viewport.current),
           createEditorExtensions({
             filename,
             filePath: fileId,
