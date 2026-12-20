@@ -1,5 +1,5 @@
 import { useEffect, useRef, useCallback } from 'react';
-import { useIDEStore } from '../stores/ideStore';
+import { useIDEStore, type EditorScrollPlace } from '../stores/ideStore';
 import {
   CancelBeforeClose,
   ConfirmBeforeCloseReady,
@@ -112,12 +112,18 @@ function collectWorkspaceState(
     },
     editor: {
       activeFilePath: state.activeFileId ?? '',
-      openFiles: state.openFiles.map((f) => ({
-        path: f.path,
-        cursorLine: state.cursorPositions[f.id]?.line ?? 1,
-        cursorColumn: state.cursorPositions[f.id]?.column ?? 1,
-        scrollTop: state.scrollPositions[f.id] ?? 0,
-      })),
+      openFiles: state.openFiles.map((f) => {
+        const place = state.scrollPositions[f.id];
+        return {
+          path: f.path,
+          cursorLine: state.cursorPositions[f.id]?.line ?? 1,
+          cursorColumn: state.cursorPositions[f.id]?.column ?? 1,
+          scrollTop: place?.scrollTop ?? 0,
+          topLine: place?.topLine,
+          topColumn: place?.topColumn,
+          scrollLeft: place?.scrollLeft,
+        };
+      }),
     },
     explorer: {
       expandedPaths: Array.from(state.expandedPaths),
@@ -340,12 +346,12 @@ async function restoreWorkspaceState(
           // c:/... -> C:\...).
           const fileId = editorFile.id;
           restoredIds.push(fileId);
+          const place = savedPlace(fileState);
           useIDEStore.setState((prev) => ({
             openFiles: [...prev.openFiles, editorFile],
-            scrollPositions:
-              fileState.scrollTop > 0
-                ? { ...prev.scrollPositions, [fileId]: fileState.scrollTop }
-                : prev.scrollPositions,
+            scrollPositions: place
+              ? { ...prev.scrollPositions, [fileId]: place }
+              : prev.scrollPositions,
             cursorPositions:
               fileState.cursorLine > 0
                 ? {
@@ -422,6 +428,22 @@ async function restoreWorkspaceState(
       useIDEStore.getState().setRestoringWorkspace(false);
     }
   }
+}
+
+/**
+ * A saved file's place: its first visible character when the file has one
+ * (#772), else the pixel offset of a file saved before that existed.
+ */
+function savedPlace(file: workspace.FileState): EditorScrollPlace | null {
+  if (file.topLine && file.topLine > 0) {
+    return {
+      scrollTop: file.scrollTop,
+      topLine: file.topLine,
+      topColumn: file.topColumn || 1,
+      scrollLeft: file.scrollLeft || 0,
+    };
+  }
+  return file.scrollTop > 0 ? { scrollTop: file.scrollTop } : null;
 }
 
 function restoreActiveWorkspaceId(activeWorkspaceId: string): void {

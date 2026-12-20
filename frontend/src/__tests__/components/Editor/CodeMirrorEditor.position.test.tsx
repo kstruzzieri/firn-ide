@@ -1,7 +1,7 @@
 import { render, act, fireEvent } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { CodeMirrorEditor } from '../../../components/Editor/CodeMirrorEditor';
-import { useIDEStore } from '../../../stores/ideStore';
+import { useIDEStore, type EditorScrollPlace } from '../../../stores/ideStore';
 import { beginEditorIntent } from '../../../utils/editorIntent';
 
 const id = '/a.ts';
@@ -30,11 +30,11 @@ beforeEach(() => {
   jest.useFakeTimers();
   onScroll
     .mockReset()
-    .mockImplementation((fileId: string, top: number) =>
-      useIDEStore.getState().setScrollPosition(fileId, top)
+    .mockImplementation((fileId: string, place: EditorScrollPlace) =>
+      useIDEStore.getState().setScrollPosition(fileId, place)
     );
   useIDEStore.setState({
-    scrollPositions: { [id]: 400 },
+    scrollPositions: { [id]: { scrollTop: 400 } },
     cursorPositions: {},
     pendingEditorNavigation: null,
   });
@@ -74,7 +74,7 @@ it('replaces a retired saved scroll even when the jump emits no scroll event', (
   mount();
   act(() => jump(1));
   act(() => jest.advanceTimersByTime(200));
-  expect(useIDEStore.getState().scrollPositions[id]).toBe(0);
+  expect(useIDEStore.getState().scrollPositions[id]).toEqual({ scrollTop: 0, scrollLeft: 0 });
 });
 it('an edit without a keydown retires the saved scroll', () => {
   const { view } = mount();
@@ -96,7 +96,7 @@ it('reports the latest changed offset once per frame only while shown', () => {
   scroll(30);
   expect(onScroll).not.toHaveBeenCalled();
   frame();
-  expect(onScroll.mock.calls).toEqual([[id, 30]]);
+  expect(onScroll.mock.calls).toEqual([[id, { scrollTop: 30, scrollLeft: 0 }]]);
   scroll(30);
   frame();
   scroll(40);
@@ -104,7 +104,7 @@ it('reports the latest changed offset once per frame only while shown', () => {
   frame();
   scroll(0);
   frame();
-  expect(onScroll.mock.calls).toEqual([[id, 30]]);
+  expect(onScroll.mock.calls).toEqual([[id, { scrollTop: 30, scrollLeft: 0 }]]);
 });
 
 it('reports a scroll interrupted by a hide once the file is visible again', () => {
@@ -117,7 +117,7 @@ it('reports a scroll interrupted by a hide once the file is visible again', () =
   expect(onScroll).not.toHaveBeenCalled();
   show();
   frame();
-  expect(useIDEStore.getState().scrollPositions[id]).toBe(40);
+  expect(useIDEStore.getState().scrollPositions[id]).toEqual({ scrollTop: 40, scrollLeft: 0 });
 });
 
 it('preserves a pending saved scroll when hidden before its first frame', () => {
@@ -129,7 +129,7 @@ it('preserves a pending saved scroll when hidden before its first frame', () => 
   show();
   frame();
   expect(view.scrollDOM.scrollTop).toBe(400);
-  expect(useIDEStore.getState().scrollPositions[id]).toBe(400);
+  expect(useIDEStore.getState().scrollPositions[id]).toEqual({ scrollTop: 400 });
 });
 
 it('a jump arriving before return supersedes a deferred saved scroll', () => {
@@ -142,4 +142,60 @@ it('a jump arriving before return supersedes a deferred saved scroll', () => {
   frame();
   expect(setter).not.toHaveBeenCalledWith(400);
   expect(view.state.selection.main.head).toBe(view.state.doc.line(50).from);
+});
+
+describe('a place saved by its first visible character (#772)', () => {
+  beforeEach(() => {
+    useIDEStore.setState({
+      scrollPositions: { [id]: { scrollTop: 400, topLine: 40, topColumn: 3, scrollLeft: 120 } },
+    });
+  });
+  const pins = () => jest.spyOn(EditorView, 'scrollIntoView');
+  const heads = (spy: jest.SpyInstance) =>
+    spy.mock.calls.map(([target]) => (typeof target === 'number' ? target : target.head));
+
+  it.each(['before mount', 'after mount'])('a jump %s takes priority', (when) => {
+    const pin = pins();
+    if (when === 'before mount') jump(50);
+    const { view } = mount();
+    if (when === 'after mount') act(() => jump(50));
+    frame();
+    frame();
+    expect(heads(pin)).not.toContain(view.state.doc.line(40).from + 2);
+    expect(view.scrollDOM.scrollLeft).toBe(0);
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(50).from);
+  });
+
+  it('waits until the file is shown', () => {
+    const pin = pins();
+    const { view, hide, show } = mount();
+    hide();
+    frame();
+    frame();
+    expect(pin).not.toHaveBeenCalled();
+    show();
+    frame();
+    frame();
+    expect(heads(pin)).toEqual([view.state.doc.line(40).from + 2]);
+    expect(view.scrollDOM.scrollLeft).toBe(120);
+  });
+
+  it('the scroll that places the character does not cancel the sideways offset', () => {
+    const pin = pins();
+    const { view } = mount();
+    frame();
+    expect(pin).toHaveBeenCalledTimes(1);
+    fireEvent.scroll(view.scrollDOM);
+    frame();
+    expect(view.scrollDOM.scrollLeft).toBe(120);
+    expect(onScroll).toHaveBeenCalledWith(id, { scrollTop: 0, scrollLeft: 120 });
+  });
+
+  it('a key press before the sideways offset lands keeps the user in charge', () => {
+    const { view } = mount();
+    frame();
+    fireEvent.keyDown(view.scrollDOM, { key: 'PageDown' });
+    frame();
+    expect(view.scrollDOM.scrollLeft).toBe(0);
+  });
 });

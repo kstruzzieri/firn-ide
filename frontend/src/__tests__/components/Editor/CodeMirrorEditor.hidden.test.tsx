@@ -273,7 +273,7 @@ it("width pressure collapsing Files hands a focused popup's focus to the rail", 
   state.setPanelSize('left', 180);
   state.setPanelSize('right', 180);
   state.revealCenterPanel('golem');
-  state.setScrollPosition(a, 120);
+  state.setScrollPosition(a, { scrollTop: 120 });
   render(
     <IDEShell
       header={() => <div />}
@@ -303,7 +303,7 @@ it("width pressure collapsing Files hands a focused popup's focus to the rail", 
   fireEvent.scroll(view.scrollDOM);
   act(() => jest.advanceTimersByTime(32));
   expect(document.querySelector('button[data-panel="files"]')).toHaveFocus();
-  expect(useIDEStore.getState().scrollPositions).toEqual({ [a]: 120 });
+  expect(useIDEStore.getState().scrollPositions).toEqual({ [a]: { scrollTop: 120 } });
 });
 
 it('popups opened while hidden are closed on show', async () => {

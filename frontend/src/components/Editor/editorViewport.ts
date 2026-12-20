@@ -1,25 +1,70 @@
-import type { EditorView } from '@codemirror/view';
-import { useIDEStore, type EditorNavigationRequest } from '../../stores/ideStore';
+import { EditorSelection } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
+import {
+  useIDEStore,
+  type EditorNavigationRequest,
+  type EditorScrollPlace,
+} from '../../stores/ideStore';
 import { applyNavigation, isNavigationCurrent } from './applyNavigation';
+import { firstVisiblePos } from './codemirror';
 
-/** One file's pending work. Switching back never re-applies the saved pixels. */
-export function editorViewport(view: EditorView, fileId: string, report: (top: number) => void) {
+/** Both offsets, and the first visible character when the scroller has a box. */
+function placeOf(view: EditorView): EditorScrollPlace {
+  const place: EditorScrollPlace = {
+    scrollTop: Math.round(view.scrollDOM.scrollTop),
+    scrollLeft: Math.round(view.scrollDOM.scrollLeft),
+  };
+  const pos = firstVisiblePos(view);
+  if (pos !== null) {
+    const line = view.state.doc.lineAt(pos);
+    place.topLine = line.number;
+    place.topColumn = pos - line.from + 1;
+  }
+  return place;
+}
+
+function samePlace(a: EditorScrollPlace, b: EditorScrollPlace) {
+  return (
+    a.scrollTop === b.scrollTop &&
+    (a.scrollLeft ?? 0) === (b.scrollLeft ?? 0) &&
+    a.topLine === b.topLine &&
+    a.topColumn === b.topColumn
+  );
+}
+
+/** The saved first visible character, clamped to the text there now. */
+function topOf(view: EditorView, topLine: number, topColumn = 1) {
+  const doc = view.state.doc;
+  const line = doc.line(Math.max(1, Math.min(topLine, doc.lines)));
+  return line.from + Math.max(0, Math.min(topColumn - 1, line.length));
+}
+
+/** One file's pending work. Switching back never re-applies the saved place. */
+export function editorViewport(
+  view: EditorView,
+  fileId: string,
+  report: (place: EditorScrollPlace) => void
+) {
   let shown = false;
   let restorePending = false;
   let restoreFrame: number | undefined;
+  // Set from placing the saved character until its sideways offset is restored.
+  let pinning = false;
   let reportOnReturn = false;
   let reportFrame: number | undefined;
   let cancelJump: (() => void) | undefined;
   let pendingJump: EditorNavigationRequest | undefined;
-  let lastTop = useIDEStore.getState().scrollPositions[fileId] ?? 0;
+  let last: EditorScrollPlace = useIDEStore.getState().scrollPositions[fileId] ?? {
+    scrollTop: 0,
+  };
 
   function reportScroll() {
     reportFrame = undefined;
     if (!shown || restorePending || restoreFrame !== undefined) return;
-    const top = view.scrollDOM.scrollTop;
-    if (top !== lastTop) {
-      lastTop = top;
-      report(top);
+    const place = placeOf(view);
+    if (!samePlace(place, last)) {
+      last = place;
+      report(place);
     }
   }
 
@@ -27,29 +72,55 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     if (shown && reportFrame === undefined) reportFrame = requestAnimationFrame(reportScroll);
   }
 
+  function cancelRestoreFrame() {
+    if (restoreFrame !== undefined) cancelAnimationFrame(restoreFrame);
+    restoreFrame = undefined;
+    pinning = false;
+  }
+
+  function finishRestore(apply: () => void) {
+    restoreFrame = undefined;
+    pinning = false;
+    if (!shown || !restorePending) return;
+    restorePending = false;
+    apply();
+    reportScroll();
+  }
+
   function scheduleRestore() {
     if (!shown || !restorePending || restoreFrame !== undefined) return;
+    const { scrollTop, topLine, topColumn, scrollLeft = 0 } = last;
     restoreFrame = requestAnimationFrame(() => {
+      if (topLine === undefined) {
+        // Saved before the first visible character was: pixels, once.
+        finishRestore(() => (view.scrollDOM.scrollTop = scrollTop));
+        return;
+      }
       restoreFrame = undefined;
       if (!shown || !restorePending) return;
-      restorePending = false;
-      view.scrollDOM.scrollTop = lastTop;
-      reportScroll();
+      // CodeMirror draws the lines around the character, then puts it at the
+      // top. The sideways offset can reach only as far as the lines drawn, so
+      // it follows a frame later, after that measure.
+      const top = EditorSelection.cursor(topOf(view, topLine, topColumn), 1);
+      view.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) });
+      pinning = true;
+      restoreFrame = requestAnimationFrame(() =>
+        finishRestore(() => (view.scrollDOM.scrollLeft = scrollLeft))
+      );
     });
   }
 
   function retireRestore() {
     if (!restorePending && restoreFrame === undefined) return;
     restorePending = false;
-    if (restoreFrame !== undefined) {
-      cancelAnimationFrame(restoreFrame);
-      restoreFrame = undefined;
-    }
+    cancelRestoreFrame();
     scheduleReport();
   }
 
   function onScroll() {
-    if (!shown) return;
+    // Placing the saved character scrolls: that is the restore's own work.
+    // The user's own scrolling starts with a wheel, pointer or key event.
+    if (!shown || pinning) return;
     retireRestore();
     scheduleReport();
   }
@@ -76,10 +147,7 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     reportOnReturn ||= reportFrame !== undefined || pendingJump !== undefined;
     shown = false;
     cancelJump?.();
-    if (restoreFrame !== undefined) {
-      cancelAnimationFrame(restoreFrame);
-      restoreFrame = undefined;
-    }
+    cancelRestoreFrame();
     if (reportFrame !== undefined) cancelAnimationFrame(reportFrame);
     reportFrame = undefined;
   }
@@ -109,7 +177,9 @@ export function editorViewport(view: EditorView, fileId: string, report: (top: n
     },
     restore() {
       const nav = useIDEStore.getState().pendingEditorNavigation;
-      if (lastTop <= 0 || (nav?.fileId === fileId && isNavigationCurrent(nav))) return;
+      // A place at the very top and left has nothing to restore.
+      const moved = last.scrollTop > 0 || (last.scrollLeft ?? 0) > 0;
+      if (!moved || (nav?.fileId === fileId && isNavigationCurrent(nav))) return;
       restorePending = true;
       scheduleRestore();
     },

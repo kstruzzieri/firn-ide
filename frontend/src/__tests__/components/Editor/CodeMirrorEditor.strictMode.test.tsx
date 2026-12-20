@@ -70,7 +70,7 @@ it('focuses the view created by the first click', () => {
 it('keeps the saved cursor and scroll through replay', () => {
   useIDEStore.setState({
     cursorPositions: { [a]: { line: 12, column: 4 } },
-    scrollPositions: { [a]: 300 },
+    scrollPositions: { [a]: { scrollTop: 300 } },
   });
   const view = mount()();
   act(() => jest.advanceTimersByTime(17));

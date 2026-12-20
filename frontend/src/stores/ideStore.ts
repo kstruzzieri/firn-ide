@@ -118,6 +118,20 @@ export interface CursorPosition {
   column: number;
 }
 
+/**
+ * Where a file is scrolled to. A file reopens with its first visible
+ * character (1-based `topLine` and `topColumn`) at the top, scrolled sideways
+ * by `scrollLeft` pixels. Pixels point into estimated line heights until the
+ * lines are drawn (#772), so `scrollTop` is only kept for older builds, and
+ * used alone for a place saved before the character existed.
+ */
+export interface EditorScrollPlace {
+  scrollTop: number;
+  topLine?: number;
+  topColumn?: number;
+  scrollLeft?: number;
+}
+
 export interface EditorNavigationRequest {
   fileId: string;
   line: number;
@@ -164,7 +178,7 @@ function createDefaultWorkspaceSessionState() {
     openFiles: [] as EditorFile[],
     activeFileId: null as string | null,
     cursorPosition: { line: 1, column: 1 },
-    scrollPositions: {} as Record<string, number>,
+    scrollPositions: {} as Record<string, EditorScrollPlace>,
     cursorPositions: {} as Record<string, CursorPosition>,
     expandedPaths: new Set<string>(),
     loadingPaths: new Set<string>(),
@@ -292,8 +306,9 @@ interface IDEState {
   runStartTimestamps: Record<string, number>;
   stopRequestTimestamps: Record<string, number>;
 
-  // Per-file view state (for persistence)
-  scrollPositions: Record<string, number>; // fileId -> scrollTop
+  // Per-file view state (for persistence). Kept when a tab closes, so the
+  // file reopens where it was for the rest of the session.
+  scrollPositions: Record<string, EditorScrollPlace>; // fileId -> place
   cursorPositions: Record<string, CursorPosition>; // fileId -> cursor
 
   // Workspace persistence
@@ -437,7 +452,7 @@ interface IDEActions {
   resetWorkspaceRunState: () => void;
 
   // Per-file view state actions
-  setScrollPosition: (fileId: string, scrollTop: number) => void;
+  setScrollPosition: (fileId: string, place: EditorScrollPlace) => void;
   setFileCursorPosition: (fileId: string, position: CursorPosition) => void;
 
   // Workspace persistence actions
@@ -2699,10 +2714,10 @@ export const useIDEStore = create<IDEStore>()(
       },
 
       // Per-file view state actions
-      setScrollPosition: (fileId, scrollTop) =>
+      setScrollPosition: (fileId, place) =>
         set(
           (state) => ({
-            scrollPositions: { ...state.scrollPositions, [fileId]: scrollTop },
+            scrollPositions: { ...state.scrollPositions, [fileId]: place },
           }),
           false,
           'setScrollPosition'

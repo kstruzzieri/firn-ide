@@ -83,6 +83,7 @@ jest.mock('../../../components/Editor/codemirror', () => {
     createEditorExtensions: mockCreateEditorExtensions,
     applyEditorTheme: jest.fn(),
     applyEditorWordWrap: jest.fn(),
+    firstVisiblePos: jest.fn(() => null),
     wordWrapAnchor: jest.fn(() => null),
     wordWrapOf: jest.fn(() => true),
     cursorLineColumn: jest.fn(() => ({ line: 1, column: 1 })),
@@ -176,7 +177,7 @@ describe('CodeMirrorEditor', () => {
   it('reads the saved cursor and scroll at creation only', () => {
     useIDEStore.setState({
       cursorPositions: { 'file-1': { line: 2, column: 3 } },
-      scrollPositions: { 'file-1': 55 },
+      scrollPositions: { 'file-1': { scrollTop: 55 } },
     });
     const props = { fileId: 'file-1', filename: 'main.ts', content: 'one\ntwo\nthree' };
     const { rerender } = render(<CodeMirrorEditor {...props} shown />);
@@ -186,7 +187,7 @@ describe('CodeMirrorEditor', () => {
 
     act(() => {
       useIDEStore.getState().setFileCursorPosition('file-1', { line: 1, column: 2 });
-      useIDEStore.getState().setScrollPosition('file-1', 100);
+      useIDEStore.getState().setScrollPosition('file-1', { scrollTop: 100 });
     });
     rerender(<CodeMirrorEditor {...props} shown={false} />);
     rerender(<CodeMirrorEditor {...props} shown />);
