@@ -659,3 +659,75 @@ func TestState_absentLSP_isZeroValue(t *testing.T) {
 		t.Error("zero State should have empty LSPState")
 	}
 }
+
+// Each file's place is saved by its first visible character as well as in
+// pixels (#772). The pixel value stays so an older Firn can still read and
+// restore the file, and a file written before the character place existed
+// still loads.
+func TestFileStatePlaceRoundTrip(t *testing.T) {
+	mockFS := newMockFS()
+	store := NewStore(mockFS, testWorkspaceBaseDir)
+	state := testState("/project", "project")
+	state.Editor.OpenFiles = []FileState{
+		{Path: "/project/wrapped.txt", CursorLine: 3, CursorColumn: 1, ScrollTop: 9000, TopLine: 412, TopColumn: 361},
+		{Path: "/project/wide.txt", CursorLine: 1, CursorColumn: 1, ScrollTop: 2700, TopLine: 151, TopColumn: 1, ScrollLeft: 240},
+		{Path: "/project/top.txt", CursorLine: 1, CursorColumn: 1},
+	}
+	if err := store.Save(state); err != nil {
+		t.Fatalf("Save() returned error: %v", err)
+	}
+
+	loaded, err := store.Load("/project")
+	if err != nil || loaded == nil {
+		t.Fatalf("Load() = %v, %v", loaded, err)
+	}
+	for i, want := range state.Editor.OpenFiles {
+		if got := loaded.Editor.OpenFiles[i]; got != want {
+			t.Errorf("open file %d = %+v, want %+v", i, got, want)
+		}
+	}
+
+	data, err := mockFS.ReadFile(filepath.Join(testWorkspaceBaseDir, pathToID("/project")+".json"))
+	if err != nil {
+		t.Fatalf("state file not found: %v", err)
+	}
+	var raw struct {
+		State struct {
+			Editor struct {
+				OpenFiles []map[string]any `json:"openFiles"`
+			} `json:"editor"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("failed to parse written file: %v", err)
+	}
+	files := raw.State.Editor.OpenFiles
+	if files[1]["scrollTop"] != float64(2700) || files[1]["topLine"] != float64(151) || files[1]["scrollLeft"] != float64(240) {
+		t.Errorf("wide.txt written as %v, want scrollTop, topLine and scrollLeft", files[1])
+	}
+	// Older builds read scrollTop even when it is zero; the new keys are
+	// written only when they carry a place.
+	if _, ok := files[2]["scrollTop"]; !ok {
+		t.Errorf("top.txt written as %v, want scrollTop kept", files[2])
+	}
+	for _, key := range []string{"topLine", "topColumn", "scrollLeft"} {
+		if _, ok := files[2][key]; ok {
+			t.Errorf("top.txt written as %v, want no %s", files[2], key)
+		}
+	}
+}
+
+func TestFileStateLoadsAPixelOnlyPlace(t *testing.T) {
+	mockFS := newMockFS()
+	legacy := []byte(`{"version":1,"state":{"workspacePath":"/project","editor":{"activeFilePath":"/project/a.ts","openFiles":[{"path":"/project/a.ts","cursorLine":12,"cursorColumn":4,"scrollTop":325}]}}}`)
+	_ = mockFS.WriteFile(filepath.Join(testWorkspaceBaseDir, pathToID("/project")+".json"), legacy, 0o600)
+
+	loaded, err := NewStore(mockFS, testWorkspaceBaseDir).Load("/project")
+	if err != nil || loaded == nil {
+		t.Fatalf("Load() = %v, %v", loaded, err)
+	}
+	want := FileState{Path: "/project/a.ts", CursorLine: 12, CursorColumn: 4, ScrollTop: 325}
+	if got := loaded.Editor.OpenFiles[0]; got != want {
+		t.Errorf("open file = %+v, want %+v", got, want)
+	}
+}

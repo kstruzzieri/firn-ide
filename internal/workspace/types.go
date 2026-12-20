@@ -71,11 +71,19 @@ type EditorState struct {
 }
 
 // FileState captures per-file cursor and scroll position.
+//
+// A file reopens at TopLine and TopColumn (1-based), the first visible
+// character, and is scrolled sideways by ScrollLeft pixels. ScrollTop, in
+// pixels, is kept for older builds, and is the only place a file saved before
+// TopLine existed has (TopLine 0).
 type FileState struct {
 	Path         string `json:"path"`
 	CursorLine   int    `json:"cursorLine"`
 	CursorColumn int    `json:"cursorColumn"`
 	ScrollTop    int    `json:"scrollTop"`
+	TopLine      int    `json:"topLine,omitempty"`
+	TopColumn    int    `json:"topColumn,omitempty"`
+	ScrollLeft   int    `json:"scrollLeft,omitempty"`
 }
 
 // Explorer captures file tree expand/collapse state.
