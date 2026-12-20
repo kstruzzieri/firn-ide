@@ -238,11 +238,44 @@ describe('a place saved by its first visible character (#772)', () => {
     const [range, options] = pin.mock.calls[0] as unknown as [SelectionRange, ScrollOptions];
     const handlers = view.state.facet(EditorView.scrollHandler);
     const claimed = () => handlers.some((handle) => handle(view, range, options));
-    expect(claimed()).toBe(false);
     fireEvent.wheel(view.scrollDOM);
     expect(claimed()).toBe(true);
     // Only that one pin: a later scroll to the same character goes ahead.
     expect(claimed()).toBe(false);
+  });
+
+  it('an edit above the pending pin does not let it slip past the cancel', () => {
+    const pin = pins();
+    const { view } = mount();
+    frame();
+    const [range, options] = pin.mock.calls[0] as unknown as [SelectionRange, ScrollOptions];
+    const handlers = view.state.facet(EditorView.scrollHandler);
+    fireEvent.wheel(view.scrollDOM);
+    // CodeMirror maps its queued target through the edit.
+    let mapped = range;
+    act(() => {
+      const tr = view.state.update({ changes: { from: 0, insert: '  ' } });
+      mapped = range.map(tr.changes);
+      view.dispatch(tr);
+    });
+    expect(handlers.some((handle) => handle(view, mapped, options))).toBe(true);
+  });
+
+  it('a pin left queued while the file was hidden never fires on return', () => {
+    const pin = pins();
+    const { view, hide, show } = mount();
+    frame();
+    const [range, options] = pin.mock.calls[0] as unknown as [SelectionRange, ScrollOptions];
+    hide();
+    show();
+    const handlers = view.state.facet(EditorView.scrollHandler);
+    // CodeMirror measures on return before the restore pins again.
+    expect(handlers.some((handle) => handle(view, range, options))).toBe(true);
+    frame();
+    frame();
+    expect(pin).toHaveBeenCalledTimes(2);
+    expect(handlers.some((handle) => handle(view, range, options))).toBe(false);
+    expect(view.scrollDOM.scrollLeft).toBe(120);
   });
 
   it('a key press before the sideways offset lands keeps the user in charge', () => {

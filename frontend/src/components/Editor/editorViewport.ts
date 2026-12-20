@@ -1,4 +1,4 @@
-import { EditorSelection, type SelectionRange } from '@codemirror/state';
+import { EditorSelection, type ChangeDesc, type SelectionRange } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import {
   useIDEStore,
@@ -50,11 +50,12 @@ export function editorViewport(
   let restoreFrame: number | undefined;
   // Set from placing the saved character until its sideways offset is restored.
   let pinning = false;
-  // A pin the user overtook. CodeMirror keeps a scroll target until its next
-  // measure, and a scroll event measures at once, so the pin would otherwise
-  // undo the user's own scroll.
-  let overtakenPin: number | undefined;
-  let pinPos: number | undefined;
+  // The pin CodeMirror has not applied yet, mapped through edits as it maps
+  // its own target. CodeMirror keeps a target until its next measure, and a
+  // scroll event measures at once, so a pin the user overtook, or one queued
+  // before the file was hidden, is dropped when it comes up.
+  let pin: SelectionRange | undefined;
+  let dropPin = false;
   let reportOnReturn = false;
   let reportFrame: number | undefined;
   let cancelJump: (() => void) | undefined;
@@ -106,9 +107,9 @@ export function editorViewport(
       // CodeMirror draws the lines around the character, then puts it at the
       // top. The sideways offset can reach only as far as the lines drawn, so
       // it follows a frame later, after that measure.
-      pinPos = topOf(view, topLine, topColumn);
-      const top = EditorSelection.cursor(pinPos, 1);
-      view.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) });
+      pin = EditorSelection.cursor(topOf(view, topLine, topColumn), 1);
+      dropPin = false;
+      view.dispatch({ effects: EditorView.scrollIntoView(pin, { y: 'start', yMargin: 0 }) });
       pinning = true;
       restoreFrame = requestAnimationFrame(() =>
         finishRestore(() => (view.scrollDOM.scrollLeft = scrollLeft))
@@ -118,7 +119,7 @@ export function editorViewport(
 
   function retireRestore() {
     if (!restorePending && restoreFrame === undefined) return;
-    if (pinning) overtakenPin = pinPos;
+    if (pin) dropPin = true;
     restorePending = false;
     cancelRestoreFrame();
     scheduleReport();
@@ -154,6 +155,7 @@ export function editorViewport(
     reportOnReturn ||= reportFrame !== undefined || pendingJump !== undefined;
     shown = false;
     cancelJump?.();
+    if (pin) dropPin = true;
     cancelRestoreFrame();
     if (reportFrame !== undefined) cancelAnimationFrame(reportFrame);
     reportFrame = undefined;
@@ -197,12 +199,17 @@ export function editorViewport(
     pending() {
       return { nav: pendingJump, savedScrollPending: restorePending };
     },
-    /** True to skip the scroll: it is a restore pin the user overtook. */
+    /** CodeMirror is applying a scroll: true to skip it, a pin that was dropped. */
     claimScroll(range: SelectionRange, y: string | undefined) {
-      if (overtakenPin === undefined || range.head !== overtakenPin) return false;
-      if (range.assoc !== 1 || y !== 'start') return false;
-      overtakenPin = undefined;
-      return true;
+      if (!pin || range.head !== pin.head || range.assoc !== pin.assoc || y !== 'start')
+        return false;
+      const drop = dropPin;
+      pin = undefined;
+      dropPin = false;
+      return drop;
+    },
+    mapPin(changes: ChangeDesc) {
+      if (pin) pin = pin.map(changes);
     },
     /** Wrapped text reflows without a scroll event; what is at the top may change. */
     reflowed: scheduleReport,
@@ -224,6 +231,7 @@ export function viewportHooks(current: () => ReturnType<typeof editorViewport> |
       (_view, range, options) => current()?.claimScroll(range, options.y) ?? false
     ),
     EditorView.updateListener.of((update) => {
+      if (update.docChanged) current()?.mapPin(update.changes);
       if (update.geometryChanged) current()?.reflowed();
     }),
   ];
