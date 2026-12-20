@@ -576,6 +576,37 @@ describe('a saved place', () => {
     });
   });
 
+  // A branch switch can rewrite a file whose tab is behind another one.
+  it('a hidden tab follows a change on disk, so reopening it lands on the same text', () => {
+    const { a, container } = open(wide, false);
+    for (let pass = 0; pass < 2; pass++) {
+      a.scrollDOM.scrollTop = 150 * LINE + a.documentPadding.top;
+      fireEvent.scroll(a.scrollDOM);
+      a.requestMeasure();
+      frames();
+    }
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({ topLine: 151 });
+    show(B);
+    const changed = 'new\n'.repeat(10) + wide;
+    act(() => useIDEStore.getState().updateFileContent(A, changed));
+    expect(useIDEStore.getState().scrollPositions[A]).toMatchObject({
+      topLine: 161,
+      topColumn: 1,
+    });
+
+    act(() => useIDEStore.getState().closeFile(A));
+    const { scroll } = observePositioning();
+    act(() => {
+      beginEditorIntent();
+      useIDEStore.getState().openFile(file(A, changed));
+    });
+    const reopened = getView(container, A);
+    simulateLayout(reopened);
+    frames();
+    frames();
+    expect(pinned(scroll).map((call) => call.head)).toEqual([reopened.state.doc.line(161).from]);
+  });
+
   it('a reopened tab returns to its place and cursor, and drops an older jump', () => {
     const { a, container } = open(wide, false);
     for (let pass = 0; pass < 2; pass++) {

@@ -1,6 +1,6 @@
 import { render, act, fireEvent } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
-import type { SelectionRange } from '@codemirror/state';
+import { EditorSelection, type SelectionRange } from '@codemirror/state';
 
 type ScrollOptions = Parameters<Parameters<typeof EditorView.scrollHandler.of>[0]>[2];
 import { CodeMirrorEditor } from '../../../components/Editor/CodeMirrorEditor';
@@ -22,6 +22,8 @@ const mount = () => {
     show: () => result.rerender(<CodeMirrorEditor {...props} shown onScrollChange={onScroll} />),
     hide: () =>
       result.rerender(<CodeMirrorEditor {...props} shown={false} onScrollChange={onScroll} />),
+    rerender: (next: { content: string; shown: boolean }) =>
+      result.rerender(<CodeMirrorEditor {...props} {...next} onScrollChange={onScroll} />),
   };
 };
 const jump = (line: number) =>
@@ -276,6 +278,61 @@ describe('a place saved by its first visible character (#772)', () => {
     expect(pin).toHaveBeenCalledTimes(2);
     expect(handlers.some((handle) => handle(view, range, options))).toBe(false);
     expect(view.scrollDOM.scrollLeft).toBe(120);
+  });
+
+  it('a pin follows separate edits in one update the way CodeMirror maps its target', () => {
+    useIDEStore.setState({ scrollPositions: { [id]: { scrollTop: 0, topLine: 1, topColumn: 2 } } });
+    const pin = pins();
+    const { view } = mount();
+    frame();
+    const [range, options] = pin.mock.calls[0] as unknown as [SelectionRange, ScrollOptions];
+    fireEvent.wheel(view.scrollDOM);
+    const first = view.state.update({ changes: { from: 0, insert: 'XY' } });
+    const second = first.state.update({ changes: { from: 1, to: 4 } });
+    // Mapped one transaction after the other, as CodeMirror does: 1, not 0.
+    const mapped = range.map(first.changes).map(second.changes);
+    expect(mapped.head).toBe(1);
+    act(() => view.update([first, second]));
+    const handlers = view.state.facet(EditorView.scrollHandler);
+    expect(handlers.some((handle) => handle(view, mapped, options))).toBe(true);
+  });
+
+  it('a pin that CodeMirror replaced is forgotten', () => {
+    const pin = pins();
+    const { view } = mount();
+    frame();
+    const [range, options] = pin.mock.calls[0] as unknown as [SelectionRange, ScrollOptions];
+    const handlers = view.state.facet(EditorView.scrollHandler);
+    // CodeMirror applies whatever replaced the pin, for example a jump.
+    const other = EditorSelection.cursor(0);
+    expect(handlers.some((handle) => handle(view, other, { ...options, y: 'nearest' }))).toBe(
+      false
+    );
+    fireEvent.wheel(view.scrollDOM);
+    expect(handlers.some((handle) => handle(view, range, options))).toBe(false);
+  });
+
+  it('a restore waiting for its file follows a change on disk made while it was hidden', () => {
+    const pin = pins();
+    const { view, hide, rerender } = mount();
+    hide();
+    // A reload reaches a hidden file through its content, not as an edit of the user's.
+    rerender({ content: 'new\r\n'.repeat(5) + props.content, shown: false });
+    expect(useIDEStore.getState().scrollPositions[id]).toMatchObject({
+      topLine: 45,
+      topColumn: 3,
+    });
+    rerender({ content: 'new\r\n'.repeat(5) + props.content, shown: true });
+    frame();
+    expect(heads(pin)).toEqual([view.state.doc.line(45).from + 2]);
+  });
+
+  it('a change on disk before the restore runs moves the character it pins', () => {
+    const pin = pins();
+    const { view, rerender } = mount();
+    rerender({ content: 'new\r\n'.repeat(5) + props.content, shown: true });
+    frame();
+    expect(heads(pin)).toEqual([view.state.doc.line(45).from + 2]);
   });
 
   it('a key press before the sideways offset lands keeps the user in charge', () => {

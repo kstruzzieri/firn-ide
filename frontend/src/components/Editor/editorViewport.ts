@@ -1,4 +1,9 @@
-import { EditorSelection, type ChangeDesc, type SelectionRange } from '@codemirror/state';
+import {
+  EditorSelection,
+  type SelectionRange,
+  type Text,
+  type Transaction,
+} from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import {
   useIDEStore,
@@ -33,8 +38,7 @@ function samePlace(a: EditorScrollPlace, b: EditorScrollPlace) {
 }
 
 /** The saved first visible character, clamped to the text there now. */
-function topOf(view: EditorView, topLine: number, topColumn = 1) {
-  const doc = view.state.doc;
+function topOf(doc: Text, topLine: number, topColumn = 1) {
   const line = doc.line(Math.max(1, Math.min(topLine, doc.lines)));
   return line.from + Math.max(0, Math.min(topColumn - 1, line.length));
 }
@@ -95,8 +99,9 @@ export function editorViewport(
 
   function scheduleRestore() {
     if (!shown || !restorePending || restoreFrame !== undefined) return;
-    const { scrollTop, topLine, topColumn, scrollLeft = 0 } = last;
     restoreFrame = requestAnimationFrame(() => {
+      // Read when it runs: the place follows edits made meanwhile.
+      const { scrollTop, topLine, topColumn, scrollLeft = 0 } = last;
       if (topLine === undefined) {
         // Saved before the first visible character was: pixels, once.
         finishRestore(() => (view.scrollDOM.scrollTop = scrollTop));
@@ -107,7 +112,7 @@ export function editorViewport(
       // CodeMirror draws the lines around the character, then puts it at the
       // top. The sideways offset can reach only as far as the lines drawn, so
       // it follows a frame later, after that measure.
-      pin = EditorSelection.cursor(topOf(view, topLine, topColumn), 1);
+      pin = EditorSelection.cursor(topOf(view.state.doc, topLine, topColumn), 1);
       dropPin = false;
       view.dispatch({ effects: EditorView.scrollIntoView(pin, { y: 'start', yMargin: 0 }) });
       pinning = true;
@@ -201,15 +206,29 @@ export function editorViewport(
     },
     /** CodeMirror is applying a scroll: true to skip it, a pin that was dropped. */
     claimScroll(range: SelectionRange, y: string | undefined) {
-      if (!pin || range.head !== pin.head || range.assoc !== pin.assoc || y !== 'start')
-        return false;
-      const drop = dropPin;
+      if (!pin) return false;
+      // CodeMirror keeps one target, so this is the pin or what replaced it.
+      const ours = range.head === pin.head && range.assoc === pin.assoc && y === 'start';
+      const drop = ours && dropPin;
       pin = undefined;
       dropPin = false;
       return drop;
     },
-    mapPin(changes: ChangeDesc) {
-      if (pin) pin = pin.map(changes);
+    /**
+     * Follows edits one transaction at a time, as CodeMirror maps its own
+     * target: the pending pin, and the saved place while nothing on screen
+     * reports it (the file is hidden, or its restore has not run yet).
+     */
+    mapThrough(transactions: readonly Transaction[], before: Text) {
+      for (const tr of transactions) if (pin) pin = pin.map(tr.changes);
+      if ((shown && !restorePending) || last.topLine === undefined) return;
+      let pos = topOf(before, last.topLine, last.topColumn);
+      for (const tr of transactions) pos = tr.changes.mapPos(pos, 1);
+      const line = view.state.doc.lineAt(pos);
+      const next = { ...last, topLine: line.number, topColumn: pos - line.from + 1 };
+      if (samePlace(next, last)) return;
+      last = next;
+      report(next);
     },
     /** Wrapped text reflows without a scroll event; what is at the top may change. */
     reflowed: scheduleReport,
@@ -231,7 +250,7 @@ export function viewportHooks(current: () => ReturnType<typeof editorViewport> |
       (_view, range, options) => current()?.claimScroll(range, options.y) ?? false
     ),
     EditorView.updateListener.of((update) => {
-      if (update.docChanged) current()?.mapPin(update.changes);
+      if (update.docChanged) current()?.mapThrough(update.transactions, update.startState.doc);
       if (update.geometryChanged) current()?.reflowed();
     }),
   ];
