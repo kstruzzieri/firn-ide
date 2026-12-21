@@ -26,7 +26,7 @@ Modern monorepos contain frontend (React/TypeScript), backend services (Python, 
 
 **Firn takes a different approach:** One repo, multiple focused workspaces.
 
-Each workspace has independent layout state and workspace-specific Run Profiles, and language servers run on demand: one starts when you open a file that needs it and stops when you close the last one. Switching workspaces is instant—like changing perspectives, not opening a new app.
+Each workspace has its own view of the file tree and Git changes, and its own Run Profiles. Your open tabs and panel layout stay put when you switch, so it's instant—like changing perspectives, not opening a new app. Language servers run on demand: one starts when you open a file that needs it and stops when you close the last one.
 
 ## Install
 

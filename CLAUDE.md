@@ -68,10 +68,10 @@ firn-ide/
 
 ### Workspace Model
 One repository can contain multiple focused workspaces (e.g., `frontend/`, `backend/python/`, `backend/go/`), each with:
-- Independent layout state (panes, tabs, splits)
+- Its own view of the file tree and Git changes in Workspace view
 - Independent Run Profiles (build/lint/test/deploy commands)
 
-Language servers are not split by workspace: they follow open files (see Language Intelligence).
+Open tabs and panel layout are saved once per opened folder and shared by its workspaces. Language servers are not split by workspace either: they follow open files (see Language Intelligence).
 
 ### Run Profiles
 Lightweight run configurations as first-class citizens:
