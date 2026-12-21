@@ -221,7 +221,7 @@ describe('same-profile ordinary runs', () => {
     expect(runIdentityState().runOutputs).toEqual({});
   });
 
-  it('reports whether an output chunk was accepted so waveform counting can use the same gate', () => {
+  it('reports whether an output chunk was accepted', () => {
     const store = useIDEStore.getState();
     const rejected = store.appendRunOutput(chunk('old', 'old\n', 10, 100, 6));
     const accepted = store.appendRunOutput(chunk('current', 'current\n', 20, 101, 7));

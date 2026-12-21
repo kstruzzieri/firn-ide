@@ -8,7 +8,6 @@ beforeEach(() => {
     stoppingProfileIds: [],
     restartingProfileIds: [],
     runHistory: {},
-    waveformData: {},
     hiddenProfileIds: [],
     runStartTimestamps: {},
     stopRequestTimestamps: {},
@@ -146,50 +145,6 @@ describe('lifecycleStore - appendRunHistory', () => {
     expect(useIDEStore.getState().runHistory['profile-2']).toHaveLength(1);
     expect(useIDEStore.getState().runHistory['profile-1'][0].timestamp).toBe(100);
     expect(useIDEStore.getState().runHistory['profile-2'][0].timestamp).toBe(200);
-  });
-});
-
-describe('lifecycleStore - updateWaveform', () => {
-  it('should initialize a 12-slot buffer of zeros for a new profile', () => {
-    const { updateWaveform } = useIDEStore.getState();
-    updateWaveform('profile-1', 5);
-    const data = useIDEStore.getState().waveformData['profile-1'];
-    expect(data).toHaveLength(12);
-  });
-
-  it('should shift the buffer left and append the new entry count', () => {
-    const { updateWaveform } = useIDEStore.getState();
-    // First call initializes [0,0,0,0,0,0,0,0,0,0,0,0], shifts to [0,0,0,0,0,0,0,0,0,0,0,5]
-    updateWaveform('profile-1', 5);
-    const data = useIDEStore.getState().waveformData['profile-1'];
-    expect(data[11]).toBe(5);
-    // Slots 0-10 should all be 0 (original zeros shifted left)
-    expect(data.slice(0, 11).every((v) => v === 0)).toBe(true);
-  });
-
-  it('should accumulate values across multiple calls', () => {
-    const { updateWaveform } = useIDEStore.getState();
-    updateWaveform('profile-1', 3);
-    updateWaveform('profile-1', 7);
-    const data = useIDEStore.getState().waveformData['profile-1'];
-    expect(data[11]).toBe(7);
-    expect(data[10]).toBe(3);
-  });
-
-  it('should maintain buffer length at 12 regardless of calls', () => {
-    const { updateWaveform } = useIDEStore.getState();
-    for (let i = 0; i < 20; i++) {
-      updateWaveform('profile-1', i);
-    }
-    expect(useIDEStore.getState().waveformData['profile-1']).toHaveLength(12);
-  });
-
-  it('should maintain separate waveform buffers per profile', () => {
-    const { updateWaveform } = useIDEStore.getState();
-    updateWaveform('profile-1', 3);
-    updateWaveform('profile-2', 9);
-    expect(useIDEStore.getState().waveformData['profile-1'][11]).toBe(3);
-    expect(useIDEStore.getState().waveformData['profile-2'][11]).toBe(9);
   });
 });
 
@@ -611,13 +566,6 @@ describe('lifecycleStore - resetWorkspaceRunState', () => {
     appendRunHistory('profile-1', { state: 'success', duration: 500, timestamp: 1000 });
     resetWorkspaceRunState();
     expect(useIDEStore.getState().runHistory).toEqual({});
-  });
-
-  it('should clear waveformData', () => {
-    const { updateWaveform, resetWorkspaceRunState } = useIDEStore.getState();
-    updateWaveform('profile-1', 5);
-    resetWorkspaceRunState();
-    expect(useIDEStore.getState().waveformData).toEqual({});
   });
 
   it('should preserve hiddenProfileIds until the outgoing workspace is saved', () => {
