@@ -57,7 +57,15 @@ export async function mountFirn(): Promise<void> {
   if (!container) {
     throw new Error('Root element #root not found in document');
   }
-  const Root = await loadRoot(selectRoot(window.location.hash));
+  const root = selectRoot(window.location.hash);
+  // Load the editor handler with the IDE so satellites never load CodeMirror
+  // and a menu command can use the current focus synchronously (#786).
+  const [Root, { installMenuHistory }, editor] = await Promise.all([
+    loadRoot(root),
+    import('./utils/menuHistory'),
+    root === 'ide' ? import('./components/Editor/codemirror/menuHistory') : undefined,
+  ]);
+  installMenuHistory(editor?.runEditorHistory);
 
   createRoot(container).render(createElement(StrictMode, null, createElement(Root)));
 }

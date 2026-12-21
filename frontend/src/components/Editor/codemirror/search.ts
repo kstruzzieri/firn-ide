@@ -17,7 +17,7 @@
  */
 
 import type { Extension } from '@codemirror/state';
-import type { KeyBinding } from '@codemirror/view';
+import { ViewPlugin, type KeyBinding } from '@codemirror/view';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 
 /**
@@ -53,6 +53,24 @@ export const inFileSearchKeymap: readonly KeyBinding[] = searchKeymap.filter(
     !isReservedShortcut(binding.linux)
 );
 
+// CodeMirror commits Find and Replace on keyup or change. Menu Undo/Redo
+// can update a focused field without either event. Use the panel's change
+// handler to read both fields and their options before Enter runs.
+function commitSearchHistory(event: Event): void {
+  if (!(event instanceof InputEvent)) return;
+  if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;
+  const field = event.target;
+  if (field instanceof HTMLInputElement && field.matches('.cm-search input.cm-textfield')) {
+    field.dispatchEvent(new Event('change'));
+  }
+}
+
+// Panels live outside contentDOM, where EditorView.domEventHandlers listens.
+const searchHistory = ViewPlugin.define(({ dom }) => {
+  dom.addEventListener('input', commitSearchHistory);
+  return { destroy: () => dom.removeEventListener('input', commitSearchHistory) };
+});
+
 /**
  * Search and selection extensions.
  *
@@ -69,6 +87,7 @@ export function inFileSearchExtensions(): Extension[] {
     // `top: true` keeps the panel anchored above the editor content so it does
     // not overlap the bottom-aligned status bar or terminal panel.
     search({ top: true }),
+    searchHistory,
     // Highlights other instances of the current selection so `Mod-d` /
     // multi-cursor flows still work alongside the search panel.
     highlightSelectionMatches(),

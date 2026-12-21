@@ -2,10 +2,9 @@
  * In-file search/replace integration tests.
  *
  * These tests exercise the real `@codemirror/search` extension as wired
- * through Firn's editor configuration. They are intentionally driven through
- * the public CodeMirror API (state, view, commands) rather than the search
- * panel DOM so they validate behavior on every supported platform without
- * depending on jsdom's quirks around contentEditable.
+ * through Firn's editor configuration. Most use the public CodeMirror API.
+ * Native history tests also drive the panel inputs because WebKit can change
+ * their values without delivering a keyup.
  */
 
 import { EditorState } from '@codemirror/state';
@@ -147,6 +146,63 @@ describe('searchExtensions integration', () => {
     const ran = openSearchPanel(view);
     expect(ran).toBe(true);
     expect(searchPanelOpen(view.state)).toBe(true);
+  });
+
+  it('updates highlights and Enter immediately after native Find Undo and Redo', () => {
+    const { view, changes } = createView('before alpha after');
+    openSearchPanel(view);
+    const find = view.dom.querySelector<HTMLInputElement>('.cm-search input[name="search"]')!;
+    find.focus();
+    find.value = 'alpha';
+    find.dispatchEvent(new KeyboardEvent('keyup', { key: 'a', bubbles: true }));
+    expect(view.dom.querySelector('.cm-searchMatch')).toHaveTextContent('alpha');
+
+    const enter = () =>
+      find.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true })
+      );
+    find.value = '';
+    find.dispatchEvent(new InputEvent('input', { inputType: 'historyUndo', bubbles: true }));
+    expect(getSearchQuery(view.state).search).toBe('');
+    expect(view.dom.querySelector('.cm-searchMatch')).toBeNull();
+    enter();
+    expect(view.state.selection.main.empty).toBe(true);
+
+    find.value = 'alpha';
+    find.dispatchEvent(new InputEvent('input', { inputType: 'historyRedo', bubbles: true }));
+    expect(getSearchQuery(view.state).search).toBe('alpha');
+    expect(view.dom.querySelector('.cm-searchMatch')).toHaveTextContent('alpha');
+    enter();
+    const { from, to } = view.state.selection.main;
+    expect(view.state.sliceDoc(from, to)).toBe('alpha');
+    expect(find).toHaveFocus();
+    expect(changes).toEqual([]);
+  });
+
+  it('uses the restored replacement and preserves the Find options without blurring', () => {
+    const { view } = createView('Alpha alpha');
+    openSearchPanel(view);
+    applyQuery(view, new SearchQuery({ search: 'alpha', caseSensitive: true, replace: 'old' }));
+    const replace = view.dom.querySelector<HTMLInputElement>('.cm-search input[name="replace"]')!;
+    replace.focus();
+    replace.value = 'new';
+    replace.dispatchEvent(new InputEvent('input', { inputType: 'historyUndo', bubbles: true }));
+    replaceAll(view);
+    expect(view.state.doc.toString()).toBe('Alpha new');
+  });
+
+  it('leaves ordinary typing and inputs outside the search panel alone', () => {
+    const { view } = createView('alpha');
+    openSearchPanel(view);
+    const find = view.dom.querySelector<HTMLInputElement>('.cm-search input[name="search"]')!;
+    const other = document.createElement('input');
+    view.dom.appendChild(other);
+    const changed = jest.fn();
+    find.addEventListener('change', changed);
+    other.addEventListener('change', changed);
+    find.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }));
+    other.dispatchEvent(new InputEvent('input', { inputType: 'historyUndo', bubbles: true }));
+    expect(changed).not.toHaveBeenCalled();
   });
 
   it('navigates to the next match for a literal query', () => {
