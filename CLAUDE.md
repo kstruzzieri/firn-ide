@@ -31,7 +31,7 @@ firn-ide/
 │   │   │   ├── Editor/         # CodeMirror 6 editor + merge resolution view
 │   │   │   ├── FileExplorer/   # File tree navigation
 │   │   │   ├── GitPanel/       # Commit/stage panel and diff surfaces
-│   │   │   ├── RunProfiles/    # Run profile cards and panels
+│   │   │   ├── RunProfiles/    # Run profile rows, detail view and form
 │   │   │   ├── RunOutput/      # Output display (merged, lanes, diff, timeline)
 │   │   │   ├── Search/         # Workspace-wide ripgrep search UI
 │   │   │   ├── Structure/      # Current-file symbol outline
@@ -78,12 +78,11 @@ Lightweight run configurations as first-class citizens:
 - Auto-detection from package.json, pyproject.toml, go.mod, Makefile, docker-compose
 - Process executor with lifecycle management (start, stop, restart, SIGTERM grace period)
 - Real-time output streaming with line assembly
-- Status badges (RUNNING, PASSED, FAILED, READY, STOPPING, STOPPED)
-- Auto-expand for active states, click-to-expand for completed
-- Purpose-built expanded panels per state (output preview, stats, error detail, stop progress)
-- Predicted completion ETA with median-based estimation
-- Pin/unpin profiles, hide/unhide, profile browser
-- First-class execution identity: output, lifecycle, and status route by `runInstanceId`, and the two most recent ordinary executions per profile are retained as diffable tabs
+- Compact rows (`RunProfileRow.tsx`) with a still state glyph that is also the run/stop/restart button, and a detail view (`ProfileDetail.tsx`) with configuration, recent output and run history
+- Pipeline builder in the profile form (`RunProfileForm.tsx`): ordered steps, single profiles only
+- Median-based completion estimate that sorts running rows; a running pipeline's output shows the sum of its steps' estimates, and rows show no ETA text
+- Pin/unpin and hide profiles from the detail view's menu, unhide from the panel's Hidden section
+- First-class execution identity: output, lifecycle, and status route by `runInstanceId`, and up to two current ordinary executions per profile are retained as diffable tabs, live ones kept first, beside archived runs
 
 ### Language Intelligence
 Only the active workspace runs language servers. Missing servers are provisioned lazily into `~/.firn/servers` from pinned, checksum-verified artifacts (`basedpyright`, `gopls`, `typescript-language-server`, `rust-analyzer`) — never into the global `PATH` or project dependencies.
