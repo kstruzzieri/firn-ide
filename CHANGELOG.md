@@ -46,9 +46,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - Golem's chat explains more failed runs. For common causes it names the
   provider and model and says what went wrong: a missing or rejected key, a
   region or plan that is not allowed, a provider that is busy, failing or did
-  not answer in time, or one Firn could not reach. Many of these used to read only "The Golem run failed." The
-  provider's own reply is never shown, because it can contain a key. A provider
-  that never answers now counts as a failure, not as a run you canceled. (#640)
+  not answer in time, or one Firn could not reach. Many of these used to read
+  only "The Golem run failed." The provider's own reply is never shown, because
+  it can contain a key. A provider that never answers now counts as a failure,
+  not as a run you canceled. (#640)
 
 - The status bar's theme menu is now Appearance. Beside the editor theme it
   offers a Golem chat choice: Quiet, the default, or Ink, a darker ground with
@@ -131,10 +132,9 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   that key. Listing a model does not verify access or change your routes. (#495)
 
 - Golem settings accept `${NAME}` environment references for API keys, show
-  where each key comes from, and can move a file key into the credential store. On macOS,
-  open Golem settings to load a stored key for the active local model.
-  Keyless local chat starts without an unlock dialog.
-  (#435)
+  where each key comes from, and can move a file key into the credential store.
+  On macOS, open Golem settings to load a stored key for the active local model.
+  Keyless local chat starts without an unlock dialog. (#435)
 
 - Golem settings now say where each model's capability answers come from: your
   `capabilities` list, a check the golem CLI saved, a run, what the provider
@@ -355,13 +355,13 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   the panel offers to dock the terminal without it: the shells keep running, but
   their earlier output is lost. (#606)
 
-- You can leave a terminal with the keyboard. Control+Tab moves focus on from
-  it and Control+Shift+Tab moves back, to the panel's buttons. Tab and Shift+Tab still
-  go to the shell. While a terminal has focus, the status bar shows the two
-  keys, and a screen reader reads them after the terminal's name, which is now
-  the name on its tab instead of "Terminal input" for every terminal. One habit
-  changes: pressing Tab with Control still held, as after Control+E, now leaves
-  the terminal instead of completing. (#429)
+- You can leave a terminal with the keyboard. Control+Tab moves focus on from it
+  and Control+Shift+Tab moves back, to the panel's buttons. Tab and Shift+Tab
+  still go to the shell. While a terminal has focus, the status bar shows the
+  two keys, and a screen reader reads them after the terminal's name, which is
+  now the name on its tab instead of "Terminal input" for every terminal. One
+  habit changes: pressing Tab with Control still held, as after Control+E, now
+  leaves the terminal instead of completing. (#429)
 
 - On macOS, opened from Finder or the Dock, Firn now finds the tools a
   terminal app finds. Terminals, run profiles, language servers and search
@@ -403,10 +403,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - A terminal whose shell ends by itself now says so. After `exit`, Ctrl+D or a
   crash, the terminal prints how the shell ended, such as `[The shell exited
   with code 1]`, and its tab shows `exited`, `exit 1` or the signal. While the
-  bottom panel is open, a screen reader announces it once. The tab stays open, with
-  its output, until you close it, and Tab moves focus out of it. Before, the tab
-  looked alive but ignored everything you typed, and the ended process stayed
-  behind until you closed the tab. (#562)
+  bottom panel is open, a screen reader announces it once. The tab stays open,
+  with its output, until you close it, and Tab moves focus out of it. Before,
+  the tab looked alive but ignored everything you typed, and the ended process
+  stayed behind until you closed the tab. (#562)
 
 - A new terminal's shell starts at the size of its panel, so a right-aligned
   prompt or a banner from your startup files is laid out correctly from the
@@ -468,30 +468,30 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - In bash, your own prompt commands in `PROMPT_COMMAND` now run as plain bash
   runs them: from the current value, outside Firn's hook, starting from the
   status of the command that finished. Before, Firn ran a copy taken when the
-  shell started, from inside its own hook. That could close a `set -e` shell
-  at its first prompt when a prompt command ended on a false `&&` check, run
-  an ERR trap under `set -E` at every prompt, keep running a prompt command
-  that had taken itself out (such as bash-preexec's installer), make
-  `declare` in a prompt command local, stop `trap - DEBUG` from removing a
-  DEBUG trap, hide your DEBUG trap from a tool that chains it at the first
-  prompt (such as bash-preexec or atuin), and leave `PIPESTATUS` out of array
-  elements in bash 5.1 or newer. In bash 4.4 or newer, where Firn marks
-  commands through `PS0`, nothing of Firn's runs after your prompt commands,
-  so a DEBUG trap they arm, as bash-preexec's does, sees the first command
-  too. Some limits remain. The first prompt command in the string, or in an
-  array's first element, sees `$?` but not the whole `PIPESTATUS`. A condition or variable assignment put in front
-  of the whole value applies to Firn's step rather than to your first prompt
-  command. A prompt command that rewrites `PS0` drops the marker that gives
-  commands their bars. Under `set -e`, prompt commands run from a saved
-  copy of the value with `eval` see `$?` as 0. If `PS0` stops taking the
-  marker partway through a session, commands get no bars until it can take
-  it again. Where Firn marks commands with a DEBUG trap instead (bash before
-  4.4, including macOS's bash 3.2, or a `PS0` that cannot take the marker
-  when the shell starts), bash-preexec misses the first command after it
-  installs. Running a saved copy of the value unquoted (`$saved`) is not
-  supported: your prompt commands do not run then, and with the DEBUG trap
-  commands can lose their bars. `docs/shell-integration-bash.md` lists which
-  bash setups Firn supports and the known differences. (#667)
+  shell started, from inside its own hook. That could close a `set -e` shell at
+  its first prompt when a prompt command ended on a false `&&` check, run an ERR
+  trap under `set -E` at every prompt, keep running a prompt command that had
+  taken itself out (such as bash-preexec's installer), make `declare` in a
+  prompt command local, stop `trap - DEBUG` from removing a DEBUG trap, hide
+  your DEBUG trap from a tool that chains it at the first prompt (such as
+  bash-preexec or atuin), and leave `PIPESTATUS` out of array elements in bash
+  5.1 or newer. In bash 4.4 or newer, where Firn marks commands through `PS0`,
+  nothing of Firn's runs after your prompt commands, so a DEBUG trap they arm,
+  as bash-preexec's does, sees the first command too. Some limits remain. The
+  first prompt command in the string, or in an array's first element, sees `$?`
+  but not the whole `PIPESTATUS`. A condition or variable assignment put in
+  front of the whole value applies to Firn's step rather than to your first
+  prompt command. A prompt command that rewrites `PS0` drops the marker that
+  gives commands their bars. Under `set -e`, prompt commands run from a saved
+  copy of the value with `eval` see `$?` as 0. If `PS0` stops taking the marker
+  partway through a session, commands get no bars until it can take it again.
+  Where Firn marks commands with a DEBUG trap instead (bash before 4.4,
+  including macOS's bash 3.2, or a `PS0` that cannot take the marker when the
+  shell starts), bash-preexec misses the first command after it installs.
+  Running a saved copy of the value unquoted (`$saved`) is not supported: your
+  prompt commands do not run then, and with the DEBUG trap commands can lose
+  their bars. `docs/shell-integration-bash.md` lists which bash setups Firn
+  supports and the known differences. (#667)
 
 - Firn's bash hooks now preserve `$_` (the previous command's last argument)
   for prompt commands and for typed commands on macOS's bash 3.2. Previously,
@@ -527,8 +527,8 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   open in the Output panel. It can also set the profile that Cmd+R runs (Ctrl+R
   on Linux and Windows). After a failed run, Ask Golem to diagnose adds a
   question about the failure to the message box of the Golem chat open for this
-  workspace, without sending it. When Golem is in its own window, the question is copied for
-  you to paste there. (#714, #716)
+  workspace, without sending it. When Golem is in its own window, the question
+  is copied for you to paste there. (#714, #716)
 
 - Pipelines can be built in the run profile form. Set **Profile type** to
   Pipeline, then add, order and remove the steps; Firn runs them one after
@@ -648,16 +648,25 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   as editable text (#674).
 - In Source Control, Unstage, Track and Untrack read a file name such as `*.txt`
   or `[a].md` as a pattern and act on every file that matches (#680).
+- In the side-by-side diff of a short file, the popup for a change in the
+  working-tree pane is cut off at the file's last line, so its Revert buttons
+  can be out of reach (#713).
 - After a run profile's Save is refused because the file changed on disk, Reload
   does not update the open form, so saving again writes the older values back
   (#678).
 - Moving a run profile to another workspace can lose it if the save fails and
   putting it back fails too, and only the first error is shown (#679).
 - Two copies of Firn open on one folder erase each other's last-run times (#681).
+- When the type of the folder you open changes, such as when React is added to a
+  Node project, reopening it takes the run profiles detected at its root out of
+  the Working Set, lists the ones you pinned twice, and stops pipelines that use
+  the detected ones from starting (#752).
 - When restoring a workspace stalls, such as on a saved tab whose file sits on
   a stalled network or cloud mount, Firn stops saving the session's open
   tabs, cursor positions and layout, without saying so; saving a file still
   works (#393).
+- Closing a tab right after you scroll it can bring the file back at its place
+  before that last scroll (#782).
 - On macOS, a new file can be missing from the file tree when a program creates it
   and writes to it a moment later, until something else changes in that folder.
 - When one of the file tree's root reads fails after a newer one has succeeded,
@@ -677,26 +686,30 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   the folder Firn was started from, while Golem settings are being applied, Firn
   can use an outdated key, miss a new one or report a key cleared that is still
   stored (#633, #634, #635).
-- In Golem Configuration, a staged provider addition or update marked Needs review
-  cannot be re-staged as it is: reopening it leaves Done disabled, so Apply stays refused
-  until the change is staged again through a temporary edit and a second Done,
-  unstaged, or the draft is discarded. A staged route unassignment marked
-  Needs review after its route was removed outside Firn has neither Done nor
-  Unassign; to leave the route unassigned, discard the draft and re-stage any
-  other changes you still want to apply (#398).
+- In Golem Configuration, a staged provider addition or update marked Needs
+  review cannot be re-staged as it is: reopening it leaves Done disabled, so
+  Apply stays refused until the change is staged again through a temporary edit
+  and a second Done, unstaged, or the draft is discarded. A staged route
+  unassignment marked Needs review after its route was removed outside Firn has
+  neither Done nor Unassign; to leave the route unassigned, discard the draft
+  and re-stage any other changes you still want to apply (#398).
 - In Golem Configuration, while one route editor is open, a second editor on a
   route sharing its model can stage a change that undoes a Think mode or
   exposure the first just staged, without the first editor's Pending line
   naming it (#342).
+- In Golem Configuration, when a reload that keeps your staged changes brings in
+  a provider with the same name as one you have staged, the two rows open and
+  close together. Cancel or Done on either also drops what you had typed but not
+  staged in the other (#653).
 - When Golem is collapsed, its strip shows no mark after a failed run, while the
   status bar says Attention (#749).
 - Some run states look too alike: the Run button after a failed and a stopped run
   differs only by colour, a stopping run tab differs only by colour from a stopped
   one, and stopped and idle run tabs look the same (#700).
-- Keyboard focus drops to the page when a Source Control row, a status bar count or
-  some Golem chat controls disappear as you use them (#762), and nothing tells
-  you how to leave the code editor with the keyboard: press Escape, then Tab
-  (#755).
+- Keyboard focus drops to the page when a Source Control row, a status bar count
+  or some Golem chat controls disappear as you use them (#762), and nothing
+  tells you how to leave the code editor with the keyboard: press Escape, then
+  Tab (#755).
 - While you edit, VoiceOver is told that every open file tab is selected.
 - Applying Golem settings can add `"timeout": "0s"` to every provider in
   `models.json`. Firn still uses the default of five minutes (#641).
@@ -707,6 +720,9 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   the link without saying so (#733).
 - The language server setup card's buttons and interpreter list sit inside its
   status message, so a screen reader can read them out with it (#682).
+- When you open a folder inside the one already open, or the other way round, a
+  click on the Python setup card during the switch can change the interpreter
+  saved for the folder now open instead of the one the card shows (#638).
 - On Windows, the integrated terminal cannot start a shell.
 - With many terminals open, the active terminal's tab can sit out of view at the
   end of the tab strip, with its close and new-terminal buttons.

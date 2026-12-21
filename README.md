@@ -408,7 +408,7 @@ See the [Roadmap](docs/roadmap.md) for implementation progress and all tracked i
 - **Golem:** a list of chats for each workspace, with a chat that follows the open folder (#684), a quieter transcript with a darker option (#381, #291), and clearer messages when a run fails, naming the provider that refused it (#640, #497).
 - **Golem Configuration:** listing a provider's models for the current key (#495), checking a model before Golem uses it (#496), saying where each capability answer comes from (#459), and provider keys in the system credential store, with a warning before one is saved in `models.json` on Linux without a Secret Service (#435).
 - **Run Profiles:** a redesigned panel with a detail view for each profile and a pipeline builder (#714, #716).
-- **Terminal (macOS and Linux):** a window of its own (#606), a keyboard way out (#429), your login environment on macOS (#562), and better compatibility with your own bash prompt commands and traps (#647 to #667, #693).
+- **Terminal (macOS and Linux):** a window of its own (#606), a keyboard way out (#429), your login environment on macOS (#562), and better compatibility with your own bash prompt commands and traps (#647, #649, #659, #663, #665, #667, #693).
 - **Editor:** a word wrap toggle (#619), one live editor for each file tab you have visited, so tabs keep their place, selection and undo history (#772), and, on macOS, Edit menu Undo and Redo that act where you are typing (#784, #786).
 - **Platform:** Wails v3.1.0 (#526) and a Linux baseline of glibc 2.39 with WebKit2GTK 4.1 (#527).
 
