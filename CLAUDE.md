@@ -70,7 +70,8 @@ firn-ide/
 One repository can contain multiple focused workspaces (e.g., `frontend/`, `backend/python/`, `backend/go/`), each with:
 - Independent layout state (panes, tabs, splits)
 - Independent Run Profiles (build/lint/test/deploy commands)
-- Independent language services scope (only active workspace runs LSP servers)
+
+Language servers are not split by workspace: they follow open files (see Language Intelligence).
 
 ### Run Profiles
 Lightweight run configurations as first-class citizens:
@@ -85,7 +86,7 @@ Lightweight run configurations as first-class citizens:
 - First-class execution identity: output, lifecycle, and status route by `runInstanceId`, and up to two current ordinary executions per profile are retained as diffable tabs, live ones kept first, beside archived runs
 
 ### Language Intelligence
-Only the active workspace runs language servers. Missing servers are provisioned lazily into `~/.firn/servers` from pinned, checksum-verified artifacts (`basedpyright`, `gopls`, `typescript-language-server`, `rust-analyzer`) — never into the global `PATH` or project dependencies.
+Language servers follow open files, not the selected workspace: one starts per language family (TypeScript and JavaScript share one) and project root when a file needs it, stops when its last file closes, and all of them stop when another folder is opened. Missing servers are provisioned lazily into `~/.firn/servers` at pinned versions (`basedpyright`, `gopls`, `typescript-language-server`, `rust-analyzer`) — archives Firn downloads itself are checksum-verified, `gopls` is built with `go install`, and `basedpyright` installs through `uv` when it is available — never into the global `PATH` or project dependencies.
 
 ### Git Integration
 Working-tree status, branch switching, side-by-side and editable diffs, hunk-level staging with intent-to-add, and a CodeMirror merge-resolution surface for conflicts. Merge sessions never write or stage until every region is resolved, and closing the surface is non-destructive.
@@ -94,7 +95,7 @@ Working-tree status, branch switching, side-by-side and editable diffs, hunk-lev
 - Cold start: < 2-4 seconds
 - Idle CPU: near 0% (no polling)
 - Core RAM: ~200-450MB (without language servers)
-- Only one workspace's language servers run at a time
+- Language servers run only while a file that needs them is open
 
 ## Development Principles
 - Follow `.claude/workflow.md` when available locally.

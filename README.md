@@ -26,7 +26,7 @@ Modern monorepos contain frontend (React/TypeScript), backend services (Python, 
 
 **Firn takes a different approach:** One repo, multiple focused workspaces.
 
-Each workspace has independent layout state, scoped language servers (only the active workspace runs LSP), and workspace-specific Run Profiles. Switching workspaces is instant—like changing perspectives, not opening a new app.
+Each workspace has independent layout state and workspace-specific Run Profiles, and language servers run on demand: one starts when you open a file that needs it and stops when you close the last one. Switching workspaces is instant—like changing perspectives, not opening a new app.
 
 ## Install
 
@@ -158,7 +158,7 @@ mutating edits (#261).
 | State | Zustand |
 | Editor | CodeMirror 6 |
 | File Watching | fsnotify with debounce |
-| Language Intelligence | LSP per active workspace |
+| Language Intelligence | LSP, started on demand for open files |
 | Search | ripgrep workspace search + CodeMirror in-file search |
 | Golem chat | Center island in the main window, or a second native window |
 
@@ -246,7 +246,7 @@ destinations are recorded in `~/.firn/golem-consent.json`.
 - [x] Hover tooltips and go-to-definition (`F12`, Cmd/Ctrl-click)
 - [x] Current-file Structure view built from document symbols
 - [x] Shared registry entries for Go (`gopls`) and Python (`pyright-langserver`)
-- [x] Managed server provisioning — pinned `basedpyright`, `gopls`, `typescript-language-server`, and `rust-analyzer` installed under `~/.firn`, with interpreter wiring and offline/retry setup guidance (active workspace only; never mutates global env/PATH)
+- [x] Managed server provisioning — pinned `basedpyright`, `gopls`, `typescript-language-server`, and `rust-analyzer` installed under `~/.firn`, with interpreter wiring and offline/retry setup guidance (installed when an open file first needs one; never mutates global env/PATH)
 
 **Search**
 - [x] Workspace-wide ripgrep search with regex, case, and whole-word options
