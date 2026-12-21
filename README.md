@@ -301,7 +301,7 @@ If the Golem consent store becomes unavailable — a banner appears, and remote 
 - [ ] Git merge follow-ups — auto-merged region hints (#220), key-hold preview (#219), multi-file conflict rail (#221), bulk take-Current/Incoming (#223), pre-stage diagnostics check (#240), base-relative word marks (#241)
 - [ ] Git — richer branch/VCS menu (#166)
 - [ ] Context menus (#45) and breadcrumb navigation (#46)
-- [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
+- [ ] Golem — #263's add-use-case control, role picker (#353) and profile Export and Delete (gated on upstream `go-llm`), chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
 - [ ] Linux — GTK4 and WebKitGTK 6.0 (#281). Wails v3.1.0 still ships the GTK3 path this release targets, but upstream may remove it in a future release, so each Wails tag is checked for it before Firn adopts it
 
 ## Project Structure

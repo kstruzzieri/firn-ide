@@ -45,9 +45,8 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 
 - Golem's chat explains more failed runs. For common causes it names the
   provider and model and says what went wrong: a missing or rejected key, a
-  region or plan that is not allowed, a conversation that is too long, a
-  provider that is busy, failing or did not answer in time, or one Firn could
-  not reach. Many of these used to read only "The Golem run failed." The
+  region or plan that is not allowed, a provider that is busy, failing or did
+  not answer in time, or one Firn could not reach. Many of these used to read only "The Golem run failed." The
   provider's own reply is never shown, because it can contain a key. A provider
   that never answers now counts as a failure, not as a run you canceled. (#640)
 
@@ -513,20 +512,22 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 ### Run Profiles
 
 - The Run Profiles panel is redesigned. Each profile is a compact two-line row.
-  In Project view, a workspace's heading can add a profile to that workspace and
-  stop everything running in it, also runs the filter hides. When a profile's
-  recent output holds a local web address, its row links to it while it runs,
-  and after a failure the row links to a file and line it finds there. Press `/`
+  In Project view, the heading of a workspace with profiles in the list can add
+  another, and can stop everything running there, also runs the filter hides.
+  While a single profile runs, its row links to the local address and port that
+  its recent output names, if any; after a failure the row links to a file and
+  line found there. Pipeline rows have no such links. Press `/`
   to filter the list. On a row, Up and Down move through the list, Right opens
   the details, and Enter runs, restarts or stops the profile. (#714, #716)
 
 - Each run profile has a detail view, opened from the arrow at the end of its
   row or with the Right arrow key. It shows the profile's configuration,
-  pipeline stages, environment files, recent output and run history, opens a
-  comparison of the last two runs when Firn still has both, and can set the
-  profile that Cmd+R runs (Ctrl+R on Linux and Windows). After a failed run,
-  Ask Golem to diagnose adds a question about the failure to Golem's message box
-  without sending it. When Golem is in its own window, the question is copied for
+  pipeline stages, environment variants, recent output and run history. For a
+  single profile it opens a comparison of the last two runs while both are still
+  open in the Output panel. It can also set the profile that Cmd+R runs (Ctrl+R
+  on Linux and Windows). After a failed run, Ask Golem to diagnose adds a
+  question about the failure to the message box of the Golem chat open for this
+  workspace, without sending it. When Golem is in its own window, the question is copied for
   you to paste there. (#714, #716)
 
 - Pipelines can be built in the run profile form. Set **Profile type** to
@@ -534,7 +535,7 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   another. (#714, #716)
 
 - Unpin profile removes the saved copy only when a matching detected profile can
-  take its place, so it no longer deletes a profile you made yourself. (#716)
+  take its place. Changes you made to the saved copy go with it. (#716)
 
 - Jump to failure in a run group now opens the failing file when it is not
   already open. Before, nothing happened. (#772)
@@ -555,12 +556,13 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 
 - Panel headers share one height and a tint, with a colour for each panel. The
   Run Profiles header no longer wraps, and its Project/Workspace switch and the
-  Explorer's Show hidden folders button sit in a row under the header. (#652)
+  Explorer's Show hidden folders button each sit in a row under their own
+  panel's header. (#652)
 
 - The curved coloured bars down the left edge of notices and selected rows are
   gone, and so are the coloured status dots, except the one for unsaved changes
   on file tabs. Warnings, errors and run states use still icons and words, and
-  selected rows use a fill and bolder text. Run tabs put the state first in
+  selected rows use a fill. Run tabs put the state first in
   their accessible name. (#697)
 
 - Firn carries its own typefaces, Geist and JetBrains Mono, so text looks the
@@ -697,10 +699,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   (#755).
 - While you edit, VoiceOver is told that every open file tab is selected.
 - Applying Golem settings can add `"timeout": "0s"` to every provider in
-  `models.json`. Firn treats it as no timeout set (#641).
+  `models.json`. Firn still uses the default of five minutes (#641).
 - Canceling a search can leave the git listing it started running for up to 15
-  seconds, and in a folder where git cannot list files, each folder you expand and
-  each search tries the listing again (#677, #683).
+  seconds, and in a folder where git cannot list files, each folder read and
+  each search after that tries the listing again (#677, #683).
 - If something replaces the folder you opened with a link, most of Firn follows
   the link without saying so (#733).
 - The language server setup card's buttons and interpreter list sit inside its
