@@ -15,7 +15,6 @@ import './styles/tokens.css';
 import './styles/reset.css';
 import { createElement, StrictMode, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
-import { installMenuHistory } from './components/Editor/codemirror/menuHistory';
 
 /**
  * Which root this page mounts: the IDE, the undocked Golem window (#271), or the
@@ -58,9 +57,15 @@ export async function mountFirn(): Promise<void> {
   if (!container) {
     throw new Error('Root element #root not found in document');
   }
-  const Root = await loadRoot(selectRoot(window.location.hash));
-  // Edit > Undo and Redo reach whichever window is in front (#786).
-  installMenuHistory();
+  const root = selectRoot(window.location.hash);
+  // Load the editor handler with the IDE so satellites never load CodeMirror
+  // and a menu command can use the current focus synchronously (#786).
+  const [Root, { installMenuHistory }, editor] = await Promise.all([
+    loadRoot(root),
+    import('./utils/menuHistory'),
+    root === 'ide' ? import('./components/Editor/codemirror/menuHistory') : undefined,
+  ]);
+  installMenuHistory(editor?.runEditorHistory);
 
   createRoot(container).render(createElement(StrictMode, null, createElement(Root)));
 }

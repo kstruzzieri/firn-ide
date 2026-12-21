@@ -1,7 +1,7 @@
 /**
  * Task B5 — which root the bundle mounts.
  *
- * The two windows share one Vite bundle, so the branch has to be taken *before*
+ * All windows share one Vite bundle, so the branch has to be taken *before*
  * anything that owns the IDE is imported: a static `import App from './App'`
  * would evaluate the executing stores, the bridge and workspace persistence
  * inside the satellite window even though nothing ever renders them. These
@@ -11,7 +11,10 @@
 
 import { readFileSync } from 'node:fs';
 
-const OWNERS = [
+const IDE_ONLY = [
+  '@codemirror/state',
+  '@codemirror/view',
+  '@codemirror/commands',
   '../App',
   '../stores/golemStore',
   '../stores/ideStore',
@@ -97,8 +100,8 @@ it('names the satellite route for that exact hash and nothing else', async () =>
   expect(selectRoot('')).toBe('ide');
 });
 
-it('mounts the satellite without importing the IDE owner graph', async () => {
-  for (const path of OWNERS)
+it('mounts the Golem window without importing CodeMirror or the IDE owner graph', async () => {
+  for (const path of IDE_ONLY)
     jest.doMock(path, () => {
       throw new Error(`the satellite route must not reach ${path}`);
     });
@@ -113,8 +116,8 @@ it('mounts the satellite without importing the IDE owner graph', async () => {
 
 // A window that mounted the IDE would save the workspace and answer the quit
 // handshake a second time (#606).
-it('mounts the terminal window without importing the IDE owner graph', async () => {
-  for (const path of OWNERS)
+it('mounts the terminal window without importing CodeMirror or the IDE owner graph', async () => {
+  for (const path of IDE_ONLY)
     jest.doMock(path, () => {
       throw new Error(`the terminal route must not reach ${path}`);
     });
@@ -136,7 +139,9 @@ it.each(['/', '/#/golem-window', '/#/terminal-window'])(
   'listens for Edit > Undo and Redo in the %s window',
   async (path) => {
     const installMenuHistory = jest.fn();
-    jest.doMock('../components/Editor/codemirror/menuHistory', () => ({ installMenuHistory }));
+    const runEditorHistory = jest.fn();
+    jest.doMock('../utils/menuHistory', () => ({ installMenuHistory }));
+    jest.doMock('../components/Editor/codemirror/menuHistory', () => ({ runEditorHistory }));
     jest.doMock('../App', () => ({ __esModule: true, default: () => null }));
     jest.doMock('../components/GolemWindow/GolemWindowRoot', () => ({
       GolemWindowRoot: () => null,
@@ -149,6 +154,7 @@ it.each(['/', '/#/golem-window', '/#/terminal-window'])(
     await mountFresh();
 
     expect(installMenuHistory).toHaveBeenCalledTimes(1);
+    expect(installMenuHistory).toHaveBeenCalledWith(path === '/' ? runEditorHistory : undefined);
   }
 );
 
