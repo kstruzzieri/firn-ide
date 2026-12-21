@@ -23,6 +23,7 @@ import {
   type Rect,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { focusedMenuHistory } from './menuHistory';
 import {
   syntaxHighlighting,
   indentOnInput,
@@ -77,7 +78,8 @@ export function coreExtensions(): Extension[] {
     // Special character visualization
     highlightSpecialChars(),
 
-    // Undo/redo
+    // Undo/redo; menu-bar Undo/Redo only act in the focused editor
+    focusedMenuHistory(),
     history(),
 
     // Code folding

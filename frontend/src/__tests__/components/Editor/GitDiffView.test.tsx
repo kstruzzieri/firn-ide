@@ -98,6 +98,9 @@ jest.mock('../../../components/Editor/codemirror', () => ({
 jest.mock('../../../components/Editor/codemirror/pinnedScrollbar', () => ({
   pinnedScrollbar: (proxy: HTMLElement) => ({ __pinned: proxy }),
 }));
+jest.mock('../../../components/Editor/codemirror/menuHistory', () => ({
+  focusedMenuHistory: () => 'MENU_HISTORY',
+}));
 const mockEnsureOpen = jest.fn().mockResolvedValue({ id: '/repo/src/a.ts' });
 jest.mock('../../../utils/editorNavigation', () => ({
   ensureEditorFileOpen: (...args: unknown[]) => mockEnsureOpen(...args),
