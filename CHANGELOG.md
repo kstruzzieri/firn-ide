@@ -12,15 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Golem keeps a list of chats for each workspace and follows the folder you have
 open. Golem Configuration can list the models a provider offers for your key,
 check one before Golem uses it, and say where each capability answer came
-from. When a provider refuses a run, the chat names it and says why. API keys
-you add go to the system credential store. The Run Profiles panel is
-redesigned, with a detail view for each profile and a way to build pipelines.
-The terminal can move to its own window and be left with the keyboard, and on
-macOS everything Firn starts finds the tools your shell finds. The editor's
-word wrap can be turned off, each file keeps its place, selection and undo
-history when you switch tabs, and most places come back after a restart. The
-Linux download now needs glibc 2.39 or newer, so Ubuntu 22.04 and Debian 12 are
-no longer supported.
+from. When a provider refuses a run, the chat names it. API keys you add go to
+the system credential store; on Linux without one, Firn warns before it saves a
+key in `models.json`. The Run Profiles panel is redesigned, with a detail view
+for each profile and a way to build pipelines. On macOS and Linux the terminal
+can move to its own window and be left with the keyboard, and on macOS
+terminals, run profiles, language servers and search pick up your login
+environment. The editor's word wrap can be turned off, each file keeps its
+place, selection and undo history when you switch tabs, and its place comes
+back after a restart. On Linux, Firn now supports glibc 2.39 or newer with
+WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 
 ### Golem
 
@@ -42,13 +43,13 @@ no longer supported.
   On the turn you can retry, Try another model opens the picker. Choosing a
   model leaves the message unsent until you press Retry. (#497)
 
-- When a Golem chat run fails, the chat names the provider and model and says
-  why in one sentence: a missing or rejected key, a model the provider does not
-  offer, a region or plan that is not allowed, a conversation that is too long,
-  a provider that is busy or failing, or one Firn could not reach. Before, it
-  said only "The Golem run failed." The provider's own reply is never shown,
-  because it can contain a key. A provider that never answers now counts as a
-  failure, not as a run you canceled. (#640)
+- Golem's chat explains more failed runs. For common causes it names the
+  provider and model and says what went wrong: a missing or rejected key, a
+  region or plan that is not allowed, a conversation that is too long, a
+  provider that is busy, failing or did not answer in time, or one Firn could
+  not reach. Many of these used to read only "The Golem run failed." The
+  provider's own reply is never shown, because it can contain a key. A provider
+  that never answers now counts as a failure, not as a run you canceled. (#640)
 
 - The status bar's theme menu is now Appearance. Beside the editor theme it
   offers a Golem chat choice: Quiet, the default, or Ink, a darker ground with
@@ -92,13 +93,16 @@ no longer supported.
   another chat was open. Moving Golem to its own window or docking it back does
   not read the last reply again. Neither Retry nor a refused Cancel brings an
   earlier failure back. "Golem is working." is now read only when a run lasts
-  half a second, so a quick answer or refusal is read on its own. (#732)
+  half a second, so a quick answer or refusal is read on its own. A line can
+  still repeat when an answer arrives just as that half second ends, or while
+  Golem moves between windows. (#732)
 
 - In the Golem chat, keyboard focus moves to the message box when the button
   that has it goes away: Cancel, Not now, Allow & send, Retry, or Remove on a
   queued message. That includes a Cancel that goes away because the answer
   finished. Focus used to drop to the page as a whole. Focus you have already
-  moved elsewhere stays where it is. (#747)
+  moved elsewhere stays where it is. In a read-only chat, focus moves to the
+  transcript instead. (#747)
 
 - A provider whose `cache_affinity` names a mode that does not exist, or that
   is set on an Ollama provider, is now named when the configuration is
@@ -109,9 +113,8 @@ no longer supported.
   Before, it came back a point narrower and shorter every time Firn started.
   (#526)
 
-- The undocked Golem window now draws the same colors as the docked panel:
-  the workspace chip is tinted and an open Connection chip has its accent
-  border. (#694)
+- The undocked Golem window now draws the same colors as the docked panel.
+  (#694)
 
 ### Golem Configuration
 
@@ -163,8 +166,9 @@ no longer supported.
   it is not a surprise. An edit that keeps the same provider and model keeps
   both. (#480)
 
-- In Golem's Providers settings, Done now closes the editor as well as staging
-  the change, and keyboard focus returns to that provider's Edit button. (#650)
+- In Golem's Providers settings, Done on a provider you are editing now closes
+  the editor as well as staging the change, and keyboard focus returns to that
+  provider's Edit button. (#650)
 
 - In a window too narrow to show Golem and Files side by side, screen readers
   now hear the outcome of **Check and use** from Try another model, and that
@@ -323,12 +327,12 @@ no longer supported.
   stopping after its last file closed could miss the new server, leaving it
   without hover, Go to Definition, completion or a Structure outline, or be
   counted twice and stay registered after its tab closed, keeping the server
-  running. Closing and reopening a file between a restarted server coming
-  up and the editor re-sending its open files can still count it twice. The
+  running. Closing and reopening a file while its server restarts now counts it
+  once and sends its latest text. The
   editor also no longer takes a running server for a stopped or
   still-starting one after a restart or a managed install, which kept hover,
   completion and the Structure outline off until the server's next status
-  change. (#626)
+  change. (#626, #630)
 
 - A Python interpreter picked on the setup card for a project inside the
   opened folder is now remembered after a restart, and that sub-folder no
@@ -508,27 +512,29 @@ no longer supported.
 
 ### Run Profiles
 
-- The Run Profiles panel is redesigned. Profiles are grouped by workspace, each
-  group with its own New Profile and Stop all buttons, and each profile is a
-  compact two-line row. A running server's row links to its local address, and
-  a failed run's row links to the file and line it names. Press `/` to filter
-  the list, the arrow keys to move through it and Enter to start or stop a
-  profile. Stop all stops every run in the workspace, also ones the filter
-  hides. (#714, #716)
+- The Run Profiles panel is redesigned. Each profile is a compact two-line row.
+  In Project view, a workspace's heading can add a profile to that workspace and
+  stop everything running in it, also runs the filter hides. When a profile's
+  recent output holds a local web address, its row links to it while it runs,
+  and after a failure the row links to a file and line it finds there. Press `/`
+  to filter the list. On a row, Up and Down move through the list, Right opens
+  the details, and Enter runs, restarts or stops the profile. (#714, #716)
 
 - Each run profile has a detail view, opened from the arrow at the end of its
   row or with the Right arrow key. It shows the profile's configuration,
-  pipeline stages, environment, recent output and run history, compares the
-  last two runs, and can set the profile that Cmd+R runs (Ctrl+R on Linux and
-  Windows). After a failed run, Ask Golem puts a question about the failure in
-  Golem's message box without sending it. (#714, #716)
+  pipeline stages, environment files, recent output and run history, opens a
+  comparison of the last two runs when Firn still has both, and can set the
+  profile that Cmd+R runs (Ctrl+R on Linux and Windows). After a failed run,
+  Ask Golem to diagnose adds a question about the failure to Golem's message box
+  without sending it. When Golem is in its own window, the question is copied for
+  you to paste there. (#714, #716)
 
 - Pipelines can be built in the run profile form. Set **Profile type** to
   Pipeline, then add, order and remove the steps; Firn runs them one after
   another. (#714, #716)
 
-- Unpin no longer deletes a run profile you made yourself: it is offered only
-  when the detected profile it came from will take its place. (#716)
+- Unpin profile removes the saved copy only when a matching detected profile can
+  take its place, so it no longer deletes a profile you made yourself. (#716)
 
 - Jump to failure in a run group now opens the failing file when it is not
   already open. Before, nothing happened. (#772)
@@ -547,29 +553,29 @@ no longer supported.
 
 ### Appearance and Platform
 
-- Every panel opens with the same bar: one height and lettering, with a colour
-  for each panel. The Run Profiles header no longer wraps, and the
-  Project/Workspace switch and the hidden-folders button sit in a row under
-  the bar. (#652)
+- Panel headers share one height and a tint, with a colour for each panel. The
+  Run Profiles header no longer wraps, and its Project/Workspace switch and the
+  Explorer's Show hidden folders button sit in a row under the header. (#652)
 
-- Firn no longer marks things with coloured dots or bars down the left edge.
-  Warnings, errors and run states use icons and words, selected rows use a fill
-  and bolder text, and the only dot left on file tabs is the one for unsaved
-  changes. Screen readers hear a run tab's state before its name. The running
-  and waiting icons no longer pulse. (#697)
+- The curved coloured bars down the left edge of notices and selected rows are
+  gone, and so are the coloured status dots, except the one for unsaved changes
+  on file tabs. Warnings, errors and run states use still icons and words, and
+  selected rows use a fill and bolder text. Run tabs put the state first in
+  their accessible name. (#697)
 
 - Firn carries its own typefaces, Geist and JetBrains Mono, so text looks the
   same on every platform. On Linux, button and tab labels are centred and the
   editor and terminal no longer use a Courier look-alike. (#656)
 
 - On Linux, Firn asks for a dark title bar and no longer shows a Navigate and
-  Workspace menu bar under it. Go Back and Go Forward keep Alt+Left and
-  Alt+Right, and Ctrl+Shift+. now opens Switch Workspace. (#645)
+  Workspace menu bar under it. Alt+Left and Alt+Right still go back and forward,
+  as do Navigate Back and Navigate Forward in the command palette, and
+  Ctrl+Shift+. now opens the workspace selector in the header. (#645)
 
-- On macOS, names typed into Firn's settings and forms are kept as typed. The
-  system could capitalize or correct a provider, model, profile or branch name,
-  a command, a path or an environment variable. Free text such as commit
-  messages is unchanged. (#642)
+- On macOS, the system no longer capitalizes or corrects provider, model, Golem
+  profile and branch names, commands, paths and environment variables as you type
+  them. A run profile's name and free text such as commit messages are
+  unchanged. (#642)
 
 - The Linux download now supports Ubuntu 24.04, Debian 13 and Fedora 40, or
   newer: glibc 2.39 or later, with WebKit2GTK 4.1. Ubuntu 22.04 and Debian 12
@@ -632,8 +638,9 @@ no longer supported.
 - If a file changes outside Firn while its tab has unsaved edits, Firn does not
   say so, and its next save writes your text over the outside change (#675).
 - Saving from the editor or the merge view empties the file before writing it, so
-  a save that fails partway can leave the file empty or cut short; the text stays
-  in the open tab. A Latin-1 file is saved as UTF-8 (#676).
+  a save that fails partway can leave the file empty or cut short. The text stays
+  in the tab while it is open, but if the save made by closing the tab fails, the
+  edits are lost. The editor also saves a Latin-1 file as UTF-8 (#676).
 - A tab that reloads after its file changed on disk keeps the old file's encoding
   and line endings for the next save, and shows a file replaced by binary data
   as editable text (#674).
@@ -651,17 +658,19 @@ no longer supported.
   works (#393).
 - On macOS, a new file can be missing from the file tree when a program creates it
   and writes to it a moment later, until something else changes in that folder.
-- When one of the file tree's root reads fails after a newer one has
-  succeeded, the tree reports "Failed to refresh file tree" and a restore
-  stops refreshing deeper expanded folders, which can keep stale contents
-  until a file changes or the folder is collapsed and expanded again (#443).
+- When one of the file tree's root reads fails after a newer one has succeeded,
+  the tree can report "Failed to refresh file tree" although it is up to date, and
+  a restore can stop refreshing deeper expanded folders, which can keep stale
+  contents until a file changes or the folder is collapsed and expanded again
+  (#443).
 - Search looks in a file that git tracks and a `.gitignore` pattern matches
   even when a `.ignore` or `.rgignore` file also excludes it (#670).
 - Golem's deny floor matches paths by name, so on Windows a trailing dot or
   space, an alternate data stream suffix or a short (8.3) name, and on any
   platform a hard link, can reach a denied file (#431).
-- On Linux, a keyring that starts after Firn is not used until you open Golem
-  settings, so a remote model that needs its stored key is refused (#639).
+- On Linux, when Firn has found no keyring and one starts later, Golem keeps
+  sending to a remote model without its stored key until you open Golem settings
+  or choose Refresh there (#639).
 - When another program changes the credential store, or a `models.json` appears in
   the folder Firn was started from, while Golem settings are being applied, Firn
   can use an outdated key, miss a new one or report a key cleared that is still
@@ -679,13 +688,24 @@ no longer supported.
   naming it (#342).
 - When Golem is collapsed, its strip shows no mark after a failed run, while the
   status bar says Attention (#749).
-- Some run states differ only by colour: the Run button after a failed or a
-  stopped run, and a run tab that is stopping, stopped or idle (#700).
+- Some run states look too alike: the Run button after a failed and a stopped run
+  differs only by colour, a stopping run tab differs only by colour from a stopped
+  one, and stopped and idle run tabs look the same (#700).
 - Keyboard focus drops to the page when a Source Control row, a status bar count or
   some Golem chat controls disappear as you use them (#762), and nothing tells
   you how to leave the code editor with the keyboard: press Escape, then Tab
   (#755).
 - While you edit, VoiceOver is told that every open file tab is selected.
+- Applying Golem settings can add `"timeout": "0s"` to every provider in
+  `models.json`. Firn treats it as no timeout set (#641).
+- Canceling a search can leave the git listing it started running for up to 15
+  seconds, and in a folder where git cannot list files, each folder you expand and
+  each search tries the listing again (#677, #683).
+- If something replaces the folder you opened with a link, most of Firn follows
+  the link without saying so (#733).
+- The language server setup card's buttons and interpreter list sit inside its
+  status message, so a screen reader can read them out with it (#682).
+- On Windows, the integrated terminal cannot start a shell.
 - With many terminals open, the active terminal's tab can sit out of view at the
   end of the tab strip, with its close and new-terminal buttons.
 

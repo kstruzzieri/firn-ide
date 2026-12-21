@@ -113,8 +113,7 @@ commit messages under the same sensitive-path rules: a staged file the policy
 denies is withheld from the model by name and content, and the Git panel lists
 it locally.
 
-Still ahead: a chat list for each workspace that follows the open workspace
-(#684), chats kept across a restart (#264), token and context usage
+Still ahead: chats kept across a restart (#264), token and context usage
 once `go-llm` emits it (#265), and a guarded preview-and-apply mode for
 mutating edits (#261).
 
@@ -302,7 +301,7 @@ If the Golem consent store becomes unavailable — a banner appears, and remote 
 - [ ] Git merge follow-ups — auto-merged region hints (#220), key-hold preview (#219), multi-file conflict rail (#221), bulk take-Current/Incoming (#223), pre-stage diagnostics check (#240), base-relative word marks (#241)
 - [ ] Git — richer branch/VCS menu (#166)
 - [ ] Context menus (#45) and breadcrumb navigation (#46)
-- [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, a chat list for each workspace (#684), chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
+- [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
 - [ ] Linux — GTK4 and WebKitGTK 6.0 (#281). Wails v3.1.0 still ships the GTK3 path this release targets, but upstream may remove it in a future release, so each Wails tag is checked for it before Firn adopts it
 
 ## Project Structure
@@ -406,12 +405,12 @@ See the [Roadmap](docs/roadmap.md) for implementation progress and all tracked i
 
 `v0.17.0` is live. These have all shipped since v0.16.0:
 
-- **Golem:** a list of chats for each workspace, with a chat that follows the open folder (#684), a quieter transcript with a darker option (#381, #291), and failures that name the provider and say why (#640, #497).
-- **Golem Configuration:** listing a provider's models for the current key (#495), checking a model before Golem uses it (#496), saying where each capability answer comes from (#459), and provider keys in the system credential store (#435).
+- **Golem:** a list of chats for each workspace, with a chat that follows the open folder (#684), a quieter transcript with a darker option (#381, #291), and clearer messages when a run fails, naming the provider that refused it (#640, #497).
+- **Golem Configuration:** listing a provider's models for the current key (#495), checking a model before Golem uses it (#496), saying where each capability answer comes from (#459), and provider keys in the system credential store, with a warning before one is saved in `models.json` on Linux without a Secret Service (#435).
 - **Run Profiles:** a redesigned panel with a detail view for each profile and a pipeline builder (#714, #716).
-- **Terminal:** a window of its own (#606), a keyboard way out (#429), your login environment on macOS (#562), and bash integration that keeps working beside your own prompt commands and traps (#647 to #667, #693).
-- **Editor:** a word wrap toggle (#619), one live editor for each open file, so tabs keep their place, selection and undo history (#772), and Edit menu Undo and Redo that act where you are typing (#784, #786).
-- **Platform:** Wails v3.1.0 (#526) and Linux builds that need glibc 2.39 or newer (#527).
+- **Terminal (macOS and Linux):** a window of its own (#606), a keyboard way out (#429), your login environment on macOS (#562), and better compatibility with your own bash prompt commands and traps (#647 to #667, #693).
+- **Editor:** a word wrap toggle (#619), one live editor for each file tab you have visited, so tabs keep their place, selection and undo history (#772), and, on macOS, Edit menu Undo and Redo that act where you are typing (#784, #786).
+- **Platform:** Wails v3.1.0 (#526) and a Linux baseline of glibc 2.39 with WebKit2GTK 4.1 (#527).
 
 Active tracks:
 
