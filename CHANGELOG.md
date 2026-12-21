@@ -177,6 +177,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On macOS, Undo and Redo in the Edit menu now act where you are typing, as
+  Cmd+Z and Shift+Cmd+Z do. In a file, a diff or a merge they step through
+  that editor's own changes and leave every other file alone. In a text box,
+  such as the commit message or the Golem message box, they undo and redo your
+  typing there. If your last typing was in a file, the first Undo in a text
+  box can do nothing; choose it again. With no text focused, or in a terminal,
+  they do nothing. The two items are no longer dimmed when there is nothing to
+  undo or redo. (#784, #786)
+
+- In the editor's Find and Replace boxes, Undo and Redo now update the matches
+  at once, also from the macOS Edit menu, and pressing Enter uses the text you
+  see. Before, Find could still jump to the old match, and Replace could
+  insert text you had just undone. (#786)
+
 - Switching from one folder to another in the same Firn window no longer stops
   file watching for the new folder. External changes keep reloading open files,
   updating the file tree, refreshing Source Control and re-detecting run
