@@ -723,10 +723,30 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - When you open a folder inside the one already open, or the other way round, a
   click on the Python setup card during the switch can change the interpreter
   saved for the folder now open instead of the one the card shows (#638).
-- Closing a file while Firn installs its language server, or starts the one it
-  just installed, leaves that server running with no files open. It keeps using
+- Closing the last file a language server serves while Firn installs that server,
+  starts the one it just installed, or restarts it after a crash or a Python
+  interpreter change can leave it running with no files open. It keeps using
   memory until you open and close another file it serves, or open another folder
   (#794).
+- When several projects in the folder you opened wait for the same language server
+  to be installed, Firn starts it for only one of them. The others get no hover,
+  completion or error checking from it until you open another file there that
+  uses the same server (#794).
+- After a language server crashes so often that Firn stops restarting it, the
+  server does not see your edits to the files that were open, even if it starts
+  again, until you close each of those tabs and open it again (#794).
+- When you switch folders, a tab that Firn restores before language support is
+  ready for the new folder may not be sent to its language server. If that
+  happens, hover, Go to Definition, completion and the Structure outline can be
+  missing or out of date in that tab, and the server does not see your edits to
+  it, until you close the tab and open it again (#795).
+- When several tabs that use the same language server open together, as after a
+  folder switch, Firn can start a server for each of them and then stop all but
+  one. In a large project, hover, completion and error checking can take several
+  seconds longer to reach the other tabs (#795).
+- When run profiles fail to load, Retry in the Run Profiles panel also stops the
+  language servers of the files you have open. To bring hover, completion and
+  error checking back, close each tab and open it again (#795).
 - On Windows, the integrated terminal cannot start a shell.
 - With many terminals open, the active terminal's tab can sit out of view at the
   end of the tab strip, with its close and new-terminal buttons.
