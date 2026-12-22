@@ -385,9 +385,8 @@ A workspace is a focused context within a repository:
 - **Root directory** — Scoped file tree (e.g., `./frontend`)
 - **Type** — Frontend, Python, Go, Infrastructure, General
 - **Run Profiles** — Workspace-scoped profiles
-- **Language services** — LSP servers started on-demand, paused when files close
 
-Open tabs and panel layout are not part of a workspace. They are saved once for the opened folder, and its workspaces share them (see Transition Behavior).
+Open tabs, panel layout and language servers are not part of a workspace: tabs and panel layout are saved once for the opened folder and shared across workspaces (see Transition Behavior), and language servers follow open files and stop when their last file closes (see LSP Behavior).
 
 ### File Tree Views
 
