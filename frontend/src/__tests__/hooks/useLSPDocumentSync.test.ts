@@ -362,6 +362,42 @@ describe('useLSPDocumentSync', () => {
       expect(mockDidOpen).toHaveBeenCalledTimes(1);
       expect(mockDidOpen).toHaveBeenCalledWith('/other/a.ts', 'typescript', 1, 'const x = 1;');
     });
+
+    it('activates the new folder before opening files when workspace and openFiles update together', async () => {
+      renderHook(() => useLSPDocumentSync());
+      await act(async () => {});
+      let switched: () => void = () => {};
+      mockSetRoot.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          switched = resolve;
+        })
+      );
+
+      await act(async () => {
+        useIDEStore.setState({
+          workspace: { name: 'other', path: '/other' },
+          openFiles: [
+            {
+              id: '/other/a.ts',
+              name: 'a.ts',
+              path: '/other/a.ts',
+              language: 'typescript',
+              encoding: 'utf-8',
+              lineEndings: 'LF',
+              content: 'const x = 1;',
+              isModified: false,
+            },
+          ],
+        });
+      });
+      expect(mockSetRoot).toHaveBeenLastCalledWith('/other');
+      expect(mockDidOpen).not.toHaveBeenCalled();
+
+      await act(async () => switched());
+      expect(mockDidOpen).toHaveBeenCalledTimes(1);
+      expect(mockDidOpen).toHaveBeenCalledWith('/other/a.ts', 'typescript', 1, 'const x = 1;');
+      expect(mockDidClose).not.toHaveBeenCalled();
+    });
   });
 
   describe('version tracking', () => {

@@ -1426,7 +1426,7 @@ func (m *Manager) launchServer(ctx context.Context, key serverKey, start *server
 	m.emitStatusFor(entry, 0, key.family, key.workspace, "ready", "", config.Command)
 
 	// Monitor for unexpected server exit
-	go m.monitorServer(key, entry)
+	go m.monitorServer(key, entry, start.lifetime)
 
 	return entry, nil
 }
@@ -1489,7 +1489,10 @@ func (m *Manager) doShutdown(ctx context.Context, key serverKey, entry *serverEn
 }
 
 // monitorServer watches for unexpected server process exit and attempts restart.
-func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
+func (m *Manager) monitorServer(key serverKey, entry *serverEntry, lifetime context.Context) {
+	if lifetime == nil {
+		lifetime = context.Background()
+	}
 	<-entry.client.Done()
 
 	m.mu.Lock()
@@ -1540,19 +1543,25 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 	m.emitStatusGen(gen, key.family, key.workspace, "error",
 		fmt.Sprintf("server crashed, restarting in %v (attempt %d/%d)", backoff, crashCount, maxCrashRetries), config.Command)
 
-	time.Sleep(backoff)
+	timer := time.NewTimer(backoff)
+	select {
+	case <-timer.C:
+	case <-lifetime.Done():
+		timer.Stop()
+		log.Printf("lsp: skipping %s restart — manager stopped or workspace changed", key.family)
+		return
+	}
 
-	// After backoff, verify the manager hasn't been shut down and the project
-	// root is still inside the active workspace. Without this check, a
-	// ShutdownAll or a workspace switch during the sleep would still result in
-	// a stray server being resurrected.
+	// After backoff, verify this server's workspace session is still active.
+	// Checking lifetime (not just workspaceRoot containment) ensures a switch
+	// to a nested folder or away-and-back during backoff cannot resurrect a
+	// server with the previous session's config or crashCount.
 	m.mu.Lock()
-	if m.stopped || !pathContains(m.workspaceRoot, key.workspace) {
+	if m.stopped || lifetime.Err() != nil || !pathContains(m.workspaceRoot, key.workspace) {
 		m.mu.Unlock()
 		log.Printf("lsp: skipping %s restart — manager stopped or workspace changed", key.family)
 		return
 	}
-	lifetime := m.workspaceContextLocked()
 	m.mu.Unlock()
 
 	// Restart
@@ -1566,10 +1575,12 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 		return
 	}
 
-	// Carry over crash count
+	// Carry over crash count (never downgrade a newer entry's count)
 	m.mu.Lock()
-	newEntry.crashCount = crashCount
-	newEntry.lastCrash = lastCrash
+	if crashCount > newEntry.crashCount {
+		newEntry.crashCount = crashCount
+		newEntry.lastCrash = lastCrash
+	}
 	m.mu.Unlock()
 
 	// lsp:reconnect makes the frontend re-send document content.

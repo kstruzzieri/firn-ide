@@ -77,6 +77,25 @@ export function useLSPDocumentSync() {
     }
   }, []);
 
+  // --- Watch for workspace switches ---
+  // Registered before the openFiles subscription so an update that changes
+  // workspace and openFiles together closes the old folder's docs and calls
+  // activateLSPFolder before sendDidOpen runs for the new folder's files.
+  useEffect(() => {
+    let prevWorkspacePath = useIDEStore.getState().workspace?.path;
+    if (prevWorkspacePath) activateLSPFolder(prevWorkspacePath);
+
+    return useIDEStore.subscribe((state) => {
+      const currentPath = state.workspace?.path;
+      if (currentPath !== prevWorkspacePath) {
+        // Workspace changed — close all documents from the old workspace
+        closeAll();
+        prevWorkspacePath = currentPath;
+        if (currentPath) activateLSPFolder(currentPath);
+      }
+    });
+  }, [closeAll]);
+
   // --- Watch store for file lifecycle events (single subscription) ---
   useEffect(() => {
     let prevOpenFiles: EditorFile[] = useIDEStore.getState().openFiles;
@@ -120,22 +139,6 @@ export function useLSPDocumentSync() {
       prevOpenFiles = currentFiles;
     });
   }, [sendDidOpen, sendDidClose, sendDidChange, sendDidSave]);
-
-  // --- Watch for workspace switches ---
-  useEffect(() => {
-    let prevWorkspacePath = useIDEStore.getState().workspace?.path;
-    if (prevWorkspacePath) activateLSPFolder(prevWorkspacePath);
-
-    return useIDEStore.subscribe((state) => {
-      const currentPath = state.workspace?.path;
-      if (currentPath !== prevWorkspacePath) {
-        // Workspace changed — close all documents from the old workspace
-        closeAll();
-        prevWorkspacePath = currentPath;
-        if (currentPath) activateLSPFolder(currentPath);
-      }
-    });
-  }, [closeAll]);
 
   // --- Listen for lsp:reconnect after server crash recovery ---
   useEffect(() => {

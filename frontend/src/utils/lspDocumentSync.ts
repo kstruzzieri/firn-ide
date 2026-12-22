@@ -108,6 +108,7 @@ function trackOpen(
     .then(async () => {
       if (!replay && documents.get(path) !== doc) return;
       await LSPDidOpen(path, languageID, nextVersion(path), content);
+      failedOpens.delete(path);
       doc.opened = true;
     })
     .catch((err) => {

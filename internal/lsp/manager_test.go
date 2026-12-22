@@ -5242,3 +5242,65 @@ func TestFolderSwitch_releasesWaitingFiles(t *testing.T) {
 		t.Fatal("the open still waits for a start of the folder that was left")
 	}
 }
+
+// Switching to a nested folder during a server's crash backoff must cancel the
+// old session's restart even though the project root is still inside the new
+// workspace: it must neither launch a server nor carry its crash count into a
+// server the new folder starts.
+func TestCrashRestart_abortsWhenWorkspaceSwitchesToNestedFolder(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, root := newProvisionManager(t, prov)
+	pkg := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "pyproject.toml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key := serverKey{family: "python", workspace: pkg}
+
+	openPy(t, mgr, pkg, "a.py", map[string]string{})
+	mgr.mu.Lock()
+	oldEntry := mgr.servers[key]
+	mgr.mu.Unlock()
+	if oldEntry == nil {
+		t.Fatal("expected python server for nested pkg")
+	}
+	if err := oldEntry.client.transport.(*StdioTransport).cmd.Process.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	waitFor(t, 5*time.Second, "crash to remove old server", func() bool {
+		return !mgr.serverRunning(key)
+	})
+
+	// Switch into pkg during the 1s crash backoff and start a fresh server there.
+	mgr.ShutdownAll(5 * time.Second)
+	mgr.ActivateWorkspace(pkg, nil)
+	startsBeforeNewOpen := startsOf(collector)
+	openPy(t, mgr, pkg, "b.py", map[string]string{})
+
+	// Wait past the old session's 1s backoff to confirm monitorServer exited
+	// rather than waking up and carrying its crashCount onto the new server.
+	time.Sleep(1300 * time.Millisecond)
+
+	mgr.mu.Lock()
+	newEntry := mgr.servers[key]
+	crashCount := -1
+	if newEntry != nil {
+		crashCount = newEntry.crashCount
+	}
+	mgr.mu.Unlock()
+	if newEntry == nil {
+		t.Fatal("expected fresh python server in nested folder")
+	}
+	if crashCount != 0 {
+		t.Errorf("new server crashCount = %d, want 0 (old session monitorServer leaked into new workspace)", crashCount)
+	}
+	if got := startsOf(collector) - startsBeforeNewOpen; got != 1 {
+		t.Errorf("starts after switch = %d, want 1", got)
+	}
+}
