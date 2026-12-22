@@ -409,6 +409,10 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 					m.mu.Unlock()
 					return nil
 				}
+				if m.failedOpens == nil {
+					m.failedOpens = make(map[string]serverKey)
+				}
+				m.failedOpens[uri] = key
 				m.mu.Unlock()
 				return ctx.Err()
 			}
@@ -879,6 +883,13 @@ func (m *Manager) beginProvision(ctx context.Context, family, projectRoot string
 					waiting[q.key.workspace] = true
 				}
 			}
+			m.mu.Unlock()
+			// Cache is populated — re-run the normal start path. Each root gets
+			// its own goroutine, so a server slow to start holds up no other.
+			for root := range waiting {
+				go m.restartFamily(ctx, family, root)
+			}
+			return
 		}
 		// Claimed before anything can begin the family's next install, so this
 		// result cannot override that one's status.
@@ -889,15 +900,6 @@ func (m *Manager) beginProvision(ctx context.Context, family, projectRoot string
 			}
 		}
 		m.mu.Unlock()
-
-		if res.State == provision.StateAvailable {
-			// Cache is populated — re-run the normal start path. Each root gets
-			// its own goroutine, so a server slow to start holds up no other.
-			for root := range waiting {
-				go m.restartFamily(ctx, family, root)
-			}
-			return
-		}
 		setupState, action, detailCode := "provision_failed", "retry", "provision_error"
 		switch res.State {
 		case provision.StateOffline:
