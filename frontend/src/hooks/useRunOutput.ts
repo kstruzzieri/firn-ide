@@ -13,7 +13,6 @@ import type {
 } from '../types/runOutput';
 
 const HISTORY_DRAIN_MS = 300;
-const WAVEFORM_FLUSH_MS = 500;
 const HISTORY_MAX_ENTRIES = 10_000;
 const HISTORY_MAX_RECORD_BYTES = 10 << 20;
 const HISTORY_RECORD_RESERVE_BYTES = 1024;
@@ -231,25 +230,12 @@ function compoundStepHistoryRecord(
 
 export function useRunOutputListener(): void {
   useEffect(() => {
-    const entryCounts = new Map<number, Map<string, number>>();
     const pendingCompoundEvents = new Map<string, CompoundRunEvent>();
     const cleanupPendingCompoundEvents = useIDEStore.subscribe((state, previous) => {
       if (state.runEventsPaused || state.workspaceEpoch !== previous.workspaceEpoch) {
         pendingCompoundEvents.clear();
       }
     });
-
-    let waveformFlushTimer: ReturnType<typeof setTimeout> | undefined;
-    const flushWaveform = () => {
-      waveformFlushTimer = undefined;
-      const store = useIDEStore.getState();
-      if (!store.runEventsPaused) {
-        for (const [profileId, count] of entryCounts.get(store.workspaceEpoch) ?? []) {
-          store.updateWaveform(profileId, count);
-        }
-      }
-      entryCounts.clear();
-    };
 
     const applyCompoundEvent = (event: CompoundRunEvent) => {
       const before = useIDEStore.getState();
@@ -291,16 +277,7 @@ export function useRunOutputListener(): void {
     };
 
     const cleanupOutput = EventsOn('run:output', (chunk: OutputChunk) => {
-      const store = useIDEStore.getState();
-      const accepted = store.appendRunOutput(chunk);
-      // Waveform tracks ordinary profiles only; compound step output has a parent.
-      if (accepted && chunk.parentRunInstanceId == null) {
-        const workspaceEpoch = chunk.workspaceEpoch ?? store.workspaceEpoch;
-        const epochCounts = entryCounts.get(workspaceEpoch) ?? new Map<string, number>();
-        epochCounts.set(chunk.profileId, (epochCounts.get(chunk.profileId) ?? 0) + 1);
-        entryCounts.set(workspaceEpoch, epochCounts);
-        waveformFlushTimer ??= setTimeout(flushWaveform, WAVEFORM_FLUSH_MS);
-      }
+      useIDEStore.getState().appendRunOutput(chunk);
     });
 
     const cleanupStatus = EventsOn('run:status', (status: RunStatusEvent) => {
@@ -369,7 +346,6 @@ export function useRunOutputListener(): void {
       cleanupStatus();
       cleanupCompound();
       cleanupPendingCompoundEvents();
-      if (waveformFlushTimer !== undefined) clearTimeout(waveformFlushTimer);
     };
   }, []);
 }

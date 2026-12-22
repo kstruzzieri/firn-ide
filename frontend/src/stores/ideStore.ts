@@ -301,7 +301,6 @@ interface IDEState {
   runHistory: Record<string, RunHistoryEntry[]>;
   runHistorySummaries: Record<string, runhistory.Summary>;
   runHistoryRecords: Record<string, runhistory.Summary | runhistory.Record>;
-  waveformData: Record<string, number[]>;
   hiddenProfileIds: string[];
   runStartTimestamps: Record<string, number>;
   stopRequestTimestamps: Record<string, number>;
@@ -444,7 +443,6 @@ interface IDEActions {
   setRunRestarting: (runInstanceId: string) => void;
   clearRunRestarting: (runInstanceId: string) => void;
   appendRunHistory: (profileId: string, entry: RunHistoryEntry) => void;
-  updateWaveform: (profileId: string, entryCount: number) => void;
   hideProfile: (id: string) => void;
   unhideProfile: (id: string) => void;
   focusProfileOutput: (profileId: string) => void;
@@ -637,7 +635,6 @@ function emptyWorkspaceRunState() {
     runHistory: {},
     runHistorySummaries: {},
     runHistoryRecords: {},
-    waveformData: {},
     runStartTimestamps: {},
     stopRequestTimestamps: {},
   } satisfies Partial<IDEState>;
@@ -1127,7 +1124,6 @@ export const useIDEStore = create<IDEStore>()(
       runHistory: {},
       runHistorySummaries: {},
       runHistoryRecords: {},
-      waveformData: {},
       runStartTimestamps: {},
       stopRequestTimestamps: {},
       isRestoringWorkspace: false,
@@ -2640,17 +2636,6 @@ export const useIDEStore = create<IDEStore>()(
           },
           false,
           'appendRunHistory'
-        ),
-
-      updateWaveform: (profileId, entryCount) =>
-        set(
-          (state) => {
-            const existing = state.waveformData[profileId] ?? new Array(12).fill(0);
-            const shifted = [...existing.slice(1), entryCount];
-            return { waveformData: { ...state.waveformData, [profileId]: shifted } };
-          },
-          false,
-          'updateWaveform'
         ),
 
       hideProfile: (id) =>
