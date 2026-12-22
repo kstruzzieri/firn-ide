@@ -515,8 +515,9 @@ func TestManager_InitializingServerAbandonedAfterWorkspaceSwitch(t *testing.T) {
 		err   error
 	}
 	resultCh := make(chan startResult, 1)
+	lifetime := mgr.workspaceContext()
 	go func() {
-		entry, err := mgr.startServer(ctx, key, config)
+		entry, err := mgr.startServer(ctx, lifetime, key, config)
 		resultCh <- startResult{entry: entry, err: err}
 	}()
 
@@ -581,7 +582,7 @@ func TestManager_InitializeFailureStatusIncludesBoundedStderrAndCommand(t *testi
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, err := mgr.startServer(ctx, key, config)
+	_, err := mgr.startServer(ctx, mgr.workspaceContext(), key, config)
 	if err == nil {
 		t.Fatal("expected initialize failure")
 	}
@@ -783,7 +784,7 @@ func startMockManager(t *testing.T) (*Manager, *eventCollector, serverKey) {
 
 	t.Setenv("FIRN_MOCK_LSP", "1")
 
-	_, err := mgr.startServer(ctx, key, config)
+	_, err := mgr.startServer(ctx, mgr.workspaceContext(), key, config)
 	if err != nil {
 		t.Fatalf("startServer: %v", err)
 	}
@@ -1489,7 +1490,7 @@ func startMockServerAt(t *testing.T, mgr *Manager, family, root string) serverKe
 		Command:        os.Args[0],
 		Args:           []string{"-test.run=^TestMockServerProcess$"},
 	}
-	if _, err := mgr.startServer(ctx, key, cfg); err != nil {
+	if _, err := mgr.startServer(ctx, mgr.workspaceContext(), key, cfg); err != nil {
 		t.Fatalf("startServer at %s: %v", root, err)
 	}
 	return key
@@ -3473,25 +3474,17 @@ func TestOpenDuringReplacementStart_countsOnce(t *testing.T) {
 	waitFor(t, 5*time.Second, "replacement starting", func() bool {
 		return pythonStatusSince(collector, statusesBefore, "starting")
 	})
-	// Give the replacement time to spawn with the one-second delay, then put
-	// this open's own server start two seconds further behind, so the
-	// replacement registers first while this open is still in flight.
-	time.Sleep(200 * time.Millisecond)
 	if mgr.serverRunning(key) {
 		t.Skip("replacement registered before the open began; scheduler too slow to exercise the window")
 	}
-	t.Setenv("FIRN_MOCK_LSP_INITIALIZE_DELAY_MS", "3000")
+	// The open waits for the replacement, then registers on it while the
+	// restart replays its queue.
 	f := openPy(t, mgr, workspace, "f.py", open)
-	// The open waited out its own three-second start, so the restart, which
-	// replays its queue right after the replacement registers, must have
-	// finished while the open was in flight.
-	select {
-	case err := <-restarted:
-		if err != nil {
-			t.Fatalf("SetInterpreterOverride: %v", err)
-		}
-	default:
-		t.Skip("the open finished before the restart replayed; scheduler too slow to exercise the window")
+	if err := <-restarted; err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	if got := startsOf(collector); got != 2 {
+		t.Errorf("%d server starts, want the first one and its replacement", got)
 	}
 	answerReconnects(t, mgr, collector, workspace, reconnectsBefore, open)
 
@@ -4719,7 +4712,7 @@ func TestCheckInterpreterPath(t *testing.T) {
 // the replay's didOpen is written must still return nil. The write to the
 // removed server fails, but the restart queued the document with the
 // reference the replay restored: an error would make the frontend stop
-// tracking the file, so its close would never give that reference back.
+// tracking the file, so its later edits would never arrive.
 func TestReplayWriteToRemovedServer_keepsTheReference(t *testing.T) {
 	if os.Getenv("FIRN_MOCK_LSP") == "1" {
 		t.Skip("running as mock server")
@@ -4764,18 +4757,15 @@ func TestReplayWriteToRemovedServer_keepsTheReference(t *testing.T) {
 	})
 	openErr := mgr.DidOpen(context.Background(), open[a], "python", 2, "x = 1")
 	if openErr != nil {
-		t.Errorf("replay DidOpen = %v, want nil: the frontend stops tracking a.py and never closes it", openErr)
+		t.Errorf("replay DidOpen = %v, want nil: the frontend stops tracking a.py and sends no more edits", openErr)
 	}
 	if !restarted.Load() {
 		t.Fatal("the replay's reconnect for b.py should have triggered the restart")
 	}
 
-	// The frontend closes a.py, if its open succeeded; the reference the
-	// restart queued goes back.
-	if openErr == nil {
-		if err := mgr.DidClose(context.Background(), open[a]); err != nil {
-			t.Fatalf("DidClose a.py: %v", err)
-		}
+	// The frontend closes a.py; the reference the restart queued goes back.
+	if err := mgr.DidClose(context.Background(), open[a]); err != nil {
+		t.Fatalf("DidClose a.py: %v", err)
 	}
 	if got := queuedRefs(mgr, key, a); got != 0 {
 		t.Errorf("a.py queued references after its close = %d, want 0", got)
@@ -4879,5 +4869,438 @@ func TestReplayWithCanceledContext_staysQueuedAndReturnsNil(t *testing.T) {
 	answerReconnects(t, mgr, collector, workspace, before, open)
 	if got := docRefCount(mgr, key, a); got != 1 {
 		t.Errorf("a.py refCount after retry replay = %d, want 1", got)
+	}
+}
+
+// startsOf counts the server starts the python status events report.
+func startsOf(ec *eventCollector) int {
+	starts := 0
+	for _, e := range ec.eventsByName("lsp:status") {
+		if len(e.data) == 0 {
+			continue
+		}
+		if s, ok := e.data[0].(ServerStatus); ok && s.State == "starting" {
+			starts++
+		}
+	}
+	return starts
+}
+
+// Tabs restored with a folder open together. One start serves them all: with a
+// start each, all but one server are stopped again, and in a large project
+// every tab waits for the server it started itself.
+func TestFilesOpenedTogether_startOneServer(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	t.Setenv("FIRN_MOCK_LSP_INITIALIZE_DELAY_MS", "150")
+
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	const files = 4
+	var wg sync.WaitGroup
+	for i := range files {
+		wg.Go(func() {
+			path := filepath.Join(workspace, fmt.Sprintf("f%d.py", i))
+			if err := mgr.DidOpen(context.Background(), path, "python", 1, "x = 1"); err != nil {
+				t.Errorf("DidOpen: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	if got := startsOf(collector); got != 1 {
+		t.Errorf("%d server starts for %d files opened together, want 1", got, files)
+	}
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	entry := mgr.servers[serverKey{family: "python", workspace: workspace}]
+	if entry == nil || len(entry.openDocs) != files {
+		t.Fatalf("server entry = %+v, want one with %d files", entry, files)
+	}
+}
+
+// The editor closes a file whose open failed. A server kept up for that file
+// alone, after a Retry, has nothing left to serve.
+func TestCloseAfterFailedOpen_stopsTheServerKeptForIt(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	broken := mockServerResolution()
+	broken.Path = filepath.Join(t.TempDir(), "missing-server")
+	prov := &scriptedProv{family: "python", installRes: broken, installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	path := filepath.Join(workspace, "a.py")
+	if err := mgr.DidOpen(context.Background(), path, "python", 1, "x = 1"); err == nil {
+		t.Fatal("expected DidOpen to fail while the server binary is missing")
+	}
+	prov.mu.Lock()
+	prov.installRes = mockServerResolution()
+	prov.mu.Unlock()
+	if err := mgr.RetryProvision("python", workspace); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
+	}
+	waitFor(t, 5*time.Second, "python server ready", func() bool {
+		s, ok := latestPythonStatus(collector)
+		return ok && s.State == "ready"
+	})
+
+	if err := mgr.DidClose(context.Background(), path); err != nil {
+		t.Fatalf("DidClose: %v", err)
+	}
+	if mgr.serverRunning(serverKey{family: "python", workspace: workspace}) {
+		t.Error("the server still runs after its last file was closed")
+	}
+}
+
+// heldStart puts a start of the python server of workspace in flight that ends
+// only when the test ends it.
+func heldStart(t *testing.T, mgr *Manager, workspace string) (serverKey, *serverStart) {
+	t.Helper()
+	config, err := mgr.registry.ServerConfigFor("python", workspace)
+	if err != nil {
+		t.Fatalf("ServerConfigFor: %v", err)
+	}
+	key := serverKey{family: "python", workspace: workspace}
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	start := &serverStart{config: config, lifetime: mgr.workspaceContextLocked(), gen: mgr.nextStatusGenLocked(key), done: make(chan struct{})}
+	mgr.starting = map[serverKey]*serverStart{key: start}
+	return key, start
+}
+
+// waitForJoin waits until something that reported itself after start did waits
+// for start: start then takes the newer status generation.
+func waitForJoin(t *testing.T, mgr *Manager, start *serverStart, gen uint64) {
+	t.Helper()
+	waitFor(t, 5*time.Second, "a start to wait for the one in flight", func() bool {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		return start.gen > gen
+	})
+}
+
+// A Retry pressed while a start is under way reports itself, then waits for
+// that start and fails with it. The failure must replace the Retry's status, or
+// the card says "starting" for good and never offers Retry again.
+func TestRetryDuringFailingStart_reportsTheFailure(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key, start := heldStart(t, mgr, workspace)
+	gen := start.gen
+	if err := mgr.RetryProvision("python", workspace); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
+	}
+	waitForJoin(t, mgr, start, gen)
+
+	mgr.failStart(key, start, errors.New("no answer"), "no answer")
+	if s, _ := latestPythonStatus(collector); s.State != "error" {
+		t.Errorf("latest python status = %q, want error", s.State)
+	}
+}
+
+// An install that fails while an earlier start is still under way has the
+// newer status, which offers Retry. That start failing later must not hide it.
+func TestStartFailingAfterNewerStatus_keepsTheNewer(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key, start := heldStart(t, mgr, workspace)
+	prov.mu.Lock()
+	prov.installed, prov.installRes = false, provision.Resolution{State: provision.StateOffline}
+	prov.mu.Unlock()
+	if err := mgr.RetryProvision("python", workspace); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
+	}
+	offersRetry := func() bool {
+		s, ok := latestPythonStatus(collector)
+		return ok && s.SetupState == "offline" && s.Action == "retry"
+	}
+	waitFor(t, 5*time.Second, "the failed install's status", offersRetry)
+
+	mgr.failStart(key, start, errors.New("no answer"), "no answer")
+	if !offersRetry() {
+		s, _ := latestPythonStatus(collector)
+		t.Errorf("latest python status = %+v, want the failed install's", s)
+	}
+}
+
+// Whether a start that waited for another one takes over its failure.
+func TestStartAfterAnotherFailed(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	failure := errors.New("no answer")
+
+	tests := []struct {
+		name    string
+		change  func(start *serverStart)
+		wantErr error
+	}{
+		{"same server", func(*serverStart) {}, failure},
+		{"another interpreter chosen since", func(start *serverStart) {
+			config := *start.config
+			config.InitOptions = map[string]any{"pythonPath": "/other/python"}
+			start.config = &config
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+			mgr, collector, workspace := newProvisionManager(t, prov)
+			key, start := heldStart(t, mgr, workspace)
+			config := start.config
+			tt.change(start)
+			mgr.mu.Lock()
+			gen := start.gen
+			mgr.nextStatusGenLocked(key) // so that joining start shows
+			mgr.mu.Unlock()
+
+			result := make(chan error, 1)
+			go func() {
+				_, err := mgr.startServer(context.Background(), mgr.workspaceContext(), key, config)
+				result <- err
+			}()
+			waitForJoin(t, mgr, start, gen)
+			mgr.failStart(key, start, failure, failure.Error())
+			select {
+			case err := <-result:
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("startServer error = %v, want %v", err, tt.wantErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("startServer still waits after the other start ended")
+			}
+			wantStarts := 0
+			if tt.wantErr == nil {
+				wantStarts = 1
+			}
+			if got := startsOf(collector); got != wantStarts {
+				t.Errorf("%d more server starts, want %d", got, wantStarts)
+			}
+		})
+	}
+}
+
+// A start belongs to the folder it was made for. Switching to a folder inside
+// that one can ask for the same server again; it must not wait for, or fail
+// with, one the previous folder was still starting.
+func TestFolderSwitch_endsStartsInFlight(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	t.Setenv("FIRN_MOCK_LSP_INITIALIZE_DELAY_MS", "30000")
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	pkg := filepath.Join(workspace, "pkg")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "pyproject.toml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for _, name := range []string{"a.py", "b.py"} {
+		wg.Go(func() {
+			if err := mgr.DidOpen(context.Background(), filepath.Join(pkg, name), "python", 1, "x = 1"); err != nil {
+				t.Errorf("DidOpen %s: %v", name, err)
+			}
+		})
+	}
+	waitFor(t, 5*time.Second, "both files to look for their server", func() bool {
+		mgr.mu.Lock()
+		defer mgr.mu.Unlock()
+		return mgr.resolving[serverKey{family: "python", workspace: pkg}] == 2
+	})
+	waitFor(t, 5*time.Second, "the first folder's start", func() bool { return startsOf(collector) == 1 })
+	time.Sleep(200 * time.Millisecond) // for the server process to begin its slow answer
+	t.Setenv("FIRN_MOCK_LSP_INITIALIZE_DELAY_MS", "0")
+	mgr.ShutdownAll(5 * time.Second)
+	mgr.ActivateWorkspace(pkg, nil)
+
+	switched := time.Now()
+	openPy(t, mgr, pkg, "c.py", map[string]string{})
+	if took := time.Since(switched); took > 3*time.Second {
+		t.Errorf("the new folder's file took %v to open; it waited for the old start", took)
+	}
+	// The old opens end too, once the old process is closed and not after the
+	// request timeout: the same file opened in the new folder waits for them.
+	wg.Wait()
+	if took := time.Since(switched); took > processExitTimeout+4*time.Second {
+		t.Errorf("the old folder's opens took %v to end; the switch did not cancel them", took)
+	}
+	if got := startsOf(collector); got != 2 {
+		t.Errorf("%d server starts, want one for each folder", got)
+	}
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	entry := mgr.servers[serverKey{family: "python", workspace: pkg}]
+	if entry == nil || len(entry.openDocs) != 1 {
+		t.Errorf("server entry = %+v, want one with c.py alone", entry)
+	}
+}
+
+// The folder can change just before a start begins, or just after its server
+// has answered. Neither may leave the next folder a server.
+func TestStartForPreviousFolder_neverRegisters(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	key, start := heldStart(t, mgr, workspace)
+	previousFolder, leave := context.WithCancel(context.Background())
+	leave()
+
+	start.lifetime = previousFolder
+	if _, err := mgr.launchServer(context.Background(), key, start); err == nil {
+		t.Error("a server that answered after the switch was kept")
+	}
+	if _, err := mgr.startServer(context.Background(), previousFolder, key, start.config); !errors.Is(err, context.Canceled) {
+		t.Errorf("startServer after the switch = %v, want %v", err, context.Canceled)
+	}
+	if got := startsOf(collector); got != 0 {
+		t.Errorf("%d server starts after the switch, want none", got)
+	}
+	if mgr.serverRunning(key) {
+		t.Error("the next folder has a server it did not start")
+	}
+
+	// Nor may it hold up the next folder's own start.
+	_, start = heldStart(t, mgr, workspace)
+	start.lifetime = previousFolder
+	started := make(chan error, 1)
+	go func() {
+		_, err := mgr.startServer(context.Background(), mgr.workspaceContext(), key, start.config)
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Errorf("startServer in the next folder: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("startServer waits for a start of the previous folder")
+	}
+	mgr.failStart(key, start, context.Canceled, "")
+	if s, _ := latestPythonStatus(collector); s.State != "ready" {
+		t.Errorf("latest python status = %q after the old start ended, want ready", s.State)
+	}
+
+	// An old start that ends leaves one of the next folder in flight.
+	_, old := heldStart(t, mgr, workspace)
+	old.lifetime = previousFolder
+	_, current := heldStart(t, mgr, workspace)
+	mgr.failStart(key, old, context.Canceled, "")
+	mgr.mu.Lock()
+	inFlight := mgr.starting[key]
+	mgr.mu.Unlock()
+	if inFlight != current {
+		t.Error("the old start took the next folder's start out of flight")
+	}
+}
+
+// A file waiting for a start stops waiting when its folder is left, even if
+// the start itself takes longer to end.
+func TestFolderSwitch_releasesWaitingFiles(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, _, workspace := newProvisionManager(t, prov)
+	key, start := heldStart(t, mgr, workspace)
+	mgr.mu.Lock()
+	gen := start.gen
+	mgr.nextStatusGenLocked(key) // so that joining start shows
+	mgr.mu.Unlock()
+	opened := make(chan error, 1)
+	go func() {
+		opened <- mgr.DidOpen(context.Background(), filepath.Join(workspace, "a.py"), "python", 1, "x = 1")
+	}()
+	waitForJoin(t, mgr, start, gen)
+
+	mgr.ShutdownAll(time.Second)
+	select {
+	case err := <-opened:
+		if err != nil {
+			t.Errorf("DidOpen = %v, want nil: its folder is gone", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the open still waits for a start of the folder that was left")
+	}
+}
+
+// Switching to a nested folder during a server's crash backoff must cancel the
+// old session's restart even though the project root is still inside the new
+// workspace: it must neither launch a server nor carry its crash count into a
+// server the new folder starts.
+func TestCrashRestart_abortsWhenWorkspaceSwitchesToNestedFolder(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true}
+	mgr, collector, root := newProvisionManager(t, prov)
+	pkg := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "pyproject.toml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key := serverKey{family: "python", workspace: pkg}
+
+	openPy(t, mgr, pkg, "a.py", map[string]string{})
+	mgr.mu.Lock()
+	oldEntry := mgr.servers[key]
+	mgr.mu.Unlock()
+	if oldEntry == nil {
+		t.Fatal("expected python server for nested pkg")
+	}
+	if err := oldEntry.client.transport.(*StdioTransport).cmd.Process.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	waitFor(t, 5*time.Second, "crash to remove old server", func() bool {
+		return !mgr.serverRunning(key)
+	})
+
+	// Switch into pkg during the 1s crash backoff and start a fresh server there.
+	mgr.ShutdownAll(5 * time.Second)
+	mgr.ActivateWorkspace(pkg, nil)
+	startsBeforeNewOpen := startsOf(collector)
+	openPy(t, mgr, pkg, "b.py", map[string]string{})
+
+	// Wait past the old session's 1s backoff to confirm monitorServer exited
+	// rather than waking up and carrying its crashCount onto the new server.
+	time.Sleep(1300 * time.Millisecond)
+
+	mgr.mu.Lock()
+	newEntry := mgr.servers[key]
+	crashCount := -1
+	if newEntry != nil {
+		crashCount = newEntry.crashCount
+	}
+	mgr.mu.Unlock()
+	if newEntry == nil {
+		t.Fatal("expected fresh python server in nested folder")
+	}
+	if crashCount != 0 {
+		t.Errorf("new server crashCount = %d, want 0 (old session monitorServer leaked into new workspace)", crashCount)
+	}
+	if got := startsOf(collector) - startsBeforeNewOpen; got != 1 {
+		t.Errorf("starts after switch = %d, want 1", got)
 	}
 }

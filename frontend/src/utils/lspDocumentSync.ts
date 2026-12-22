@@ -1,4 +1,10 @@
-import { LSPDidChange, LSPDidClose, LSPDidOpen, LSPDidSave } from '../wails/bindings';
+import {
+  LSPDidChange,
+  LSPDidClose,
+  LSPDidOpen,
+  LSPDidSave,
+  SetLSPWorkspaceRoot,
+} from '../wails/bindings';
 import { lsp } from '../wails/bindings';
 
 export const DIDCHANGE_DEBOUNCE_MS = 150;
@@ -16,6 +22,26 @@ type TrackedDocument = {
 const versions = new Map<string, number>();
 const documents = new Map<string, TrackedDocument>();
 const pathBarriers = new Map<string, Promise<void>>();
+// Paths whose last open failed. They are not tracked, but still need a close.
+const failedOpens = new Set<string>();
+
+// Settles once the backend serves the opened folder, or could not switch to it.
+let folderReady: Promise<void> = Promise.resolve();
+let latestSwitch = 0;
+
+/**
+ * Points the backend's language servers at folder. The backend drops an open
+ * that arrives before it has switched, so every later open waits for this.
+ * Switches run one at a time; a folder left again before its turn is skipped.
+ */
+export function activateLSPFolder(folder: string): void {
+  const turn = ++latestSwitch;
+  folderReady = folderReady
+    .then(() => (turn === latestSwitch ? SetLSPWorkspaceRoot(folder) : undefined))
+    .catch((err) => {
+      console.error(`Switching the language servers to ${folder} failed:`, err);
+    });
+}
 
 function nextVersion(path: string): number {
   const current = versions.get(path) ?? 0;
@@ -76,17 +102,20 @@ function trackOpen(
   };
   documents.set(path, doc);
 
-  const barrier = pathBarriers.get(path) ?? Promise.resolve();
+  const folder = folderReady;
+  const barrier = pathBarriers.get(path)?.then(() => folder) ?? folder;
   const openPromise = barrier
     .then(async () => {
       if (!replay && documents.get(path) !== doc) return;
       await LSPDidOpen(path, languageID, nextVersion(path), content);
+      failedOpens.delete(path);
       doc.opened = true;
     })
     .catch((err) => {
       if (documents.get(path) === doc) {
         clearChangeTimer(doc);
         documents.delete(path);
+        failedOpens.add(path);
       }
       throw err;
     })
@@ -190,12 +219,19 @@ export async function saveLSPDocument(path: string, content: string): Promise<vo
 
 export function closeLSPDocument(path: string, lastContent?: string): Promise<void> {
   const doc = documents.get(path);
-  if (!doc) return pathBarriers.get(path) ?? Promise.resolve();
+  const barrier = pathBarriers.get(path) ?? Promise.resolve();
+  const failed = failedOpens.delete(path);
+  if (!doc && !failed) return barrier;
 
-  clearChangeTimer(doc);
-  documents.delete(path);
-
-  const closePromise = closeTrackedDocument(path, doc, lastContent);
+  let closePromise: Promise<void>;
+  if (doc) {
+    clearChangeTimer(doc);
+    documents.delete(path);
+    closePromise = closeTrackedDocument(path, doc, lastContent);
+  } else {
+    // The backend may keep a server up for a file whose open failed.
+    closePromise = barrier.then(() => LSPDidClose(path));
+  }
   trackPathBarrier(path, closePromise);
   return closePromise;
 }
@@ -210,6 +246,7 @@ async function closeTrackedDocument(
       await doc.openPromise;
     }
   } catch {
+    await LSPDidClose(path); // as for any file whose open failed
     return;
   }
 
@@ -280,4 +317,7 @@ export function resetLSPDocumentSyncState(): void {
   documents.clear();
   versions.clear();
   pathBarriers.clear();
+  failedOpens.clear();
+  // folderReady stays: a remounted editor must still wait for a switch that is
+  // under way.
 }

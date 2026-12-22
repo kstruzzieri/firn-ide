@@ -2,6 +2,7 @@ const mockDidOpen = jest.fn().mockResolvedValue(undefined);
 const mockDidChange = jest.fn().mockResolvedValue(undefined);
 const mockDidSave = jest.fn().mockResolvedValue(undefined);
 const mockDidClose = jest.fn().mockResolvedValue(undefined);
+const mockSetRoot = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('../../wails/bindings', () => {
   const actual = jest.requireActual('../../wails/bindings');
@@ -11,10 +12,12 @@ jest.mock('../../wails/bindings', () => {
     LSPDidChange: (...args: unknown[]) => mockDidChange(...args),
     LSPDidSave: (...args: unknown[]) => mockDidSave(...args),
     LSPDidClose: (...args: unknown[]) => mockDidClose(...args),
+    SetLSPWorkspaceRoot: (...args: unknown[]) => mockSetRoot(...args),
   };
 });
 
 import {
+  activateLSPFolder,
   closeLSPDocument,
   flushLSPDocumentChange,
   openLSPDocument,
@@ -31,11 +34,117 @@ beforeEach(() => {
   mockDidChange.mockClear();
   mockDidSave.mockClear();
   mockDidClose.mockClear();
+  mockSetRoot.mockClear();
   resetLSPDocumentSyncState();
 });
 
 afterEach(() => {
   jest.useRealTimers();
+});
+
+async function flushPromises() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+/** Makes the next switch of the backend's folder wait, and returns its end. */
+function holdFolderSwitch(): (err?: Error) => void {
+  let end: (err?: Error) => void = () => {};
+  mockSetRoot.mockReturnValueOnce(
+    new Promise<void>((resolve, reject) => {
+      end = (err) => (err ? reject(err) : resolve());
+    })
+  );
+  return end;
+}
+
+describe('activateLSPFolder', () => {
+  // The backend drops an open that reaches it before it serves the folder, and
+  // nothing sends that open again.
+  it('holds opens back until the backend serves the folder', async () => {
+    const path = '/test/b/main.py';
+    const switched = holdFolderSwitch();
+    activateLSPFolder('/test/b');
+    const open = openLSPDocument(path, 'python', 'x = 1');
+    await flushPromises();
+    expect(mockSetRoot).toHaveBeenCalledWith('/test/b');
+    expect(mockDidOpen).not.toHaveBeenCalled();
+
+    switched();
+    await open;
+    expect(mockDidOpen).toHaveBeenCalledWith(path, 'python', 1, 'x = 1');
+  });
+
+  // One folder can be inside the other, with the same file open in both.
+  it('holds back a file also open in the previous folder until both are done', async () => {
+    const path = '/test/a/pkg/main.py';
+    await openLSPDocument(path, 'python', 'x = 1');
+    let closed: () => void = () => {};
+    mockDidClose.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        closed = resolve;
+      })
+    );
+    const switched = holdFolderSwitch();
+    void closeLSPDocument(path);
+    activateLSPFolder('/test/a/pkg');
+    const open = openLSPDocument(path, 'python', 'x = 2');
+
+    closed();
+    await flushPromises();
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+
+    switched();
+    await open;
+    expect(mockDidOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not open a file closed before the backend served its folder', async () => {
+    const path = '/test/b/main.py';
+    const switched = holdFolderSwitch();
+    activateLSPFolder('/test/b');
+    const open = openLSPDocument(path, 'python', 'x = 1');
+    const close = closeLSPDocument(path);
+    switched();
+    await open;
+    await close;
+
+    expect(mockDidOpen).not.toHaveBeenCalled();
+    expect(mockDidClose).not.toHaveBeenCalled();
+  });
+
+  it('switches one folder at a time and skips one left before its turn', async () => {
+    const switched = holdFolderSwitch();
+    activateLSPFolder('/test/a');
+    await flushPromises();
+    activateLSPFolder('/test/c');
+    activateLSPFolder('/test/b');
+    activateLSPFolder('/test/c');
+    const open = openLSPDocument('/test/c/main.py', 'python', 'x = 1');
+    await flushPromises();
+    expect(mockSetRoot.mock.calls).toEqual([['/test/a']]);
+    expect(mockDidOpen).not.toHaveBeenCalled();
+
+    switched();
+    await open;
+    expect(mockSetRoot.mock.calls).toEqual([['/test/a'], ['/test/c']]);
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens files, and switches again, after a failed switch', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const switched = holdFolderSwitch();
+    activateLSPFolder('/test/b');
+    const open = openLSPDocument('/test/b/main.py', 'python', 'x = 1');
+    switched(new Error('no backend'));
+    await open;
+    expect(mockDidOpen).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledTimes(1);
+
+    activateLSPFolder('/test/c');
+    await openLSPDocument('/test/c/main.py', 'python', 'x = 1');
+    expect(mockSetRoot).toHaveBeenLastCalledWith('/test/c');
+    consoleError.mockRestore();
+  });
 });
 
 describe('lspDocumentSync', () => {
@@ -338,11 +447,44 @@ describe('lspDocumentSync', () => {
 
     expect(trackedLSPDocumentPaths()).toEqual([]);
 
-    await closeLSPDocument('/test/workspace/main.ts');
-    expect(mockDidClose).not.toHaveBeenCalled();
-
     await openLSPDocument('/test/workspace/main.ts', 'typescript', 'const x = 2;');
     expect(mockDidOpen).toHaveBeenCalledTimes(2);
+  });
+
+  // The backend keeps a server up for a file whose open failed, since the file
+  // is still on screen. Without its close, that server would never stop.
+  it('sends didClose once for a document whose didOpen failed', async () => {
+    const path = '/test/workspace/main.py';
+    mockDidOpen.mockRejectedValueOnce(new Error('server unavailable'));
+    await expect(openLSPDocument(path, 'python', 'x = 1')).rejects.toThrow('server unavailable');
+
+    await closeLSPDocument(path);
+    await closeLSPDocument(path);
+
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
+    expect(mockDidClose).toHaveBeenCalledWith(path);
+    expect(mockDidChange).not.toHaveBeenCalled();
+  });
+
+  it('sends didClose for a document closed before its didOpen failed', async () => {
+    const path = '/test/workspace/main.py';
+    let rejectOpen: (err: Error) => void = () => {};
+    mockDidOpen.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        rejectOpen = reject;
+      })
+    );
+    const open = openLSPDocument(path, 'python', 'x = 1');
+    await flushPromises();
+    const close = closeLSPDocument(path);
+    await flushPromises();
+    expect(mockDidClose).not.toHaveBeenCalled();
+
+    rejectOpen(new Error('server unavailable'));
+    await expect(open).rejects.toThrow('server unavailable');
+    await close;
+
+    expect(mockDidClose).toHaveBeenCalledTimes(1);
   });
 
   // lsp:reconnect re-opens a document the backend lost. If an open of it is

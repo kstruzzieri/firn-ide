@@ -5,6 +5,7 @@ import { languageIdForFile } from '../utils/lspLanguageId';
 import { filePathToURI } from '../utils/lspUri';
 import { pathContainsOrEquals } from '../stores/lspStore';
 import {
+  activateLSPFolder,
   closeLSPDocument,
   openLSPDocument,
   reopenLSPDocument,
@@ -27,6 +28,7 @@ interface LSPReconnectPayload {
  * - Send debounced didChange (150ms) when file content changes
  * - Send didSave after autosave completes
  * - Send didClose when the last tab for a file is closed or workspace switches
+ * - Point the backend at the opened folder before any of its files are opened
  *
  * Document versions are tracked per-file and increment monotonically.
  * The frontend is the source of truth for version numbers.
@@ -75,6 +77,25 @@ export function useLSPDocumentSync() {
     }
   }, []);
 
+  // --- Watch for workspace switches ---
+  // Registered before the openFiles subscription so an update that changes
+  // workspace and openFiles together closes the old folder's docs and calls
+  // activateLSPFolder before sendDidOpen runs for the new folder's files.
+  useEffect(() => {
+    let prevWorkspacePath = useIDEStore.getState().workspace?.path;
+    if (prevWorkspacePath) activateLSPFolder(prevWorkspacePath);
+
+    return useIDEStore.subscribe((state) => {
+      const currentPath = state.workspace?.path;
+      if (currentPath !== prevWorkspacePath) {
+        // Workspace changed — close all documents from the old workspace
+        closeAll();
+        prevWorkspacePath = currentPath;
+        if (currentPath) activateLSPFolder(currentPath);
+      }
+    });
+  }, [closeAll]);
+
   // --- Watch store for file lifecycle events (single subscription) ---
   useEffect(() => {
     let prevOpenFiles: EditorFile[] = useIDEStore.getState().openFiles;
@@ -118,20 +139,6 @@ export function useLSPDocumentSync() {
       prevOpenFiles = currentFiles;
     });
   }, [sendDidOpen, sendDidClose, sendDidChange, sendDidSave]);
-
-  // --- Watch for workspace switches ---
-  useEffect(() => {
-    let prevWorkspacePath = useIDEStore.getState().workspace?.path;
-
-    return useIDEStore.subscribe((state) => {
-      const currentPath = state.workspace?.path;
-      if (currentPath !== prevWorkspacePath) {
-        // Workspace changed — close all documents from the old workspace
-        closeAll();
-        prevWorkspacePath = currentPath;
-      }
-    });
-  }, [closeAll]);
 
   // --- Listen for lsp:reconnect after server crash recovery ---
   useEffect(() => {

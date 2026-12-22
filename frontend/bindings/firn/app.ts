@@ -873,6 +873,8 @@ export function LoadGolemProfile(profileID: string): $CancellablePromise<ai$0.Go
 /**
  * LoadRunProfiles initializes or reinitializes the run profile manager for the given workspace path.
  * If switching workspaces while profiles are running, stops all running profiles first.
+ * It leaves the language servers alone: the frontend calls SetLSPWorkspaceRoot
+ * itself, before it opens the folder's files.
  * This is exposed to the frontend via Wails bindings.
  */
 export function LoadRunProfiles(workspacePath: string): $CancellablePromise<void> {
@@ -1170,7 +1172,9 @@ export function SetActiveVariant(profileID: string, variant: string): $Cancellab
 
 /**
  * SetLSPWorkspaceRoot updates the LSP manager's workspace root.
- * Called when the workspace changes — shuts down old servers first. Under
+ * Called when the workspace changes — shuts down old servers first. A file
+ * opened before it returns is dropped, so the frontend holds its opens back
+ * until then (activateLSPFolder in lspDocumentSync.ts). Under
  * lspMu, so an interpreter Set/Clear in flight finishes against the folder
  * it was checked for, and later ones must name this folder.
  * This is exposed to the frontend via Wails bindings.

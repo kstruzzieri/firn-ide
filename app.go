@@ -1184,14 +1184,10 @@ func (a *App) CloseTerminal(id string) error {
 
 // LoadRunProfiles initializes or reinitializes the run profile manager for the given workspace path.
 // If switching workspaces while profiles are running, stops all running profiles first.
+// It leaves the language servers alone: the frontend calls SetLSPWorkspaceRoot
+// itself, before it opens the folder's files.
 // This is exposed to the frontend via Wails bindings.
 func (a *App) LoadRunProfiles(workspacePath string) error {
-	// Always sync LSP workspace root, even if profile loading fails.
-	// The user has switched workspaces — LSP must follow regardless.
-	if a.lspManager != nil {
-		a.SetLSPWorkspaceRoot(workspacePath)
-	}
-
 	if err := a.loadRunProfilesLocked(workspacePath); err != nil {
 		return err
 	}
@@ -1906,7 +1902,9 @@ func (a *App) GetLSPStatus() []lsp.ServerStatus {
 const lspWorkspaceSwitchTimeout = 3 * time.Second
 
 // SetLSPWorkspaceRoot updates the LSP manager's workspace root.
-// Called when the workspace changes — shuts down old servers first. Under
+// Called when the workspace changes — shuts down old servers first. A file
+// opened before it returns is dropped, so the frontend holds its opens back
+// until then (activateLSPFolder in lspDocumentSync.ts). Under
 // lspMu, so an interpreter Set/Clear in flight finishes against the folder
 // it was checked for, and later ones must name this folder.
 // This is exposed to the frontend via Wails bindings.

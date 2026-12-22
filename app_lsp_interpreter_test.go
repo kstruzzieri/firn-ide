@@ -954,3 +954,22 @@ func TestSessionPathSpellingsAreDistinct(t *testing.T) {
 		t.Error("a refused call changed a state file")
 	}
 }
+
+// The editor points the language servers at a folder before it opens the
+// folder's files. Loading run profiles must not do it again: that shuts down
+// the servers of files already open, and nothing reopens those files.
+func TestLoadRunProfiles_leavesLanguageServersAlone(t *testing.T) {
+	app := NewApp()
+	app.osFS = filesystem.NewOS()
+	app.lspManager = lsp.NewManager(nil)
+	app.workspaceStore = workspace.NewStore(app.osFS, t.TempDir())
+	opened, other := t.TempDir(), t.TempDir()
+	app.SetLSPWorkspaceRoot(opened)
+
+	if err := app.LoadRunProfiles(other); err != nil {
+		t.Fatalf("LoadRunProfiles: %v", err)
+	}
+	if got := app.lspManager.WorkspaceRoot(); got != opened {
+		t.Errorf("language server folder = %q after loading run profiles, want %q", got, opened)
+	}
+}
