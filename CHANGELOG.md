@@ -177,6 +177,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Closing a file while Firn installs its language server, or starts the one it
+  just installed, no longer leaves that server running with no files open.
+  Before, it kept using memory until you opened and closed another file it
+  serves, or opened another folder.
+
 - On macOS, Undo and Redo in the Edit menu now act where you are typing, as
   Cmd+Z and Shift+Cmd+Z do. In a file, a diff or a merge they step through
   that editor's own changes and leave every other file alone. In a text box,
