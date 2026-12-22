@@ -3,15 +3,10 @@ import { dockGolem, focusGolemWindow, reportGolemWindowError } from '../../golem
 import { useCenterOrder, useIDEStore } from '../../stores/ideStore';
 import { useGolemStore } from '../../stores/golemStore';
 import { reorderTargetForKey } from '../../utils/centerReorder';
-import { golemAttention, type GolemAttention } from '../../utils/golemAttention';
+import { golemAttention, GOLEM_ATTENTION_TEXT } from '../../utils/golemAttention';
 import { isMac } from '../../utils/platform';
 import { RailAttention } from './PanelRail';
 import styles from './PanelRail.module.css';
-
-const ATTENTION_TEXT: Record<NonNullable<GolemAttention>, string> = {
-  approval: 'approval needed',
-  running: 'running',
-};
 
 /**
  * What the Golem slot becomes while the satellite window owns the conversation
@@ -47,7 +42,7 @@ export function GolemUndockedRail() {
     <div
       className={styles.rail}
       role="group"
-      aria-label="Golem window"
+      aria-label={attention ? `Golem window — ${GOLEM_ATTENTION_TEXT[attention]}` : 'Golem window'}
       data-panel="golem"
       data-attention={attention ?? undefined}
       data-side={side}
@@ -71,7 +66,6 @@ export function GolemUndockedRail() {
       <span className={styles.label} aria-hidden="true">
         GOLEM
       </span>
-      {attention && <span className={styles.railNote}>{ATTENTION_TEXT[attention]}</span>}
       <button
         type="button"
         className={styles.railAction}

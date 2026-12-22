@@ -1,5 +1,5 @@
 import { golemAttention } from '../../utils/golemAttention';
-import type { ConversationView } from '../../types/golem';
+import type { ConversationView, RunPhase } from '../../types/golem';
 
 const conv = (over: Partial<ConversationView>): ConversationView =>
   ({
@@ -21,21 +21,70 @@ const conv = (over: Partial<ConversationView>): ConversationView =>
     ...over,
   }) as ConversationView;
 
+const state = (
+  conversations: Record<string, ConversationView>,
+  lastChatByWorkspace: Record<string, string> = {}
+) => ({
+  conversations,
+  lastChatByWorkspace,
+  lastActiveConversationId: null,
+  lastFailureConversationId: null,
+  activityRevision: 0,
+  failureRevision: 0,
+  selectedConversationId: null,
+});
+
+const run = (phase: RunPhase, unanswered = false): ConversationView['runs'] => ({
+  r1: { identity: { ...conv({}).identity, runId: 'r1' }, phase, lastSeq: 0, unanswered },
+});
+
 it('is null with no live work', () => {
-  expect(golemAttention({ conversations: { c1: conv({}) } })).toBeNull();
+  expect(golemAttention(state({ c1: conv({}) }))).toBeNull();
 });
 
 it('reports running for an active run', () => {
-  expect(golemAttention({ conversations: { c1: conv({ activeRunId: 'r1' }) } })).toBe('running');
+  expect(golemAttention(state({ c1: conv({ runs: run('running'), activeRunId: 'r1' }) }))).toBe(
+    'running'
+  );
 });
 
 it('approval outranks running across conversations', () => {
-  const pending = {
-    challenge: { expiresAt: Date.now() + 60_000 },
-  } as ConversationView['pendingConsentTurn'];
   expect(
-    golemAttention({
-      conversations: { c1: conv({ activeRunId: 'r1' }), c2: conv({ pendingConsentTurn: pending }) },
-    })
+    golemAttention(
+      state({
+        c1: conv({ runs: run('running'), activeRunId: 'r1' }),
+        c2: conv({ runs: run('needs-consent') }),
+      })
+    )
   ).toBe('approval');
+});
+
+it('canceling outranks approval', () => {
+  expect(
+    golemAttention(
+      state({
+        c1: conv({ runs: run('canceling') }),
+        c2: conv({ runs: run('needs-consent') }),
+      })
+    )
+  ).toBe('canceling');
+});
+
+it('reports failures and unanswered outcomes, but a live run outranks them', () => {
+  const failed = conv({ runs: run('failed') });
+  expect(golemAttention(state({ c1: failed }))).toBe('failure');
+  expect(golemAttention(state({ c1: conv({ runs: run('done', true) }) }))).toBe('failure');
+  expect(golemAttention(state({ c1: failed, c2: conv({ runs: run('running') }) }))).toBe('running');
+});
+
+it('does not let an old chat failure hold attention after starting a new chat', () => {
+  const chats = { c1: conv({ runs: run('failed') }), 'c1.new': conv({}) };
+  expect(golemAttention(state(chats, { c1: 'c1.new' }))).toBeNull();
+});
+
+it('reports adopted failures in an unhydrated workspace without reporting its stub', () => {
+  expect(golemAttention(state({ 'c1.new': conv({ available: false }) }))).toBeNull();
+  expect(golemAttention(state({ 'c1.new': conv({ available: false, runs: run('failed') }) }))).toBe(
+    'failure'
+  );
 });

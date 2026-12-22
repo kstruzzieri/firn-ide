@@ -82,28 +82,16 @@
   color: var(--status-warning);
 }
 
+.rail[data-attention='failure'] .attention {
+  color: var(--status-error);
+}
+
 .label {
   writing-mode: vertical-rl;
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.18em;
   opacity: 0.85;
-}
-
-/* The attention state the collapsed button spells into its own accessible
-   name. The undocked rail has two names to carry instead, so the state is a
-   sibling of them: read on entering the group, and never announced on its own
-   (a static node is not a live region). */
-.railNote {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 .railAction {
