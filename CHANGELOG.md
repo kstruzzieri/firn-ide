@@ -723,6 +723,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - When you open a folder inside the one already open, or the other way round, a
   click on the Python setup card during the switch can change the interpreter
   saved for the folder now open instead of the one the card shows (#638).
+- Closing a file while Firn installs its language server, or starts the one it
+  just installed, leaves that server running with no files open. It keeps using
+  memory until you open and close another file it serves, or open another folder
+  (#794).
 - On Windows, the integrated terminal cannot start a shell.
 - With many terminals open, the active terminal's tab can sit out of view at the
   end of the tab strip, with its close and new-terminal buttons.
