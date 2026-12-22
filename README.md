@@ -33,17 +33,17 @@ Each workspace has independent layout state, scoped language servers (only the a
 **Quick install** (macOS and Linux) — downloads the latest release and installs it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kstruzzieri/firn-ide/v0.16.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/kstruzzieri/firn-ide/v0.17.0/install.sh | sh
 ```
 
 Put the assignment on the `sh` side of the pipe so the script actually receives it — pin a version with `FIRN_VERSION`, or preview without installing with `FIRN_DRY_RUN`:
 
 ```bash
 # preview the resolved download URL and target dir without installing
-curl -fsSL https://raw.githubusercontent.com/kstruzzieri/firn-ide/v0.16.0/install.sh | FIRN_DRY_RUN=1 sh
+curl -fsSL https://raw.githubusercontent.com/kstruzzieri/firn-ide/v0.17.0/install.sh | FIRN_DRY_RUN=1 sh
 
 # pin a specific release instead of the latest
-curl -fsSL https://raw.githubusercontent.com/kstruzzieri/firn-ide/v0.16.0/install.sh | FIRN_VERSION=v0.16.0 sh
+curl -fsSL https://raw.githubusercontent.com/kstruzzieri/firn-ide/v0.17.0/install.sh | FIRN_VERSION=v0.17.0 sh
 ```
 
 Windows users: use the manual zip below.
@@ -113,8 +113,7 @@ commit messages under the same sensitive-path rules: a staged file the policy
 denies is withheld from the model by name and content, and the Git panel lists
 it locally.
 
-Still ahead: a chat list for each workspace that follows the open workspace
-(#684), chats kept across a restart (#264), token and context usage
+Still ahead: chats kept across a restart (#264), token and context usage
 once `go-llm` emits it (#265), and a guarded preview-and-apply mode for
 mutating edits (#261).
 
@@ -302,7 +301,7 @@ If the Golem consent store becomes unavailable — a banner appears, and remote 
 - [ ] Git merge follow-ups — auto-merged region hints (#220), key-hold preview (#219), multi-file conflict rail (#221), bulk take-Current/Incoming (#223), pre-stage diagnostics check (#240), base-relative word marks (#241)
 - [ ] Git — richer branch/VCS menu (#166)
 - [ ] Context menus (#45) and breadcrumb navigation (#46)
-- [ ] Golem — #263's add-use-case control, role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and Slice D inventory-backed picker, a chat list for each workspace (#684), chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
+- [ ] Golem — #263's add-use-case control, role picker (#353) and profile Export and Delete (gated on upstream `go-llm`), chats kept across a restart (#264), token and context usage (#265), guarded preview-and-apply mode (#261)
 - [ ] Linux — GTK4 and WebKitGTK 6.0 (#281). Wails v3.1.0 still ships the GTK3 path this release targets, but upstream may remove it in a future release, so each Wails tag is checked for it before Firn adopts it
 
 ## Project Structure
@@ -404,12 +403,19 @@ See the [Roadmap](docs/roadmap.md) for implementation progress and all tracked i
 
 ## Current Priorities
 
-`v0.16.0` is live. A Golem model card that changes the model behind Golem chat and commit messages in one step (#490), provider presets in the Add provider form (#322), commit messages sent only to that model (#491), a line naming the model Firn sent a chat or commit-message request to (#492), Apply that checks only Golem's model and the routes a change touches and asks Apply anyway less often (#493, #350, #337), a Declare form that sets a model's context window (#506), dot-folders and tracked files a `.gitignore` pattern matches in the file tree and search, with a Show hidden folders button (#450, #536), a `models.json` Firn finds in its starting folder that can no longer read environment variables (#524), a run-profiles file Firn refuses to save over when it finds it changed on disk, and a last-run file that is no longer rewritten when it could not be read (#397, #442), file names that keep a backslash on macOS and Linux (#510), terminals that set `TERM`, hang up their shell on close so it can save its history, and keep zsh history in its usual file (#556, #558, #560), open files without unsaved edits that reload when git replaces them (#563), and VoiceOver announcements it used to skip or repeat, with keyboard focus kept on busy buttons and in the run-profile form (#550, #547, #552, #591) have all shipped since v0.15.0.
+`v0.17.0` is live. These have all shipped since v0.16.0:
+
+- **Golem:** a list of chats for each workspace, with a chat that follows the open folder (#684), a quieter transcript with a darker option (#381, #291), and clearer messages when a run fails, naming the provider that refused it (#640, #497).
+- **Golem Configuration:** listing a provider's models for the current key (#495), checking a model before Golem uses it (#496), saying where each capability answer comes from (#459), and provider keys in the system credential store, with a warning before one is saved in `models.json` on Linux without a Secret Service (#435).
+- **Run Profiles:** a redesigned panel with a detail view for each profile and a pipeline builder (#714, #716).
+- **Terminal (macOS and Linux):** a window of its own (#606), a keyboard way out (#429), your login environment on macOS (#562), and better compatibility with your own bash prompt commands and traps (#647, #649, #659, #663, #665, #667, #693).
+- **Editor:** a word wrap toggle (#619), one live editor for each file tab you have visited, so tabs keep their place, selection and undo history (#772), and, on macOS, Edit menu Undo and Redo that act where you are typing (#784, #786).
+- **Platform:** Wails v3.1.0 (#526) and a Linux baseline of glibc 2.39 with WebKit2GTK 4.1 (#527).
 
 Active tracks:
 
-1. **Golem:** v0.17.0 first makes Golem chat follow the open workspace, with a chat list for each workspace (#684), then moves Firn to go-llm v0.8.0 with runtime profiles (#480, #494), lists a provider's models for the current key (#495) and lets the picker and route editor offer and check every listed model (#496), says where each capability answer comes from (#459), and names the provider and its status when a provider refuses a run with a 4xx other than 401, 403 and 429 (#497). Provider API keys added in Golem settings already go to the system credential store on `develop` and ship in v0.17.0 (#435); on Linux without a Secret Service, Settings warns before saving one in `models.json`. The configuration UI epic (#263) stays open for the add-use-case control, the role picker (#353), profile Export and Delete (gated on upstream `go-llm`) and the Slice D inventory-backed picker. After those come chats kept across a restart (#264), whose design comes first, and token/context usage (#265), which waits on `go-llm` emitting usage; guarded preview mode (#261) follows. Model card contrast (#293) rolls to v0.17.0's Stretch list, Golem chat readability (#291, #381) is on the v0.17.0 milestone, and the panel/undock follow-ups (#289) are queued behind the rest.
-2. **Platform:** v0.17.0 moves Firn off Wails v3.0.0-beta.16 to v3.1.0 (#526), whose tree still ships the GTK3 path Linux builds use. Upstream may remove GTK3 in a future release, so each Wails tag is checked for it before Firn adopts it; the move to GTK4 and WebKitGTK 6.0 is #281. Migration hygiene follow-ups are tracked in #282.
+1. **Safe saves:** v0.18.0 stops a save from emptying the file before writing it and keeps a Latin-1 file's encoding (#676), stops autosave from writing over a change made outside Firn (#675), and makes a reload take the new file's encoding and line endings (#674). Three smaller data-loss fixes go with them: git Unstage, Untrack and Track taking file names literally (#680), and two in the run profile form (#678, #679).
+2. **Golem and platform:** v0.18.0 moves Firn to go-llm v0.9.0 (#728), learns whether this computer can run go-llm's sandbox and shows what Golem may do (#481), and adds the approval broker that Agent mode will use (#482); Agent mode itself is #483. The configuration UI epic (#263) stays open for the add-use-case control, the role picker (#353) and profile Export and Delete, which wait on `go-llm`. Chats kept across a restart (#264) need their design first, and token and context usage (#265) waits on `go-llm` emitting usage. Linux builds stay on GTK3, which upstream may remove, so each Wails tag is checked for it before Firn adopts it; the move to GTK4 and WebKitGTK 6.0 is #281.
 3. **Git merge:** #164 is closed; the remaining backlog is auto-merged region hints (#220), key-hold preview (#219), the multi-file conflict rail (#221), bulk take-Current/Incoming (#223), and the phase 3 diagnostics follow-ups (#240, #241). Destructive VCS operations (#166) come after.
 4. **Command UX:** context menus (#45) and breadcrumbs (#46), both reusing the #44 command registry.
 
