@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1219,6 +1220,41 @@ func TestManager_CrashRestart(t *testing.T) {
 	}
 	if ds.version != 2 {
 		t.Errorf("version after reconnect DidOpen = %d, want 2", ds.version)
+	}
+}
+
+// Giving up on a crashing server must not forget the files open on it: Retry
+// starts a new one, which has to stay up for them and ask for them again.
+func TestRetryAfterCrashGiveUp_restoresOpenFiles(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, collector, workspace, key := newRunningPythonManager(t)
+	open := map[string]string{}
+	a := openPy(t, mgr, workspace, "a.py", open)
+	mgr.mu.Lock()
+	entry := mgr.servers[key]
+	entry.crashCount = maxCrashRetries // the next crash is one too many
+	mgr.mu.Unlock()
+	if err := entry.client.transport.(*StdioTransport).cmd.Process.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the manager to give up", func() bool {
+		s, ok := latestPythonStatus(collector)
+		return ok && s.State == "error" && s.Action == "retry"
+	})
+
+	if err := mgr.RetryProvision("python", workspace); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
+	}
+	waitFor(t, 5*time.Second, "lsp:reconnect", func() bool {
+		return slices.Contains(reconnectDocsSince(collector, workspace, 0), a)
+	})
+	answerReconnects(t, mgr, collector, workspace, 0, open)
+	if got := docRefCount(mgr, key, a); got != 1 {
+		t.Errorf("a.py refCount = %d, want 1", got)
 	}
 }
 
@@ -2469,6 +2505,91 @@ func TestOpenInFlightAcrossWorkspaceSwitch_doesNotKeepServer(t *testing.T) {
 	}
 }
 
+// A project file created while a document waits for its replay moves the
+// document to a new root's server. The old root's server, kept up for it, must
+// not stay behind with nothing to serve.
+func TestReplayInNewProjectRoot_stopsTheServerThatWaited(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	mgr, collector, workspace, key := newRunningPythonManager(t)
+	sub := filepath.Join(workspace, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]string{}
+	a := openPy(t, mgr, workspace, "a.py", open)
+	b := openPy(t, mgr, sub, "b.py", open)
+	if err := mgr.SetInterpreterOverride(workspace, writeInterpreter(t, workspace)); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "pyproject.toml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// a.py closes before its replay; b.py is still to come, so the server stays.
+	if err := mgr.DidClose(context.Background(), open[a]); err != nil {
+		t.Fatalf("DidClose: %v", err)
+	}
+	delete(open, a)
+	if !mgr.serverRunning(key) {
+		t.Fatal("the server was stopped while a file still waited for it")
+	}
+	answerReconnects(t, mgr, collector, workspace, 0, open)
+	if got := docRefCount(mgr, serverKey{family: "python", workspace: sub}, b); got != 1 {
+		t.Fatalf("b.py refCount in its new root = %d, want 1", got)
+	}
+	if mgr.serverRunning(key) {
+		t.Error("the old root's server is running with no open files")
+	}
+}
+
+// The same move, when the new root's server must be installed first: the
+// document has to wait for that server, not for the one it left.
+func TestReplayInNewProjectRoot_waitsForItsInstall(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	prov := &scriptedProv{family: "python", installRes: mockServerResolution(), installed: true, hold: hold}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	t.Cleanup(release)
+	key := serverKey{family: "python", workspace: workspace}
+	sub := filepath.Join(workspace, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	open := map[string]string{}
+	b := openPy(t, mgr, sub, "b.py", open)
+	if err := mgr.SetInterpreterOverride(workspace, writeInterpreter(t, workspace)); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "pyproject.toml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prov.mu.Lock()
+	prov.installed = false
+	prov.mu.Unlock()
+
+	answerReconnects(t, mgr, collector, workspace, 0, open)
+	release()
+	waitFor(t, 5*time.Second, "lsp:reconnect from the new root", func() bool {
+		return slices.Contains(reconnectDocsSince(collector, sub, 0), b)
+	})
+	answerReconnects(t, mgr, collector, sub, 0, open)
+	if got := docRefCount(mgr, serverKey{family: "python", workspace: sub}, b); got != 1 {
+		t.Errorf("b.py refCount in its new root = %d, want 1", got)
+	}
+	if mgr.serverRunning(key) {
+		t.Error("the old root's server is running with no open files")
+	}
+}
+
 // A file whose open failed to start the server is on screen with a Retry
 // button, but in no queue: the error made the frontend stop tracking it. The
 // server Retry starts must stay up for it, as the editor still sends its hover
@@ -2503,6 +2624,28 @@ func TestRetryAfterFailedOpen_keepsServerWithNothingQueued(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if s, _ := latestPythonStatus(collector); s.State != "ready" || !mgr.serverRunning(key) {
 		t.Fatalf("latest python status = %q, want the retried server to stay ready", s.State)
+	}
+
+	// The file is still on screen after a restart, so the replacement stays too.
+	if err := mgr.SetInterpreterOverride(workspace, writeInterpreter(t, workspace)); err != nil {
+		t.Fatalf("SetInterpreterOverride: %v", err)
+	}
+	mgr.mu.Lock()
+	replacement := mgr.servers[key]
+	mgr.mu.Unlock()
+	if replacement == nil {
+		t.Fatal("no server after an interpreter restart")
+	}
+	statuses := len(collector.eventsByName("lsp:status"))
+	if err := replacement.client.transport.(*StdioTransport).cmd.Process.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	waitFor(t, 10*time.Second, "crash restart", func() bool {
+		return pythonStatusSince(collector, statuses, "ready")
+	})
+	time.Sleep(300 * time.Millisecond) // as above
+	if !mgr.serverRunning(key) {
+		t.Fatal("no server after a crash restart")
 	}
 }
 
@@ -2623,6 +2766,120 @@ func TestManager_provisionChecksumFailed(t *testing.T) {
 	}
 	if s.DetailCode != "checksum_mismatch" {
 		t.Errorf("DetailCode = %q, want checksum_mismatch", s.DetailCode)
+	}
+}
+
+// One install serves every project root that waits for it, so each must hear how
+// it ended: a root left out would show no Retry, or keep its file without a
+// server until the next open there. A Retry that succeeds in one root also
+// starts the servers of the others.
+func TestInstallResult_reachesEveryWaitingRoot(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	prov := &scriptedProv{family: "python", installRes: provision.Resolution{State: provision.StateOffline}, hold: hold}
+	mgr, collector, workspace := newProvisionManager(t, prov)
+	t.Cleanup(release)
+	roots := []string{filepath.Join(workspace, "api"), filepath.Join(workspace, "web")}
+	open := map[string]string{}
+	uris := map[string]string{}
+	for _, root := range roots {
+		if err := os.Mkdir(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		uris[root] = openPy(t, mgr, root, "a.py", open)
+	}
+	release()
+
+	offline := func(root string) bool {
+		var last ServerStatus
+		for _, e := range collector.eventsByName("lsp:status") {
+			if s, ok := e.data[0].(ServerStatus); ok && s.Workspace == root {
+				last = s
+			}
+		}
+		return last.SetupState == "offline" && last.Action == "retry"
+	}
+	waitFor(t, 5*time.Second, "both roots to offer Retry", func() bool {
+		return offline(roots[0]) && offline(roots[1])
+	})
+
+	prov.mu.Lock()
+	prov.installRes = mockServerResolution()
+	prov.mu.Unlock()
+	if err := mgr.RetryProvision("python", roots[1]); err != nil {
+		t.Fatalf("RetryProvision: %v", err)
+	}
+	for _, root := range roots {
+		waitFor(t, 5*time.Second, "lsp:reconnect for "+filepath.Base(root), func() bool {
+			return slices.Contains(reconnectDocsSince(collector, root, 0), uris[root])
+		})
+	}
+	if got := prov.installCalls(); got != 2 {
+		t.Errorf("installs = %d, want 2: the shared one and the Retry", got)
+	}
+}
+
+// A failed open keeps a later server up only until the manager learns more: the
+// file is opened again, the server's last document closes, or the folder does.
+func TestFailedOpen_isForgotten(t *testing.T) {
+	if os.Getenv("FIRN_MOCK_LSP") == "1" {
+		t.Skip("running as mock server")
+	}
+	t.Setenv("FIRN_MOCK_LSP", "1")
+
+	tests := []struct {
+		name string
+		then func(t *testing.T, mgr *Manager, workspace string)
+	}{
+		{"file opened again", func(t *testing.T, mgr *Manager, workspace string) {
+			openPy(t, mgr, workspace, "a.py", map[string]string{})
+		}},
+		{"last close of another file", func(t *testing.T, mgr *Manager, workspace string) {
+			open := map[string]string{}
+			b := openPy(t, mgr, workspace, "b.py", open)
+			if err := mgr.DidClose(context.Background(), open[b]); err != nil {
+				t.Fatalf("DidClose: %v", err)
+			}
+		}},
+		{"folder switched", func(_ *testing.T, mgr *Manager, workspace string) {
+			mgr.ShutdownAll(time.Second)
+			mgr.ActivateWorkspace(workspace, nil)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broken := mockServerResolution()
+			broken.Path = filepath.Join(t.TempDir(), "missing-server")
+			prov := &scriptedProv{family: "python", installRes: broken, installed: true}
+			mgr, _, workspace := newProvisionManager(t, prov)
+			if err := mgr.DidOpen(context.Background(), filepath.Join(workspace, "a.py"), "python", 1, "x = 1"); err == nil {
+				t.Fatal("expected DidOpen to fail while the server binary is missing")
+			}
+			prov.mu.Lock()
+			prov.installRes = mockServerResolution()
+			prov.mu.Unlock()
+			key := serverKey{family: "python", workspace: workspace}
+			awaited := func() bool {
+				mgr.mu.Lock()
+				defer mgr.mu.Unlock()
+				return mgr.awaitedLocked(key)
+			}
+			if !awaited() {
+				t.Fatal("the failed open does not keep a server for its file")
+			}
+			tt.then(t, mgr, workspace)
+			if awaited() {
+				t.Error("the failed open is still remembered")
+			}
+		})
 	}
 }
 
@@ -3640,7 +3897,7 @@ func TestInstallProgressAfterServerReady_doesNotLandLast(t *testing.T) {
 	waitFor(t, 5*time.Second, "install to finish", func() bool {
 		mgr.mu.Lock()
 		defer mgr.mu.Unlock()
-		return prov.installCalls() == 1 && !mgr.provisioning["python"]
+		return prov.installCalls() == 1 && mgr.provisioning["python"] == nil
 	})
 
 	if s, _ := latestPythonStatus(collector); s.State != "ready" {
