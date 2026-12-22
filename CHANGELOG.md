@@ -727,6 +727,11 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   just installed, leaves that server running with no files open. It keeps using
   memory until you open and close another file it serves, or open another folder
   (#794).
+- When you switch folders, a tab that Firn restores before language support is
+  ready for the new folder may not be sent to its language server. If that
+  happens, hover, Go to Definition, completion and the Structure outline can be
+  missing or out of date in that tab, and the server does not see your edits to
+  it, until you close the tab and open it again (#795).
 - On Windows, the integrated terminal cannot start a shell.
 - With many terminals open, the active terminal's tab can sit out of view at the
   end of the tab strip, with its close and new-terminal buttons.
