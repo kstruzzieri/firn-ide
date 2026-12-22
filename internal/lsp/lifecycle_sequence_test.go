@@ -26,9 +26,12 @@ import (
 //   - no other server runs, and no other folder is left starting or stopping.
 //
 // A file whose open failed is the exception: the frontend stops tracking it,
-// so nothing is expected for it, and a server may stay up for it in its folder.
+// so nothing is expected for it, and a server may stay up in its folder until
+// it is closed.
 //
-// Not covered: a file opened before the backend has switched to its folder.
+// The frontend holds a folder's opens back until the backend has switched to
+// it, so no step opens a file earlier than that. lspDocumentSync.test.ts checks
+// that it does.
 //
 // Single-race tests live in manager_test.go. A change to when servers start or
 // stop should pass a longer random run as well:
@@ -94,6 +97,7 @@ func TestLifecycle_knownSequences(t *testing.T) {
 		{"second folder waits for the first one's install", false, "open:a/100 open:c/100 install:ok/0"},
 		{"first folder's file closed, second folder's still open", false, "open:a/100 open:c/100 close:a/50 install:ok/0"},
 		{"install fails while two folders wait", false, "open:c/100 open:a/100 close:c/50 install:fail/0"},
+		{"closed after its open failed and a Retry", true, "break/0 open:a/100 repair/0 retry/600 close:a/0"},
 		{"interpreter restart fails, then its files wait for Retry", true, "open:a/0 open:b/0 ready/0 break/0 restart/200 close:a/0 repair/0"},
 	}
 	var wg sync.WaitGroup
@@ -384,8 +388,8 @@ func (p *steppedProv) finishRest() { close(p.rest) }
 // editorSync stands in for the frontend: frontend/src/utils/lspDocumentSync.ts
 // and useLSPDocumentSync.ts. It sends one path's calls in order, waits for an
 // open before it closes the same path, drops an open its file was closed
-// before, stops tracking a file whose open failed, and answers lsp:reconnect
-// for the files still on screen.
+// before, stops tracking a file whose open failed but still sends its close,
+// and answers lsp:reconnect for the files still on screen.
 type editorSync struct {
 	mgr     *Manager
 	events  chan func()  // backend events, delivered in order
@@ -395,7 +399,6 @@ type editorSync struct {
 	mu       sync.Mutex
 	folder   string                // the opened folder
 	onScreen map[string]*editorDoc // by path
-	failed   map[string]bool       // folders where an open failed
 	version  map[string]int
 	calls    map[string]chan func() // by path
 	status   map[string]ServerStatus
@@ -403,7 +406,7 @@ type editorSync struct {
 
 // editorDoc is one tab's TrackedDocument, replaced when a replay reopens it.
 type editorDoc struct {
-	opened bool
+	sent   bool // its open reached the backend
 	failed bool
 }
 
@@ -413,7 +416,6 @@ func newEditorSync(folder string) *editorSync {
 		events:   make(chan func(), 1024),
 		done:     make(chan struct{}),
 		onScreen: map[string]*editorDoc{},
-		failed:   map[string]bool{},
 		version:  map[string]int{},
 		calls:    map[string]chan func(){},
 		status:   map[string]ServerStatus{},
@@ -509,10 +511,7 @@ func (e *editorSync) openLocked(path string, replay bool) {
 		err := e.mgr.DidOpen(context.Background(), path, "python", version, "x = 1")
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		doc.opened, doc.failed = err == nil, err != nil
-		if doc.failed && e.onScreen[path] == doc {
-			e.failed[filepath.Dir(path)] = true
-		}
+		doc.sent, doc.failed = true, err != nil
 	})
 }
 
@@ -530,9 +529,9 @@ func (e *editorSync) closeLocked(path string) {
 	delete(e.onScreen, path)
 	e.callLocked(path, func() {
 		e.mu.Lock()
-		opened := doc.opened
+		sent := doc.sent
 		e.mu.Unlock()
-		if opened {
+		if sent {
 			_ = e.mgr.DidClose(context.Background(), path)
 		}
 	})
@@ -544,18 +543,17 @@ func (e *editorSync) switched(folder string) {
 	defer e.mu.Unlock()
 	e.folder = folder
 	clear(e.status)
-	clear(e.failed)
 	for path := range e.onScreen {
 		e.closeLocked(path)
 	}
 }
 
 // pressRetry presses Retry on the setup card of every file on screen that
-// offers it. A file shows the status of the closest folder around it
-// (findServerStatusForFile).
+// offers it, twice for two files of one folder. A file shows the status of the
+// closest folder around it (findServerStatusForFile).
 func (e *editorSync) pressRetry() {
 	e.mu.Lock()
-	folders := map[string]bool{}
+	var folders []string
 	for path := range e.onScreen {
 		closest := ""
 		for folder := range e.status {
@@ -564,11 +562,11 @@ func (e *editorSync) pressRetry() {
 			}
 		}
 		if e.status[closest].Action == "retry" {
-			folders[closest] = true
+			folders = append(folders, closest)
 		}
 	}
 	e.mu.Unlock()
-	for folder := range folders {
+	for _, folder := range folders {
 		_ = e.mgr.RetryProvision("python", folder)
 	}
 }
@@ -587,11 +585,13 @@ func (e *editorSync) problems() []string {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	open := map[string]map[string]bool{} // project folder -> URIs of tracked files
+	failed := map[string]bool{}          // project folders with a file whose open failed
 	for path, doc := range e.onScreen {
+		folder := filepath.Dir(path)
 		if doc.failed {
+			failed[folder] = true
 			continue
 		}
-		folder := filepath.Dir(path)
 		if open[folder] == nil {
 			open[folder] = map[string]bool{}
 		}
@@ -605,7 +605,7 @@ func (e *editorSync) problems() []string {
 	for key, entry := range e.mgr.servers {
 		folder := filepath.Base(key.workspace)
 		running[key.workspace] = entry
-		if len(open[key.workspace]) == 0 && !e.failed[key.workspace] {
+		if len(open[key.workspace]) == 0 && !failed[key.workspace] {
 			add("a server with no files in %s", folder)
 		}
 		for uri, doc := range entry.openDocs {

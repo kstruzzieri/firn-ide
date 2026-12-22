@@ -9,6 +9,7 @@ const mockDidOpen = jest.fn().mockResolvedValue(undefined);
 const mockDidChange = jest.fn().mockResolvedValue(undefined);
 const mockDidSave = jest.fn().mockResolvedValue(undefined);
 const mockDidClose = jest.fn().mockResolvedValue(undefined);
+const mockSetRoot = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('../../wails/bindings', () => {
   const actual = jest.requireActual('../../wails/bindings');
@@ -18,6 +19,7 @@ jest.mock('../../wails/bindings', () => {
     LSPDidChange: (...args: unknown[]) => mockDidChange(...args),
     LSPDidSave: (...args: unknown[]) => mockDidSave(...args),
     LSPDidClose: (...args: unknown[]) => mockDidClose(...args),
+    SetLSPWorkspaceRoot: (...args: unknown[]) => mockSetRoot(...args),
   };
 });
 
@@ -31,6 +33,7 @@ beforeEach(() => {
   mockDidChange.mockClear();
   mockDidSave.mockClear();
   mockDidClose.mockClear();
+  mockSetRoot.mockClear();
   mockEventsOn.mockClear();
   resetLSPDocumentSyncState();
   // Reset EventsOn to default: returns a cleanup function
@@ -326,6 +329,38 @@ describe('useLSPDocumentSync', () => {
 
       // Both files should get didClose
       expect(mockDidClose).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // Tabs are restored as soon as a folder opens, while the backend may still be
+  // stopping the previous folder's servers.
+  describe('folder activation', () => {
+    it('points the backend at the folder already open', async () => {
+      renderHook(() => useLSPDocumentSync());
+      await act(async () => {});
+      expect(mockSetRoot.mock.calls).toEqual([['/test/workspace']]);
+    });
+
+    it("opens the next folder's tabs once the backend has switched to it", async () => {
+      renderHook(() => useLSPDocumentSync());
+      await act(async () => {});
+      let switched: () => void = () => {};
+      mockSetRoot.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          switched = resolve;
+        })
+      );
+
+      await act(async () => {
+        useIDEStore.setState({ workspace: { name: 'other', path: '/other' } });
+        openTestFile({ id: '/other/a.ts', name: 'a.ts', path: '/other/a.ts' });
+      });
+      expect(mockSetRoot).toHaveBeenLastCalledWith('/other');
+      expect(mockDidOpen).not.toHaveBeenCalled();
+
+      await act(async () => switched());
+      expect(mockDidOpen).toHaveBeenCalledTimes(1);
+      expect(mockDidOpen).toHaveBeenCalledWith('/other/a.ts', 'typescript', 1, 'const x = 1;');
     });
   });
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -115,11 +116,16 @@ type Manager struct {
 	// is not counted off. Guarded by mu.
 	resolving map[serverKey]int
 
+	// starting holds the server start in flight for each key. Other starts of
+	// the key wait for it, so files opened together start one server, not one
+	// each. Guarded by mu.
+	starting map[serverKey]*serverStart
+
 	// failedOpens holds, by URI, the documents whose DidOpen returned an error.
-	// The frontend then stops tracking the document and sends no close for it,
-	// but the editor may still show it and send its hover and definition
-	// requests, so a server that comes up later (Retry) stays up for it with no
-	// documents. The last close of a document that server does have still stops
+	// The frontend then stops tracking the document, but the editor still shows
+	// it and sends its hover and definition requests, so a server that comes up
+	// later (Retry) stays up for it with no documents until its close arrives.
+	// The last close of a document that server does have still stops
 	// it, and clears the key's entries; so does SetWorkspaceRoot. Guarded by mu.
 	failedOpens map[string]serverKey
 
@@ -361,13 +367,8 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 
 		m.mu.Lock()
 		if lifetime.Err() != nil {
-			// Never queue an old document in the new workspace. A server this
-			// open started can still belong to that workspace, when it is a
-			// folder inside the old one, and may have nothing to serve there.
+			// Never queue an old document in the new workspace.
 			m.mu.Unlock()
-			if entry != nil {
-				m.finishStart(key, entry)
-			}
 			return nil
 		}
 		m.resolving[key]--
@@ -494,7 +495,7 @@ func (m *Manager) DidOpen(ctx context.Context, path, languageID string, version 
 			// A write fails when the server is going away, and the restart or
 			// crash that removes it queues the document for the next start to
 			// ask for. An error would make the frontend stop tracking a file
-			// the manager still counts, so its close would never come.
+			// the manager still counts, so its edits would never come.
 			log.Printf("lsp: sending %s to its %s server failed: %v", uri, family, sendErr)
 		}
 		return nil
@@ -554,6 +555,16 @@ func (m *Manager) DidClose(ctx context.Context, path string) error {
 		return fmt.Errorf("invalid path %q: %w", path, err)
 	}
 	m.mu.Lock()
+	if key, failed := m.failedOpens[uri]; failed {
+		// No server has the document, but one may be up for it.
+		delete(m.failedOpens, uri)
+		entry := m.servers[key]
+		m.mu.Unlock()
+		if entry != nil {
+			m.shutdownServerIfEmpty(key, entry)
+		}
+		return nil
+	}
 	if q := m.queuedDocs[uri]; q != nil && q.refs > 0 {
 		// No server has the document: give back one queued reference. One
 		// queued by a restart or crash still has the route its first DidOpen
@@ -814,7 +825,7 @@ func (m *Manager) ensureServer(ctx, lifetime context.Context, family, workspace 
 		return nil, err
 	}
 
-	return m.startServer(ctx, key, config)
+	return m.startServer(ctx, lifetime, key, config)
 }
 
 // workspaceContext is canceled on shutdown or a workspace switch. Managers
@@ -1268,15 +1279,102 @@ func (m *Manager) emitReconnect(key serverKey, documents []string) {
 	})
 }
 
-// startServer launches a new language server process and initializes it.
-func (m *Manager) startServer(ctx context.Context, key serverKey, config *ServerConfig) (*serverEntry, error) {
-	gen := m.nextStatusGen(key)
-	m.emitStatusGen(gen, key.family, key.workspace, "starting", "", config.Command)
+// serverStart is a server start in flight.
+type serverStart struct {
+	config   *ServerConfig
+	lifetime context.Context // of the workspace it is for
+	gen      uint64          // generation of its statuses; guarded by Manager.mu
+	done     chan struct{}   // closed once the key has a server or the start failed
+	err      error           // why it failed, set before done closes
+}
 
+// startServer returns key's server, starting it if it is not up. While another
+// start of the key is in flight it waits for that one instead. lifetime is the
+// context of the workspace the server is for; the start ends with it.
+func (m *Manager) startServer(ctx, lifetime context.Context, key serverKey, config *ServerConfig) (*serverEntry, error) {
+	m.mu.Lock()
+	for {
+		if err := lifetime.Err(); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
+		if entry, ok := m.servers[key]; ok {
+			m.mu.Unlock()
+			return entry, nil
+		}
+		other := m.starting[key]
+		if other == nil || other.lifetime.Err() != nil {
+			break // none, or one for a workspace that is gone
+		}
+		if other.gen != m.statusGen[key] {
+			// A Retry, say, has reported itself since other did. Whoever waits
+			// here reports nothing more, so other's outcome has to replace it.
+			other.gen = m.nextStatusGenLocked(key)
+		}
+		m.mu.Unlock()
+		select {
+		case <-other.done:
+			// The same start would fail again, and a server that hangs takes
+			// its whole timeout to fail: each waiting file in turn would add
+			// another.
+			if other.err != nil && reflect.DeepEqual(other.config, config) {
+				return nil, other.err
+			}
+		case <-other.lifetime.Done():
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		// Look again rather than take the other start's server: that one may
+		// have crashed or been stopped since.
+		m.mu.Lock()
+	}
+	if m.starting == nil {
+		m.starting = make(map[serverKey]*serverStart)
+	}
+	start := &serverStart{config: config, lifetime: lifetime, gen: m.nextStatusGenLocked(key), done: make(chan struct{})}
+	m.starting[key] = start
+	gen := start.gen
+	m.mu.Unlock()
+
+	m.emitStatusGen(gen, key.family, key.workspace, "starting", "", config.Command)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(lifetime, cancel)()
+	return m.launchServer(ctx, key, start)
+}
+
+// failStart ends start with err and reports message as key's status, or that
+// the server is stopped if its workspace is gone.
+func (m *Manager) failStart(key serverKey, start *serverStart, err error, message string) {
+	state := "error"
+	if start.lifetime.Err() != nil {
+		state, message = "stopped", ""
+	}
+	m.mu.Lock()
+	start.err = err
+	gen := start.gen
+	m.endStartLocked(key, start)
+	m.mu.Unlock()
+	m.emitStatusGen(gen, key.family, key.workspace, state, message, start.config.Command)
+}
+
+// endStartLocked lets the starts waiting for start go on. Callers hold m.mu.
+func (m *Manager) endStartLocked(key serverKey, start *serverStart) {
+	if m.starting[key] == start { // not one for the workspace opened since
+		delete(m.starting, key)
+	}
+	close(start.done)
+}
+
+// launchServer launches a new language server process and initializes it. It
+// ends start before it returns; if it registers the server, under the same lock.
+func (m *Manager) launchServer(ctx context.Context, key serverKey, start *serverStart) (*serverEntry, error) {
+	config := start.config
 	transport, err := NewStdioTransport(config.Command, config.Dir, config.Args...)
 	if err != nil {
-		m.emitStatusGen(gen, key.family, key.workspace, "error", err.Error(), config.Command)
-		return nil, fmt.Errorf("start server %s: %w", config.Command, err)
+		failure := fmt.Errorf("start server %s: %w", config.Command, err)
+		m.failStart(key, start, failure, err.Error())
+		return nil, failure
 	}
 
 	entry := &serverEntry{
@@ -1293,8 +1391,9 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 	rootURI, err := FileToURI(key.workspace)
 	if err != nil {
 		_ = transport.Close()
-		m.emitStatusGen(gen, key.family, key.workspace, "error", err.Error(), config.Command)
-		return nil, fmt.Errorf("invalid workspace path %q: %w", key.workspace, err)
+		failure := fmt.Errorf("invalid workspace path %q: %w", key.workspace, err)
+		m.failStart(key, start, failure, err.Error())
+		return nil, failure
 	}
 	if err := client.Initialize(ctx, rootURI, config.InitOptions); err != nil {
 		// Close waits for the child process and stderr copier so diagnostics are complete.
@@ -1303,26 +1402,23 @@ func (m *Manager) startServer(ctx context.Context, key serverKey, config *Server
 		if stderr := transport.Stderr(); stderr != "" {
 			errMsg = fmt.Sprintf("%s (server stderr: %s)", errMsg, strings.TrimSpace(stderr))
 		}
-		m.emitStatusGen(gen, key.family, key.workspace, "error", errMsg, config.Command)
-		return nil, fmt.Errorf("initialize %s: %s", config.Command, errMsg)
+		failure := fmt.Errorf("initialize %s: %s", config.Command, errMsg)
+		m.failStart(key, start, failure, errMsg)
+		return nil, failure
 	}
 
 	m.mu.Lock()
-	if m.stopped || !pathContains(m.workspaceRoot, key.workspace) {
+	if m.stopped || start.lifetime.Err() != nil {
+		gen := start.gen
+		start.err = fmt.Errorf("server start abandoned for %s/%s: workspace changed or manager stopped", key.family, key.workspace)
+		m.endStartLocked(key, start)
 		m.mu.Unlock()
 		shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 		defer cancel()
 		m.doShutdown(shutCtx, key, entry, gen)
-		return nil, fmt.Errorf("server start abandoned for %s/%s: workspace changed or manager stopped", key.family, key.workspace)
+		return nil, start.err
 	}
-	// Double-check: another goroutine may have started the server while we were initializing
-	if existing, ok := m.servers[key]; ok {
-		m.mu.Unlock()
-		shutCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-		_ = client.Shutdown(shutCtx)
-		return existing, nil
-	}
+	m.endStartLocked(key, start)
 	m.servers[key] = entry
 	m.nextStatusGenLocked(key)
 	m.mu.Unlock()
@@ -1456,13 +1552,14 @@ func (m *Manager) monitorServer(key serverKey, entry *serverEntry) {
 		log.Printf("lsp: skipping %s restart — manager stopped or workspace changed", key.family)
 		return
 	}
+	lifetime := m.workspaceContextLocked()
 	m.mu.Unlock()
 
 	// Restart
 	ctx, cancel := context.WithTimeout(context.Background(), crashRestartTimeout)
 	defer cancel()
 
-	newEntry, err := m.startServer(ctx, key, config)
+	newEntry, err := m.startServer(ctx, lifetime, key, config)
 	if err != nil {
 		// The documents stay queued for the next start of the key's server.
 		log.Printf("lsp: restart %s failed: %v", key.family, err)

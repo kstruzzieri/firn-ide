@@ -191,6 +191,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Retry now brings hover, completion and diagnostics back for every open file.
   Before, each file had to be reopened. (#794)
 
+- After you switch folders, every restored tab from that folder now gets its
+  hover, completion and diagnostics. Before, tabs that opened while Firn was
+  still stopping the previous folder's language servers were skipped until you
+  reopened them, and the server never saw your edits in them. (#795)
+
+- Tabs restored together that use the same language server now share its start.
+  Before, Firn started a server for each tab and then stopped all but one, so
+  in a large project the other tabs could wait several seconds. (#795)
+
+- Retry in the Run Profiles panel no longer shuts down the language servers of
+  the files you have open. (#795)
+
 - On macOS, Undo and Redo in the Edit menu now act where you are typing, as
   Cmd+Z and Shift+Cmd+Z do. In a file, a diff or a merge they step through
   that editor's own changes and leave every other file alone. In a text box,

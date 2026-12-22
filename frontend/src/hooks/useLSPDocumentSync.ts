@@ -5,6 +5,7 @@ import { languageIdForFile } from '../utils/lspLanguageId';
 import { filePathToURI } from '../utils/lspUri';
 import { pathContainsOrEquals } from '../stores/lspStore';
 import {
+  activateLSPFolder,
   closeLSPDocument,
   openLSPDocument,
   reopenLSPDocument,
@@ -27,6 +28,7 @@ interface LSPReconnectPayload {
  * - Send debounced didChange (150ms) when file content changes
  * - Send didSave after autosave completes
  * - Send didClose when the last tab for a file is closed or workspace switches
+ * - Point the backend at the opened folder before any of its files are opened
  *
  * Document versions are tracked per-file and increment monotonically.
  * The frontend is the source of truth for version numbers.
@@ -122,6 +124,7 @@ export function useLSPDocumentSync() {
   // --- Watch for workspace switches ---
   useEffect(() => {
     let prevWorkspacePath = useIDEStore.getState().workspace?.path;
+    if (prevWorkspacePath) activateLSPFolder(prevWorkspacePath);
 
     return useIDEStore.subscribe((state) => {
       const currentPath = state.workspace?.path;
@@ -129,6 +132,7 @@ export function useLSPDocumentSync() {
         // Workspace changed — close all documents from the old workspace
         closeAll();
         prevWorkspacePath = currentPath;
+        if (currentPath) activateLSPFolder(currentPath);
       }
     });
   }, [closeAll]);
