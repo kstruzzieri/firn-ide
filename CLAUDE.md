@@ -31,7 +31,7 @@ firn-ide/
 │   │   │   ├── Editor/         # CodeMirror 6 editor + merge resolution view
 │   │   │   ├── FileExplorer/   # File tree navigation
 │   │   │   ├── GitPanel/       # Commit/stage panel and diff surfaces
-│   │   │   ├── RunProfiles/    # Run profile cards and panels
+│   │   │   ├── RunProfiles/    # Run profile rows, detail view and form
 │   │   │   ├── RunOutput/      # Output display (merged, lanes, diff, timeline)
 │   │   │   ├── Search/         # Workspace-wide ripgrep search UI
 │   │   │   ├── Structure/      # Current-file symbol outline
@@ -68,9 +68,10 @@ firn-ide/
 
 ### Workspace Model
 One repository can contain multiple focused workspaces (e.g., `frontend/`, `backend/python/`, `backend/go/`), each with:
-- Independent layout state (panes, tabs, splits)
+- Its own view of the file tree and Git changes in Workspace view
 - Independent Run Profiles (build/lint/test/deploy commands)
-- Independent language services scope (only active workspace runs LSP servers)
+
+Open tabs and panel layout are saved once per opened folder and shared by its workspaces. Language servers are not split by workspace either: they follow open files (see Language Intelligence).
 
 ### Run Profiles
 Lightweight run configurations as first-class citizens:
@@ -78,15 +79,14 @@ Lightweight run configurations as first-class citizens:
 - Auto-detection from package.json, pyproject.toml, go.mod, Makefile, docker-compose
 - Process executor with lifecycle management (start, stop, restart, SIGTERM grace period)
 - Real-time output streaming with line assembly
-- Status badges (RUNNING, PASSED, FAILED, READY, STOPPING, STOPPED)
-- Auto-expand for active states, click-to-expand for completed
-- Purpose-built expanded panels per state (output preview, stats, error detail, stop progress)
-- Predicted completion ETA with median-based estimation
-- Pin/unpin profiles, hide/unhide, profile browser
-- First-class execution identity: output, lifecycle, and status route by `runInstanceId`, and the two most recent ordinary executions per profile are retained as diffable tabs
+- Compact rows (`RunProfileRow.tsx`) with a still state glyph that is also the run/stop/restart button, and a detail view (`ProfileDetail.tsx`) with configuration, recent output and run history
+- Pipeline builder in the profile form (`RunProfileForm.tsx`): ordered steps, single profiles only
+- Median-based completion estimate that sorts running rows; a running pipeline's output shows the sum of its steps' estimates, and rows show no ETA text
+- Pin/unpin and hide profiles from the detail view's menu, unhide from the panel's Hidden section
+- First-class execution identity: output, lifecycle, and status route by `runInstanceId`, and up to two current ordinary executions per profile are retained as diffable tabs, live ones kept first, beside archived runs
 
 ### Language Intelligence
-Only the active workspace runs language servers. Missing servers are provisioned lazily into `~/.firn/servers` from pinned, checksum-verified artifacts (`basedpyright`, `gopls`, `typescript-language-server`, `rust-analyzer`) — never into the global `PATH` or project dependencies.
+Language servers follow open files, not the selected workspace: one starts per language family (TypeScript and JavaScript share one) and project root when a file needs it, stops when its last file closes, and all of them stop when another folder is opened. Missing servers are provisioned lazily into `~/.firn/servers` at pinned versions (`basedpyright`, `gopls`, `typescript-language-server`, `rust-analyzer`) — archives Firn downloads itself are checksum-verified, `gopls` is built with `go install`, and `basedpyright` installs through `uv` when it is available — never into the global `PATH` or project dependencies.
 
 ### Git Integration
 Working-tree status, branch switching, side-by-side and editable diffs, hunk-level staging with intent-to-add, and a CodeMirror merge-resolution surface for conflicts. Merge sessions never write or stage until every region is resolved, and closing the surface is non-destructive.
@@ -95,7 +95,7 @@ Working-tree status, branch switching, side-by-side and editable diffs, hunk-lev
 - Cold start: < 2-4 seconds
 - Idle CPU: near 0% (no polling)
 - Core RAM: ~200-450MB (without language servers)
-- Only one workspace's language servers run at a time
+- Language servers run only while a file that needs them is open
 
 ## Development Principles
 - Follow `.claude/workflow.md` when available locally.

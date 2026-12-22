@@ -26,7 +26,7 @@ Modern monorepos contain frontend (React/TypeScript), backend services (Python, 
 
 **Firn takes a different approach:** One repo, multiple focused workspaces.
 
-Each workspace has independent layout state, scoped language servers (only the active workspace runs LSP), and workspace-specific Run Profiles. Switching workspaces is instant—like changing perspectives, not opening a new app.
+Each workspace has its own view of the file tree and Git changes, and its own Run Profiles. Your open tabs and panel layout stay put when you switch, so it's instant—like changing perspectives, not opening a new app. Language servers run on demand: one starts when you open a file that needs it and stops when you close the last one.
 
 ## Install
 
@@ -130,7 +130,7 @@ mutating edits (#261).
 │  │                 │   bindings   │                         │   │
 │  │  • File System  │              │  • CodeMirror 6 Editor  │   │
 │  │  • FS Watcher   │              │  • Zustand State        │   │
-│  │  • Run Profiles │              │  • Run Profile Cards    │   │
+│  │  • Run Profiles │              │  • Run Profile Panel    │   │
 │  │  • Run History  │              │  • Run Output Views     │   │
 │  │  • PTY Terminal │              │  • Panel System         │   │
 │  │  • Workspace    │              │  • LSP Editor UX        │   │
@@ -153,12 +153,12 @@ mutating edits (#261).
 
 | Component | Technology |
 |-----------|------------|
-| Backend | Go 1.27+ (layered package structure) |
+| Backend | Go 1.27+ (packages by area under `internal/`) |
 | Frontend | React 19 + Vite + TypeScript |
 | State | Zustand |
 | Editor | CodeMirror 6 |
 | File Watching | fsnotify with debounce |
-| Language Intelligence | LSP per active workspace |
+| Language Intelligence | LSP, started on demand for open files |
 | Search | ripgrep workspace search + CodeMirror in-file search |
 | Golem chat | Center island in the main window, or a second native window |
 
@@ -170,16 +170,19 @@ GOLEM command bar, or `Golem: Undock into a Window` in the command palette. It
 comes back with **Dock in main window** on that window's title bar, `Cmd/Ctrl+W`
 there, or **Dock Golem panel** on the Golem rail the main window shows while the
 chat is away. Both windows render the same chat surface, but only the main
-window ever executes: it owns the conversation store and the `go-llm` runtime,
-and the undocked window is a passive view that posts actions across the window
-relay and waits for the main window to admit or refuse each one. During a
-handoff neither window accepts input, and composer text is carried over with the
-transfer rather than re-derived.
+window ever executes: it owns the conversation store and sends each turn to the
+`go-llm` runtime in the Go process, and the undocked window is a passive view
+that posts actions across the window relay and waits for the main window to
+admit or refuse each one. During a handoff neither window accepts chat input,
+and composer text is carried over with the transfer rather than re-derived.
 
-Whether the chat is docked, and where the undocked window last sat, are the only
-machine-scoped preferences Firn keeps: they live in `~/.firn/app.json` as a mode
-and a bounds rectangle. No transcript, draft or consent decision is written
-there — those stay with the repository-scoped Golem state.
+Whether the chat is docked, and where the undocked window last sat, live in
+`~/.firn/app.json` as a mode and a bounds rectangle, beside the same pair for the
+terminal window (#606). Display choices that apply to every repository, such as
+word wrap (#619), the editor theme and the Golem chat colors (#684), are kept in
+the WebView's local storage instead. No transcript, draft or consent decision is
+written to `app.json`: transcripts and drafts stay in memory, and approved
+destinations are recorded in `~/.firn/golem-consent.json`.
 
 ### Performance Targets
 
@@ -193,10 +196,10 @@ there — those stay with the repository-scoped Golem state.
 ### Completed
 
 **Backend (Go)**
-- [x] Layered package structure (domain, application, infrastructure, interfaces)
+- [x] Packages organized by area under `internal/` (filesystem, git, lsp, runprofile, search, terminal and others), bound to the frontend through the `App` struct
 - [x] `ReadDirectory` — recursive directory listing with file metadata
 - [x] `ReadFile` — content reading with automatic encoding detection (UTF-8, UTF-16, Latin-1)
-- [x] `WriteFile` — content writing with encoding preservation
+- [x] `WriteFile` — content writing that keeps UTF-8 (with or without a BOM) and UTF-16; a Latin-1 file is saved as UTF-8 (#676)
 - [x] File system watcher — real-time external change detection with debounced events
 - [x] Workspace store — open folder, persistence, recent projects
 - [x] LSP client foundation — JSON-RPC framing, stdio transport, lifecycle, crash recovery, diagnostics/status events
@@ -208,29 +211,27 @@ there — those stay with the repository-scoped Golem state.
 - [x] Real-time output streaming with line assembly and FIFO truncation
 - [x] Pin/unpin profiles (promote detected to saved, demote back)
 - [x] Run history tracking (last 50 runs per profile with pass/fail/duration)
-- [x] Waveform activity visualization (output rate per 500ms interval)
-- [x] Status badges (RUNNING, PASSED, FAILED, READY, STOPPING, STOPPED)
-- [x] Auto-expand cards for active states, auto-collapse on completion
-- [x] Purpose-built expanded panels per state (activity graph, output preview, stats, error detail, SIGTERM progress)
-- [x] Predicted completion ETA with median-based estimation and running card sort
-- [x] Failed-state attention pulse animation
+- [x] Compact profile rows — a still state glyph that is also the run, stop or restart button, the elapsed time, exit code or last duration, a link to a file reference in a failed run's output or the local URL a running one printed, an environment variant picker, and a countdown while a run stops
+- [x] Profile detail view — run controls, configuration, pipeline stages, environment variants, the last 20 lines of output, recent runs with their saved output, a diff against the previous run, and Ask Golem to diagnose a failure
+- [x] Pipeline builder in the profile form — add single profiles as steps, reorder them and remove them
+- [x] Predicted completion time from the median of past successful runs — running profiles sort first, soonest to finish on top, in every section but Recent, and a running pipeline's output shows the sum of its steps' estimates
 - [x] Reactive re-detection on config file changes via file watcher
-- [x] Workspace-owned detection and identity — each profile owns a workspace, with workspace-scoped IDs and a per-workspace `.firn/run-profiles.json`
-- [x] Four-section working set (Working Set / Pinned / Recent / Detected) with per-workspace adoption and Workspace/Project views
+- [x] Workspace-owned detection and identity — each profile belongs to a workspace, detected profiles have workspace-scoped IDs, and each workspace folder has its own `.firn/run-profiles.json`
+- [x] Four-section working set (Working Set / Pinned / Recent / Detected) in Workspace view, with per-workspace adoption; Project view groups profiles by workspace instead
 - [x] Header profile selector with a single `Cmd+R` run target, shared with the panel
-- [x] Create / edit / customize / delete profile form (Start-from picker, inline env vars, working-dir folder picker, env variants)
+- [x] Create / edit / customize / delete profile form (Start-from picker, inline env vars, env file, working-dir folder picker)
 - [x] Hidden-profile section to unhide, and header **+** to create a profile
 
 **Frontend (React/TypeScript)**
 - [x] CodeMirror 6 editor with Firn Glacier theme
 - [x] Syntax highlighting (JS, TS, Python, Go, CSS, HTML, JSON, Markdown)
 - [x] Tab-based editing with modified indicators
-- [x] JetBrains-style autosave (debounced idle + focus loss)
+- [x] JetBrains-style autosave (1.5 seconds after a file's first unsaved change, on tab switch and on focus loss)
 - [x] Per-file undo/redo history preserved across tab switches
 - [x] File explorer with tree navigation — virtualized rows with lazy per-directory loading on expand
 - [x] Hybrid workspace tree rails — active-scope and per-file ownership shown as two distinct rails in Workspace view
 - [x] Unreadable directories stay visible, labeled, and retryable in place
-- [x] Workspace accent color system (7 theme variants)
+- [x] Workspace accent color system (9 accents, including the neutral project one)
 - [x] Command palette (`Cmd/Ctrl+Shift+P`) over a shared late-bound command registry with deterministic fuzzy matching
 - [x] Panel layout system with drag-to-resize and collapse/expand
 - [x] Icon system with currentColor SVGs
@@ -245,7 +246,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] Hover tooltips and go-to-definition (`F12`, Cmd/Ctrl-click)
 - [x] Current-file Structure view built from document symbols
 - [x] Shared registry entries for Go (`gopls`) and Python (`pyright-langserver`)
-- [x] Managed server provisioning — pinned `basedpyright`, `gopls`, `typescript-language-server`, and `rust-analyzer` installed under `~/.firn`, with interpreter wiring and offline/retry setup guidance (active workspace only; never mutates global env/PATH)
+- [x] Managed server provisioning — pinned `basedpyright`, `gopls`, `typescript-language-server`, and `rust-analyzer` installed under `~/.firn`, with interpreter wiring and offline/retry setup guidance (installed when an open file first needs one; never mutates global env/PATH)
 
 **Search**
 - [x] Workspace-wide ripgrep search with regex, case, and whole-word options
@@ -256,7 +257,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] Click result to open the file at the match location
 - [x] In-file find/replace through CodeMirror search (`Cmd+F`)
 
-**Terminal Integration**
+**Terminal Integration (macOS and Linux)**
 - [x] PTY backend — shell sessions with bidirectional I/O and ANSI support
 - [x] xterm.js frontend — themed terminal with Firn Glacier colors
 - [x] Multiple terminal sessions — create, switch, close, rename, drag-to-reorder
@@ -276,26 +277,26 @@ there — those stay with the repository-scoped Golem state.
 - [x] Retained run history — same-profile parallel runs plus persisted terminal ordinary/compound summaries and lazy ordinary output from `internal/runhistory`
 - [x] Bounded history retention — 50 summaries and 5 rich ordinary records per profile, 10 MiB per record, and a 20 MiB workspace target
 - [x] Explicit durability boundary — terminal events enqueue history; close drains appends for up to 300 ms, waits for explicit redactions, and still withholds acknowledgement when editor flush fails
-- [x] Owned compound execution plans (#146 Phase 2D) — an `executionNode` tree deep-copied at admission, with a recursive reflection guard against self-referencing plans
+- [x] Owned compound execution plans (#146 Phase 2D) — an ordered list of steps deep-copied at admission; steps must be single profiles, so a pipeline that names itself or another pipeline does not start
 
 **Version Control (Git)**
 - [x] Working-tree status in the file tree (modified/added/deleted/untracked colors) and current branch in the status bar
 - [x] Branch switcher shared between an always-visible header pill and the status bar
 - [x] Diff viewer — side-by-side, next/prev change navigation, resizable columns, and an editable working-tree side for unstaged changes
-- [x] Commit panel — per-file and section include checkboxes, stage/commit, pull/push (Publish when there is no upstream), workspace-scoped
+- [x] Commit panel — per-file and section include checkboxes, stage/commit, pull/push (Publish when there is no upstream); Workspace view lists only the active workspace's files, while a commit takes everything staged in the repository
 - [x] Gutter change bars with a peek popup — unified word-level inline diff and one-click revert-to-HEAD
-- [x] Hunk-level stage/unstage from editor and diff gutters, including intent-to-add support for untracked files
+- [x] Hunk-level stage/unstage from the diff gutter, including intent-to-add support for untracked files
 - [x] Merge conflict resolution editor — Current / Incoming / Both / Manual decisions on a live Result spine, with a conflict rail, keyboard navigation, undo-safe region mapping, and no write or stage until every region is resolved
 - [x] Merge confidence layer — hover and focus preview of the exact lines a choice produces, word-level marks between the two sides, provenance stripes showing where each resolution landed, exact targeted reopen of any decision, the common ancestor per region or as a lazy stage-`:1` strip, line numbers with per-card line ranges, and polite screen-reader announcements
 
 **AI (Golem)**
 - [x] Workspace chat panel (#226 phase 1) — read-only assistant on the embedded `go-llm` runtime, scoped to the bound repository with a sensitive-path floor, consent-gated remote egress with durable per-destination approval, streamed conversations that survive workspace switches, and a persistent status-bar segment (`Cmd/Ctrl+Shift+I`)
 - [x] Git commit messages on the embedded `go-llm` runtime (#165) — the CLI shell-out is gone
-- [x] Configuration workspace (#263 Phase 1 and slices A, B and C) — models, roles, profiles and provider destinations as a complete projection with typed diagnostics, applied through transactional writes that never leave settings half-written, with project keys write-only so a stored secret never reads back; named configuration profiles and a layout that works in narrow panes (a grouped source picker, subgrid tables, rows marked by how a staged change reaches them, and a staged-changes bar whose capability and Think deltas print in the rows' amber-italic glyph, one pill per changed capability); a route editor with capability exposure chips (required and optional; a required chip locks once the model's card lists it and it is on; any chip asserted by hand is footnoted), two- or three-line model cards with a hoverable popup of every fact, and each model's note from the configuration; each routing row names the role it runs through, and the Defined models heading and its description form a distinct band above the unrouted roles
-- [x] Phase routing and destination admission from `go-llm` (#285) — consent-derived destination policy, capability floors for chat and commit-message routing, reachable-set admission mirroring upstream, and batch settings-apply consent with provenance, so a fallback destination cannot silently widen the granted scope
+- [x] Configuration workspace (#263 Phase 1 and slices A, B and C) — models, roles, profiles and provider destinations as a complete projection with typed diagnostics, applied through transactional writes to `models.json`, with a provider key saved separately in the system credential store where there is one and a partly applied change reported as such, and with project keys write-only so a stored secret never reads back; named configuration profiles and a layout that works in narrow panes (a grouped source picker, subgrid tables, rows marked by how a staged change reaches them, and a staged-changes bar whose capability and Think deltas print in the rows' amber-italic glyph, one pill per changed capability); a route editor with capability exposure chips (required and optional; a required chip that was already exposed is locked; a selected chip the model's card does not list is footnoted), model cards with a hoverable popup of every fact, and each model's note from the configuration; each routing row names the role it runs through, and the Defined models heading and its description form a distinct band above the unrouted roles
+- [x] Single-destination sending (#285, #491) — chat and commit messages go only to Golem's own model, with no router and no fallback; that model must meet the capability floor, a remote destination must be approved before anything is sent to it, and applying settings that switch to a new remote destination asks for that approval first
 - [x] Center panel and undocked window (#271) — a full-height center island beside the Files column with persisted per-repository order, width and collapse, command bars for both panels, drag/keyboard/palette reorder, and an optional second native window that shares the surface while the main window stays the only executing owner
 
-If the Golem consent store becomes unavailable — a banner appears, and remote egress is blocked — remove or hand-repair `~/.firn/golem-consent.json`, restart Firn, then re-consent through the chat panel, the settings surface, or the configuration workspace's `Check destinations…` action to write a fresh record. The store is opened only at startup, so refreshing configuration or approving again cannot recover it until Firn restarts with the repaired or removed file.
+If Firn cannot open or validate the Golem consent store when it starts — a banner appears, and remote egress is blocked — remove or hand-repair `~/.firn/golem-consent.json`, restart Firn, then re-consent through the chat panel, the settings surface, or the configuration workspace's `Check destinations…` action to write a fresh record. The store is opened only at startup, so refreshing configuration or approving again cannot recover it until Firn restarts with the repaired or removed file.
 
 ### Planned
 
@@ -334,7 +335,7 @@ firn-ide/
 │   │   │   ├── Golem/          # Golem chat panel and center island
 │   │   │   ├── GolemConfig/    # Golem configuration workspace
 │   │   │   ├── GolemWindow/    # Undocked Golem window shell
-│   │   │   ├── RunProfiles/    # Run profile cards and panels
+│   │   │   ├── RunProfiles/    # Run profile rows, detail view and form
 │   │   │   ├── RunOutput/      # Output display (merged, lanes, diff, timeline)
 │   │   │   ├── Search/         # Workspace-wide search
 │   │   │   ├── Structure/      # Current-file symbol outline

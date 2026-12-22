@@ -384,9 +384,9 @@ The entire IDE accent cascades from a single CSS custom property, making workspa
 A workspace is a focused context within a repository:
 - **Root directory** — Scoped file tree (e.g., `./frontend`)
 - **Type** — Frontend, Python, Go, Infrastructure, General
-- **Layout state** — Persisted pane positions, open tabs, splits
 - **Run Profiles** — Workspace-scoped profiles
-- **Language services** — LSP servers started on-demand, paused when files close
+
+Open tabs, panel layout and language servers are not part of a workspace: tabs and panel layout are saved once for the opened folder and shared across workspaces (see Transition Behavior), and language servers follow open files and stop when their last file closes (see LSP Behavior).
 
 ### File Tree Views
 
@@ -505,7 +505,7 @@ Dropdown contents:
 
 - **Instant snap** — No animation, immediate context switch
 - File tree root, profiles, and accent color change immediately
-- Open editor tabs persist across workspace switches
+- Open editor tabs and panel layout persist across workspace switches
 
 ---
 
