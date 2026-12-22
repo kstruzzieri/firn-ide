@@ -177,6 +177,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A language server no longer keeps running with no files open when you close its
+  files, or switch folders, while it is being installed, started or restarted.
+  Before, it kept using memory until you opened and closed another file it
+  serves, or opened another folder. (#794)
+
+- When Firn installs a language server while files from several project folders
+  are waiting for it, every folder now gets its server. Before, only the first
+  folder did, and the others had no hover, completion or diagnostics until you
+  opened another file there. If the install fails, each folder says so. (#794)
+
+- When a language server has crashed so often that Firn stops restarting it,
+  Retry now brings hover, completion and diagnostics back for every open file.
+  Before, each file had to be reopened. (#794)
+
 - On macOS, Undo and Redo in the Edit menu now act where you are typing, as
   Cmd+Z and Shift+Cmd+Z do. In a file, a diff or a merge they step through
   that editor's own changes and leave every other file alone. In a text box,
