@@ -364,14 +364,15 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   leaves the terminal instead of completing. (#429)
 
 - On macOS, opened from Finder or the Dock, Firn now finds the tools a
-  terminal app finds. Terminals, run profiles, language servers and search
-  start with the `PATH` and other variables your shell's startup files set, so
+  terminal app finds. Run profiles, language servers and search start with the
+  `PATH` and other variables your shell's startup files set, and a terminal's
+  shell reads those files itself, so
   a `brew`, `node`, `go` or `rg` that Homebrew, nvm or a similar installer put
   on your path is found. Git uses the same environment once it is ready, and
   so do Golem settings loaded after that. Firn reads it once at startup by
   running your shell (zsh, bash or sh) as a login shell. The window
-  opens without waiting, but the first terminal, run, search or language
-  server waits for it, for about 10 seconds at most. A slow startup file can
+  opens without waiting, and so do terminals, but the first run, search or
+  language server waits for it, for about 10 seconds at most. A slow startup file can
   skip its slow parts when `FIRN_RESOLVING_ENVIRONMENT` is set. Started from a
   terminal, Firn keeps that terminal's environment, as before, and on Linux
   Firn keeps the desktop session's. (#562)

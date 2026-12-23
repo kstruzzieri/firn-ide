@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"time"
 
-	"firn/internal/loginenv"
 	"firn/internal/textstream"
 	"github.com/creack/pty"
 )
@@ -64,8 +63,7 @@ func defaultShell() string {
 // whatever the startup files print are laid out for it (#562 C2). If either is
 // zero it starts at 24 by 80, not at the 0 by 0 of a new PTY.
 func NewSession(dir string, rows, cols uint16) (*Session, error) {
-	loginenv.Wait() // the shell starts with the user's login environment (#562)
-	shell := os.Getenv("SHELL")
+	shell := lookupEnv(launchEnviron(), "SHELL")
 	if shell == "" {
 		shell = defaultShell()
 	}

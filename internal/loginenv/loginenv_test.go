@@ -512,6 +512,23 @@ eval "$cmd"`)
 	}
 }
 
+func TestLaunchEnvironLeavesOutWhatWasApplied(t *testing.T) {
+	shell := fakeShell(t, `PATH='/login/bin':$PATH; export PATH
+eval "$cmd"`)
+	t.Setenv("SHELL", shell)
+	t.Setenv("TERM", "")
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	Start()
+	Wait()
+
+	if got := os.Getenv("PATH"); !strings.HasPrefix(got, "/login/bin:") {
+		t.Fatalf("Firn's own PATH = %q, want the login one", got)
+	}
+	if got, _ := lookupIn(LaunchEnviron(), "PATH"); got != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("LaunchEnviron has PATH = %q, want the one Firn was opened with", got)
+	}
+}
+
 func TestStopEndsAResolutionInProgress(t *testing.T) {
 	// Firn quitting while a startup file hangs must not leave the shell, or
 	// what it started, running.
