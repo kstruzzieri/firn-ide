@@ -4838,7 +4838,7 @@ func TestStagedLiteralKeyGoesToStoreAndClearsFile(t *testing.T) {
 		t.Fatalf("doc api_key = %q, want empty", got)
 	}
 	wantAcct, _ := credentialAccountForURL("b", "https://api.example.com/v1")
-	want := []storeOp{{Kind: storeOpSet, Provider: "b", Account: wantAcct, Secret: "new"}}
+	want := []storeOp{{Kind: storeOpSet, Provider: "b", Account: wantAcct, Secret: "new", KeepOther: true}}
 	if !slices.Equal(prepared.storeOps, want) {
 		t.Fatalf("storeOps = %+v, want %+v", prepared.storeOps, want)
 	}
@@ -4935,7 +4935,7 @@ func TestStagedKeySetFinalEndpointAccount(t *testing.T) {
 		t.Fatalf("prepareSettingsApply failed: %+v", res)
 	}
 	wantAcct, _ := credentialAccountForURL("b", newURL)
-	want := []storeOp{{Kind: storeOpSet, Provider: "b", Account: wantAcct, Secret: "sk-new"}}
+	want := []storeOp{{Kind: storeOpSet, Provider: "b", Account: wantAcct, Secret: "sk-new", KeepOther: true}}
 	if !slices.Equal(prepared.storeOps, want) {
 		t.Fatalf("storeOps = %+v, want %+v", prepared.storeOps, want)
 	}

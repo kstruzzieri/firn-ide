@@ -134,7 +134,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - Golem settings accept `${NAME}` environment references for API keys, show
   where each key comes from, and can move a file key into the credential store.
   On macOS, open Golem settings to load a stored key for the active local model.
-  Keyless local chat starts without an unlock dialog. (#435)
+  Keyless local chat starts without an unlock dialog. Configurations that use
+  the same provider name and endpoint share one stored key. When you enter a key
+  and the store already holds a different one your configuration was not using,
+  Firn keeps the stored key and says how to replace it. (#435)
 
 - Golem settings now say where each model's capability answers come from: your
   `capabilities` list, a check the golem CLI saved, a run, what the provider

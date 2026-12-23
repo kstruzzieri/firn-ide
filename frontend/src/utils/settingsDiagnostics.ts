@@ -88,6 +88,8 @@ const DIAGNOSTIC_TEXT: Record<SettingsDiagnosticCode, string> = {
   credential_store_failed: 'Firn could not complete or confirm the key change for this provider.',
   key_migration_conflict:
     'The credential store already holds a different key for this provider and endpoint. Both keys were kept. Undo the move to keep using the file key.',
+  key_set_conflict:
+    'The credential store already holds a different key for this provider and endpoint, which another configuration may use, so Firn kept it. To replace it, first Apply this provider without an API key, which makes it use the stored key, then enter the new key.',
 };
 
 /**

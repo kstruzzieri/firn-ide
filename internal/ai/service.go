@@ -2349,7 +2349,7 @@ type storeOpFailure struct {
 // locked means the store did nothing, a timeout's result is unknown, and on
 // Linux an interactive Get can unlock first. done is
 // every operation that reached its wanted state, for the cache; a delete that
-// found nothing or a migration that found the same key is done with no
+// found nothing or a KeepOther that found the same key is done with no
 // effect, so it never makes a later failure partial. storeCtx ends every call
 // (CancelApplyStoreWait). Must be called with NO Service lock held.
 func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome string, done []storeOp, failed *storeOpFailure) {
@@ -2357,9 +2357,10 @@ func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome 
 	for i := range ops {
 		op := ops[i]
 		ctx, cancel := context.WithTimeout(storeCtx, storePromptTimeout)
-		if op.Kind == storeOpMigrate {
-			// A file key shadows the shared item, so the projection cannot tell
-			// whether this move would overwrite another configuration's key.
+		if op.KeepOther {
+			// Settings has not shown this item (a file key shadows it, or the
+			// provider or endpoint is new), so nobody has been told that saving
+			// would overwrite another configuration's key.
 			// The store interface has no atomic create-if-absent operation.
 			// Another process can populate the account between Get and Set.
 			stored, err := s.credStore.Get(ctx, op.Account)
@@ -2367,7 +2368,11 @@ func (s *Service) runStoreOps(storeCtx context.Context, ops []storeOp) (outcome 
 			case err == nil:
 				cancel()
 				if stored != op.Secret {
-					return refusedOutcome, done, &storeOpFailure{op, codeKeyMigrationConflict}
+					code := codeKeySetConflict
+					if op.Kind == storeOpMigrate {
+						code = codeKeyMigrationConflict
+					}
+					return refusedOutcome, done, &storeOpFailure{op, code}
 				}
 				done = append(done, op)
 				continue

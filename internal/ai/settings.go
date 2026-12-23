@@ -101,6 +101,7 @@ const (
 	codeKeyWorkingDirectoryRefused = "key_working_directory_refused"
 	codeCredentialStoreFailed      = "credential_store_failed"
 	codeKeyMigrationConflict       = "key_migration_conflict"
+	codeKeySetConflict             = "key_set_conflict"
 )
 
 // settingsDiagnosticCodes enumerates every code the builder can emit, in the
@@ -144,6 +145,7 @@ var settingsDiagnosticCodes = []string{
 	codeKeyWorkingDirectoryRefused,
 	codeCredentialStoreFailed,
 	codeKeyMigrationConflict,
+	codeKeySetConflict,
 }
 
 // firnUseCaseFloors is THE Firn capability floor table: the minimum a model
