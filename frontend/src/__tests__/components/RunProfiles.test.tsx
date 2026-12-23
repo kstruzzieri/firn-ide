@@ -1590,6 +1590,20 @@ describe('a pipeline edited after a run', () => {
     expect(stages).toHaveTextContent('BuildpendingTestpending');
   });
 
+  it('shows a step under its new name', () => {
+    ran('success');
+    useIDEStore.setState({
+      runProfiles: [
+        { ...activatedProfile, name: 'Publish' },
+        recentProfile,
+        { ...pipeline, steps: [activatedProfile.id] },
+      ],
+    });
+    render(<RunProfiles />);
+    openDetails();
+    expect(document.querySelector('[data-profile-detail]')).toHaveTextContent('Publishpending');
+  });
+
   it('keeps showing the steps of a run still going', () => {
     ran('running');
     render(<RunProfiles />);
