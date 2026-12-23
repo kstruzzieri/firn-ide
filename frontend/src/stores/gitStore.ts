@@ -43,6 +43,7 @@ import {
   getFileWriteRevision,
   isWritableFormat,
   markFileWriteAttempt,
+  pendingWorkingTreeEdit,
   saveOpenFileToDisk,
   withFileWriteLock,
 } from '../utils/fileWrites';
@@ -457,6 +458,8 @@ let userDiffRequestsInFlight = 0;
  * of it: a click that is overtaken or fails leaves the open diff on older
  * text, and typing in that diff would write the older text over the file. */
 let diffRefreshOwed = false;
+/** The request id of the newest click, to tell a refresh a click cut off. */
+let lastUserDiffRevision = 0;
 
 /** Monotonic id for merge revalidations. Only the newest read may install:
  * two overlapping reads can finish in either order, and letting the older one
@@ -771,7 +774,10 @@ export const useGitStore = create<GitStore>()(
         // cancel a diff the user clicked just before it.
         const refreshed = intent === null ? get().diffSession : null;
         const refreshOfClosedDiff = () => refreshed !== null && get().diffSession === null;
-        if (focus) userDiffRequestsInFlight++;
+        if (focus) {
+          userDiffRequestsInFlight++;
+          lastUserDiffRevision = requestRevision;
+        }
 
         try {
           let left: DiffSide;
@@ -812,8 +818,16 @@ export const useGitStore = create<GitStore>()(
             const openFile = useIDEStore
               .getState()
               .openFiles.find((f) => pathsReferToSameFile(f.path, abs));
+            // An edit made in the diff itself reaches the disk a moment later.
+            // Until then the disk is older than what the user typed.
+            const pendingEdit = openFile ? undefined : pendingWorkingTreeEdit(abs);
             let worktree = '';
-            if (openFile) {
+            if (pendingEdit) {
+              worktree = pendingEdit.content;
+              worktreeEncoding = pendingEdit.encoding;
+              worktreeLineEndings = pendingEdit.lineEndings;
+              dirtyBufferWorktree = true;
+            } else if (openFile) {
               worktree = openFile.content ?? '';
               worktreeEncoding = openFile.encoding;
               worktreeLineEndings = openFile.lineEndings;
@@ -907,6 +921,8 @@ export const useGitStore = create<GitStore>()(
           }
         } finally {
           if (focus) userDiffRequestsInFlight--;
+          // A click cut this refresh off, and may itself come to nothing.
+          else if (lastUserDiffRevision > requestRevision) diffRefreshOwed = true;
           if (diffRefreshOwed && userDiffRequestsInFlight === 0) {
             diffRefreshOwed = false;
             void get().refreshOpenDiff();

@@ -3,7 +3,10 @@
 // driven by a live view, never here). The stores are mocked so the persist
 // routing is asserted directly, without a CodeMirror view or real git bindings.
 jest.mock('@codemirror/view', () => ({
-  EditorView: { updateListener: { of: (cb: unknown) => ({ __listener: cb }) } },
+  EditorView: {
+    updateListener: { of: (cb: unknown) => ({ __listener: cb }) },
+    domEventHandlers: () => ({}),
+  },
 }));
 const mockExternalDocUpdate = { of: jest.fn(() => 'EXTERNAL_DOC_UPDATE') };
 jest.mock('@codemirror/state', () => ({
@@ -299,7 +302,7 @@ describe('workingTreeEditListener', () => {
   // The @codemirror/view mock returns the callback it was handed, so the test
   // can drive it with a fake ViewUpdate — no live CodeMirror view.
   const listenerCb = (session_: DiffSession) =>
-    (workingTreeEditListener(session_) as unknown as { __listener: (u: unknown) => void })
+    (workingTreeEditListener(session_) as unknown as { __listener: (u: unknown) => void }[])[1]
       .__listener;
 
   it('persists the new doc text on a doc-changing update', () => {
@@ -308,6 +311,7 @@ describe('workingTreeEditListener', () => {
     listenerCb(session())({
       docChanged: true,
       transactions: [],
+      startState: { doc: { toString: () => 'old\n' } },
       state: { doc: { toString: () => 'typed\n' } },
     });
 
@@ -320,12 +324,13 @@ describe('workingTreeEditListener', () => {
     const callback = (
       workingTreeEditListener(session(), undefined, onSaved) as unknown as {
         __listener: (u: unknown) => void;
-      }
-    ).__listener;
+      }[]
+    )[1].__listener;
 
     callback({
       docChanged: true,
       transactions: [],
+      startState: { doc: { toString: () => 'old\n' } },
       state: { doc: { toString: () => 'typed\n' } },
     });
 
@@ -351,8 +356,8 @@ describe('workingTreeEditListener', () => {
     const callback = (
       workingTreeEditListener(session(), onEdit) as unknown as {
         __listener: (u: unknown) => void;
-      }
-    ).__listener;
+      }[]
+    )[1].__listener;
 
     callback({
       docChanged: true,

@@ -7,7 +7,14 @@ import {
   filesRevealedSince,
   isEditorIntentCurrent,
 } from '../../utils/editorIntent';
-import { GitConflictState, GitFileAtRev, GitFileHunks, ReadFile } from '../../wails/bindings';
+import {
+  GitConflictState,
+  GitFileAtRev,
+  GitFileHunks,
+  ReadFile,
+  WriteFile,
+} from '../../wails/bindings';
+import { flushWorkingTreeEdit, queueWorkingTreeEdit } from '../../utils/fileWrites';
 import { CancellablePromise } from '../../wails/runtime';
 
 jest.mock('../../wails/bindings', () => ({
@@ -268,6 +275,38 @@ describe('openDiff reveal (#271 §6.3)', () => {
     it('runs when the click fails', async () => {
       await openThenSave();
       await clickThenPickDiffTab(change, 'fails');
+      expect(shownText()).toBe('important new line\nabc\n');
+    });
+
+    it('reads an edit made in the diff that is not on disk yet', async () => {
+      (WriteFile as jest.Mock).mockResolvedValue(undefined);
+      await useGitStore.getState().openDiff(change, 'unstaged');
+      queueWorkingTreeEdit({
+        absPath: abs,
+        displayPath: 'src/a.ts',
+        content: 'typed',
+        encoding: 'utf-8',
+        lineEndings: 'LF',
+      });
+      await clickThenPickDiffTab({ ...change, path: 'src/b.ts' }, 'loads');
+      expect(shownText()).toBe('typed');
+      await flushWorkingTreeEdit(abs);
+    });
+
+    it('runs again when a second click cut it off', async () => {
+      await openThenSave();
+      let finishRefresh!: () => void;
+      const slow = new Promise((resolve) => {
+        finishRefresh = () => resolve({ content: 'old', binary: false, truncated: false });
+      });
+      const refresh = (async () => {
+        mockFileAtRev.mockReturnValueOnce(slow as never);
+        await useGitStore.getState().refreshOpenDiff();
+      })();
+      await clickThenPickDiffTab({ ...change, path: 'src/c.ts' }, 'loads');
+      finishRefresh();
+      await refresh;
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(shownText()).toBe('important new line\nabc\n');
     });
 

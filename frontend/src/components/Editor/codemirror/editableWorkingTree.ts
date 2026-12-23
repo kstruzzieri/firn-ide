@@ -10,11 +10,16 @@
  * update-listener wiring is unit-testable without a live CodeMirror view.
  */
 import { EditorView, type ViewUpdate } from '@codemirror/view';
-import type { Extension } from '@codemirror/state';
+import type { EditorState, Extension } from '@codemirror/state';
 import type { DiffSession } from '../../../stores/gitStore';
 import { useIDEStore } from '../../../stores/ideStore';
-import { queueWorkingTreeEdit, isWritableFormat } from '../../../utils/fileWrites';
-import { externalDocUpdate } from './reconcileDoc';
+import {
+  isWritableFormat,
+  openBufferText,
+  pendingWorkingTreeEdit,
+  queueWorkingTreeEdit,
+} from '../../../utils/fileWrites';
+import { externalDocUpdate, reconcileDoc } from './reconcileDoc';
 
 /**
  * Whether the working-tree (right) pane of this diff is editable: only an
@@ -62,23 +67,67 @@ export function persistWorkingTreeEdit(
 }
 
 /**
+ * The open buffer's text when the pane is behind it, else null. The pane shows
+ * the buffer as the last refresh read it, and the user may have saved from the
+ * editor since, or another program changed the file.
+ */
+function newerBuffer(session: DiffSession, shown: EditorState): string | null {
+  const buffer = openBufferText(session.absPath);
+  if (buffer === undefined) return null;
+  const pane = shown.doc.toString();
+  // The buffer can be the older one: it was read from disk while an edit made
+  // here waited to be written there.
+  if (pendingWorkingTreeEdit(session.absPath)?.content === pane) return null;
+  const text = buffer.includes('\r') ? shown.toText(buffer).toString() : buffer;
+  return text === pane ? null : text;
+}
+
+/**
  * A CodeMirror extension for the working-tree pane that persists edits as they
  * happen. Attach it to the right pane only, and only when the diff is editable
  * (see isWorkingTreeEditable). Non-doc updates (scroll, selection, folding) are
  * ignored so only real edits write back.
+ *
+ * An edit writes the pane's whole text over the file, so a pane behind the open
+ * buffer would erase what it does not show. It catches up before the input that
+ * makes the edit, and an edit that comes another way (a button) is not made.
  */
 export function workingTreeEditListener(
   session: DiffSession,
   onEdit?: () => void,
   onSaved?: () => void
 ): Extension {
-  return EditorView.updateListener.of((update: ViewUpdate) => {
-    const externallyReconciled = update.transactions.some(
-      (transaction) => transaction.annotation(externalDocUpdate) === true
-    );
-    if (update.docChanged && !externallyReconciled) {
+  const catchUp = (_event: Event, view: EditorView) => {
+    const newer = newerBuffer(session, view.state);
+    if (newer !== null) reconcileDoc(view, newer);
+    return false;
+  };
+  return [
+    EditorView.domEventHandlers({
+      mousedown: catchUp,
+      keydown: catchUp,
+      beforeinput: catchUp,
+      paste: catchUp,
+      drop: catchUp,
+    }),
+    EditorView.updateListener.of((update: ViewUpdate) => {
+      const externallyReconciled = update.transactions.some(
+        (transaction) => transaction.annotation(externalDocUpdate) === true
+      );
+      if (!update.docChanged || externallyReconciled) return;
+      const newer = newerBuffer(session, update.startState);
+      if (newer !== null) {
+        reconcileDoc(update.view, newer);
+        useIDEStore
+          .getState()
+          .showToast(
+            `${session.path} changed since this diff was read, so that edit was not made. The diff is up to date now.`,
+            'info'
+          );
+        return;
+      }
       onEdit?.();
       persistWorkingTreeEdit(session, update.state.doc.toString(), onSaved);
-    }
-  });
+    }),
+  ];
 }
