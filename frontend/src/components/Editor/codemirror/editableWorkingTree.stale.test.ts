@@ -1,6 +1,6 @@
 import { EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
-import { history, undo } from '@codemirror/commands';
+import { EditorView, keymap } from '@codemirror/view';
+import { defaultKeymap, history, undo } from '@codemirror/commands';
 import { workingTreeEditListener } from './editableWorkingTree';
 import type { DiffSession } from '../../../stores/gitStore';
 import { useIDEStore } from '../../../stores/ideStore';
@@ -27,34 +27,52 @@ function stalePane(shown: string, newer: string) {
     parent: document.body,
     state: EditorState.create({
       doc: shown,
-      extensions: [history(), workingTreeEditListener(session)],
+      // The bindings come first, as in the diff.
+      extensions: [keymap.of(defaultKeymap), history(), workingTreeEditListener(session)],
     }),
   });
 }
 
-/** What a key does: its keydown, then the edit CodeMirror makes of it. */
-function type(pane: EditorView, text: string) {
-  pane.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: text, bubbles: true }));
-  pane.dispatch({ ...pane.state.replaceSelection(text), userEvent: 'input.type' });
+/** What a key does: its keydown, then the edit, unless the keydown was taken. */
+function press(pane: EditorView, key: string, edit: () => void) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+  if (pane.contentDOM.dispatchEvent(event)) edit();
 }
+const type = (pane: EditorView, text: string) =>
+  press(pane, text, () =>
+    pane.dispatch({ ...pane.state.replaceSelection(text), userEvent: 'input.type' })
+  );
 
 describe('editing in a pane behind the file', () => {
-  it('shows and keeps what was saved since', () => {
+  it('first shows what was saved since, and then edits that', () => {
     const pane = stalePane('abc\n', 'important new line\nabc\n');
     pane.dispatch({ selection: { anchor: 3 } });
     type(pane, 'x');
+    expect(pane.state.doc.toString()).toBe('important new line\nabc\n');
+    expect(buffer()).toBe('important new line\nabc\n');
+    expect(useIDEStore.getState().toast?.message).toMatch(/up to date now; make that edit again/);
+    type(pane, 'x');
     expect(buffer()).toBe('important new line\nabcx\n');
-    expect(pane.state.doc.toString()).toBe('important new line\nabcx\n');
     undo(pane);
     expect(buffer()).toBe('important new line\nabc\n');
   });
 
-  it('writes what the pane shows when the same line changed', () => {
-    const pane = stalePane('a + b + c', 'x + b + z');
-    pane.dispatch({ selection: { anchor: 4, head: 5 } });
-    type(pane, 'y');
-    expect(buffer()).toBe(pane.state.doc.toString());
-    expect(buffer()).toMatch(/^x/);
+  it('does not edit elsewhere when the selection is lost', () => {
+    const pane = stalePane('f(100,200,300,400)\n', 'f(100, 200, 300, 400)\n');
+    pane.dispatch({ selection: { anchor: 10, head: 13 } });
+    press(pane, 'Meta', () => {});
+    expect(pane.state.selection.main.empty).toBe(false);
+    press(pane, 'x', () => pane.dispatch({ changes: { from: 0, to: pane.state.doc.length } }));
+    expect(buffer()).toBe('f(100, 200, 300, 400)\n');
+  });
+
+  it('comes before the key bindings, so a refused key leaves nothing to undo', () => {
+    const pane = stalePane('a();\nsubmit();\n', 'b();\nsubmit();\n');
+    pane.dispatch({ selection: { anchor: 5, head: 15 } });
+    press(pane, 'Delete', () => {});
+    undo(pane);
+    expect(buffer()).toBe('b();\nsubmit();\n');
+    expect(pane.state.doc.toString()).toBe('b();\nsubmit();\n');
   });
 
   it('does not make an edit that no input came before', () => {
@@ -62,11 +80,9 @@ describe('editing in a pane behind the file', () => {
     pane.dispatch({ changes: { from: 0, to: 3 } });
     expect(buffer()).toBe('new\nabc\n');
     expect(pane.state.doc.toString()).toBe('new\nabc\n');
-    expect(useIDEStore.getState().toast?.message).toMatch(/that edit was not made/);
   });
 
   it('keeps typing that waits for the disk when the file opens behind it', () => {
-    useIDEStore.setState({ openFiles: [] });
     const pane = stalePane('abc', 'abc');
     useIDEStore.setState({ openFiles: [] });
     pane.dispatch({ selection: { anchor: 3 } });

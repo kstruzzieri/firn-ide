@@ -12,6 +12,7 @@ const mockExternalDocUpdate = { of: jest.fn(() => 'EXTERNAL_DOC_UPDATE') };
 jest.mock('@codemirror/state', () => ({
   Annotation: { define: () => mockExternalDocUpdate },
   Transaction: { addToHistory: { of: jest.fn(() => 'NO_HISTORY') } },
+  Prec: { highest: (extension: unknown) => extension },
 }));
 jest.mock('../../../wails/bindings', () => ({ WriteFile: jest.fn() }));
 

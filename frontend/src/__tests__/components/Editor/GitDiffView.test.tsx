@@ -69,6 +69,7 @@ jest.mock('@codemirror/state', () => ({
   Annotation: { define: jest.fn(() => ({ of: jest.fn(() => 'EXTERNAL_DOC_UPDATE') })) },
   EditorState: { readOnly: { of: jest.fn(() => 'READONLY') } },
   RangeSet: { of: jest.fn() },
+  Prec: { highest: (extension: unknown) => extension },
   Transaction: { addToHistory: { of: jest.fn(() => 'NO_HISTORY') } },
   Compartment: class {
     private reconfigureMock = jest.fn((extension: unknown) => ({ __reconfigure: extension }));

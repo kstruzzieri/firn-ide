@@ -10,7 +10,7 @@
  * update-listener wiring is unit-testable without a live CodeMirror view.
  */
 import { EditorView, type ViewUpdate } from '@codemirror/view';
-import type { EditorState, Extension } from '@codemirror/state';
+import { Prec, type EditorState, type Extension } from '@codemirror/state';
 import type { DiffSession } from '../../../stores/gitStore';
 import { useIDEStore } from '../../../stores/ideStore';
 import {
@@ -89,43 +89,49 @@ function newerBuffer(session: DiffSession, shown: EditorState): string | null {
  * ignored so only real edits write back.
  *
  * An edit writes the pane's whole text over the file, so a pane behind the open
- * buffer would erase what it does not show. It catches up before the input that
- * makes the edit, and an edit that comes another way (a button) is not made.
+ * buffer would erase what it does not show. The key, paste or drop that finds it
+ * behind only brings it up to date: the text it was aimed at may have moved, and
+ * the selection may be gone.
  */
 export function workingTreeEditListener(
   session: DiffSession,
   onEdit?: () => void,
   onSaved?: () => void
 ): Extension {
-  const catchUp = (_event: Event, view: EditorView) => {
-    const newer = newerBuffer(session, view.state);
-    if (newer !== null) reconcileDoc(view, newer);
-    return false;
+  const catchUp = (view: EditorView, shown: EditorState): boolean => {
+    const newer = newerBuffer(session, shown);
+    if (newer === null) return false;
+    reconcileDoc(view, newer);
+    useIDEStore
+      .getState()
+      .showToast(
+        `${session.path} changed since this diff was read. The diff is up to date now; make that edit again.`,
+        'info'
+      );
+    return true;
   };
+  const instead = (_event: Event, view: EditorView) => catchUp(view, view.state);
   return [
-    EditorView.domEventHandlers({
-      mousedown: catchUp,
-      keydown: catchUp,
-      beforeinput: catchUp,
-      paste: catchUp,
-      drop: catchUp,
-    }),
+    // Before the key bindings, which would edit the older text.
+    Prec.highest(
+      EditorView.domEventHandlers({
+        keydown: (event, view) =>
+          // A modifier only starts a shortcut: the shortcut's own key has to be the
+          // one that finds the pane behind.
+          !['Alt', 'Control', 'Meta', 'Shift'].includes(event.key) && instead(event, view),
+        beforeinput: instead,
+        cut: instead,
+        paste: instead,
+        drop: instead,
+      })
+    ),
     EditorView.updateListener.of((update: ViewUpdate) => {
       const externallyReconciled = update.transactions.some(
         (transaction) => transaction.annotation(externalDocUpdate) === true
       );
       if (!update.docChanged || externallyReconciled) return;
-      const newer = newerBuffer(session, update.startState);
-      if (newer !== null) {
-        reconcileDoc(update.view, newer);
-        useIDEStore
-          .getState()
-          .showToast(
-            `${session.path} changed since this diff was read, so that edit was not made. The diff is up to date now.`,
-            'info'
-          );
-        return;
-      }
+      // An edit no input came before, such as a button's.
+      if (catchUp(update.view, update.startState)) return;
       onEdit?.();
       persistWorkingTreeEdit(session, update.state.doc.toString(), onSaved);
     }),
