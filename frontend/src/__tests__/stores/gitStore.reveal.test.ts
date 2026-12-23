@@ -295,18 +295,24 @@ describe('openDiff reveal (#271 §6.3)', () => {
 
     it('runs again when a second click cut it off', async () => {
       await openThenSave();
-      let finishRefresh!: () => void;
-      const slow = new Promise((resolve) => {
-        finishRefresh = () => resolve({ content: 'old', binary: false, truncated: false });
-      });
-      const refresh = (async () => {
-        mockFileAtRev.mockReturnValueOnce(slow as never);
-        await useGitStore.getState().refreshOpenDiff();
-      })();
-      await clickThenPickDiffTab({ ...change, path: 'src/c.ts' }, 'loads');
-      finishRefresh();
-      await refresh;
+      useGitStore.getState().setEditorFocus('diff');
+      const reads: Array<() => void> = [];
+      const slowRead = () =>
+        mockFileAtRev.mockReturnValueOnce(
+          new Promise((resolve) => {
+            reads.push(() => resolve({ content: 'old', binary: false, truncated: false }));
+          }) as never
+        );
+      slowRead();
+      const refresh = useGitStore.getState().refreshOpenDiff();
+      slowRead();
+      const click = useGitStore.getState().openDiff({ ...change, path: 'src/c.ts' }, 'unstaged');
+      // The diff stays in view, so picking its tab again asks for no refresh.
+      beginEditorIntent();
+      reads.forEach((finish) => finish());
+      await Promise.all([refresh, click]);
       await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(useGitStore.getState().diffSession?.path).toBe('src/a.ts');
       expect(shownText()).toBe('important new line\nabc\n');
     });
 
