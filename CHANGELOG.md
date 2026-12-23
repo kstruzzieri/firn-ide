@@ -518,7 +518,8 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   its recent output names, if any; after a failure the row links to a file and
   line found there. Pipeline rows have no such links. Press `/`
   to filter the list. On a row, Up and Down move through the list, Right opens
-  the details, and Enter runs, restarts or stops the profile. (#714, #716)
+  the details, and Enter runs, restarts or stops the profile. A screen reader
+  hears the state of the last run with a row's name. (#714, #716)
 
 - Each run profile has a detail view, opened from the arrow at the end of its
   row or with the Right arrow key. It shows the profile's configuration,

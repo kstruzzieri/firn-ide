@@ -31,6 +31,8 @@ export interface RunProfileRowProps {
   isDormant: boolean;
   isDuplicate: boolean;
   isSelectedTarget: boolean;
+  /** The one row Tab reaches; the arrow keys move from there. */
+  isTabStop: boolean;
   liveRunCount?: number;
   workspacePath?: string;
   onSelect: (profileId: string | null) => void;
@@ -50,6 +52,12 @@ function primaryActionLabel(profile: RunProfile, visualState: VisualState): stri
     default:
       return `Run ${profile.name}`;
   }
+}
+
+/** Enter runs, stops or restarts by state, so the row's name says which it is in. */
+function rowLabel(profile: RunProfile, visualState: VisualState): string {
+  if (visualState === 'idle') return profile.name;
+  return `${profile.name}, ${visualState === 'success' ? 'passed' : visualState}`;
 }
 
 function compoundSummaryText(profile: RunProfile, compoundRun: CompoundRun | undefined): string {
@@ -82,6 +90,7 @@ export function RunProfileRow({
   isDormant,
   isDuplicate,
   isSelectedTarget,
+  isTabStop,
   liveRunCount = 0,
   workspacePath,
   onSelect,
@@ -262,10 +271,10 @@ export function RunProfileRow({
       className={rowClasses}
       data-profile-row={profile.id}
       data-selected-target={isSelectedTarget ? 'true' : undefined}
-      tabIndex={isSelectedTarget ? 0 : -1}
+      tabIndex={isTabStop ? 0 : -1}
       role="option"
       aria-selected={isSelectedTarget}
-      aria-label={profile.name}
+      aria-label={rowLabel(profile, visualState)}
       onClick={(e) => {
         e.currentTarget.focus({ preventScroll: true });
         // A double-click delivers two clicks before the inspect gesture.

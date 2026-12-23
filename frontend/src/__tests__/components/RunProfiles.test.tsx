@@ -1548,3 +1548,84 @@ describe('RunProfiles panel — focus after the profile form closes', () => {
     expect(outside).toHaveFocus();
   });
 });
+
+describe('a pipeline edited after a run', () => {
+  const pipeline: RunProfile = {
+    id: 'ship',
+    name: 'Ship',
+    type: 'compound',
+    source: 'user',
+    steps: [activatedProfile.id, recentProfile.id],
+    workspaceId: WS,
+    workspaceName: 'Frontend',
+  };
+  /** The pipeline ran when Build was its only step. */
+  const ran = (state: 'success' | 'running') =>
+    setRunIdentityState({
+      runProfiles: [...allProfiles, pipeline],
+      runCompounds: {
+        ship: {
+          compoundId: 'ship',
+          runInstanceId: 'agg',
+          name: 'Ship',
+          state,
+          currentStep: 0,
+          steps: [{ idx: 0, profileId: activatedProfile.id, name: 'Build', state }],
+          stepOutputs: {},
+        },
+      } as never,
+      compoundIdByRunInstance: { agg: 'ship' },
+      latestRunInstanceIdByProfile: { ship: 'agg' },
+    });
+  const openDetails = () => fireEvent.doubleClick(screen.getByRole('option', { name: /^Ship/ }));
+
+  it('shows the steps Run will start, not the ones that ran', () => {
+    ran('success');
+    render(<RunProfiles />);
+    expect(screen.getByRole('option', { name: /^Ship/ })).toHaveTextContent('2 steps');
+
+    openDetails();
+    const stages = document.querySelector('[data-profile-detail]')!;
+    expect(stages).toHaveTextContent('2 steps');
+    expect(stages).toHaveTextContent('BuildpendingTestpending');
+  });
+
+  it('keeps showing the steps of a run still going', () => {
+    ran('running');
+    render(<RunProfiles />);
+    expect(screen.getByRole('option', { name: /^Ship/ })).toHaveTextContent('step 1/1 · Build');
+  });
+});
+
+describe('reaching the rows with Tab', () => {
+  const tabStops = () =>
+    screen.getAllByRole('option').filter((row) => (row as HTMLElement).tabIndex === 0);
+
+  it('is the selected row', () => {
+    useIDEStore.setState({ selectedProfileId: pinnedProfile.id });
+    render(<RunProfiles />);
+    expect(tabStops()).toEqual([screen.getByRole('option', { name: 'Dev' })]);
+  });
+
+  it('is the first row left when the filter hides the selected one', () => {
+    useIDEStore.setState({ selectedProfileId: pinnedProfile.id });
+    render(<RunProfiles />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'lint' } });
+    expect(tabStops()).toEqual([screen.getByRole('option', { name: 'Lint' })]);
+  });
+});
+
+it.each([
+  ['running', 'Dev, running'],
+  ['failed', 'Dev, failed'],
+  ['stopped', 'Dev, stopped'],
+  ['success', 'Dev, passed'],
+] as const)('names a %s row with its state', (state, name) => {
+  useIDEStore.setState({
+    runOutputs: { r1: makeRunOutput(pinnedProfile.id, state) },
+    runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+    latestRunInstanceIdByProfile: { [pinnedProfile.id]: 'r1' },
+  });
+  render(<RunProfiles />);
+  expect(screen.getByRole('option', { name })).toBeInTheDocument();
+});
