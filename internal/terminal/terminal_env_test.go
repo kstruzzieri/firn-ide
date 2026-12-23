@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"firn/internal/loginenv"
 	"firn/internal/loginenv/loginenvtest"
 )
 
@@ -15,6 +16,23 @@ import (
 // loginenv.LaunchEnviron would keep the one loginenvtest.Start began from for
 // every test after it.
 func init() { launchEnviron = os.Environ }
+
+// shippedLaunchEnviron is what terminals start from outside the tests: package
+// variables are set before init runs.
+var shippedLaunchEnviron = launchEnviron
+
+func TestTerminalsStartFromTheLaunchEnvironment(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	loginenvtest.Start(t, 0, "PATH=/login/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+	loginenv.Wait()
+
+	if got := os.Getenv("PATH"); !strings.HasPrefix(got, "/login/bin:") {
+		t.Fatalf("Firn's own PATH = %q, want the login one", got)
+	}
+	if got := lookupEnv(shippedLaunchEnviron(), "PATH"); got != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("a terminal starts from PATH = %q, want the one Firn was opened with", got)
+	}
+}
 
 // sessionOutput types line into a new session's shell and returns what the
 // terminal shows once it contains want, or everything it showed by timeout.
