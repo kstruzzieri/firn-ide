@@ -82,6 +82,8 @@ func (w *FSNotifyWatcher) Watch(ctx context.Context, path string, callback func(
 	}
 	if err := w.addRecursive(fw, entries, resolved); err != nil {
 		entries.close()
+		close(w.done) // nobody will read the events
+		w.done = nil
 		_ = w.stopLocked()
 		return err
 	}

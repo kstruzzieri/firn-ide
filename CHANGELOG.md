@@ -604,7 +604,8 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - Firn keeps a workspace's saved run profiles and last-run times inside the
   workspace. It refuses a `.firn` folder, a detected workspace folder, or a
   run-profile file that is a link or not a regular folder or file, and shows
-  that refusal in the Run Profiles panel with Reload. It also reads and writes
+  that refusal in the Run Profiles panel with Reload. A file kept in OneDrive
+  counts as a regular one. It also reads and writes
   those files only up to 1 MiB. (#691)
 
 - The git commands Firn runs for you, such as the Source Control panel's
