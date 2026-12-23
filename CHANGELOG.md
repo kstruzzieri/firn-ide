@@ -302,6 +302,9 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   updating the file tree, refreshing Source Control and re-detecting run
   profiles after a workspace switch. (#778)
 
+- On Windows, many files changing at once, such as when git switches branches,
+  can no longer stop Firn from noticing changes until you restart it.
+
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to
   take gigabytes of memory or run until the search timed out. Firn now reads

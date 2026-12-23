@@ -270,15 +270,14 @@ func (s *Store) checkDirsLocked(create bool) error {
 }
 
 // readStoreFileLocked reads one store file without following a link at it or
-// on the way to it, and without reading past storeFileLimit. On Windows a cloud
-// placeholder file (OneDrive) reports as irregular and is refused, as it is for
-// every other ReadFileBounded caller. Caller holds s.mu.
+// on the way to it, and without reading past storeFileLimit. A project may be
+// kept in OneDrive, whose files Windows reports as irregular; they are read all
+// the same. Caller holds s.mu.
 func (s *Store) readStoreFileLocked(relName string) ([]byte, error) {
 	if err := s.checkDirsLocked(false); err != nil {
 		return nil, err
 	}
-	data, _, err := filesystem.ReadFileBounded(s.fs, filepath.Join(s.workspaceRoot, relName), storeFileLimit)
-	return data, err
+	return filesystem.ReadFileHydrated(s.fs, filepath.Join(s.workspaceRoot, relName), storeFileLimit)
 }
 
 // loadRefusal explains why writeProfilesLocked will not write: the file, the
@@ -725,6 +724,11 @@ func (s *Store) atomicWriteLocked(relName string, data []byte) error {
 	case err != nil:
 		// Fail closed: a write must know what it would replace.
 		return fmt.Errorf("checking %s before writing: %w", relName, err)
+	case info.Mode().Type() == fs.ModeIrregular:
+		// A OneDrive file, if it reads as one; a link of any kind does not.
+		if _, err := s.readStoreFileLocked(relName); err != nil {
+			return s.refusePathLocked(relName, err)
+		}
 	case !info.Mode().IsRegular():
 		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
 	}

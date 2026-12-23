@@ -69,6 +69,9 @@ func (w *FSNotifyWatcher) Watch(ctx context.Context, path string, callback func(
 	w.debouncer = NewDebouncer(time.Duration(w.config.DebounceMs) * time.Millisecond)
 	fw := w.watcher
 	entries := &entryWatches{}
+	// Before the first Add: see pumpEvents.
+	w.done = make(chan struct{})
+	events := pumpEvents(fw, w.done)
 
 	// Watch the resolved tree: WalkDir does not follow a symlinked root, and
 	// fsnotify's kqueue Add follows only one link. Events are re-spelled under
@@ -85,10 +88,54 @@ func (w *FSNotifyWatcher) Watch(ctx context.Context, path string, callback func(
 
 	// Start event processing goroutine
 	w.stopCh = make(chan struct{})
-	w.done = make(chan struct{})
-	go w.processEvents(ctx, fw, entries, respell(resolved, path, callback))
+	go w.processEvents(ctx, fw, events, entries, respell(resolved, path, callback))
 
 	return nil
+}
+
+// pumpEvents takes fw's events as soon as they are reported and hands them on in
+// order, however long the reader takes. On Windows fsnotify reports events and
+// answers Add on one goroutine: once its small buffer is full it can do neither,
+// and Firn, which adds new folders while it handles an event, would wait for
+// that Add for good. Closing fw does not reliably end such an Add either.
+//
+// Closing done ends the reading, and what fw reports from then until it is
+// closed is dropped. Firn has no use for the errors: watching goes on.
+//
+// ponytail: the queue has no limit. It holds a name per change not handled yet,
+// which is small beside the files that caused them.
+func pumpEvents(fw *fsnotify.Watcher, done <-chan struct{}) <-chan fsnotify.Event {
+	out := make(chan fsnotify.Event)
+	go func() {
+		defer close(out)
+		errs := fw.Errors
+		var queue []fsnotify.Event
+		for {
+			var next fsnotify.Event
+			var ready chan<- fsnotify.Event // nil, which never proceeds, while the queue is empty
+			if len(queue) > 0 {
+				next, ready = queue[0], out
+			}
+			select {
+			case event, ok := <-fw.Events:
+				if !ok {
+					return
+				}
+				if done != nil {
+					queue = append(queue, event)
+				}
+			case _, ok := <-errs:
+				if !ok {
+					errs = nil
+				}
+			case ready <- next:
+				queue = queue[1:]
+			case <-done:
+				done, queue = nil, nil
+			}
+		}
+	}()
+	return out
 }
 
 // respell wraps callback so event paths under resolved are reported under
@@ -159,7 +206,7 @@ func (w *FSNotifyWatcher) shouldExclude(name string) bool {
 	return false
 }
 
-func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watcher, entries *entryWatches, callback func(FileEvent)) {
+func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watcher, events <-chan fsnotify.Event, entries *entryWatches, callback func(FileEvent)) {
 	defer close(w.done)
 	defer entries.close()
 	for {
@@ -168,7 +215,7 @@ func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watche
 			return
 		case <-w.stopCh:
 			return
-		case event, ok := <-fw.Events:
+		case event, ok := <-events:
 			if !ok {
 				return
 			}
@@ -177,11 +224,6 @@ func (w *FSNotifyWatcher) processEvents(ctx context.Context, fw *fsnotify.Watche
 			for _, event := range entries.changes(fd, fw) {
 				w.handleEvent(fw, entries, event, callback)
 			}
-		case _, ok := <-fw.Errors:
-			if !ok {
-				return
-			}
-			// Errors are logged but watching continues
 		}
 	}
 }

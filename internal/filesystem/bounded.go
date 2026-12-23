@@ -85,7 +85,7 @@ func ReadFileWithin(fsys FileSystem, root, path string, limit int64) ([]byte, er
 			path = resolved
 		}
 	}
-	return readRepoFile(fsys, path, limit)
+	return ReadFileHydrated(fsys, path, limit)
 }
 
 // ReadFileLinked reads path as ReadFileWithin does, but follows links wherever
@@ -106,7 +106,7 @@ func ReadFileLinked(fsys FileSystem, path string, limit int64) ([]byte, error) {
 			}
 		}
 	}
-	return readRepoFile(fsys, path, limit)
+	return ReadFileHydrated(fsys, path, limit)
 }
 
 // resolveLinks returns the file path leads to. Windows cannot resolve a path
@@ -122,12 +122,12 @@ func resolveLinks(fsys FileSystem, resolver linkResolver, path string) (string, 
 	return resolved, err
 }
 
-// readRepoFile is ReadFileBounded for files that may sit in a cloud folder.
+// ReadFileHydrated is ReadFileBounded for files that may sit in a cloud folder.
 // Windows marks a OneDrive file with a reparse point, which Go reports as
 // irregular and the bounded reader refuses. The bounded reader has by then ruled
 // out links and junctions. Reopen normally to hydrate the placeholder and cap
 // the stream even if the contents have grown since the size check.
-func readRepoFile(fsys FileSystem, path string, limit int64) ([]byte, error) {
+func ReadFileHydrated(fsys FileSystem, path string, limit int64) ([]byte, error) {
 	data, info, err := ReadFileBounded(fsys, path, limit)
 	if !errors.Is(err, ErrPathTypeMismatch) || info == nil || info.Mode().Type() != fs.ModeIrregular {
 		return data, err
