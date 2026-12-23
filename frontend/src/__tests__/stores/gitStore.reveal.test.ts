@@ -212,6 +212,72 @@ describe('openDiff reveal (#271 §6.3)', () => {
     });
   });
 
+  // Typing in the diff's working-tree pane replaces the whole file with what the
+  // pane holds, so a pane left on older text erases what was saved since.
+  describe('a refresh that stepped aside for a click', () => {
+    const abs = '/repo/src/a.ts';
+    const save = (content: string) =>
+      useIDEStore.setState({
+        openFiles: [{ id: abs, name: 'a.ts', path: abs, content }] as never,
+        activeFileId: abs,
+      });
+    const shownText = () => useGitStore.getState().diffSession?.right.content;
+
+    /** The diff is open behind the file, which is then edited and saved. */
+    async function openThenSave() {
+      save('abc\n');
+      await useGitStore.getState().openDiff(change, 'unstaged');
+      useGitStore.getState().setEditorFocus('file');
+      save('important new line\nabc\n');
+    }
+
+    /** Clicks row, and picks the diff tab while git is still reading. */
+    async function clickThenPickDiffTab(row: GitFileChange, finish: 'loads' | 'fails') {
+      let settle!: () => void;
+      mockFileAtRev.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          settle = () =>
+            finish === 'loads'
+              ? resolve({ content: 'old', binary: false, truncated: false })
+              : reject(new Error('git failed'));
+        }) as never
+      );
+      const open = useGitStore.getState().openDiff(row, 'unstaged');
+      beginEditorIntent();
+      useGitStore.getState().setEditorFocus('diff');
+      await useGitStore.getState().refreshOpenDiff();
+      settle();
+      await open;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    it('runs once the dropped click is done', async () => {
+      await openThenSave();
+      await clickThenPickDiffTab(change, 'loads');
+      expect(shownText()).toBe('important new line\nabc\n');
+      expect(useGitStore.getState().diffFocused).toBe(true);
+    });
+
+    it('runs when the click was on another file', async () => {
+      await openThenSave();
+      await clickThenPickDiffTab({ ...change, path: 'src/b.ts' }, 'loads');
+      expect(useGitStore.getState().diffSession?.path).toBe('src/a.ts');
+      expect(shownText()).toBe('important new line\nabc\n');
+    });
+
+    it('runs when the click fails', async () => {
+      await openThenSave();
+      await clickThenPickDiffTab(change, 'fails');
+      expect(shownText()).toBe('important new line\nabc\n');
+    });
+
+    it('does not read again when no refresh stepped aside', async () => {
+      await useGitStore.getState().openDiff(change, 'unstaged');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(mockFileAtRev).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('a user reveal during a restore shows Files', async () => {
     railFiles();
     const restoreTicket = currentEditorTicket();

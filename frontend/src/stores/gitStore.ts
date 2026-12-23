@@ -453,6 +453,10 @@ let mergeFinalizeInFlight = false;
  * yield to these: a refresh that bumped the request revision mid-click would
  * get the user's completion discarded and their click would appear dead. */
 let userDiffRequestsInFlight = 0;
+/** A refresh yielded to a click. It runs when the click is done, whatever came
+ * of it: a click that is overtaken or fails leaves the open diff on older
+ * text, and typing in that diff would write the older text over the file. */
+let diffRefreshOwed = false;
 
 /** Monotonic id for merge revalidations. Only the newest read may install:
  * two overlapping reads can finish in either order, and letting the older one
@@ -903,6 +907,10 @@ export const useGitStore = create<GitStore>()(
           }
         } finally {
           if (focus) userDiffRequestsInFlight--;
+          if (diffRefreshOwed && userDiffRequestsInFlight === 0) {
+            diffRefreshOwed = false;
+            void get().refreshOpenDiff();
+          }
         }
       },
 
@@ -914,8 +922,11 @@ export const useGitStore = create<GitStore>()(
         if (!diffSession || !status?.isRepo) return;
         // Yield to a click in flight: refreshing here would supersede the
         // user's request revision and their newly opened diff would be
-        // discarded on completion. The user's own openDiff refreshes anyway.
-        if (userDiffRequestsInFlight > 0) return;
+        // discarded on completion. It runs once that click is done.
+        if (userDiffRequestsInFlight > 0) {
+          diffRefreshOwed = true;
+          return;
+        }
         // Prefer the current status entry (updated XY letters). Fall back to the
         // originating change so an unsaved edit — which leaves disk unchanged
         // and drops the file from git status — still re-reads the live buffer.
