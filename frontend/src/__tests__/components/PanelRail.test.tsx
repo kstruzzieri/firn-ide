@@ -6,7 +6,12 @@ import { PanelRail } from '../../components/layout/PanelRail';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
 import { useIDEStore } from '../../stores/ideStore';
 import * as platform from '../../utils/platform';
-import type { PendingConsentTurn, RunPhase, RunView } from '../../types/golem';
+import {
+  parseGolemStatus,
+  type PendingConsentTurn,
+  type RunPhase,
+  type RunView,
+} from '../../types/golem';
 
 // The undocked rail's two actions are bound calls; only its marks are under test here.
 jest.mock('../../golem/windowRelay', () => ({
@@ -195,5 +200,47 @@ it('shows no attention mark while Golem is idle', () => {
       <GolemUndockedRail />
     </>
   );
+  expect(container.querySelector('.attention')).toBeNull();
+});
+
+it.each([
+  { available: false, initError: null },
+  { available: true, initError: 'Golem configuration could not be read.' },
+])('marks a degraded workspace on both rails and clears after recovery (%j)', (degraded) => {
+  const hydrate = (status: typeof degraded) => {
+    act(() =>
+      useGolemStore.getState().hydrateStatus(
+        parseGolemStatus({
+          identity: { repoEpoch: 1, workspaceId: 'project', conversationId: 'project' },
+          workspaceLabel: 'repo',
+          needsConsent: false,
+          activeRuns: [],
+          ...status,
+        })
+      )
+    );
+  };
+  const { container } = render(
+    <>
+      <PanelRail panel="golem" onExpand={jest.fn()} />
+      <GolemUndockedRail />
+    </>
+  );
+
+  hydrate(degraded);
+  expect(
+    screen.getByRole('button', { name: 'Expand Golem panel — attention needed' })
+  ).toHaveAttribute('data-attention', 'failure');
+  expect(screen.getByRole('group', { name: 'Golem window — attention needed' })).toHaveAttribute(
+    'data-attention',
+    'failure'
+  );
+  expect(container.querySelectorAll('.attention')).toHaveLength(2);
+
+  hydrate({ available: true, initError: null });
+  expect(screen.getByRole('button', { name: 'Expand Golem panel' })).not.toHaveAttribute(
+    'data-attention'
+  );
+  expect(screen.getByRole('group', { name: 'Golem window' })).not.toHaveAttribute('data-attention');
   expect(container.querySelector('.attention')).toBeNull();
 });

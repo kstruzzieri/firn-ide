@@ -41,8 +41,6 @@
    the actions inside it are. */
 .rail[role='group'] {
   cursor: default;
-  /* Contains the clipped attention text below. */
-  position: relative;
 }
 
 .rail:not([role='group']):hover {
