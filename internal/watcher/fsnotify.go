@@ -129,7 +129,9 @@ func pumpEvents(fw *fsnotify.Watcher, done <-chan struct{}) <-chan fsnotify.Even
 					errs = nil
 				}
 			case ready <- next:
-				queue = queue[1:]
+				if queue = queue[1:]; len(queue) == 0 {
+					queue = nil // a burst's memory goes with it
+				}
 			case <-done:
 				done, queue = nil, nil
 			}
@@ -318,11 +320,30 @@ func (w *FSNotifyWatcher) stopLocked() error {
 
 	w.watchedPath = ""
 	if w.watcher != nil {
-		err := w.watcher.Close()
+		err := closeWatcher(w.watcher)
 		w.watcher = nil
 		return err
 	}
 	return nil
+}
+
+// closeTimeout is how long a stop waits for fsnotify to close.
+const closeTimeout = 2 * time.Second
+
+// closeWatcher closes fw, but does not wait for it forever: fsnotify's Windows
+// backend loses the request to close when it is reporting an overflow at that
+// moment, and Firn would never watch a folder again. The abandoned one reports
+// to nobody.
+func closeWatcher(fw *fsnotify.Watcher) error {
+	closed := make(chan error, 1)
+	go func() { closed <- fw.Close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-time.After(closeTimeout):
+		log.Printf("watcher: the previous folder's watcher did not close; leaving it")
+		return nil
+	}
 }
 
 func (w *FSNotifyWatcher) IsWatching() bool {

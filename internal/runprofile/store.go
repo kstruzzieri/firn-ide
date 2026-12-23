@@ -725,15 +725,32 @@ func (s *Store) atomicWriteLocked(relName string, data []byte) error {
 		// Fail closed: a write must know what it would replace.
 		return fmt.Errorf("checking %s before writing: %w", relName, err)
 	case info.Mode().Type() == fs.ModeIrregular:
-		// A OneDrive file, if it reads as one; a link of any kind does not.
-		if _, err := s.readStoreFileLocked(relName); err != nil {
-			return s.refusePathLocked(relName, err)
+		if err := s.checkCloudFileLocked(relName); err != nil {
+			return err
 		}
 	case !info.Mode().IsRegular():
 		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
 	}
 	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, dest, data, fs.FileMode(0o644)); err != nil {
 		return fmt.Errorf("writing %s: %w", relName, err)
+	}
+	return nil
+}
+
+// checkCloudFileLocked lets a write replace a OneDrive file, which Windows
+// reports as irregular and which reads as an ordinary one; a link of any kind
+// does not. Reading it can fetch a newer version than the one compared before
+// this write, so the profiles file is compared again. Caller holds s.mu.
+func (s *Store) checkCloudFileLocked(relName string) error {
+	if relName == profilesFileName {
+		return s.refuseIfChangedLocked()
+	}
+	_, err := s.readStoreFileLocked(relName)
+	if errors.Is(err, filesystem.ErrUnsafePath) {
+		return s.refusePathLocked(relName, err)
+	}
+	if err != nil {
+		return fmt.Errorf("checking %s before writing: %w", relName, err)
 	}
 	return nil
 }

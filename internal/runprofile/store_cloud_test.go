@@ -61,3 +61,49 @@ func TestStoreCloudPlaceholderLoadsAndSaves(t *testing.T) {
 		t.Errorf("the file has %q, %v; want the new name", data, err)
 	}
 }
+
+// Reading a placeholder can bring down a version newer than the one the save
+// has just compared.
+func TestStoreCloudRevisionArrivingDuringASaveIsKept(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, profilesFileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const saved = `{"version": 1, "profiles": [{"id": "p1", "name": "Dev", "type": "single", "source": "user", "command": "npm run dev"}]}`
+	if err := os.WriteFile(path, []byte(saved), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newer := strings.Replace(saved, "npm run dev", "npm start", 1)
+	cloud := &syncingFS{cloudFS: cloudFS{filesystem.NewOS()}, path: path, newer: newer}
+	store := NewStore(cloud, root)
+	profiles, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.reads = 0
+	profiles[0].Name = "Renamed"
+
+	if err := store.Save(profiles[0]); err == nil {
+		t.Error("Save reported success over a newer file")
+	}
+	if data, _ := os.ReadFile(path); string(data) != newer {
+		t.Errorf("the newer file was replaced with %s", data)
+	}
+}
+
+// syncingFS receives newer from the cloud after the first read counted.
+type syncingFS struct {
+	cloudFS
+	path, newer string
+	reads       int
+}
+
+func (s *syncingFS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error) {
+	if path == s.path {
+		if s.reads++; s.reads == 2 {
+			_ = os.WriteFile(path, []byte(s.newer), 0o644)
+		}
+	}
+	return s.cloudFS.ReadFileLimited(path, limit)
+}
