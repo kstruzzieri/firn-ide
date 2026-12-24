@@ -11,9 +11,10 @@
 // starts it on macOS only; its comment says why.
 //
 // Resolution runs in the background so it never holds the window. Run profiles,
-// language servers and search wait for it before they start a process, and a new place that starts a process waits too; one that can be
-// canceled, or that a stop must be able to end, uses WaitContext. Nothing may
-// wait while holding a lock that quitting or a workspace switch needs.
+// language servers and search wait for it before they start a process, and a
+// new place that starts a process waits too; one that can be canceled, or that
+// a stop must be able to end, uses WaitContext. Nothing may wait while holding
+// a lock that quitting or a workspace switch needs.
 //
 // Terminals do not use it. Their shell reads the startup files itself, so they
 // start from LaunchEnviron, at once.
@@ -59,8 +60,8 @@ const maxOutput = 4 << 20
 
 // sessionOnly lists variables that describe the resolving shell itself, not
 // the user's environment. ZDOTDIR is where zsh found that shell's startup
-// files: a terminal's first zsh starts without it and reads ~/.zshenv, which
-// may set it, so a Firn terminal must start without it too.
+// files, so keeping it out avoids redirecting any child zsh that Firn starts
+// later (run profiles, hooks, tools) away from its normal ~/.zshenv lookup.
 var sessionOnly = map[string]bool{
 	"OLDPWD":     true,
 	"PWD":        true,

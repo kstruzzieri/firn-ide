@@ -513,6 +513,15 @@ eval "$cmd"`)
 }
 
 func TestLaunchEnvironLeavesOutWhatWasApplied(t *testing.T) {
+	mu.Lock()
+	prevLaunch := launch
+	mu.Unlock()
+	t.Cleanup(func() {
+		Wait()
+		mu.Lock()
+		launch = prevLaunch
+		mu.Unlock()
+	})
 	shell := fakeShell(t, `PATH='/login/bin':$PATH; export PATH
 eval "$cmd"`)
 	t.Setenv("SHELL", shell)
@@ -530,6 +539,15 @@ eval "$cmd"`)
 }
 
 func TestStopEndsAResolutionInProgress(t *testing.T) {
+	mu.Lock()
+	prevLaunch := launch
+	mu.Unlock()
+	t.Cleanup(func() {
+		Wait()
+		mu.Lock()
+		launch = prevLaunch
+		mu.Unlock()
+	})
 	// Firn quitting while a startup file hangs must not leave the shell, or
 	// what it started, running.
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
