@@ -53,6 +53,7 @@ jest.mock('@codemirror/view', () => ({
   EditorView: {
     editable: { of: jest.fn(() => 'EDITABLE_FALSE') },
     updateListener: { of: (callback: (update: unknown) => void) => mockUpdateListenerOf(callback) },
+    domEventHandlers: () => 'EDIT_CATCH_UP',
     scrollIntoView: jest.fn(() => 'SCROLL_EFFECT'),
     lineWrapping: {},
   },
@@ -68,6 +69,7 @@ jest.mock('@codemirror/state', () => ({
   Annotation: { define: jest.fn(() => ({ of: jest.fn(() => 'EXTERNAL_DOC_UPDATE') })) },
   EditorState: { readOnly: { of: jest.fn(() => 'READONLY') } },
   RangeSet: { of: jest.fn() },
+  Prec: { highest: (extension: unknown) => extension },
   Transaction: { addToHistory: { of: jest.fn(() => 'NO_HISTORY') } },
   Compartment: class {
     private reconfigureMock = jest.fn((extension: unknown) => ({ __reconfigure: extension }));
@@ -422,6 +424,7 @@ describe('GitDiffView', () => {
     mockEditListener?.({
       docChanged: true,
       transactions: [],
+      startState: { doc: { toString: () => base.right.content } },
       state: { doc: { toString: () => fakeSideBDoc } },
     });
 
@@ -583,13 +586,13 @@ describe('GitDiffView', () => {
     // Left pane is the index snapshot: read-only.
     expect(config.a.extensions).toContain('EDITABLE_FALSE');
     expect(config.a.extensions).toContain('READONLY');
-    expect(config.a.extensions).not.toContain('EDIT_LISTENER');
+    expect(config.a.extensions).not.toContainEqual(['EDIT_CATCH_UP', 'EDIT_LISTENER']);
     // Right pane is the live working tree: editable, wired to persist edits,
     // with its own undo history (Cmd-Z), like the regular editor. It must also
     // carry the standard editing keymap: without an Enter binding the key
     // falls through to WebKit's contenteditable default, whose block insert
     // reads back as TWO newlines per press.
-    expect(config.b.extensions).toContain('EDIT_LISTENER');
+    expect(config.b.extensions).toContainEqual(['EDIT_CATCH_UP', 'EDIT_LISTENER']);
     expect(config.b.extensions).toContain('HISTORY');
     expect(config.b.extensions).toContainEqual(['DEFAULT_KEYS', 'INDENT_WITH_TAB']);
     expect(config.a.extensions).not.toContainEqual(['DEFAULT_KEYS', 'INDENT_WITH_TAB']);
@@ -676,7 +679,7 @@ describe('GitDiffView', () => {
     const config = mergeViewMock.mock.calls[0][0];
     expect(config.b.extensions).toContain('EDITABLE_FALSE');
     expect(config.b.extensions).toContain('READONLY');
-    expect(config.b.extensions).not.toContain('EDIT_LISTENER');
+    expect(config.b.extensions).not.toContainEqual(['EDIT_CATCH_UP', 'EDIT_LISTENER']);
     expect(config.b.extensions).not.toContain('HISTORY');
   });
 

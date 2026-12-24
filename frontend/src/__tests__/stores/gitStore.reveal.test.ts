@@ -7,7 +7,14 @@ import {
   filesRevealedSince,
   isEditorIntentCurrent,
 } from '../../utils/editorIntent';
-import { GitConflictState, GitFileAtRev, GitFileHunks, ReadFile } from '../../wails/bindings';
+import {
+  GitConflictState,
+  GitFileAtRev,
+  GitFileHunks,
+  ReadFile,
+  WriteFile,
+} from '../../wails/bindings';
+import { flushWorkingTreeEdit, queueWorkingTreeEdit } from '../../utils/fileWrites';
 import { CancellablePromise } from '../../wails/runtime';
 
 jest.mock('../../wails/bindings', () => ({
@@ -209,6 +216,110 @@ describe('openDiff reveal (#271 §6.3)', () => {
       await useGitStore.getState().refreshOpenDiff();
 
       expect(useGitStore.getState().diffSession?.right.content).toBe('refreshed');
+    });
+  });
+
+  // Typing in the diff's working-tree pane replaces the whole file with what the
+  // pane holds, so a pane left on older text erases what was saved since.
+  describe('a refresh that stepped aside for a click', () => {
+    const abs = '/repo/src/a.ts';
+    const save = (content: string) =>
+      useIDEStore.setState({
+        openFiles: [{ id: abs, name: 'a.ts', path: abs, content }] as never,
+        activeFileId: abs,
+      });
+    const shownText = () => useGitStore.getState().diffSession?.right.content;
+
+    /** The diff is open behind the file, which is then edited and saved. */
+    async function openThenSave() {
+      save('abc\n');
+      await useGitStore.getState().openDiff(change, 'unstaged');
+      useGitStore.getState().setEditorFocus('file');
+      save('important new line\nabc\n');
+    }
+
+    /** Clicks row, and picks the diff tab while git is still reading. */
+    async function clickThenPickDiffTab(row: GitFileChange, finish: 'loads' | 'fails') {
+      let settle!: () => void;
+      mockFileAtRev.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          settle = () =>
+            finish === 'loads'
+              ? resolve({ content: 'old', binary: false, truncated: false })
+              : reject(new Error('git failed'));
+        }) as never
+      );
+      const open = useGitStore.getState().openDiff(row, 'unstaged');
+      beginEditorIntent();
+      useGitStore.getState().setEditorFocus('diff');
+      await useGitStore.getState().refreshOpenDiff();
+      settle();
+      await open;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    it('runs once the dropped click is done', async () => {
+      await openThenSave();
+      await clickThenPickDiffTab(change, 'loads');
+      expect(shownText()).toBe('important new line\nabc\n');
+      expect(useGitStore.getState().diffFocused).toBe(true);
+    });
+
+    it('runs when the click was on another file', async () => {
+      await openThenSave();
+      await clickThenPickDiffTab({ ...change, path: 'src/b.ts' }, 'loads');
+      expect(useGitStore.getState().diffSession?.path).toBe('src/a.ts');
+      expect(shownText()).toBe('important new line\nabc\n');
+    });
+
+    it('runs when the click fails', async () => {
+      await openThenSave();
+      await clickThenPickDiffTab(change, 'fails');
+      expect(shownText()).toBe('important new line\nabc\n');
+    });
+
+    it('reads an edit made in the diff that is not on disk yet', async () => {
+      (WriteFile as jest.Mock).mockResolvedValue(undefined);
+      await useGitStore.getState().openDiff(change, 'unstaged');
+      queueWorkingTreeEdit({
+        absPath: abs,
+        displayPath: 'src/a.ts',
+        content: 'typed',
+        encoding: 'utf-8',
+        lineEndings: 'LF',
+      });
+      await clickThenPickDiffTab({ ...change, path: 'src/b.ts' }, 'loads');
+      expect(shownText()).toBe('typed');
+      await flushWorkingTreeEdit(abs);
+    });
+
+    it('runs again when a second click cut it off', async () => {
+      await openThenSave();
+      useGitStore.getState().setEditorFocus('diff');
+      const reads: Array<() => void> = [];
+      const slowRead = () =>
+        mockFileAtRev.mockReturnValueOnce(
+          new Promise((resolve) => {
+            reads.push(() => resolve({ content: 'old', binary: false, truncated: false }));
+          }) as never
+        );
+      slowRead();
+      const refresh = useGitStore.getState().refreshOpenDiff();
+      slowRead();
+      const click = useGitStore.getState().openDiff({ ...change, path: 'src/c.ts' }, 'unstaged');
+      // The diff stays in view, so picking its tab again asks for no refresh.
+      beginEditorIntent();
+      reads.forEach((finish) => finish());
+      await Promise.all([refresh, click]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(useGitStore.getState().diffSession?.path).toBe('src/a.ts');
+      expect(shownText()).toBe('important new line\nabc\n');
+    });
+
+    it('does not read again when no refresh stepped aside', async () => {
+      await useGitStore.getState().openDiff(change, 'unstaged');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(mockFileAtRev).toHaveBeenCalledTimes(1);
     });
   });
 

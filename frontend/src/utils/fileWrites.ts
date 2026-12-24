@@ -182,6 +182,16 @@ function openFileFor(path: string) {
   return useIDEStore.getState().openFiles.find((f) => pathsReferToSameFile(f.path, path));
 }
 
+/** The text of path's open editor buffer, or undefined when it is not open. */
+export function openBufferText(path: string): string | undefined {
+  return openFileFor(path)?.content;
+}
+
+/** A diff edit to path that has not reached the disk yet. */
+export function pendingWorkingTreeEdit(path: string): Readonly<WorkingTreeEdit> | undefined {
+  return pendingWorkingTreeEdits.get(normalizePathForComparison(path));
+}
+
 export function queueWorkingTreeEdit(edit: WorkingTreeEdit): void {
   const key = normalizePathForComparison(edit.absPath);
   const openFile = openFileFor(edit.absPath);
