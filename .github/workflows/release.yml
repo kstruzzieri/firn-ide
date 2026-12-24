@@ -22,17 +22,17 @@ jobs:
         arch: [amd64, arm64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
           cache-dependency-path: go.sum
@@ -57,7 +57,7 @@ jobs:
           zip -r "Firn-macos-${BUILD_ARCH}.zip" Firn.app
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Firn-macos-${{ matrix.arch }}
           path: bin/Firn-macos-${{ matrix.arch }}.zip
@@ -69,17 +69,17 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
           cache-dependency-path: go.sum
@@ -110,7 +110,7 @@ jobs:
           tar -czvf Firn-linux-amd64.tar.gz firn
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Firn-linux-amd64
           path: bin/Firn-linux-amd64.tar.gz
@@ -120,17 +120,17 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
           cache-dependency-path: go.sum
@@ -149,7 +149,7 @@ jobs:
         run: Compress-Archive -Path bin/firn.exe -DestinationPath bin/Firn-windows-amd64.zip
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Firn-windows-amd64
           path: bin/Firn-windows-amd64.zip
@@ -159,12 +159,12 @@ jobs:
     needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -183,7 +183,7 @@ jobs:
         run: test "$(wc -l < SHA256SUMS)" -eq 4
 
       - name: Upload release bundle (dry-run inspection)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundle
           path: |
@@ -198,13 +198,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Includes the release-bundle artifact `verify` uploaded, so the notes
       # and checksums published below are the exact bytes `verify` gated --
       # regenerating them here would publish artefacts no job ever checked.
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -215,7 +215,7 @@ jobs:
         run: test "$(wc -l < artifacts/release-bundle/SHA256SUMS)" -eq 4
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: artifacts/release-bundle/changelog.md
           files: |

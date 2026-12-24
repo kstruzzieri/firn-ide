@@ -205,9 +205,9 @@ describe('CI Workflow', () => {
     }
   });
 
-  // #372: setup-go@v5 reads only the `go` directive, so without a `toolchain`
-  // line every build used that directive's bare release (go1.25.0, v0.12.0
-  // included). The `toolchain` line is what makes Go switch to a patched
+  // #372: setup-go installs the release the `toolchain` line names, and falls
+  // back to the `go` directive's bare release without one (go1.25.0, v0.12.0
+  // included). The `toolchain` line is what puts every build on a patched
   // release, so it must name a later release than the `go` directive.
   it('should build with a toolchain later than the go directive', () => {
     const goMod = readFileSync(resolve(rootDir, 'go.mod'), 'utf-8');
@@ -231,13 +231,12 @@ describe('CI Workflow', () => {
   // govulncheck can. It scans a build rather than the source: Wails calls
   // bound methods through reflection, which a source scan cannot follow, so
   // code the frontend reaches only through a binding would go unscanned. The
-  // build uses the release tags, so the scan sees what ships. `go install m@v`
-  // picks a Go at least as new as both m's `go` line and the toolchain line of
-  // the go.mod in the directory it runs in, so the install runs at the
-  // repository root, and from a pinned release, so a new govulncheck cannot
-  // change the result unannounced. Only the text output exits non-zero on
-  // findings, and no condition, trigger change or continue-on-error may skip
-  // the scan or let the job pass with findings.
+  // build uses the release tags, so the scan sees what ships. The install uses
+  // the Go setup-go took from go.mod, the one that built the app, and a pinned
+  // release, so a new govulncheck cannot change the result unannounced. Only
+  // the text output exits non-zero on findings, and no condition, trigger
+  // change or continue-on-error may skip the scan or let the job pass with
+  // findings.
   it('should scan a release-tagged build with a pinned govulncheck', () => {
     const content = readFileSync(resolve(workflowsDir, 'govulncheck.yml'), 'utf-8');
     type Step = {

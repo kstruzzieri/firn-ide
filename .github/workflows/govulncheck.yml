@@ -38,17 +38,17 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: 'go.mod'
           cache-dependency-path: go.sum
@@ -70,11 +70,11 @@ jobs:
       - name: Build app
         run: go build -tags production,gtk3 -o "$RUNNER_TEMP/firn" .
 
-      # Runs at the repository root on purpose: `go install m@v` picks a Go at
-      # least as new as both m's own `go` line (x/vuln v1.8.0 says 1.26.0) and
-      # the toolchain line of the go.mod it runs beside, so govulncheck is never
-      # older than the Go that built the app. Pinned so a new release cannot
-      # change the result unannounced.
+      # setup-go installs go.mod's toolchain release and sets
+      # GOTOOLCHAIN=local, so govulncheck is built with the Go that built the
+      # app. A release that needs a newer Go (x/vuln v1.8.0 says 1.26.0) fails
+      # to install instead of switching. Pinned so a new release cannot change
+      # the result unannounced.
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
