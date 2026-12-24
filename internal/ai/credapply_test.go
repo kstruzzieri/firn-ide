@@ -78,7 +78,8 @@ func TestApplyStoresKeyAndSavesEmptyFileKey(t *testing.T) {
 		t.Fatalf("provider b = %+v, want store/available", prov)
 	}
 
-	// StartTurn authenticates using the cached key with fake.getCalls == 1 (read-back Get only).
+	// StartTurn authenticates using the cached key: Apply made the only two Gets,
+	// the look for another configuration's key and the read-back.
 	turnReq := TurnRequest{Identity: runIdentityFor(id, "project"), Message: "hi"}
 	adm, err := h.svc.StartTurn(context.Background(), turnReq)
 	if err != nil {
@@ -98,8 +99,8 @@ func TestApplyStoresKeyAndSavesEmptyFileKey(t *testing.T) {
 	assertChatReply(t, h.rec, turnReq.Identity.RunID)
 
 	_, getCalls, _, _ := h.credStore.counts()
-	if getCalls != 1 {
-		t.Fatalf("fake.getCalls = %d, want 1 (read-back Get only)", getCalls)
+	if getCalls != 2 {
+		t.Fatalf("fake.getCalls = %d, want 2 (before and after the save)", getCalls)
 	}
 }
 
@@ -337,7 +338,11 @@ func TestApplyPartialWhenSecondOpFails(t *testing.T) {
 func TestApplyReadBackMismatchAbortsSave(t *testing.T) {
 	h := newApplyHarness(t, credApplyConfigJSON("http://127.0.0.1:11434"))
 	before, _ := os.ReadFile(h.path)
+	reads := 0
 	h.credStore.getFn = func(ctx context.Context, account string) (string, error) {
+		if reads++; reads == 1 {
+			return "", ErrCredentialNotFound // nothing stored before the save
+		}
 		return "sk-wrong-readback", nil
 	}
 
@@ -973,6 +978,72 @@ func TestMigratePreexistingStoreKey(t *testing.T) {
 			}
 			if !bytes.Equal(before, h.targetBytes(t)) {
 				t.Fatal("file changed after the migration was refused")
+			}
+		})
+	}
+}
+
+// The store keeps one key per provider name and endpoint, shared by every
+// configuration that uses both. A typed key may replace it only when the applied
+// configuration already reads it: only then has Settings shown it.
+func TestTypedKeyKeepsAKeyThisConfigurationDoesNotRead(t *testing.T) {
+	endpoint, moved := "http://127.0.0.1:11434", "http://127.0.0.1:11435"
+	keyless := strings.Replace(credApplyConfigJSON(endpoint), `, "api_key": "old-file-key"`, "", 1)
+	if keyless == credApplyConfigJSON(endpoint) {
+		t.Fatal("the fixture has no file key to remove")
+	}
+	format := "openai-compat"
+	add := Change{Kind: changeKindProviderAdd, Name: "c", Endpoint: &endpoint, APIFormat: &format}
+	for _, tc := range []struct {
+		name, config, provider, endpoint string
+		changes                          []Change
+		stored                           string
+		readErr                          error
+		code                             string
+	}{
+		{name: "file key hides another key", config: credApplyConfigJSON(endpoint), provider: "b", endpoint: endpoint, stored: "other-key", code: codeKeySetConflict},
+		{name: "added provider", config: keyless, provider: "c", endpoint: endpoint, changes: []Change{add}, stored: "other-key", code: codeKeySetConflict},
+		{name: "changed endpoint", config: keyless, provider: "b", endpoint: moved, changes: []Change{{Kind: changeKindProviderUpdate, Name: "b", Endpoint: &moved}}, stored: "other-key", code: codeKeySetConflict},
+		{name: "store locked", config: credApplyConfigJSON(endpoint), provider: "b", endpoint: endpoint, stored: "other-key", readErr: ErrCredentialStoreLocked, code: codeCredentialStoreFailed},
+		{name: "same key", config: credApplyConfigJSON(endpoint), provider: "b", endpoint: endpoint, stored: "typed-key"},
+		{name: "nothing stored", config: credApplyConfigJSON(endpoint), provider: "b", endpoint: endpoint},
+		{name: "own stored key", config: keyless, provider: "b", endpoint: endpoint, stored: "other-key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newApplyHarness(t, tc.config)
+			account, _ := credentialAccountForURL(tc.provider, tc.endpoint)
+			if tc.stored != "" {
+				h.credStore.items[account] = tc.stored
+			}
+			h.credStore.defaultGetErr = tc.readErr
+			before := h.targetBytes(t)
+			req := h.request(t, append(tc.changes, Change{Kind: changeKindProviderKeySet, Name: tc.provider})...)
+			req.Keys = map[string]string{tc.provider: "typed-key"}
+			req.KeyDestination = keyDestinationStore
+
+			res, err := h.svc.ApplySettings(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateSettingsApplyResult(res); err != nil {
+				t.Fatal(err)
+			}
+			stored, _ := h.credStore.getItem(account)
+			if tc.code == "" {
+				if res.Status != "applied" || stored != "typed-key" {
+					t.Fatalf("result %s with diagnostics %v; typed key stored: %v", res.Status, res.Diagnostics, stored == "typed-key")
+				}
+				return
+			}
+			expected := Diagnostic{Code: tc.code, SubjectKind: "provider", SubjectName: tc.provider, Blocking: true}
+			if res.Status != "diagnostics" || res.CredentialOutcome != credentialOutcomeUnchanged || !slices.Equal(res.Diagnostics, []Diagnostic{expected}) {
+				t.Fatalf("result %s/%s with diagnostics %v, want %v", res.Status, res.CredentialOutcome, res.Diagnostics, expected)
+			}
+			if stored != tc.stored {
+				t.Error("the other configuration's key was replaced")
+			}
+			if !bytes.Equal(before, h.targetBytes(t)) {
+				t.Error("models.json changed after the refusal")
 			}
 		})
 	}

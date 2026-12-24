@@ -1306,6 +1306,10 @@ type storeOp struct {
 	Provider string
 	Account  string
 	Secret   string // set or migrate
+	// KeepOther refuses to replace a different key already in Account. The store
+	// keeps one key per provider name and endpoint, whatever configuration uses
+	// it, so a key this configuration does not read may be another one's.
+	KeepOther bool
 }
 
 func keyDestinationFor(state string) string {
@@ -1855,6 +1859,23 @@ func sameSelectorFields(a, b Change) bool {
 // unbind and guarded role removal -> provider removal.
 // ---------------------------------------------------------------------------
 
+// readsStoredKey reports whether the applied configuration takes name's key from
+// account, so Settings has shown that key as this provider's.
+func readsStoredKey(req SettingsApplyRequest, store storeDecision, base *config.Config, name, account string) bool {
+	if req.Source.Kind != applySourceApplied || store.WorkingDirectory {
+		return false
+	}
+	if kind := store.Authored[name].Kind; kind == authoredKeyFile || kind == authoredKeyEnv {
+		return false
+	}
+	prior, ok := base.Providers[name]
+	if !ok {
+		return false
+	}
+	acct, ok := credentialAccountForURL(name, prior.BaseURL)
+	return ok && acct == account
+}
+
 func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed map[string]bool, gates *applyGates, store storeDecision, ops *[]storeOp) *SettingsApplyResult {
 	base := doc.Config() // pre-mutation view: classification only
 	plans, result := planRouteChanges(base, req.Changes, consumed, gates)
@@ -1926,10 +1947,11 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
-				Kind:     storeOpSet,
-				Provider: change.Name,
-				Account:  acct,
-				Secret:   val,
+				Kind:      storeOpSet,
+				Provider:  change.Name,
+				Account:   acct,
+				Secret:    val,
+				KeepOther: !readsStoredKey(req, store, base, change.Name, acct),
 			})
 		}
 	}
@@ -2004,10 +2026,11 @@ func applyStagedChanges(doc *config.Document, req SettingsApplyRequest, consumed
 		}
 		if ops != nil {
 			*ops = append(*ops, storeOp{
-				Kind:     storeOpMigrate,
-				Provider: change.Name,
-				Account:  acct,
-				Secret:   priorProv.APIKey,
+				Kind:      storeOpMigrate,
+				Provider:  change.Name,
+				Account:   acct,
+				Secret:    priorProv.APIKey,
+				KeepOther: true,
 			})
 		}
 	}

@@ -1386,6 +1386,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         if (result.diagnostics.some((d) => d.code === 'key_migration_conflict')) {
           return `${sNameCap} made some of the other key changes. models.json is unchanged. Undo the conflicting move before applying the remaining changes.`;
         }
+        if (result.diagnostics.some((d) => d.code === 'key_set_conflict')) {
+          return `${sNameCap} made some of the other key changes. models.json is unchanged. Undo every change to the provider with the conflict before applying the remaining changes.`;
+        }
         return `${sNameCap} made some of the key changes before it stopped; models.json was not changed. Apply again to finish.`;
       }
       // Never "open Settings again": closing Settings discards the kept keys. Nor

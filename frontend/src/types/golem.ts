@@ -679,7 +679,8 @@ export type SettingsDiagnosticCode =
   | 'key_destination_changed'
   | 'key_working_directory_refused'
   | 'credential_store_failed'
-  | 'key_migration_conflict';
+  | 'key_migration_conflict'
+  | 'key_set_conflict';
 export type CapabilityName =
   | 'chat'
   | 'generate'
@@ -1049,6 +1050,7 @@ const DIAGNOSTIC_CODES: readonly SettingsDiagnosticCode[] = [
   'key_working_directory_refused',
   'credential_store_failed',
   'key_migration_conflict',
+  'key_set_conflict',
 ];
 export const CAPABILITY_NAMES: readonly CapabilityName[] = [
   'chat',
