@@ -1609,6 +1609,36 @@ describe('a pipeline edited after a run', () => {
     render(<RunProfiles />);
     expect(screen.getByRole('option', { name: /^Ship/ })).toHaveTextContent('step 1/1 · Build');
   });
+
+  it('moves focus to the row when a focused step summary disappears after the run ends', () => {
+    ran('running');
+    render(<RunProfiles />);
+    const summaryButton = screen.getByRole('button', { name: /step 1\/1 · Build/ });
+    summaryButton.focus();
+    expect(summaryButton).toHaveFocus();
+
+    act(() => ran('success'));
+
+    const row = screen.getByRole('option', { name: 'Ship, passed' });
+    expect(row).toHaveTextContent('2 steps');
+    expect(row).toHaveFocus();
+
+    fireEvent.keyDown(row, { key: 'ArrowDown' });
+    expect(screen.getByRole('option', { name: 'Test' })).toHaveFocus();
+  });
+
+  it('leaves focus elsewhere alone when the step summary disappears after the run ends', () => {
+    ran('running');
+    render(<RunProfiles />);
+    const filter = screen.getByRole('searchbox');
+    filter.focus();
+    expect(filter).toHaveFocus();
+
+    act(() => ran('success'));
+
+    expect(screen.getByRole('option', { name: 'Ship, passed' })).toHaveTextContent('2 steps');
+    expect(filter).toHaveFocus();
+  });
 });
 
 describe('reaching the rows with Tab', () => {

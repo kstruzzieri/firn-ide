@@ -1,4 +1,12 @@
-import { useRef, useState, type ChangeEvent, type MouseEvent, type Ref } from 'react';
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+  type Ref,
+} from 'react';
 import { RunStateGlyph } from '../RunOutput/RunStateGlyph';
 import {
   ChevronDownIcon,
@@ -105,8 +113,49 @@ export function RunProfileRow({
       s.stopRequestTimestamps[runOutput?.runInstanceId ?? ''] ?? s.stopRequestTimestamps[profile.id]
   );
 
+  const rowNodeRef = useRef<HTMLDivElement | null>(null);
+  const restoreRowFocus = useRef(false);
   const targetBeforeClick = useRef<string | null>(null);
   const [compoundExpanded, setCompoundExpanded] = useState(false);
+
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      rowNodeRef.current = node;
+      if (!node) return;
+      if (typeof ref === 'function') {
+        const cleanup = ref(node);
+        return () => {
+          rowNodeRef.current = null;
+          if (typeof cleanup === 'function') cleanup();
+          else ref(null);
+        };
+      }
+      if (ref) ref.current = node;
+      return () => {
+        rowNodeRef.current = null;
+        if (ref) ref.current = null;
+      };
+    },
+    [ref]
+  );
+
+  // Transient subtitle buttons (e.g. a pipeline's step summary discarded after
+  // an edit) unmount while the row stays mounted. Capture focus before removal
+  // so it falls back to the row instead of <body>.
+  const registerSubtitleButton = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node.contains(document.activeElement)) restoreRowFocus.current = true;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoreRowFocus.current) return;
+    restoreRowFocus.current = false;
+    if (!document.activeElement || document.activeElement === document.body) {
+      rowNodeRef.current?.focus({ preventScroll: true });
+    }
+  });
 
   const isRunningOrStopping = visualState === 'running' || visualState === 'stopping';
   const elapsed = useElapsedTimer(isRunningOrStopping ? startTs : undefined, 1000);
@@ -199,6 +248,7 @@ export function RunProfileRow({
     if (failRef) {
       return (
         <button
+          ref={registerSubtitleButton}
           type="button"
           className={styles.subLink}
           onClick={handleJumpToFailure}
@@ -214,6 +264,7 @@ export function RunProfileRow({
       if (hasSteps) {
         return (
           <button
+            ref={registerSubtitleButton}
             type="button"
             className={`${styles.subLink} ${styles.subLinkMuted}`}
             onClick={(e) => {
@@ -232,6 +283,7 @@ export function RunProfileRow({
     if (loopback) {
       return (
         <button
+          ref={registerSubtitleButton}
           type="button"
           className={styles.portLink}
           onClick={handleOpenLoopback}
@@ -267,7 +319,7 @@ export function RunProfileRow({
 
   return (
     <div
-      ref={ref}
+      ref={setRowRef}
       className={rowClasses}
       data-profile-row={profile.id}
       data-selected-target={isSelectedTarget ? 'true' : undefined}
