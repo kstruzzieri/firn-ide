@@ -671,6 +671,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   a save that fails partway can leave the file empty or cut short. The text stays
   in the tab while it is open, but if the save made by closing the tab fails, the
   edits are lost. The editor also saves a Latin-1 file as UTF-8 (#676).
+- In the merge view, choices you have made but not yet written are lost without a
+  warning if you open another folder or quit Firn; the conflicted file itself is
+  not changed. If writing the file fails, Firn shows the error but drops the
+  choices too (#807).
 - A tab that reloads after its file changed on disk keeps the old file's encoding
   and line endings for the next save, and shows a file replaced by binary data
   as editable text (#674).
