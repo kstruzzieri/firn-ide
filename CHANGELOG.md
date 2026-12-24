@@ -39,9 +39,11 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 
 - When a provider refuses a Golem request, the chat shows its name and the
   status code. It suggests a possible cause for a missing model or a request
-  that offered tools. Open model settings shows the failed model's details.
-  On the turn you can retry, Try another model opens the picker. Choosing a
-  model leaves the message unsent until you press Retry. (#497)
+  that offered tools. Open model settings shows the failed model's details. On
+  the turn you can retry, Try another model opens the picker. Choosing a model
+  leaves the message unsent until you press Retry. Neither button appears when
+  the provider answers 401, 403 or 429, as it does for a rejected key or when it
+  is too busy. (#497)
 
 - Golem's chat explains more failed runs. For common causes it names the
   provider and model and says what went wrong: a missing or rejected key, a
@@ -135,9 +137,15 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   where each key comes from, and can move a file key into the credential store.
   On macOS, open Golem settings to load a stored key for the active local model.
   Keyless local chat starts without an unlock dialog. Configurations that use
-  the same provider name and endpoint share one stored key. When you enter a key
-  and the store already holds a different one your configuration was not using,
-  Firn keeps the stored key and says how to replace it. (#435)
+  the same provider name and endpoint share one stored key, so deleting it in
+  one removes it from the others. Clearing a key in `models.json` makes Golem
+  use the stored key, if there is one, unless Firn found that file in the folder
+  it was started from. When you enter a key and the store already holds a
+  different one your configuration was not using, Firn keeps the stored key and
+  says how to replace it. The golem command-line tool cannot read stored keys
+  yet, so a configuration you share with it loses a key you move. Firn no longer
+  adds keys to a `models.json` it found in the folder it was started from; point
+  `GO_LLM_CONFIG` at that file to store keys for it. (#435)
 
 - Golem settings now say where each model's capability answers come from: your
   `capabilities` list, a check the golem CLI saved, a run, what the provider
@@ -164,9 +172,11 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 
 - In Golem settings, changing a route's model says when a price or a quality
   context ceiling written into `models.json` by hand for the current model will
-  not be copied to the one you pick. Nothing is asked: the notice is there so
-  it is not a surprise. An edit that keeps the same provider and model keeps
-  both. (#480)
+  not be copied to the one you pick. Nothing is asked: the notice is there so it
+  is not a surprise. An edit that keeps the same provider and model keeps both.
+  A configuration now fails to load when a price lacks its input or output part,
+  or when two roles give the same provider's model different prices or ceilings;
+  the message names one of the roles. (#480)
 
 - In Golem's Providers settings, Done on a provider you are editing now closes
   the editor as well as staging the change, and keyboard focus returns to that
@@ -313,9 +323,11 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   links to an endless device, is very large or is a named pipe. ripgrep used to
   take gigabytes of memory or run until the search timed out. Firn now reads
   ignore files itself, leaves out one it cannot use and searches the rest of the
-  folder as usual. A `.gitignore` that links outside the opened folder no longer
-  hides files in search, as in the file tree, and neither does a `.gitignore`
-  above the repository, as in Git. (#741)
+  folder as usual. One search takes at most 512 KiB or 20,000 lines of ignore
+  rules; a file that would pass that is left out too, so results can then
+  include files it ignores. A `.gitignore` that links outside the opened folder
+  no longer hides files in search, as in the file tree, and neither does a
+  `.gitignore` above the repository, as in Git. (#741)
 
 - Jumps inside the editor, such as opening a search result or going to a
   definition, now land at once instead of gliding there. Switching back to a
@@ -386,11 +398,11 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 
 - On macOS the integrated terminal starts zsh, and other shells, as a login
   shell, as Terminal.app does, so `/etc/zprofile` and `~/.zprofile`, where
-  Homebrew's installer writes its line, are read; bash reads what a login
-  bash reads, `/etc/profile` and `~/.bash_profile`. zsh now reads every
-  startup file from your own directory, as a plain zsh does: a `ZDOTDIR` set
-  in `~/.zshenv` is honoured, `.zprofile` and `.zlogin` load, and a
-  `setopt NO_UNSET` no longer turns off the command bars. On Linux the
+  Homebrew's installer writes its line, are read. bash itself is not a login
+  shell there, but reads what one reads, `/etc/profile` and `~/.bash_profile`.
+  zsh now reads every startup file from your own directory, as a plain zsh does:
+  a `ZDOTDIR` set in `~/.zshenv` is honoured, `.zprofile` and `.zlogin` load,
+  and a `setopt NO_UNSET` no longer turns off the command bars. On Linux the
   terminal's shell is not a login shell, as before. (#562)
 
 - Integrated terminals get a UTF-8 `LANG` when you have not set one
@@ -524,10 +536,12 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   another, and can stop everything running there, also runs the filter hides.
   While a single profile runs, its row links to the local address and port that
   its recent output names, if any; after a failure the row links to a file and
-  line found there. Pipeline rows have no such links. Press `/`
-  to filter the list. On a row, Up and Down move through the list, Right opens
-  the details, and Enter runs, restarts or stops the profile. A screen reader
-  hears whether it is running, passed, failed or stopped with its name. (#714, #716)
+  line found there. Pipeline rows have no such links. Press `/` to filter the
+  list. On a row, Up and Down move through the list, Right opens the details,
+  and Enter runs, restarts or stops the profile. A screen reader hears whether
+  it is running, passed, failed or stopped with its name. A single profile no
+  longer shows its estimated time left, though running profiles are still sorted
+  by it. (#714, #716)
 
 - Each run profile has a detail view, opened from the arrow at the end of its
   row or with the Right arrow key. It shows the profile's configuration,
@@ -536,8 +550,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   open in the Output panel. It can also set the profile that Cmd+R runs (Ctrl+R
   on Linux and Windows). After a failed run, Ask Golem to diagnose adds a
   question about the failure to the message box of the Golem chat open for this
-  workspace, without sending it. When Golem is in its own window, the question
-  is copied for you to paste there. (#714, #716)
+  workspace, without sending it. The question can hold the profile's command,
+  its working directory and its last lines of output, so check it for secrets
+  before you send it. When Golem is in its own window, the whole question is
+  copied to the clipboard for you to paste there. (#714, #716)
 
 - Pipelines can be built in the run profile form. Set **Profile type** to
   Pipeline, then add, order and remove the steps; Firn runs them one after
@@ -604,7 +620,9 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - API keys added in Golem settings are stored in the system credential store
   (Keychain, Credential Manager, Secret Service) instead of `models.json`. On
   Linux without a Secret Service, Settings warns that a key will be saved in
-  `models.json` before it is. (#435)
+  `models.json` before it is. A key that contains a `${NAME}` reference always
+  stays in `models.json`, with any text around the reference in plain text;
+  Settings warns about that too. (#435)
 
 - Firn keeps a workspace's saved run profiles and last-run times inside the
   workspace. It refuses a `.firn` folder, a detected workspace folder, or a
@@ -667,6 +685,11 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - Moving a run profile to another workspace can lose it if the save fails and
   putting it back fails too, and only the first error is shown (#679).
 - Two copies of Firn open on one folder erase each other's last-run times (#681).
+- A failed pipeline reads "exit 0" in its details, and Ask Golem to diagnose
+  repeats that and leaves out the output. After you edit a profile, Ask Golem
+  shows the new command with the old failure until you run it again.
+- After a restart, a run profile's row does not show how its last run ended. The
+  run history in its details does.
 - When the type of the folder you open changes, such as when React is added to a
   Node project, reopening it takes the run profiles detected at its root out of
   the Working Set, lists the ones you pinned twice, and stops pipelines that use
@@ -675,6 +698,9 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   a stalled network or cloud mount, Firn stops saving the session's open
   tabs, cursor positions and layout, without saying so; saving a file still
   works (#393).
+- When a file you edited changes on disk twice while its tab is hidden, as with
+  `git stash` and then `git stash pop`, Undo in that tab can garble the line
+  that changed.
 - Closing a tab right after you scroll it can bring the file back at its place
   before that last scroll (#782).
 - On macOS, a new file can be missing from the file tree when a program creates it
@@ -711,6 +737,18 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   a provider with the same name as one you have staged, the two rows open and
   close together. Cancel or Done on either also drops what you had typed but not
   staged in the other (#653).
+- Golem keeps every chat in memory until Firn quits, up to 16 MiB in all and 2
+  MiB for one chat. Past either limit a turn ends with "The Golem run failed."
+  and Golem does not remember it, even when its reply stays on screen. New chat
+  gets past the limit for one chat, but only restarting Firn, which ends every
+  chat, frees the rest.
+- When a Golem reply fails after you have moved to another chat in the same
+  workspace, nothing says so until you go back to that chat.
+- A message queued in a Golem chat cannot be removed while its folder is closed,
+  and Golem sends it when you return to that folder and workspace.
+- In Golem Configuration, an embedding model that go-llm's catalog does not list
+  can be added by name to a saved OpenAI-compatible provider but not chosen,
+  because Firn cannot check it. Set it up in `models.json` instead.
 - When Golem is collapsed, its strip shows no mark after a failed run, while the
   status bar says Attention (#749).
 - Some run states look too alike: the Run button after a failed and a stopped run
