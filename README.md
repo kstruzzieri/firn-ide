@@ -26,7 +26,7 @@ Modern monorepos contain frontend (React/TypeScript), backend services (Python, 
 
 **Firn takes a different approach:** One repo, multiple focused workspaces.
 
-Each workspace has independent layout state, scoped language servers (only the active workspace runs LSP), and workspace-specific Run Profiles. Switching workspaces is instant—like changing perspectives, not opening a new app.
+Each workspace has its own Run Profiles and Golem chats, and Firn starts a language server for a project only when you open one of its files. Switching workspaces is instant—like changing perspectives, not opening a new app.
 
 ## Install
 
@@ -129,7 +129,7 @@ mutating edits (#261).
 │  │                 │   bindings   │                         │   │
 │  │  • File System  │              │  • CodeMirror 6 Editor  │   │
 │  │  • FS Watcher   │              │  • Zustand State        │   │
-│  │  • Run Profiles │              │  • Run Profile Cards    │   │
+│  │  • Run Profiles │              │  • Run Profiles Panel   │   │
 │  │  • Run History  │              │  • Run Output Views     │   │
 │  │  • PTY Terminal │              │  • Panel System         │   │
 │  │  • Workspace    │              │  • LSP Editor UX        │   │
@@ -157,7 +157,7 @@ mutating edits (#261).
 | State | Zustand |
 | Editor | CodeMirror 6 |
 | File Watching | fsnotify with debounce |
-| Language Intelligence | LSP per active workspace |
+| Language Intelligence | LSP servers per project, started when you open a file |
 | Search | ripgrep workspace search + CodeMirror in-file search |
 | Golem chat | Center island in the main window, or a second native window |
 
@@ -175,10 +175,10 @@ relay and waits for the main window to admit or refuse each one. During a
 handoff neither window accepts input, and composer text is carried over with the
 transfer rather than re-derived.
 
-Whether the chat is docked, and where the undocked window last sat, are the only
-machine-scoped preferences Firn keeps: they live in `~/.firn/app.json` as a mode
-and a bounds rectangle. No transcript, draft or consent decision is written
-there — those stay with the repository-scoped Golem state.
+Whether the chat is docked, and where the undocked window last sat, live in
+`~/.firn/app.json` as a mode and a bounds rectangle, beside the same two values
+for the terminal's window. No transcript, draft or consent decision is written
+there.
 
 ### Performance Targets
 
@@ -195,7 +195,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] Layered package structure (domain, application, infrastructure, interfaces)
 - [x] `ReadDirectory` — recursive directory listing with file metadata
 - [x] `ReadFile` — content reading with automatic encoding detection (UTF-8, UTF-16, Latin-1)
-- [x] `WriteFile` — content writing with encoding preservation
+- [x] `WriteFile` — content writing that keeps UTF-8 and UTF-16 encodings (a Latin-1 file is saved as UTF-8, #676)
 - [x] File system watcher — real-time external change detection with debounced events
 - [x] Workspace store — open folder, persistence, recent projects
 - [x] LSP client foundation — JSON-RPC framing, stdio transport, lifecycle, crash recovery, diagnostics/status events
@@ -207,12 +207,10 @@ there — those stay with the repository-scoped Golem state.
 - [x] Real-time output streaming with line assembly and FIFO truncation
 - [x] Pin/unpin profiles (promote detected to saved, demote back)
 - [x] Run history tracking (last 50 runs per profile with pass/fail/duration)
-- [x] Waveform activity visualization (output rate per 500ms interval)
-- [x] Status badges (RUNNING, PASSED, FAILED, READY, STOPPING, STOPPED)
-- [x] Auto-expand cards for active states, auto-collapse on completion
-- [x] Purpose-built expanded panels per state (activity graph, output preview, stats, error detail, SIGTERM progress)
-- [x] Predicted completion ETA with median-based estimation and running card sort
-- [x] Failed-state attention pulse animation
+- [x] Compact two-line rows with a still state icon, a filter (`/`) and full keyboard control, and links to a running profile's local address or a failure's file and line
+- [x] Detail view per profile — configuration, pipeline stages, environment variants, recent output, run history, a comparison of the last two runs, and Ask Golem to diagnose after a failure
+- [x] Pipeline builder in the profile form — add, order and remove steps
+- [x] Running profiles sorted by estimated time left, from the median of earlier successful runs
 - [x] Reactive re-detection on config file changes via file watcher
 - [x] Workspace-owned detection and identity — each profile owns a workspace, with workspace-scoped IDs and a per-workspace `.firn/run-profiles.json`
 - [x] Four-section working set (Working Set / Pinned / Recent / Detected) with per-workspace adoption and Workspace/Project views
@@ -244,7 +242,7 @@ there — those stay with the repository-scoped Golem state.
 - [x] Hover tooltips and go-to-definition (`F12`, Cmd/Ctrl-click)
 - [x] Current-file Structure view built from document symbols
 - [x] Shared registry entries for Go (`gopls`) and Python (`pyright-langserver`)
-- [x] Managed server provisioning — pinned `basedpyright`, `gopls`, `typescript-language-server`, and `rust-analyzer` installed under `~/.firn`, with interpreter wiring and offline/retry setup guidance (active workspace only; never mutates global env/PATH)
+- [x] Managed server provisioning — pinned `basedpyright`, `gopls`, `typescript-language-server`, and `rust-analyzer` installed under `~/.firn`, with interpreter wiring and offline/retry setup guidance (only for the folder you have open; never mutates global env/PATH)
 
 **Search**
 - [x] Workspace-wide ripgrep search with regex, case, and whole-word options
@@ -290,7 +288,7 @@ there — those stay with the repository-scoped Golem state.
 **AI (Golem)**
 - [x] Workspace chat panel (#226 phase 1) — read-only assistant on the embedded `go-llm` runtime, scoped to the bound repository with a sensitive-path floor, consent-gated remote egress with durable per-destination approval, streamed conversations that survive workspace switches, and a persistent status-bar segment (`Cmd/Ctrl+Shift+I`)
 - [x] Git commit messages on the embedded `go-llm` runtime (#165) — the CLI shell-out is gone
-- [x] Configuration workspace (#263 Phase 1 and slices A, B and C) — models, roles, profiles and provider destinations as a complete projection with typed diagnostics, applied through transactional writes that never leave settings half-written, with project keys write-only so a stored secret never reads back; named configuration profiles and a layout that works in narrow panes (a grouped source picker, subgrid tables, rows marked by how a staged change reaches them, and a staged-changes bar whose capability and Think deltas print in the rows' amber-italic glyph, one pill per changed capability); a route editor with capability exposure chips (required and optional; a required chip locks once the model's card lists it and it is on; any chip asserted by hand is footnoted), two- or three-line model cards with a hoverable popup of every fact, and each model's note from the configuration; each routing row names the role it runs through, and the Defined models heading and its description form a distinct band above the unrouted roles
+- [x] Configuration workspace (#263 Phase 1 and slices A, B and C) — models, roles, profiles and provider destinations as a complete projection with typed diagnostics; `models.json` is replaced in one step, never left half-written, and before that, provider keys bound for the system credential store are saved there, so an Apply that stops partway can keep a key it already stored, and says so; keys are write-only, so a stored secret never reads back; named configuration profiles and a layout that works in narrow panes (a grouped source picker, subgrid tables, rows marked by how a staged change reaches them, and a staged-changes bar whose capability and Think deltas print in the rows' amber-italic glyph, one pill per changed capability); a route editor with capability exposure chips (required and optional; a required chip locks once the model's card lists it and it is on; any chip asserted by hand is footnoted), two- or three-line model cards with a hoverable popup of every fact, and each model's note from the configuration; each routing row names the role it runs through, and the Defined models heading and its description form a distinct band above the unrouted roles
 - [x] Phase routing and destination admission from `go-llm` (#285) — consent-derived destination policy, capability floors for chat and commit-message routing, reachable-set admission mirroring upstream, and batch settings-apply consent with provenance, so a fallback destination cannot silently widen the granted scope
 - [x] Center panel and undocked window (#271) — a full-height center island beside the Files column with persisted per-repository order, width and collapse, command bars for both panels, drag/keyboard/palette reorder, and an optional second native window that shares the surface while the main window stays the only executing owner
 
@@ -333,7 +331,7 @@ firn-ide/
 │   │   │   ├── Golem/          # Golem chat panel and center island
 │   │   │   ├── GolemConfig/    # Golem configuration workspace
 │   │   │   ├── GolemWindow/    # Undocked Golem window shell
-│   │   │   ├── RunProfiles/    # Run profile cards and panels
+│   │   │   ├── RunProfiles/    # Run profile rows, detail view and form
 │   │   │   ├── RunOutput/      # Output display (merged, lanes, diff, timeline)
 │   │   │   ├── Search/         # Workspace-wide search
 │   │   │   ├── Structure/      # Current-file symbol outline
@@ -357,7 +355,7 @@ firn-ide/
 ### Prerequisites
 
 - Go 1.27+
-- Node.js 18+
+- Node.js 20.19+ or 22.12+
 - Wails CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0` (on Linux, install `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` first, then add `-tags gtk3` to that install command, matching CI)
 - Linux only: `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` (the Linux build compiles with the `gtk3` tag against WebKit2GTK 4.1)
 
@@ -371,7 +369,7 @@ wails3 task dev
 wails3 task build
 
 # Run frontend tests
-cd frontend && npm test
+(cd frontend && npm test)
 
 # Run Go tests
 go test -tags gtk3 ./...
