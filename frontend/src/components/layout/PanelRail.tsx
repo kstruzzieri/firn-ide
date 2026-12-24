@@ -3,16 +3,22 @@ import { useCenterOrder, useIDEStore } from '../../stores/ideStore';
 import { useGolemStore } from '../../stores/golemStore';
 import type { CenterPanel } from '../../utils/centerLayout';
 import { reorderTargetForKey } from '../../utils/centerReorder';
-import { golemAttention, type GolemAttention } from '../../utils/golemAttention';
+import {
+  golemAttention,
+  GOLEM_ATTENTION_TEXT,
+  type GolemAttention,
+} from '../../utils/golemAttention';
 import { isMac } from '../../utils/platform';
-import { AlertTriangleIcon, ChevronRightIcon, FilesIcon, LoaderIcon } from '../icons';
+import {
+  AlertCircleIcon,
+  AlertTriangleIcon,
+  ChevronRightIcon,
+  FilesIcon,
+  LoaderIcon,
+} from '../icons';
 import styles from './PanelRail.module.css';
 
 const LABEL: Record<CenterPanel, string> = { files: 'Files', golem: 'Golem' };
-const ATTENTION_TEXT: Record<NonNullable<GolemAttention>, string> = {
-  approval: 'approval needed',
-  running: 'running',
-};
 const NO_ATTENTION = (): GolemAttention => null;
 
 /**
@@ -20,7 +26,12 @@ const NO_ATTENTION = (): GolemAttention => null;
  * dot. Hidden, because each rail already says the state in words.
  */
 export function RailAttention({ attention }: { attention: NonNullable<GolemAttention> }) {
-  const Icon = attention === 'approval' ? AlertTriangleIcon : LoaderIcon;
+  const Icon =
+    attention === 'failure'
+      ? AlertCircleIcon
+      : attention === 'approval'
+        ? AlertTriangleIcon
+        : LoaderIcon;
   return <Icon className={styles.attention} aria-hidden="true" />;
 }
 
@@ -40,7 +51,7 @@ export function PanelRail({ panel, onExpand }: PanelRailProps) {
   const order = useCenterOrder();
   const side = (panel === 'files') === (order === 'files-first') ? 'left' : 'right';
   const name = attention
-    ? `Expand ${label} panel — ${ATTENTION_TEXT[attention]}`
+    ? `Expand ${label} panel — ${GOLEM_ATTENTION_TEXT[attention]}`
     : `Expand ${label} panel`;
 
   return (

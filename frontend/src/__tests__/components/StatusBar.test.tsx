@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { StatusBar } from '../../components/StatusBar';
+import { PanelRail } from '../../components/layout/PanelRail';
+import { GolemUndockedRail } from '../../components/layout/GolemUndockedRail';
 import { useConflictProjectionSync } from '../../hooks/useProblemsProjection';
 import { __resetGolemStore, useGolemStore } from '../../stores/golemStore';
 import { useIDEStore, type EditorFile } from '../../stores/ideStore';
@@ -436,8 +438,14 @@ describe('StatusBar Golem segment', () => {
     expect(golemSegment()).toHaveTextContent('Golem: Idle');
   });
 
-  it('reports attention when a background run dies with no request to retry', () => {
-    render(<StatusBar />);
+  it('reports attention on both rails and the status bar when a background run dies', () => {
+    render(
+      <>
+        <StatusBar />
+        <PanelRail panel="golem" onExpand={jest.fn()} />
+        <GolemUndockedRail />
+      </>
+    );
     hydrateGolem({
       activeRuns: [golemRun('frontend', 'conv-frontend', 'run-1', 'running', 'Frontend')],
     });
@@ -458,6 +466,24 @@ describe('StatusBar Golem segment', () => {
     expect(conversation.available).toBe(true);
     expect(conversation.lastFailedTurn).toBeNull();
     expect(golemSegment()).toHaveTextContent('Golem: Attention');
+    expect(
+      screen.getByRole('button', { name: 'Expand Golem panel — attention needed' })
+    ).toHaveAttribute('data-attention', 'failure');
+    expect(screen.getByRole('group', { name: 'Golem window — attention needed' })).toHaveAttribute(
+      'data-attention',
+      'failure'
+    );
+
+    act(() => {
+      expect(useGolemStore.getState().newChat('conv-frontend')).toEqual({ ok: true });
+    });
+    expect(golemSegment()).toHaveTextContent('Golem: Idle');
+    expect(screen.getByRole('button', { name: 'Expand Golem panel' })).not.toHaveAttribute(
+      'data-attention'
+    );
+    expect(screen.getByRole('group', { name: 'Golem window' })).not.toHaveAttribute(
+      'data-attention'
+    );
   });
 
   it('keeps reporting a conversation that still holds a failure after a later one recovers', () => {
