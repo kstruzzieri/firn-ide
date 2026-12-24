@@ -43,8 +43,25 @@ import {
 } from '../../utils/profileActions';
 import { accentVar } from '../../utils/accent';
 import type { RunProfile } from '../../types/runProfile';
-import type { RunOutput } from '../../types/runOutput';
+import type { CompoundRun, RunOutput } from '../../types/runOutput';
 import styles from './RunProfiles.module.css';
+
+/** Whether a pipeline still has the steps this run had, under the same names. An
+ * edit keeps the run, and what it lists is then not what Run would start. */
+function ranCurrentSteps(
+  profile: RunProfile,
+  run: CompoundRun,
+  names: ReadonlyMap<string, string>
+): boolean {
+  const steps = profile.steps ?? [];
+  return (
+    run.steps.length === steps.length &&
+    run.steps.every(
+      (step, i) =>
+        step.profileId === steps[i] && (names.get(step.profileId) ?? step.name) === step.name
+    )
+  );
+}
 
 export function RunProfiles() {
   const profiles = useRunProfiles();
@@ -227,6 +244,14 @@ export function RunProfiles() {
     return out;
   }, [grouped, viewMode, collapsedWorkspaces, expandedDetected, normalizedFilter, detailProfileId]);
 
+  const profileNames = useMemo(() => new Map(profiles.map((p) => [p.id, p.name])), [profiles]);
+
+  // The list has one tab stop. The selected row is it, unless the filter, a
+  // collapsed group or the workspace leaves that row out.
+  const tabStopId = navOrder.some((p) => p.id === effectiveTargetId)
+    ? effectiveTargetId
+    : navOrder[0]?.id;
+
   const profileDataFor = useCallback(
     (profile: RunProfile) => {
       const execution = currentRun(profile.id);
@@ -254,7 +279,11 @@ export function RunProfiles() {
       ).length;
       return {
         runOutput,
-        compoundRun,
+        compoundRun:
+          compoundRun &&
+          (isLiveRunState(compoundRun.state) || ranCurrentSteps(profile, compoundRun, profileNames))
+            ? compoundRun
+            : undefined,
         visualState,
         history,
         isDormant,
@@ -271,6 +300,7 @@ export function RunProfiles() {
       latestRunInstanceIdByProfile,
       runHistory,
       runInstanceIdsByProfile,
+      profileNames,
     ]
   );
 
@@ -555,6 +585,7 @@ export function RunProfiles() {
         isDormant={data.isDormant}
         isDuplicate={(nameCounts.get(profile.name) ?? 0) > 1}
         isSelectedTarget={effectiveTargetId === profile.id}
+        isTabStop={tabStopId === profile.id}
         liveRunCount={data.liveRunCount}
         workspacePath={rootWorkspace?.path}
         onSelect={setSelectedProfile}

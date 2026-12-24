@@ -63,6 +63,7 @@ describe('RunProfileRow', () => {
         isDormant={false}
         isDuplicate={false}
         isSelectedTarget={true}
+        isTabStop={true}
         onSelect={jest.fn()}
         onInspect={jest.fn()}
       />
@@ -95,6 +96,7 @@ describe('RunProfileRow', () => {
         isDormant={false}
         isDuplicate={false}
         isSelectedTarget={false}
+        isTabStop={false}
         workspacePath="/repo"
         onSelect={jest.fn()}
         onInspect={jest.fn()}
@@ -118,6 +120,7 @@ describe('RunProfileRow', () => {
         isDormant={true}
         isDuplicate={false}
         isSelectedTarget={false}
+        isTabStop={false}
         onSelect={onSelect}
         onInspect={jest.fn()}
       />
