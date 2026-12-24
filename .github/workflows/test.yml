@@ -134,7 +134,7 @@ jobs:
       # Only the run-profile store's link (#691) and OneDrive tests: the rest of
       # the package assumes POSIX processes. -v keeps symlink skips visible, as
       # above; the junction test needs no privilege and always runs.
-      - name: Run run-profile store link tests
+      - name: Run run-profile store link and OneDrive tests
         run: go test -v -run 'Link|Cloud' ./internal/runprofile
 
       # fsnotify's Windows backend stalls where the others do not.

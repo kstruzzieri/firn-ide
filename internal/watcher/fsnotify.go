@@ -131,6 +131,7 @@ func pumpEvents(fw *fsnotify.Watcher, done <-chan struct{}) <-chan fsnotify.Even
 					errs = nil
 				}
 			case ready <- next:
+				queue[0] = fsnotify.Event{}
 				if queue = queue[1:]; len(queue) == 0 {
 					queue = nil // a burst's memory goes with it
 				}

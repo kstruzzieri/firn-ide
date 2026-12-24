@@ -1,6 +1,7 @@
 package runprofile
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -106,4 +107,100 @@ func (s *syncingFS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileIn
 		}
 	}
 	return s.cloudFS.ReadFileLimited(path, limit)
+}
+
+func TestStoreCloudRecencyLoadsAndRecords(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, recencyFileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version": 1, "recency": {"p1": 100}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(cloudFS{filesystem.NewOS()}, root)
+
+	if _, err := store.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := store.GetState()["p1"].LastRunAt; got != 100 {
+		t.Fatalf("LastRunAt = %d, want 100", got)
+	}
+	if err := store.RecordRun("p1", 200); err != nil {
+		t.Fatalf("RecordRun: %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "200") {
+		t.Errorf("recency file has %q, %v; want 200", data, err)
+	}
+}
+
+// An irregular entry at run-recency.json that fails the bounded read (a link
+// or an oversized file) must not be replaced by RecordRun.
+func TestStoreCloudIrregularRecencyWriteRefused(t *testing.T) {
+	t.Run("unsafe path latches", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, recencyFileName)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"version": 1, "recency": {"p1": 100}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fsys := &refusedIrregularFS{cloudFS: cloudFS{filesystem.NewOS()}, target: path}
+		store := NewStore(fsys, root)
+		if _, err := store.Load(); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		fsys.refuse = true
+
+		assertRefused(t, store.RecordRun("p1", 200), filesystem.ErrSymlinkRefused, recencyPathRefusal)
+		if got := store.PathRefusals(); len(got) != 1 {
+			t.Fatalf("PathRefusals = %v, want one latched refusal", got)
+		}
+		if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "200") {
+			t.Errorf("recency file was overwritten: %q, %v", data, err)
+		}
+	})
+
+	t.Run("oversized fails without latching", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, recencyFileName)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"version": 1, "recency": {"p1": 100}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		store := NewStore(cloudFS{filesystem.NewOS()}, root)
+		if _, err := store.Load(); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		oversized := strings.Repeat(" ", int(storeFileLimit)+1)
+		if err := os.WriteFile(path, []byte(oversized), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		err := store.RecordRun("p1", 200)
+		if !errors.Is(err, filesystem.ErrFileTooLarge) {
+			t.Fatalf("RecordRun = %v, want ErrFileTooLarge", err)
+		}
+		if got := store.PathRefusals(); len(got) != 0 {
+			t.Fatalf("PathRefusals = %v, want none for a size limit refusal", got)
+		}
+	})
+}
+
+// refusedIrregularFS simulates a Windows junction at target after Load: Lstat
+// reports ModeIrregular while ReadFileLimited refuses it with ErrSymlinkRefused.
+type refusedIrregularFS struct {
+	cloudFS
+	target string
+	refuse bool
+}
+
+func (r *refusedIrregularFS) ReadFileLimited(path string, limit int64) ([]byte, fs.FileInfo, error) {
+	if r.refuse && path == r.target {
+		return nil, nil, filesystem.ErrSymlinkRefused
+	}
+	return r.cloudFS.ReadFileLimited(path, limit)
 }
