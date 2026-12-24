@@ -305,6 +305,10 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
   updating the file tree, refreshing Source Control and re-detecting run
   profiles after a workspace switch. (#778)
 
+- On Windows, many files changing at once, such as when git switches branches,
+  no longer makes Firn stop watching that folder, and any you open after it,
+  until you restart it.
+
 - Workspace search now works in a folder whose `.gitignore` or other ignore file
   links to an endless device, is very large or is a named pipe. ripgrep used to
   take gigabytes of memory or run until the search timed out. Firn now reads
@@ -605,7 +609,8 @@ WebKit2GTK 4.1, so Ubuntu 22.04 and Debian 12 are no longer supported.
 - Firn keeps a workspace's saved run profiles and last-run times inside the
   workspace. It refuses a `.firn` folder, a detected workspace folder, or a
   run-profile file that is a link or not a regular folder or file, and shows
-  that refusal in the Run Profiles panel with Reload. It also reads and writes
+  that refusal in the Run Profiles panel with Reload. A file kept in OneDrive
+  counts as a regular one. It also reads and writes
   those files only up to 1 MiB. (#691)
 
 - The git commands Firn runs for you, such as the Source Control panel's

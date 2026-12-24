@@ -131,8 +131,12 @@ jobs:
       - name: Run filesystem, run history and workspace tests
         run: go test -v ./internal/filesystem ./internal/runhistory ./internal/workspace
 
-      # Only the run-profile store's link tests (#691): the rest of the package
-      # assumes POSIX processes. -v keeps symlink skips visible, as above; the
-      # junction test needs no privilege and always runs.
-      - name: Run run-profile store link tests
-        run: go test -v -run Link ./internal/runprofile
+      # Only the run-profile store's link (#691) and OneDrive tests: the rest of
+      # the package assumes POSIX processes. -v keeps symlink skips visible, as
+      # above; the junction test needs no privilege and always runs.
+      - name: Run run-profile store link and OneDrive tests
+        run: go test -v -run 'Link|Cloud' ./internal/runprofile
+
+      # fsnotify's Windows backend stalls where the others do not.
+      - name: Run file watcher burst tests
+        run: go test -v -run 'Burst|PumpEvents' ./internal/watcher
