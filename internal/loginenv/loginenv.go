@@ -10,11 +10,14 @@
 // command tool, which reads PATH, HOME, LANG, USER and TMPDIR from it. main
 // starts it on macOS only; its comment says why.
 //
-// Resolution runs in the background so it never holds the window. Terminals,
-// run profiles, language servers and search wait for it before they start a
-// process, and a new place that starts a process waits too; one that can be
-// canceled, or that a stop must be able to end, uses WaitContext. Nothing may
-// wait while holding a lock that quitting or a workspace switch needs.
+// Resolution runs in the background so it never holds the window. Run profiles,
+// language servers and search wait for it before they start a process, and a
+// new place that starts a process waits too; one that can be canceled, or that
+// a stop must be able to end, uses WaitContext. Nothing may wait while holding
+// a lock that quitting or a workspace switch needs.
+//
+// Terminals do not use it. Their shell reads the startup files itself, so they
+// start from LaunchEnviron, at once.
 //
 // Two readers do not wait. Git: the file tree's first read waits on a git
 // listing, which would then wait on the user's slowest startup file, and the
@@ -57,8 +60,8 @@ const maxOutput = 4 << 20
 
 // sessionOnly lists variables that describe the resolving shell itself, not
 // the user's environment. ZDOTDIR is where zsh found that shell's startup
-// files: a terminal's first zsh starts without it and reads ~/.zshenv, which
-// may set it, so a Firn terminal must start without it too.
+// files, so keeping it out avoids redirecting any child zsh that Firn starts
+// later (run profiles, hooks, tools) away from its normal ~/.zshenv lookup.
 var sessionOnly = map[string]bool{
 	"OLDPWD":     true,
 	"PWD":        true,
@@ -72,6 +75,7 @@ var (
 	mu     sync.Mutex
 	ready  = closedChan()
 	cancel = context.CancelFunc(func() {})
+	launch []string // the environment Start began from; nil before Start
 )
 
 func closedChan() <-chan struct{} {
@@ -85,10 +89,23 @@ func closedChan() <-chan struct{} {
 // a process.
 func Start() {
 	ctx, stop := context.WithCancel(context.Background())
-	done := start(ctx, runtime.GOOS, os.Environ(), os.Setenv)
+	environ := os.Environ()
+	done := start(ctx, runtime.GOOS, environ, os.Setenv)
 	mu.Lock()
-	ready, cancel = done, stop
+	ready, cancel, launch = done, stop, environ
 	mu.Unlock()
+}
+
+// LaunchEnviron is the environment Firn was opened with, without what Start
+// has applied since. A terminal starts from it: its shell reads the startup
+// files itself, and reading them on top of their own result reorders PATH.
+func LaunchEnviron() []string {
+	mu.Lock()
+	defer mu.Unlock()
+	if launch == nil {
+		return os.Environ()
+	}
+	return slices.Clone(launch)
 }
 
 // Stop ends a resolution still running: the shell's process group is killed

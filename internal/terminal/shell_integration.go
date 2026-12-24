@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"firn/internal/loginenv"
 )
 
 // integrationVersion names the directory the scripts are written to. v2 has
@@ -91,12 +93,20 @@ func writeFileAtomic(dir, dst string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// launchEnviron is what a terminal's shell starts from: the environment Firn was
+// opened with, not the login environment Firn applied to itself since. The shell
+// reads the startup files that made it. Reading them a second time on top of
+// their own result reorders PATH: macOS's path_helper moves the user's folders
+// behind the system's, and a line that adds a folder only when it is missing
+// leaves it there. A variable for the tests.
+var launchEnviron = loginenv.LaunchEnviron
+
 // integratedCommand builds the command for a terminal's shell: shellCommand's
 // integration choice, in terminalEnv's environment.
 func integratedCommand(shellPath, cacheRoot string) *exec.Cmd {
 	cmd := shellCommand(shellPath, cacheRoot)
 	if cmd.Env == nil {
-		cmd.Env = os.Environ()
+		cmd.Env = launchEnviron()
 	}
 	cmd.Env = terminalEnv(cmd.Env)
 	if loginShells && slices.Contains(cmd.Args, "--rcfile") {
@@ -194,11 +204,12 @@ func shellCommand(shellPath, cacheRoot string) *exec.Cmd {
 	switch kind {
 	case "zsh":
 		cmd := loginCommand(shellPath)
-		userZdotdir := os.Getenv("ZDOTDIR")
+		env := launchEnviron()
+		userZdotdir := lookupEnv(env, "ZDOTDIR")
 		if userZdotdir == "" {
-			userZdotdir = os.Getenv("HOME")
+			userZdotdir = lookupEnv(env, "HOME")
 		}
-		cmd.Env = append(os.Environ(),
+		cmd.Env = append(env,
 			"ZDOTDIR="+dir,
 			"USER_ZDOTDIR="+userZdotdir,
 		)

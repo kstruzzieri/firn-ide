@@ -1,12 +1,38 @@
 package terminal
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"firn/internal/loginenv"
 	"firn/internal/loginenv/loginenvtest"
 )
+
+// The tests set the environment a terminal starts from with t.Setenv.
+// loginenv.LaunchEnviron would keep the one loginenvtest.Start began from for
+// every test after it.
+func init() { launchEnviron = os.Environ }
+
+// shippedLaunchEnviron is what terminals start from outside the tests: package
+// variables are set before init runs.
+var shippedLaunchEnviron = launchEnviron
+
+func TestTerminalsStartFromTheLaunchEnvironment(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	loginenvtest.Start(t, 0, "PATH=/login/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+	loginenv.Wait()
+
+	if got := os.Getenv("PATH"); !strings.HasPrefix(got, "/login/bin:") {
+		t.Fatalf("Firn's own PATH = %q, want the login one", got)
+	}
+	if got := lookupEnv(shippedLaunchEnviron(), "PATH"); got != "/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("a terminal starts from PATH = %q, want the one Firn was opened with", got)
+	}
+}
 
 // sessionOutput types line into a new session's shell and returns what the
 // terminal shows once it contains want, or everything it showed by timeout.
@@ -42,17 +68,60 @@ func sessionOutput(t *testing.T, line, want string) string {
 	}
 }
 
-// TestNewSessionWaitsForTheLoginEnvironment: a terminal opened while Firn is
-// still resolving the login environment (#562 A2) starts with it, not with
-// what launchd gave Firn.
-func TestNewSessionWaitsForTheLoginEnvironment(t *testing.T) {
+// TestTerminalPathOrderMatchesATerminalApp: many startup files add a folder to
+// PATH only when it is missing. Started from the resolved login environment,
+// the folder is there already, macOS's path_helper has moved it behind
+// /usr/bin, and nothing moves it back: the system's python3 ran instead of the
+// user's. A terminal's shell reads the startup files itself, so it starts from
+// what Firn was opened with, as one in Terminal.app does.
+func TestTerminalPathOrderMatchesATerminalApp(t *testing.T) {
 	requirePTY(t)
-	loginenvtest.Start(t, 500*time.Millisecond, "FIRN_LOGIN_MARK=from-login", "SHELL=/bin/sh")
+	if _, err := os.Stat("/usr/libexec/path_helper"); err != nil {
+		t.Skip("no path_helper")
+	}
+	for shell, rc := range map[string]string{"/bin/zsh": ".zshrc", "/bin/bash": ".bash_profile"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, "tool", "bin")
+			writeRC(t, home, rc, `case ":$PATH:" in *":$HOME/tool/bin:"*) ;; *) export PATH="$HOME/tool/bin:$PATH" ;; esac`+"\n")
+			const launchPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+			launch := []string{"HOME=" + home, "SHELL=" + shell, "PATH=" + launchPath}
+			prev := launchEnviron
+			launchEnviron = func() []string { return slices.Clone(launch) }
+			t.Cleanup(func() { launchEnviron = prev })
+			// Firn's own environment, once the login environment is applied.
+			t.Setenv("HOME", home)
+			t.Setenv("SHELL", shell)
+			t.Setenv("PATH", bin+":"+launchPath)
 
-	got := sessionOutput(t, `echo "mark:$FIRN_LOGIN_MARK:end"`, "mark:from-login:end")
+			got := sessionOutput(t, `echo "first=${PATH%%:*}=end"`, "=end\r\n")
 
-	if !strings.Contains(got, "mark:from-login:end") {
-		t.Errorf("the shell did not get the login environment; it showed %q", got)
+			if want := "first=" + bin + "=end"; !strings.Contains(got, want) {
+				t.Errorf("PATH does not start with the user's folder, want %q; the terminal showed %q", want, got)
+			}
+		})
+	}
+}
+
+// TestNewSessionDoesNotWaitForTheLoginEnvironment: the shell reads the startup
+// files itself, so it has no use for Firn's own reading of them.
+func TestNewSessionDoesNotWaitForTheLoginEnvironment(t *testing.T) {
+	requirePTY(t)
+	launch := append(os.Environ(), "SHELL=/bin/sh")
+	prev := launchEnviron
+	launchEnviron = func() []string { return slices.Clone(launch) }
+	t.Cleanup(func() { launchEnviron = prev })
+	loginenvtest.Start(t, 3*time.Second)
+
+	began := time.Now()
+	session, err := NewSession("", 0, 0)
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	if took > 2*time.Second {
+		t.Errorf("NewSession took %s, waiting for the login environment", took)
 	}
 }
 
