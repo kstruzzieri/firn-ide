@@ -27,7 +27,7 @@ func TestListingVocabularyPinned(t *testing.T) {
 		Version, Dir string
 		Replace      *json.RawMessage
 	}
-	if json.Unmarshal(raw, &selected) != nil || selected.Version != "v0.8.0" || selected.Replace != nil {
+	if json.Unmarshal(raw, &selected) != nil || selected.Version != "v0.9.0" || selected.Replace != nil {
 		t.Fatal("review listing reasons and the private digest partition against the selected go-llm module")
 	}
 	paths, err := filepath.Glob(filepath.Join(selected.Dir, "configview", "*.go"))
