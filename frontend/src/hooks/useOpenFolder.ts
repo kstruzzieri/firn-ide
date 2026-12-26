@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useGitStore } from '../stores/gitStore';
 import { useIDEStore } from '../stores/ideStore';
 import { OpenFolderDialog } from '../wails/bindings';
 import { openWorkspaceByPath } from '../utils/workspace';
@@ -20,8 +21,8 @@ let isOpening = false;
  */
 export function useOpenFolder() {
   const openFolder = useCallback(async () => {
-    // Guard against concurrent invocations (e.g., rapid double-click)
-    if (isOpening) return;
+    // The shortcut can fire over a discard prompt opened by Recents or Quit.
+    if (isOpening || useGitStore.getState().mergeSession?.closeRequested) return;
     isOpening = true;
 
     try {
@@ -30,7 +31,7 @@ export function useOpenFolder() {
       // User cancelled
       if (!folderPath) return;
 
-      openWorkspaceByPath(folderPath);
+      await openWorkspaceByPath(folderPath);
     } catch (err) {
       console.error('Failed to open folder:', err);
       useIDEStore

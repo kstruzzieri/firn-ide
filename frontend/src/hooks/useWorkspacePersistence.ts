@@ -467,7 +467,7 @@ function restoreActiveWorkspaceId(activeWorkspaceId: string): void {
 export function useWorkspacePersistence(
   beforeClose?: () => Promise<void>,
   drainHistory: () => Promise<void> = drainRunHistoryForClose,
-  closeGuard?: () => Promise<boolean>
+  closeGuard?: () => Promise<boolean | (() => boolean)>
 ) {
   const workspace = useIDEStore((state) => state.workspace);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -731,7 +731,8 @@ export function useWorkspacePersistence(
         // The guard settles anything that must not be interrupted — an
         // in-flight settings write, an unsaved draft, staged secrets — and
         // answers whether the close may proceed at all.
-        if (closeGuard && !(await closeGuard())) {
+        const approval = closeGuard ? await closeGuard() : true;
+        if (!approval || (typeof approval === 'function' && !approval())) {
           await abandonClose();
           return;
         }
@@ -744,6 +745,12 @@ export function useWorkspacePersistence(
               console.error('Failed to drain run history before close:', err);
             }),
         ]);
+        // Work can change while the final writes are settling. Consent only
+        // covers the draft the user was asked about.
+        if (typeof approval === 'function' && !approval()) {
+          await abandonClose();
+          return;
+        }
       } catch (err) {
         // Never approve data loss — and never leave the window wedged behind
         // an unanswered handshake either.
@@ -755,11 +762,19 @@ export function useWorkspacePersistence(
         await ConfirmBeforeCloseReady();
       } catch (err) {
         console.error('Failed to acknowledge app close:', err);
+        await abandonClose();
       }
     };
 
+    // Go owns repeated OS close requests. Duplicate delivery of the same
+    // frontend event must not cancel or confirm the first request early.
+    let handling = false;
     const cancel = EventsOn('app:beforeclose', () => {
-      void handleBeforeClose();
+      if (handling) return;
+      handling = true;
+      void handleBeforeClose().finally(() => {
+        handling = false;
+      });
     });
     return cancel;
   }, [beforeClose, closeGuard, drainHistory, flushSave]);

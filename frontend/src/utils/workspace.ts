@@ -1,4 +1,5 @@
 import { useIDEStore } from '../stores/ideStore';
+import { confirmMergeLeave } from '../stores/gitStore';
 import { WindowSetTitle } from '../wails/runtime';
 import { reconcileTreeWithDisk } from '../hooks/useEnsurePathLoaded';
 import { getCachedWorkspaceTree } from './workspaceTreeCache';
@@ -28,7 +29,7 @@ function isSameWorkspacePath(candidate: string, active: string): boolean {
  *
  * Shared by both the native dialog flow and recent-project clicks.
  */
-export function openWorkspaceByPath(folderPath: string) {
+export async function openWorkspaceByPath(folderPath: string) {
   if (!folderPath || !folderPath.trim()) {
     return;
   }
@@ -55,6 +56,10 @@ export function openWorkspaceByPath(folderPath: string) {
     );
     return;
   }
+
+  const decision = confirmMergeLeave('switch');
+  const canLeave = decision instanceof Promise ? await decision : decision;
+  if (!canLeave || !canLeave() || useIDEStore.getState().workspace !== active) return;
 
   // Only a Windows path separates on `\`; on macOS and Linux it is part of a name.
   const separator = WINDOWS_PATH.test(folderPath) && folderPath.includes('\\') ? '\\' : '/';
@@ -86,7 +91,7 @@ export function openWorkspaceByPath(folderPath: string) {
     // the change immediately, without waiting for the backend save + refetch.
     // Bump the version so any in-flight backend fetch knows to discard its result.
     const now = new Date().toISOString();
-    const filtered = store.recentWorkspaces.filter((w) => w.path !== folderPath);
+    const filtered = useIDEStore.getState().recentWorkspaces.filter((w) => w.path !== folderPath);
     const updated = [{ name: folderName, path: folderPath, lastOpened: now }, ...filtered];
     useIDEStore.setState(
       (s) => ({
