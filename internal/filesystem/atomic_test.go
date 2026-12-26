@@ -85,12 +85,42 @@ func TestWriteFileAtomicCleansTempAfterRenameFailure(t *testing.T) {
 		},
 	}
 
-	err := WriteFileAtomic(mock, "/data/state.json", []byte("{}"), 0o600)
+	path := filepath.Join("/data", "state.json")
+	err := WriteFileAtomic(mock, path, []byte("{}"), 0o600)
 	if !errors.Is(err, renameErr) {
 		t.Fatalf("WriteFileAtomic error = %v, want rename error", err)
 	}
-	if !strings.HasPrefix(tempPath, "/data/state.json.") || removedPath != tempPath {
-		t.Fatalf("temp %q was not cleaned up; removed %q", tempPath, removedPath)
+	if filepath.Dir(tempPath) != filepath.Dir(path) || !strings.HasPrefix(filepath.Base(tempPath), ".firn-tmp-") || removedPath != tempPath {
+		t.Fatalf("temp %q was not a cleaned sibling in %q; removed %q", tempPath, filepath.Dir(path), removedPath)
+	}
+}
+
+func TestWriteFileAtomicUsesBoundedTempBasename(t *testing.T) {
+	dir := filepath.Join("/data", "workspace")
+	longName := strings.Repeat("a", 255)
+	path := filepath.Join(dir, longName)
+	var tempPath string
+	mock := &Mock{
+		WriteFileFunc: func(p string, _ []byte, _ fs.FileMode) error {
+			tempPath = p
+			return nil
+		},
+		RenameFunc: func(oldPath, newPath string) error {
+			if oldPath != tempPath || newPath != path {
+				t.Fatalf("Rename(%q, %q), want (%q, %q)", oldPath, newPath, tempPath, path)
+			}
+			return nil
+		},
+	}
+
+	if err := WriteFileAtomic(mock, path, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("WriteFileAtomic: %v", err)
+	}
+	if filepath.Dir(tempPath) != dir {
+		t.Fatalf("temp dir = %q, want %q", filepath.Dir(tempPath), dir)
+	}
+	if base := filepath.Base(tempPath); len(base) > 32 || !strings.HasPrefix(base, ".firn-tmp-") {
+		t.Fatalf("temp basename = %q (len %d), want short .firn-tmp-* name", base, len(base))
 	}
 }
 

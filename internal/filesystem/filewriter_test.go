@@ -230,3 +230,23 @@ func TestWriteFile_RefusesLinkInstalledDuringSave(t *testing.T) {
 	}
 	assertFileBytes(t, original, "old")
 }
+
+func TestWriteFile_MaxLengthBasename(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows MAX_PATH caps the full path rather than just the basename")
+	}
+	dir := t.TempDir()
+	name := strings.Repeat("a", 255)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("before\n"), 0o600); err != nil {
+		t.Fatalf("seed 255-byte file: %v", err)
+	}
+	if err := NewFileWriter(NewOS()).WriteFileWithOptions(path, "after\n", nil); err != nil {
+		t.Fatalf("WriteFileWithOptions on 255-byte basename: %v", err)
+	}
+	assertFileBytes(t, path, "after\n")
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != name {
+		t.Errorf("directory after save = %v, %v, want only the target file", entries, err)
+	}
+}

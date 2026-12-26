@@ -64,8 +64,10 @@ func TestStore_SaveUsesUniqueAtomicTempsThroughSharedFilesystemSeam(t *testing.T
 		t.Fatalf("rename destinations = %v, want %q", renames, finalPath)
 	}
 	if renames[0][0] == renames[1][0] ||
-		!strings.HasPrefix(renames[0][0], finalPath+".") ||
-		!strings.HasPrefix(renames[1][0], finalPath+".") {
+		filepath.Dir(renames[0][0]) != filepath.Dir(finalPath) ||
+		filepath.Dir(renames[1][0]) != filepath.Dir(finalPath) ||
+		!strings.HasPrefix(filepath.Base(renames[0][0]), ".firn-tmp-") ||
+		!strings.HasPrefix(filepath.Base(renames[1][0]), ".firn-tmp-") {
 		t.Fatalf("temp paths are not unique siblings of %q: %v", finalPath, renames)
 	}
 	for i, path := range writes {

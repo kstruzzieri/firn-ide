@@ -84,7 +84,10 @@ func writeFileAtomic(fsys FileSystem, path string, data []byte, perm fs.FileMode
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return fmt.Errorf("creating atomic write temp name: %w", err)
 	}
-	tempPath := path + "." + hex.EncodeToString(suffix[:])
+	// Use a short, destination-independent sibling name so saving files near
+	// the filesystem's component length limit (e.g. 255 bytes) never fails
+	// with ENAMETOOLONG.
+	tempPath := filepath.Join(filepath.Dir(path), ".firn-tmp-"+hex.EncodeToString(suffix[:]))
 	defer func() { _ = fsys.Remove(tempPath) }()
 
 	durable, _ := fsys.(durableFileSystem)
