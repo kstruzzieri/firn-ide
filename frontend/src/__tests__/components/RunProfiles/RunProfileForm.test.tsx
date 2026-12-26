@@ -9,7 +9,9 @@ import type { RunProfile } from '../../../types/runProfile';
 import type { workspace } from '../../../wails/bindings';
 import { expectIdentifierInput } from '../../helpers/identifierInput';
 
+const mockMoveRunProfile = jest.fn();
 jest.mock('../../../wails/bindings', () => ({
+  MoveRunProfile: (...args: unknown[]) => mockMoveRunProfile(...args),
   SaveRunProfile: jest.fn(),
   DeleteRunProfile: jest.fn(),
   OpenFolderDialog: jest.fn(),
@@ -54,7 +56,7 @@ function seedStore() {
 }
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  jest.resetAllMocks();
   seedStore();
   useIDEStore.getState().closeRunProfileForm();
 });
@@ -282,60 +284,144 @@ it('hides the Workspace dropdown when customizing a detected profile', () => {
   expect(screen.queryByLabelText('Workspace')).not.toBeInTheDocument();
 });
 
-it('reassigns a user profile to another workspace by moving it (delete old, then save new)', async () => {
-  (DeleteRunProfile as jest.Mock).mockResolvedValue(undefined);
-  (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
-  const user: RunProfile = {
-    ...detected,
-    id: 'u1',
-    source: 'user',
-    workspaceId: 'frontend',
-    workspaceName: 'Frontend',
-    workspaceRelDir: 'frontend',
-  };
-  useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
-  render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
+function StoredForm() {
+  const form = useIDEStore((s) => s.runProfileForm);
+  return form && <RunProfileForm state={form} />;
+}
 
+function editAndMove() {
+  const user: RunProfile = { ...detected, id: 'u1', source: 'user', workingDir: 'frontend' };
+  const form = { mode: 'edit' as const, profile: user };
+  useIDEStore.getState().openRunProfileForm(form);
+  const view = render(<StoredForm />);
   fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'project' } });
-  fireEvent.click(screen.getByRole('button', { name: /save/i }));
+  const save = screen.getByRole('button', { name: 'Save' });
+  save.focus();
+  fireEvent.click(save);
+  return { save, ...view };
+}
 
-  await waitFor(() => expect(SaveRunProfile).toHaveBeenCalledTimes(1));
-  expect(DeleteRunProfile).toHaveBeenCalledWith('u1');
-  const saved = (SaveRunProfile as jest.Mock).mock.calls[0][0] as RunProfile;
-  expect(saved.workspaceId).toBe('project');
-  // Move ordering: the old copy must be removed before the new one is saved.
-  const delOrder = (DeleteRunProfile as jest.Mock).mock.invocationCallOrder[0];
-  const saveOrder = (SaveRunProfile as jest.Mock).mock.invocationCallOrder[0];
-  expect(delOrder).toBeLessThan(saveOrder);
-  await waitFor(() => expect(useIDEStore.getState().runProfileForm).toBeNull());
+it('keeps the source when the destination write fails and restoration would fail too', async () => {
+  const failure = new Error('Cannot move npm run dev to Project. Disk full.');
+  (DeleteRunProfile as jest.Mock).mockResolvedValueOnce(undefined);
+  (SaveRunProfile as jest.Mock)
+    .mockRejectedValueOnce(failure)
+    .mockRejectedValueOnce(new Error('read only'));
+  mockMoveRunProfile.mockRejectedValueOnce(failure);
+
+  const { save } = editAndMove();
+
+  expect(await screen.findByText(failure.message)).toBeInTheDocument();
+  expect(DeleteRunProfile).not.toHaveBeenCalled();
+  expect(SaveRunProfile).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent('npm run dev');
+  expect(save).toHaveFocus();
+  expect(useIDEStore.getState().runProfileForm).not.toBeNull();
 });
 
-it('restores the original profile if the save fails after delete during reassignment', async () => {
-  (DeleteRunProfile as jest.Mock).mockResolvedValue(undefined);
-  (SaveRunProfile as jest.Mock)
-    .mockResolvedValueOnce({ valid: false, errors: [{ field: 'name', message: 'bad' }] })
-    .mockResolvedValueOnce({ valid: true, errors: [] });
-  const user: RunProfile = {
-    ...detected,
-    id: 'u1',
-    source: 'user',
-    workspaceId: 'frontend',
-    workspaceName: 'Frontend',
-    workspaceRelDir: 'frontend',
-  };
-  useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
-  render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
+it('moves the original and edit in one call and closes only on success', async () => {
+  mockMoveRunProfile.mockResolvedValueOnce({ validation: { valid: true } });
+  editAndMove();
+  await waitFor(() => expect(useIDEStore.getState().runProfileForm).toBeNull());
+  expect(mockMoveRunProfile).toHaveBeenCalledWith(
+    useIDEStore.getState().workspaceEpoch,
+    expect.objectContaining({ id: 'u1', workspaceId: 'frontend' }),
+    expect.objectContaining({ id: 'u1', workspaceId: 'project', workingDir: 'frontend' })
+  );
+  expect(DeleteRunProfile).not.toHaveBeenCalled();
+  expect(SaveRunProfile).not.toHaveBeenCalled();
+});
 
-  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'project' } });
-  fireEvent.click(screen.getByRole('button', { name: /save/i }));
-
-  // Second SaveRunProfile call restores the original (frontend) profile.
-  await waitFor(() => expect(SaveRunProfile).toHaveBeenCalledTimes(2));
-  const restored = (SaveRunProfile as jest.Mock).mock.calls[1][0] as RunProfile;
-  expect(restored.workspaceId).toBe('frontend');
-  expect(restored.id).toBe('u1');
-  // Form stays open with the error surfaced.
+it('shows move validation errors without closing the edit', async () => {
+  mockMoveRunProfile.mockResolvedValueOnce({
+    validation: { valid: false, errors: [{ field: 'workspaceId', message: 'Unknown workspace' }] },
+  });
+  editAndMove();
+  expect(await screen.findByText('Unknown workspace')).toBeInTheDocument();
   expect(useIDEStore.getState().runProfileForm).not.toBeNull();
+});
+
+it('leaves the live announcement to the panel and focuses a safe exit without retry or delete', async () => {
+  const incomplete =
+    'Move of npm run dev incomplete. Compare Project and Frontend, then choose Reload.';
+  mockMoveRunProfile.mockResolvedValueOnce({ validation: { valid: false }, incomplete });
+  editAndMove();
+  expect(await screen.findByText(incomplete)).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+  const back = screen.getByRole('button', { name: 'Back to profiles' });
+  expect(back).toHaveFocus();
+  expect(screen.queryByRole('button', { name: /Save|Delete profile/ })).toBeNull();
+  fireEvent.click(back);
+  expect(useIDEStore.getState().runProfileForm).toBeNull();
+});
+
+it('keeps recovery across a panel remount and a Reload with only the newer source left', async () => {
+  const incomplete = 'Move incomplete. Check both files and choose Reload.';
+  mockMoveRunProfile.mockResolvedValueOnce({ validation: { valid: false }, incomplete });
+  const view = editAndMove();
+  expect(await screen.findByText(incomplete)).toBeInTheDocument();
+  view.unmount();
+  const newer: RunProfile = { ...detected, id: 'u1', source: 'user', command: 'echo newer' };
+  useIDEStore.getState().setRunProfilesSnapshot([newer], {}, undefined, undefined, [], defs);
+  render(<StoredForm />);
+  expect(screen.queryByRole('button', { name: /Save|Delete profile/ })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Back to profiles' })).toHaveFocus();
+  expect(screen.getByText(incomplete)).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('cannot dismiss or repeat a pending move, even if the panel remounts before rejection', async () => {
+  let refuse!: (err: Error) => void;
+  mockMoveRunProfile.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      refuse = reject;
+    })
+  );
+  const view = editAndMove();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Back to profiles' })).toBeDisabled();
+  view.unmount();
+  render(<StoredForm />);
+  fireEvent.click(screen.getByRole('button', { name: 'Saving' }));
+  expect(mockMoveRunProfile).toHaveBeenCalledTimes(1);
+  expect(SaveRunProfile).not.toHaveBeenCalled();
+  await act(async () => refuse(new Error('Cannot move npm run dev')));
+  expect(screen.getByRole('alert')).toHaveTextContent('Cannot move npm run dev');
+  expect(screen.getByLabelText('Workspace')).toHaveValue('project');
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+});
+
+it('still checks the original if the workspace is changed back after a refused move and Reload', async () => {
+  mockMoveRunProfile
+    .mockRejectedValueOnce(new Error('Changed on disk'))
+    .mockRejectedValueOnce(new Error('Reopen the saved profile'));
+  editAndMove();
+  await screen.findByText('Changed on disk');
+  const newer: RunProfile = { ...detected, id: 'u1', source: 'user', command: 'echo newer' };
+  act(() =>
+    useIDEStore.getState().setRunProfilesSnapshot([newer], {}, undefined, undefined, [], defs)
+  );
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'frontend' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(SaveRunProfile).not.toHaveBeenCalled();
+  expect(await screen.findByText('Reopen the saved profile')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Delete profile/ })).toBeNull();
+});
+
+it('ignores a move completion after switching roots and opening a different form', async () => {
+  let finish!: () => void;
+  mockMoveRunProfile.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ validation: { valid: true } });
+    })
+  );
+  editAndMove();
+  act(() => {
+    useIDEStore.setState({ workspaceEpoch: useIDEStore.getState().workspaceEpoch + 1 });
+    useIDEStore.getState().openRunProfileForm({ mode: 'create' });
+  });
+  await act(async () => finish());
+  expect(useIDEStore.getState().runProfileForm).toEqual({ mode: 'create' });
 });
 
 // #359: a refused write (unreadable run-profiles.json) must reach the user with

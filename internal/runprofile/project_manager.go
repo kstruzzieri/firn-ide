@@ -39,6 +39,7 @@ type ProjectRunProfileManager struct {
 	rootID      string                            // the typed root's ID since the first Load that found one; "" before
 	ownerRelDir map[string]string                 // workspaceId -> relDir
 	ownerDefs   map[string]workspace.WorkspaceDef // workspaceId -> def
+	conflicts   map[string]bool                   // duplicate saved IDs have no safe ID-only action until Reload
 	warnings    []string                          // non-fatal store issues from the last Load; detector issues are read live (panelWarningsLocked, warningsLocked)
 }
 
@@ -181,6 +182,7 @@ func (m *ProjectRunProfileManager) Load() error {
 	m.defs = defs
 	m.rootID = rootID
 	m.warnings = warnings
+	m.findConflictsLocked()
 	m.mu.Unlock()
 	return nil
 }
@@ -287,10 +289,16 @@ func (m *ProjectRunProfileManager) combineUnitLocked(u *storeUnit) ([]RunProfile
 
 	out := make([]RunProfile, 0, len(saved)+len(u.detected))
 	for _, p := range saved {
+		if m.conflicts[p.ID] {
+			continue
+		}
 		savedIDs[p.ID] = p.Type
 		out = append(out, m.normalizeOwner(p, u))
 	}
 	for _, d := range u.detected {
+		if m.conflicts[d.ID] {
+			continue
+		}
 		if savedType, ok := savedIDs[d.ID]; ok {
 			if savedType == d.Type {
 				pinned = append(pinned, d.ID)
@@ -354,6 +362,9 @@ func (m *ProjectRunProfileManager) unitAndOwnerForWorkspaceLocked(workspaceID st
 // (searching saved then detected across units). The saved lookup uses
 // Store.Contains to avoid deep-copying every unit's profile list.
 func (m *ProjectRunProfileManager) unitForProfileIDLocked(id string) *storeUnit {
+	if m.conflicts[id] {
+		return nil
+	}
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		if u.store.Contains(id) {
@@ -394,11 +405,11 @@ func (m *ProjectRunProfileManager) ValidateProfile(p RunProfile) ValidationResul
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	_, _, result := m.validateProfileLocked(p)
+	_, _, result := m.validateProfileLocked(p, nil)
 	return result
 }
 
-func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile) (*storeUnit, workspace.WorkspaceDef, ValidationResult) {
+func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile, source *storeUnit) (*storeUnit, workspace.WorkspaceDef, ValidationResult) {
 	result := Validate(p)
 	if !result.Valid {
 		return nil, workspace.WorkspaceDef{}, result
@@ -410,7 +421,12 @@ func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile) (*storeUn
 			{Field: "workspaceId", Message: fmt.Sprintf("unknown workspace: %q", p.WorkspaceID)},
 		}}
 	}
-	if m.profileIDExistsOutsideUnitLocked(p.ID, unit) {
+	// A move may reuse the ID only in its verified source. This still
+	// rejects a collision in the destination or any third workspace.
+	if source == nil {
+		source = unit
+	}
+	if m.conflicts[p.ID] || m.profileIDExistsOutsideUnitLocked(p.ID, source) {
 		return nil, owner, ValidationResult{Errors: []ValidationError{
 			{Field: "id", Message: fmt.Sprintf("profile id already exists in another workspace: %s", p.ID)},
 		}}
@@ -434,23 +450,23 @@ func (m *ProjectRunProfileManager) SaveProfile(p RunProfile) (ValidationResult, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	unit, owner, result := m.validateProfileLocked(p)
+	unit, owner, result := m.validateProfileLocked(p, nil)
 	if !result.Valid {
 		return result, nil
 	}
 
+	return result, unit.store.Save(profileForOwner(p, owner))
+}
+
+func profileForOwner(p RunProfile, owner workspace.WorkspaceDef) RunProfile {
 	p.Source = ProfileSourceUser
 	p.WorkspaceID = owner.ID
 	p.WorkspaceName = owner.Name
 	p.WorkspaceRelDir = owner.RelDir
-	if p.WorkingDir == "" && unit.relDir != "" {
-		p.WorkingDir = unit.relDir
+	if p.WorkingDir == "" && owner.RelDir != "" {
+		p.WorkingDir = owner.RelDir
 	}
-
-	if err := unit.store.Save(p); err != nil {
-		return result, err
-	}
-	return result, nil
+	return p
 }
 
 // DeleteProfile removes a saved profile, routing by the profile's owning unit.
@@ -468,6 +484,9 @@ func (m *ProjectRunProfileManager) DeleteProfile(id string) error {
 func (m *ProjectRunProfileManager) PinProfile(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.conflicts[id] {
+		return fmt.Errorf("cannot pin a profile with conflicting copies: %s", id)
+	}
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		for i := range u.detected {
@@ -549,7 +568,11 @@ func (m *ProjectRunProfileManager) ReDetect() []RunProfile {
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		u.detected = u.detector.DetectAll()
-		detected = append(detected, u.detected...)
+		for _, d := range u.detected {
+			if !m.conflicts[d.ID] {
+				detected = append(detected, d)
+			}
+		}
 	}
 	if detected == nil {
 		detected = []RunProfile{}
@@ -636,16 +659,27 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	var merged []RunProfile
 	var pinned []string
 	state := map[string]ProfileUIState{}
+	owners := make(map[string]*storeUnit)
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		profiles, ids := m.combineUnitLocked(u)
 		merged = append(merged, profiles...)
 		pinned = append(pinned, ids...)
+		for _, p := range profiles {
+			owners[p.ID] = u
+		}
+	}
+	// Keep orphaned adoption through branch churn. After a move only
+	// the unit supplying the current definition can supply its state.
+	for _, relDir := range m.order {
+		u := m.units[relDir]
 		if u == nil {
 			continue
 		}
-		for k, v := range u.store.GetState() {
-			state[k] = v
+		for id, st := range u.store.GetState() {
+			if owner := owners[id]; !m.conflicts[id] && (owner == nil || owner == u) {
+				state[id] = st
+			}
 		}
 	}
 	if merged == nil {

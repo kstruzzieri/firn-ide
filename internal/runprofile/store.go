@@ -163,7 +163,7 @@ func (s *Store) Load() ([]RunProfile, error) {
 			// A refusal because the file changed since the read above, or because
 			// its path is no longer safe, is latched and reported from the latch
 			// (ChangedOnDisk, PathRefusals), not repeated here.
-			if err := s.persist(); err != nil && !errors.Is(err, ErrProfilesFileChanged) && !errors.Is(err, filesystem.ErrUnsafePath) {
+			if err := s.persistProfiles(s.state, nil); err != nil && !errors.Is(err, ErrProfilesFileChanged) && !errors.Is(err, filesystem.ErrUnsafePath) {
 				s.Warnings = append(s.Warnings, fmt.Sprintf("could not write migrated profiles to %s: %v", path, err))
 			}
 		}
@@ -360,6 +360,10 @@ func (s *Store) loadRecencyLocked() {
 
 // Save upserts a profile by ID and persists to disk.
 func (s *Store) Save(profile RunProfile) error {
+	return s.save(profile, nil)
+}
+
+func (s *Store) save(profile RunProfile, beforeRename func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -383,7 +387,7 @@ func (s *Store) Save(profile RunProfile) error {
 	}
 	s.profiles = updated
 
-	if err := s.persist(); err != nil {
+	if err := s.persistProfiles(s.state, beforeRename); err != nil {
 		s.profiles = prev
 		return err
 	}
@@ -392,6 +396,10 @@ func (s *Store) Save(profile RunProfile) error {
 
 // Delete removes a profile by ID and persists to disk.
 func (s *Store) Delete(id string) error {
+	return s.delete(id, nil)
+}
+
+func (s *Store) delete(id string, beforeRename func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -414,7 +422,7 @@ func (s *Store) Delete(id string) error {
 	updated = append(updated, s.profiles[idx+1:]...)
 	s.profiles = updated
 
-	if err := s.persist(); err != nil {
+	if err := s.persistProfiles(s.state, beforeRename); err != nil {
 		s.profiles = prev
 		return err
 	}
@@ -461,7 +469,7 @@ func (s *Store) SetAdopted(id string, adopted bool) error {
 	} else {
 		next[id] = st
 	}
-	return s.persistProfiles(next)
+	return s.persistProfiles(next, nil)
 }
 
 // RecordRun stamps the last-run timestamp (epoch millis) for a profile ID and
@@ -521,17 +529,11 @@ func (s *Store) GetState() map[string]ProfileUIState {
 	return out
 }
 
-// persist writes the profiles file (definitions + adoption) for the current
-// in-memory state.
-func (s *Store) persist() error {
-	return s.persistProfiles(s.state)
-}
-
 // persistProfiles writes run-profiles.json (definitions + adoption) for the
 // given state and, on success, commits the state to memory. Used by the durable
 // config writers (Save/Delete/Pin/SetAdopted).
-func (s *Store) persistProfiles(state map[string]ProfileUIState) error {
-	if err := s.writeProfilesLocked(state); err != nil {
+func (s *Store) persistProfiles(state map[string]ProfileUIState, beforeRename func() error) error {
+	if err := s.writeProfilesLocked(state, beforeRename); err != nil {
 		return err
 	}
 	s.state = state
@@ -553,7 +555,7 @@ func (s *Store) persistRecency(state map[string]ProfileUIState) error {
 // to run-profiles.json. Recency is intentionally excluded — it lives in the
 // sidecar — so this file changes only on user actions, not on every run. Caller
 // holds s.mu.
-func (s *Store) writeProfilesLocked(state map[string]ProfileUIState) error {
+func (s *Store) writeProfilesLocked(state map[string]ProfileUIState, beforeRename func() error) error {
 	if s.loadErr != nil {
 		return loadRefusal(s.loadErr)
 	}
@@ -573,7 +575,7 @@ func (s *Store) writeProfilesLocked(state map[string]ProfileUIState) error {
 	if err != nil {
 		return fmt.Errorf("marshaling profiles: %w", err)
 	}
-	if err := s.atomicWriteLocked(profilesFileName, data); err != nil {
+	if err := s.atomicWriteLocked(profilesFileName, data, beforeRename); err != nil {
 		return err
 	}
 	s.diskProfiles = data
@@ -584,6 +586,13 @@ func (s *Store) writeProfilesLocked(state map[string]ProfileUIState) error {
 // absent) is the one this store last read or wrote.
 func sameProfilesFile(known, onDisk []byte) bool {
 	return bytes.Equal(known, onDisk)
+}
+
+// checkUnchanged runs the same disk guard as a write without rewriting the file.
+func (s *Store) checkUnchanged() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refuseIfChangedLocked()
 }
 
 // refuseIfChangedLocked re-reads run-profiles.json and refuses the write when
@@ -681,7 +690,7 @@ func (s *Store) writeRecencyLocked(state map[string]ProfileUIState) error {
 	if err != nil {
 		return fmt.Errorf("marshaling recency: %w", err)
 	}
-	return s.atomicWriteLocked(recencyFileName, data)
+	return s.atomicWriteLocked(recencyFileName, data, nil)
 }
 
 // unsyncedFS exposes only the FileSystem methods, so WriteFileAtomic writes
@@ -690,7 +699,21 @@ func (s *Store) writeRecencyLocked(state map[string]ProfileUIState) error {
 // but the save reported as failed, and its baseline left stale.
 // ponytail: no durability; a crash can leave an empty file, which Load treats
 // as absent. Fsync here only with a sync failure that still counts as saved.
-type unsyncedFS struct{ filesystem.FileSystem }
+type unsyncedFS struct {
+	filesystem.FileSystem
+	beforeRename func() error
+}
+
+// Check after writing the temporary file, immediately before publication.
+// WriteFileAtomic still owns temp cleanup and preserves refusal causes.
+func (f unsyncedFS) Rename(from, to string) error {
+	if f.beforeRename != nil {
+		if err := f.beforeRename(); err != nil {
+			return err
+		}
+	}
+	return f.FileSystem.Rename(from, to)
+}
 
 // atomicWriteLocked writes data to <root>/<relName> via a sibling temp file and
 // a rename, so a torn write can never corrupt the destination — important
@@ -703,7 +726,7 @@ type unsyncedFS struct{ filesystem.FileSystem }
 // Load. A rename would replace a link at the destination rather than write
 // through it, but the store refuses it anyway, so a repository's link is never
 // silently swapped for a file. Caller holds s.mu.
-func (s *Store) atomicWriteLocked(relName string, data []byte) error {
+func (s *Store) atomicWriteLocked(relName string, data []byte, beforeRename func() error) error {
 	if err := s.pathErrs[relName]; err != nil {
 		return err
 	}
@@ -728,7 +751,7 @@ func (s *Store) atomicWriteLocked(relName string, data []byte) error {
 	case !info.Mode().IsRegular():
 		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
 	}
-	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs}, dest, data, fs.FileMode(0o644)); err != nil {
+	if err := filesystem.WriteFileAtomic(unsyncedFS{s.fs, beforeRename}, dest, data, fs.FileMode(0o644)); err != nil {
 		return fmt.Errorf("writing %s: %w", relName, err)
 	}
 	return nil

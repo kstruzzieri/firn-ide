@@ -3,6 +3,7 @@
 
 export {
     EnvVariant,
+    MoveResult,
     ProfileSource,
     ProfileTag,
     ProfileType,

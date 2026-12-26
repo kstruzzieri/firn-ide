@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SaveRunProfile, DeleteRunProfile, OpenFolderDialog } from '../../wails/bindings';
+import {
+  MoveRunProfile,
+  SaveRunProfile,
+  DeleteRunProfile,
+  OpenFolderDialog,
+} from '../../wails/bindings';
 import type { runprofile } from '../../wails/bindings';
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, PlusIcon, XIcon } from '../icons';
 import {
@@ -17,6 +22,7 @@ import {
   relativizeWorkingDir,
   seedName,
   type EnvRow,
+  type FormState,
   type RunProfileFormValues,
 } from '../../utils/runProfileForm';
 import { commandWorkspaceMismatch, pickWorkspaceForCommand } from '../../utils/commandWorkspace';
@@ -27,7 +33,7 @@ const ALL_TAGS: ProfileTag[] = ['build', 'test', 'dev', 'lint', 'deploy'];
 const OTHER = '__other__';
 
 interface RunProfileFormProps {
-  state: { mode: 'create'; workspaceId?: string } | { mode: 'edit'; profile: RunProfile };
+  state: NonNullable<FormState>;
 }
 
 // Two adjacent steps can reference the same profile. Move a stable key with
@@ -38,7 +44,7 @@ type FormValues = Omit<RunProfileFormValues, 'steps'> & {
 
 function initialValues(state: RunProfileFormProps['state'], activeWorkspaceId: string): FormValues {
   if (state.mode === 'edit') {
-    const p = state.profile;
+    const p = state.move?.draft ?? state.profile;
     return {
       type: p.type,
       name: p.name,
@@ -77,7 +83,16 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [dirError, setDirError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const move = state.mode === 'edit' ? state.move : undefined;
+  const moving = move?.status === 'pending';
+  const incompleteMove = move?.status === 'incomplete' ? move.message : '';
+  const errorMessage = formError ?? (move?.status === 'failed' ? move.message : null);
+  const recovery = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (incompleteMove) recovery.current?.focus();
+  }, [incompleteMove]);
+  const [savingLocally, setSaving] = useState(false);
+  const saving = savingLocally || moving;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // Delete profile and Confirm delete replace each other in place, so each swap
@@ -276,38 +291,57 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     }
   };
 
+  const moveProfile = async (original: RunProfile, draft: RunProfile) => {
+    const { workspaceEpoch, openRunProfileForm } = useIDEStore.getState();
+    const pending = {
+      mode: 'edit' as const,
+      profile: original,
+      move: { status: 'pending' as const, draft },
+    };
+    openRunProfileForm(pending);
+    const stillEditing = () => {
+      const current = useIDEStore.getState();
+      return current.workspaceEpoch === workspaceEpoch && current.runProfileForm === pending;
+    };
+    const report = (status: 'failed' | 'incomplete', message: string) => {
+      openRunProfileForm({ mode: 'edit', profile: original, move: { status, draft, message } });
+    };
+    try {
+      const result = await MoveRunProfile(workspaceEpoch, toBinding(original), toBinding(draft));
+      if (!stillEditing()) return;
+      if (result.incomplete) {
+        report('incomplete', result.incomplete);
+      } else if (result.validation.valid) {
+        close();
+      } else {
+        const errors = result.validation.errors?.map((e) => e.message).join(' ');
+        report('failed', errors || `Could not move ${original.name}.`);
+      }
+    } catch (err) {
+      if (stillEditing()) report('failed', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const onSave = async () => {
     if (!canSave) return;
-    setSaving(true);
     setFormError(null);
     setFieldErrors({});
 
+    const profile = buildProfileFromForm({ ...values, steps: stepIds }, state);
+    if (
+      isUserProfile &&
+      profile.id === state.profile.id &&
+      // After a refused move, even switching back must compare the
+      // original against any newer version picked up by Reload.
+      (move?.status === 'failed' ||
+        (state.profile.workspaceId ?? '') !== (profile.workspaceId ?? ''))
+    ) {
+      await moveProfile(state.profile, profile);
+      return;
+    }
+
+    setSaving(true);
     try {
-      const profile = buildProfileFromForm({ ...values, steps: stepIds }, state);
-
-      if (
-        isUserProfile &&
-        profile.id === state.profile.id &&
-        (state.profile.workspaceId ?? '') !== (profile.workspaceId ?? '')
-      ) {
-        const original = state.profile;
-        await DeleteRunProfile(original.id);
-        let result: runprofile.ValidationResult;
-        try {
-          result = await SaveRunProfile(toBinding(profile));
-        } catch (err) {
-          await SaveRunProfile(toBinding(original)).catch(() => {});
-          throw err;
-        }
-        if (!result.valid) {
-          await SaveRunProfile(toBinding(original)).catch(() => {});
-          applyBackendErrors(result);
-          return;
-        }
-        close();
-        return;
-      }
-
       const result = await SaveRunProfile(toBinding(profile));
       if (result.valid) {
         close();
@@ -335,6 +369,25 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     }
   };
 
+  // The saved copies must be reconciled on disk. A stale form must not
+  // offer to save again or delete whichever copy survives Reload.
+  if (incompleteMove) {
+    return (
+      <div className={styles.form}>
+        <div className={styles.header}>
+          <button ref={recovery} type="button" className={styles.cancel} onClick={close}>
+            Back to profiles
+          </button>
+        </div>
+        <div className={styles.body}>
+          {/* The panel's persistent status region announces this move.
+              Keep the detailed cause readable without a second alert. */}
+          <div className={styles.formError}>{incompleteMove}</div>
+        </div>
+      </div>
+    );
+  }
+
   const multiWorkspace = workspaces.length > 1;
   const variantCount = state.mode === 'edit' ? (state.profile.envVariants?.length ?? 0) : 0;
   const mismatchWarning = !isPipeline
@@ -347,11 +400,17 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   return (
     <div className={styles.form}>
       <div className={styles.header}>
-        <button type="button" className={styles.back} onClick={close} aria-label="Back to profiles">
+        <button
+          type="button"
+          className={styles.back}
+          disabled={moving}
+          onClick={close}
+          aria-label="Back to profiles"
+        >
           <ChevronLeftIcon aria-hidden="true" />
         </button>
         <span className={styles.title}>{title}</span>
-        <button type="button" className={styles.cancel} onClick={close}>
+        <button type="button" className={styles.cancel} disabled={moving} onClick={close}>
           Cancel
         </button>
         <button
@@ -367,7 +426,11 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
       </div>
 
       <div className={styles.body}>
-        {formError && <div className={styles.formError}>{formError}</div>}
+        {errorMessage && (
+          <div className={styles.formError} role="alert">
+            {errorMessage}
+          </div>
+        )}
 
         {!customizing && (
           <div className={styles.group}>
@@ -637,7 +700,9 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
 
       {!saveAsNew && (isUserProfile || variantCount > 0) && (
         <div className={styles.deleteRow} ref={deleteRow}>
+          {/* ID-only deletion needs a fresh edit after a move refusal. */}
           {isUserProfile &&
+            !move &&
             (confirmingDelete ? (
               <>
                 <button
