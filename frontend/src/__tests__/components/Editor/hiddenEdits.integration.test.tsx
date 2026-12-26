@@ -1,14 +1,20 @@
-import { act, render, renderHook } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { Editor } from '../../../components/Editor';
+import { Header } from '../../../components/Header';
 import { useAutosave } from '../../../hooks/useAutosave';
+import { useOpenFolder } from '../../../hooks/useOpenFolder';
 import { useLSPDocumentSync } from '../../../hooks/useLSPDocumentSync';
-import { useGitStore } from '../../../stores/gitStore';
+import { confirmMergeLeave, useGitStore } from '../../../stores/gitStore';
 import { useIDEStore, type EditorFile } from '../../../stores/ideStore';
 import { queueWorkingTreeEdit } from '../../../utils/fileWrites';
+import { openWorkspaceByPath } from '../../../utils/workspace';
+import { CancellablePromise, WindowSetTitle } from '../../../wails/runtime';
 import {
   GitConflictState,
+  GitStageConflictResult,
   GitWriteConflictResult,
+  OpenFolderDialog,
   LSPDidChange,
   LSPDidClose,
   LSPDidOpen,
@@ -17,6 +23,9 @@ import {
 } from '../../../wails/bindings';
 
 jest.mock('../../../wails/bindings', () => ({
+  OpenFolderDialog: jest.fn(),
+  ReadDirectoryShallow: jest.fn().mockResolvedValue([]),
+  SetLSPWorkspaceRoot: jest.fn().mockResolvedValue(undefined),
   LSPDidOpen: jest.fn().mockResolvedValue(undefined),
   LSPDidChange: jest.fn().mockResolvedValue(undefined),
   LSPDidSave: jest.fn().mockResolvedValue(undefined),
@@ -47,6 +56,12 @@ function file(name: string, content: string): EditorFile {
 }
 
 beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
 });
@@ -143,9 +158,7 @@ it('a watcher reload updates the hidden buffer and LSP without writing back to d
   expect(WriteFile).not.toHaveBeenCalled();
 });
 
-it('a merge completion updates the hidden buffer and LSP without a second write', async () => {
-  const view = await hideFile(conflict);
-  const content = 'const n = 3;\n';
+async function openMerge() {
   jest.mocked(GitConflictState).mockResolvedValue({
     sourceVersion: 'initial',
     stages: {
@@ -182,6 +195,172 @@ it('a merge completion updates the hidden buffer and LSP without a second write'
   await act(async () => {
     const store = useGitStore.getState();
     expect(await store.openMergeResolution('a.ts', ['a.ts'])).toBe(true);
+  });
+}
+
+it('leaves a pristine merge without a prompt or a write', async () => {
+  render(<Editor />);
+  await openMerge();
+  expect(screen.getByText('1 unresolved')).toBeVisible();
+  await act(async () => openWorkspaceByPath('/other'));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(useIDEStore.getState().workspace?.path).toBe('/other');
+  expect(GitWriteConflictResult).not.toHaveBeenCalled();
+  expect(GitStageConflictResult).not.toHaveBeenCalled();
+});
+
+it('Recent asks before switching away from a manually edited merge', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit manually' }));
+  const result = EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!;
+  act(() => result.dispatch({ changes: { from: 0, insert: 'my edit' } }));
+  const draft = result.state.doc.toString();
+  result.focus();
+  expect(screen.getByText('0 unresolved')).toBeInTheDocument();
+  const before = useIDEStore.getState();
+  act(() => {
+    openWorkspaceByPath('/other');
+  });
+  expect(useIDEStore.getState().workspace).toBe(before.workspace);
+  expect(useIDEStore.getState().runEventsPaused).toBe(false);
+  expect(useIDEStore.getState().recentWorkspaces).toBe(before.recentWorkspaces);
+  expect(WindowSetTitle).not.toHaveBeenCalled();
+  expect(screen.getByRole('alertdialog', { name: 'Discard your merge decisions?' })).toBeVisible();
+  const keep = screen.getByRole('button', { name: 'Keep working' });
+  expect(keep).toHaveFocus();
+  // The global Open Folder shortcut is still registered over a modal.
+  const picker = renderHook(useOpenFolder);
+  await act(async () => picker.result.current.openFolder());
+  expect(OpenFolderDialog).not.toHaveBeenCalled();
+  fireEvent.click(keep);
+  expect(result.contentDOM).toHaveFocus();
+  expect(result.state.doc.toString()).toBe(draft);
+  expect(screen.getByText('0 unresolved')).toBeInTheDocument();
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'M' } });
+  expect(useIDEStore.getState().workspace).toBe(before.workspace);
+  expect(GitWriteConflictResult).not.toHaveBeenCalled();
+  expect(GitStageConflictResult).not.toHaveBeenCalled();
+});
+
+it('rejects a stale discard if a new choice lands before the switch resumes', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Incoming' }));
+  act(() => {
+    openWorkspaceByPath('/other');
+  });
+  await act(async () => {
+    useGitStore.getState().confirmMergeClose();
+    useGitStore.getState().recordDecision(0, 'C');
+  });
+  expect(WindowSetTitle).not.toHaveBeenCalled();
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
+});
+
+it('Open Folder protects a hidden choice and only the first requested switch runs', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  act(() => {
+    useIDEStore.getState().openFile(file('notes.md', 'notes'));
+    useGitStore.getState().setEditorFocus('file');
+  });
+  const invoker = screen.getByRole('tab', { name: /notes.md/ });
+  invoker.focus();
+  const { result } = renderHook(useOpenFolder);
+  jest.mocked(OpenFolderDialog).mockResolvedValueOnce('').mockResolvedValueOnce('/next');
+  await act(async () => {
+    await result.current.openFolder();
+    await openWorkspaceByPath('/w/');
+  });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  let opening!: Promise<void>;
+  await act(async () => {
+    opening = result.current.openFolder();
+  });
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Keep working' })).toHaveFocus();
+  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  await opening;
+  expect(invoker).toHaveFocus();
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
+  expect(useGitStore.getState().mergeFocused).toBe(false);
+  expect(WindowSetTitle).not.toHaveBeenCalled();
+
+  jest.mocked(OpenFolderDialog).mockResolvedValueOnce('/next');
+  await act(async () => {
+    opening = result.current.openFolder();
+  });
+  await act(async () => {
+    await openWorkspaceByPath('/ignored');
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Discard and switch' }));
+  await act(async () => opening);
+  expect(useIDEStore.getState().workspace?.path).toBe('/next');
+  expect(WindowSetTitle).toHaveBeenCalledTimes(1);
+  expect(GitWriteConflictResult).not.toHaveBeenCalled();
+  expect(GitStageConflictResult).not.toHaveBeenCalled();
+});
+
+it('returns focus to the Repository menu when the recent item is gone', async () => {
+  useIDEStore.setState({ recentWorkspaces: [{ name: 'other', path: '/other', lastOpened: '' }] });
+  render(
+    <>
+      <Header onOpenCommandPalette={jest.fn()} />
+      <Editor />
+    </>
+  );
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Incoming' }));
+  const trigger = screen.getByRole('button', { name: 'Repository menu' });
+  fireEvent.click(trigger);
+  const item = screen.getByRole('menuitem', { name: 'other' });
+  item.focus();
+  fireEvent.click(item);
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  expect(trigger).toHaveFocus();
+});
+
+it('refuses both exits during Write & stage and protects the result after a version mismatch', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  let refuseWrite!: () => void;
+  jest.mocked(GitWriteConflictResult).mockImplementationOnce(
+    () =>
+      new CancellablePromise((resolve) => {
+        refuseWrite = () => resolve({ applied: false, sourceVersion: 'changed' });
+      })
+  );
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Write & stage' })));
+  expect(GitWriteConflictResult).toHaveBeenCalledTimes(1);
+  act(() => {
+    openWorkspaceByPath('/other');
+  });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(confirmMergeLeave('quit')).toBe(false);
+  await act(async () => refuseWrite());
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
+  expect(useIDEStore.getState().toast?.message).toContain('NOT written');
+  act(() => {
+    openWorkspaceByPath('/other');
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  expect(screen.getByText('0 unresolved')).toBeVisible();
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
+  expect(GitWriteConflictResult).toHaveBeenCalledTimes(1);
+  expect(GitStageConflictResult).not.toHaveBeenCalled();
+});
+
+it('a merge completion updates the hidden buffer and LSP without a second write', async () => {
+  const view = await hideFile(conflict);
+  const content = 'const n = 3;\n';
+  await openMerge();
+  await act(async () => {
+    const store = useGitStore.getState();
     store.recordDecision(0, 'C');
     expect(await store.mergeFinalizeAndStage(content)).toBe(true);
   });

@@ -8,6 +8,10 @@
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import App from '../App';
+import { registerConfigCloseHandler } from '../components/GolemConfig/configCloseGuard';
+import { useGitStore } from '../stores/gitStore';
+import { CancelBeforeClose, ConfirmBeforeCloseReady, git } from '../wails/bindings';
+import * as fileWrites from '../utils/fileWrites';
 import { useIDEStore } from '../stores/ideStore';
 import { clearWorkspaceTreeCache } from '../utils/workspaceTreeCache';
 import { useSearchStore } from '../stores/searchStore';
@@ -194,6 +198,127 @@ describe('App Component', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  describe('normal quit with an unwritten merge', () => {
+    const requestQuit = () => act(async () => emitRunEvent('app:beforeclose', null));
+    const discard = () => act(async () => useGitStore.getState().confirmMergeClose());
+    const config = jest.fn();
+
+    beforeEach(async () => {
+      jest.mocked(CancelBeforeClose).mockClear();
+      jest.mocked(ConfirmBeforeCloseReady).mockClear();
+      jest.spyOn(fileWrites, 'flushAllFileEdits');
+      await act(async () => {
+        render(<App />);
+      });
+      config.mockReset().mockResolvedValue(true);
+      registerConfigCloseHandler({ hasUnsavedWork: () => true, confirm: config });
+      act(() =>
+        useGitStore.setState({
+          mergeSession: {
+            kind: 'text',
+            path: 'merge.txt',
+            absPath: '/repo/merge.txt',
+            repoRoot: '/repo',
+            labels: new git.MergeHeads(),
+            stages: new git.ConflictStages({ path: 'merge.txt' }),
+            fileQueue: ['merge.txt'],
+            epoch: useGitStore.getState().epoch,
+            fileWriteRevision: 0,
+            sourceVersion: 'initial',
+            requestRevision: 1,
+            reloadPending: false,
+            readOnly: false,
+            content: '<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> incoming\n',
+            encoding: 'utf-8',
+            lineEndings: 'lf',
+            regions: [new git.ConflictRegion({ index: 0, startLine: 1, endLine: 5 })],
+            dirty: true,
+            decisions: { 0: 'I' },
+            closeRequested: false,
+          },
+        })
+      );
+    });
+
+    afterEach(() => {
+      registerConfigCloseHandler(null);
+      jest.restoreAllMocks();
+      act(() => useGitStore.getState().closeMergeResolution());
+    });
+
+    it('asks once before settings, keeps both drafts on cancel, and permits a retry', async () => {
+      await requestQuit();
+      expect(useGitStore.getState().mergeSession?.closeRequested).toBe(true);
+      await requestQuit();
+      expect(CancelBeforeClose).not.toHaveBeenCalled();
+      expect(config).not.toHaveBeenCalled();
+      await act(async () => useGitStore.getState().cancelMergeClose());
+      expect(CancelBeforeClose).toHaveBeenCalledTimes(1);
+      expect(ConfirmBeforeCloseReady).not.toHaveBeenCalled();
+      expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'I' } });
+
+      await requestQuit();
+      await discard();
+      expect(config).toHaveBeenCalledWith('quit');
+      expect(ConfirmBeforeCloseReady).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['settings veto', 'settings error', 'flush error', 'failed acknowledgement'])(
+      'keeps the draft and allows a fresh quit after a %s',
+      async (failure) => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        const flush = jest.mocked(fileWrites.flushAllFileEdits);
+        if (failure === 'settings veto') config.mockResolvedValueOnce(false);
+        if (failure === 'settings error') config.mockRejectedValueOnce(new Error('settings'));
+        if (failure === 'flush error') flush.mockRejectedValueOnce(new Error('flush'));
+        if (failure === 'failed acknowledgement') {
+          jest.mocked(ConfirmBeforeCloseReady).mockRejectedValueOnce(new Error('transport'));
+        }
+        await requestQuit();
+        await discard();
+        expect(CancelBeforeClose).toHaveBeenCalledTimes(1);
+        expect(flush).toHaveBeenCalledTimes(failure.startsWith('settings') ? 0 : 1);
+        expect(useGitStore.getState().mergeSession).toMatchObject({
+          decisions: { 0: 'I' },
+          dirty: true,
+          closeRequested: false,
+        });
+        jest.mocked(ConfirmBeforeCloseReady).mockClear();
+        await requestQuit();
+        expect(useGitStore.getState().mergeSession?.closeRequested).toBe(true);
+        await discard();
+        expect(ConfirmBeforeCloseReady).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('does not quit over a newer manual edit made during the final flush', async () => {
+      jest.mocked(fileWrites.flushAllFileEdits).mockImplementationOnce(async () => {
+        useGitStore.getState().markMergeDirty();
+      });
+      await requestQuit();
+      await discard();
+      expect(ConfirmBeforeCloseReady).not.toHaveBeenCalled();
+      expect(CancelBeforeClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels when the prompted session is replaced, even at the same path', async () => {
+      await requestQuit();
+      const session = useGitStore.getState().mergeSession!;
+      await act(async () => {
+        useGitStore.setState({
+          mergeSession: { ...session, requestRevision: 2, leave: undefined, closeRequested: false },
+        });
+      });
+      expect(CancelBeforeClose).toHaveBeenCalledTimes(1);
+      await requestQuit();
+      await act(async () => useGitStore.getState().confirmMergeClose(session.requestRevision));
+      expect(useGitStore.getState().mergeSession?.closeRequested).toBe(true);
+      expect(ConfirmBeforeCloseReady).not.toHaveBeenCalled();
+      await discard();
+      expect(ConfirmBeforeCloseReady).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('should render without crashing', async () => {

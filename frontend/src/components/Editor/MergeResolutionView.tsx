@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   createMergeResolutionEditor,
   type MergeResolutionEditor,
@@ -145,7 +146,12 @@ export function MergeResolutionView({
           requestOverwrite={setOverwriteRequest}
         />
       )}
-      {session.closeRequested && <MergeDiscardDialog session={session} />}
+      {/* A hidden merge tab (or collapsed Files column) must not hide the modal. */}
+      {session.closeRequested &&
+        createPortal(
+          <MergeDiscardDialog key={session.requestRevision} session={session} />,
+          document.body
+        )}
       {overwriteRequest && (
         <MergeOverwriteDialog
           session={session}
@@ -294,10 +300,10 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    if (!dialog || dialog.open) return;
     const active = document.activeElement;
     invokerRef.current = active instanceof HTMLElement ? active : null;
-    if (!dialog.open) dialog.showModal();
+    dialog.showModal();
     // Initial focus on the non-destructive choice.
     keepRef.current?.focus();
   }, []);
@@ -322,7 +328,7 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
       onCancel={(event) => {
         // Escape inside the dialog cancels the request, never the session.
         event.preventDefault();
-        useGitStore.getState().cancelMergeClose();
+        useGitStore.getState().cancelMergeClose(session.requestRevision);
         restoreInvoker();
       }}
     >
@@ -340,7 +346,7 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
           type="button"
           className={styles.secondaryButton}
           onClick={() => {
-            useGitStore.getState().cancelMergeClose();
+            useGitStore.getState().cancelMergeClose(session.requestRevision);
             restoreInvoker();
           }}
         >
@@ -349,9 +355,12 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
         <button
           type="button"
           className={styles.finalizeButton}
-          onClick={() => useGitStore.getState().confirmMergeClose()}
+          onClick={() => {
+            if (session.leave) restoreInvoker();
+            useGitStore.getState().confirmMergeClose(session.requestRevision);
+          }}
         >
-          Discard and close
+          Discard and {session.leave?.intent ?? 'close'}
         </button>
       </div>
     </dialog>
