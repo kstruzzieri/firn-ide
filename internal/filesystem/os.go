@@ -123,6 +123,16 @@ func (o *OS) WriteFile(path string, data []byte, perm fs.FileMode) error {
 	return os.WriteFile(path, data, perm)
 }
 
+// A writable directory alone would allow renaming over a read-only file.
+// Check the same write access as an in-place save, without truncation.
+func (o *OS) checkWritable(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
 // WriteFileSync writes data and flushes it to stable storage before returning,
 // so a following rename cannot publish a directory entry whose blocks are still
 // only in the page cache. O_EXCL refuses to reuse an existing path: callers pass

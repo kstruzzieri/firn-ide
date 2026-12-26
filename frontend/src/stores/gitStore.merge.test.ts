@@ -839,17 +839,21 @@ describe('mergeFinalizeAndStage', () => {
     expect(useIDEStore.getState().toast?.message).toContain('index locked');
   });
 
-  it('invalidates the session and reports when the resolved write fails', async () => {
+  it('keeps the resolution and retries against the reviewed version after a write failure', async () => {
     await openTextSession();
     resolveTextSessionForFinalize();
-    mockGuardedWrite.mockRejectedValue(new Error('disk full'));
+    const draft = useGitStore.getState().mergeSession;
+    mockGuardedWrite.mockRejectedValueOnce(new Error('disk full'));
 
     const ok = await useGitStore.getState().mergeFinalizeAndStage(RESOLVED);
 
     expect(ok).toBe(false);
     expect(mockGuardedStage).not.toHaveBeenCalled();
-    expect(useGitStore.getState().mergeSession).toBeNull();
     expect(useIDEStore.getState().toast?.message).toContain('disk full');
+    expect(useGitStore.getState().mergeSession).toBe(draft);
+    expect(await useGitStore.getState().mergeFinalizeAndStage(RESOLVED)).toBe(true);
+    expect(mockGuardedWrite.mock.calls[1]).toEqual(mockGuardedWrite.mock.calls[0]);
+    expect(mockGuardedStage).toHaveBeenCalledWith('/repo', 'file.txt', 'v1:after-write');
   });
 
   it('advances to the next queued conflicted file after a successful finalize', async () => {
@@ -2428,6 +2432,28 @@ describe('guarded finalize', () => {
     expect(retry).toBe(true);
     expect(mockGuardedWrite).toHaveBeenCalledTimes(2);
     expect(mockGuardedStage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks a failed save that published the resolution and never stages it', async () => {
+    await openText();
+    mockGuardedWrite.mockRejectedValueOnce(new Error('file written, directory sync failed'));
+    mockState.mockResolvedValue(
+      conflictState({
+        sourceVersion: 'v1:published',
+        snapshot: snapshot({ regions: [], content: 'resolved\n' }),
+      })
+    );
+
+    expect(await useGitStore.getState().mergeFinalizeAndStage('resolved\n')).toBe(false);
+    expect(useIDEStore.getState().toast?.message).toContain('file written');
+    expect(session()).toMatchObject({
+      dirty: true,
+      decisions: { 0: 'C' },
+      external: { kind: 'resolved-outside' },
+    });
+    expect(await useGitStore.getState().mergeFinalizeAndStage('resolved\n')).toBe(false);
+    expect(mockGuardedWrite).toHaveBeenCalledTimes(1);
+    expect(mockGuardedStage).not.toHaveBeenCalled();
   });
 
   it('updates the session baseline from the write so a failed stage can retry', async () => {

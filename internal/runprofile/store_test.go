@@ -555,10 +555,10 @@ func TestStorePersistIsAtomic(t *testing.T) {
 		if _, ok := files[p]; !ok {
 			t.Fatalf("expected file at %q after persist", p)
 		}
-		for name := range files {
-			if strings.HasPrefix(name, p+".") {
-				t.Errorf("expected temp file %q to be gone after atomic rename", name)
-			}
+	}
+	for name := range files {
+		if name != profilesPath && name != recencyPath {
+			t.Errorf("expected temp file %q to be gone after atomic rename", name)
 		}
 	}
 

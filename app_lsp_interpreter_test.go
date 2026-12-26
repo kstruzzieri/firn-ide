@@ -769,7 +769,7 @@ func TestSetHoldsLockThroughActivation(t *testing.T) {
 	a.SetLSPWorkspaceRoot(f.repo)
 
 	var overrideAtRead string
-	fsys.writePrefix = stateFilePath(storeDir, f.repo) + "."
+	fsys.writePrefix = filepath.Join(storeDir, ".firn-tmp-")
 	fsys.writeGate = newGate(t)
 	fsys.watchRead = stateFilePath(storeDir, f.other)
 	fsys.onRead = func() { overrideAtRead = a.lspManager.Doctor(f.api).Override }
