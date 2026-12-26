@@ -291,11 +291,28 @@ function MergeExternalNotice({
   );
 }
 
+/**
+ * WKWebView with "Full Keyboard Access" off skips buttons on Tab, leaving no
+ * keyboard path to the second action. With two buttons, Tab, Shift+Tab and the
+ * arrow keys all hand focus to the other button.
+ */
+function moveTwoButtonDialogFocus(
+  event: React.KeyboardEvent<HTMLDialogElement>,
+  first: HTMLButtonElement | null,
+  second: HTMLButtonElement | null
+) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (!['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  (document.activeElement === first ? second : first)?.focus();
+}
+
 /** The shared discard confirmation. Closing never writes, so the only thing at
  * stake is the user's in-session work — which is exactly what this names. */
 function MergeDiscardDialog({ session }: { session: MergeSession }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
+  const discardRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -325,6 +342,7 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
       aria-modal="true"
       aria-labelledby="merge-discard-title"
       aria-describedby="merge-discard-description"
+      onKeyDown={(event) => moveTwoButtonDialogFocus(event, keepRef.current, discardRef.current)}
       onCancel={(event) => {
         // Escape inside the dialog cancels the request, never the session.
         event.preventDefault();
@@ -353,6 +371,7 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
           Keep working
         </button>
         <button
+          ref={discardRef}
           type="button"
           className={styles.finalizeButton}
           onClick={() => {
@@ -387,6 +406,7 @@ function MergeOverwriteDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -426,6 +446,7 @@ function MergeOverwriteDialog({
       aria-modal="true"
       aria-labelledby="merge-overwrite-title"
       aria-describedby="merge-overwrite-description"
+      onKeyDown={(event) => moveTwoButtonDialogFocus(event, cancelRef.current, confirmRef.current)}
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -443,7 +464,12 @@ function MergeOverwriteDialog({
         <button ref={cancelRef} type="button" className={styles.secondaryButton} onClick={close}>
           Cancel
         </button>
-        <button type="button" className={styles.finalizeButton} onClick={() => void confirm()}>
+        <button
+          ref={confirmRef}
+          type="button"
+          className={styles.finalizeButton}
+          onClick={() => void confirm()}
+        >
           Overwrite and stage
         </button>
       </div>

@@ -1367,6 +1367,26 @@ describe('MergeResolutionView discard confirmation', () => {
 
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
   });
+
+  it('moves focus between Keep working and Discard on Tab and arrow keys', () => {
+    render(<MergeResolutionView session={closeRequested()} visible />);
+
+    const dialog = screen.getByRole('alertdialog');
+    const keep = screen.getByRole('button', { name: /keep working/i });
+    const discard = screen.getByRole('button', { name: /discard and close/i });
+    expect(keep).toHaveFocus();
+
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(discard).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowRight' });
+    expect(keep).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(discard).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowUp' });
+    expect(keep).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowLeft', metaKey: true });
+    expect(keep).toHaveFocus();
+  });
 });
 
 describe('MergeResolutionView escape', () => {
@@ -1573,6 +1593,26 @@ describe('MergeResolutionView overwrite consent', () => {
     expect(mergeOverwriteAndStage).not.toHaveBeenCalled();
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(write).toHaveFocus();
+  });
+
+  it('moves focus between Cancel and Overwrite and stage on Tab and arrow keys', () => {
+    render(<MergeResolutionView session={worktreeChanged()} visible />);
+    resolveAll();
+    fireEvent.click(screen.getByRole('button', { name: 'Write & stage' }));
+
+    const dialog = screen.getByRole('alertdialog');
+    const cancel = screen.getByRole('button', { name: /^cancel$/i });
+    const overwrite = screen.getByRole('button', { name: /overwrite and stage/i });
+    expect(cancel).toHaveFocus();
+
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(overwrite).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(overwrite).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowDown' });
+    expect(cancel).toHaveFocus();
   });
 
   it('never offers an overwrite for a conflict-scoped change', () => {

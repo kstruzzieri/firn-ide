@@ -33,6 +33,7 @@ import {
   useState,
   type ComponentProps,
   type KeyboardEvent,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useGolemStore } from '../../stores/golemStore';
@@ -3106,7 +3107,9 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
-      {prompt !== null && <ConfirmDialog prompt={prompt} onAnswer={answer} />}
+      {prompt !== null && (
+        <ConfirmDialog prompt={prompt} onAnswer={answer} fallbackFocus={headingRef} />
+      )}
     </div>
   );
 }
@@ -3132,12 +3135,31 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
   );
 }
 
+function isFocusTargetAvailable(element: HTMLElement): boolean {
+  if (element === document.body || element === document.documentElement) return false;
+  if (element.hasAttribute('disabled')) return false;
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (node.hidden || node.hasAttribute('inert') || getComputedStyle(node).display === 'none') {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The §4.6a confirmation: a native modal dialog, initially focused on the
  * non-destructive choice, cancelled by Escape, restoring focus to whatever
  * opened it. The same pattern the merge surface uses, for the same reason.
  */
-function ConfirmDialog({ prompt, onAnswer }: { prompt: Prompt; onAnswer: (ok: boolean) => void }) {
+function ConfirmDialog({
+  prompt,
+  onAnswer,
+  fallbackFocus,
+}: {
+  prompt: Prompt;
+  onAnswer: (ok: boolean) => void;
+  fallbackFocus?: RefObject<HTMLElement | null>;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
@@ -3156,9 +3178,21 @@ function ConfirmDialog({ prompt, onAnswer }: { prompt: Prompt; onAnswer: (ok: bo
   // control the answer itself removes (the tab's close button) is simply gone
   // by then, and the pane that removed it owns focus from there.
   const settleWith = (ok: boolean) => {
+    // Everything outside a modal dialog is inert until it closes, so the
+    // invoker cannot take focus while the dialog is open.
+    dialogRef.current?.close();
     const invoker = invokerRef.current;
     onAnswer(ok);
-    if (invoker?.isConnected) invoker.focus();
+    if (invoker?.isConnected && isFocusTargetAvailable(invoker)) {
+      invoker.focus();
+      if (document.activeElement === invoker) return;
+    }
+    // Revealing a hidden configuration tab before a quit prompt hides the
+    // previous surface's focused control; keep focus on this surface on cancel.
+    if (!ok) {
+      const fallback = fallbackFocus?.current;
+      if (fallback?.isConnected && isFocusTargetAvailable(fallback)) fallback.focus();
+    }
   };
 
   /**
@@ -3168,6 +3202,7 @@ function ConfirmDialog({ prompt, onAnswer }: { prompt: Prompt; onAnswer: (ok: bo
    * other button, so Tab, Shift+Tab and the arrows all wrap by construction.
    */
   const moveFocus = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (!['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     event.preventDefault();
     const [keep, confirm] = [keepRef.current, confirmRef.current];

@@ -2099,6 +2099,47 @@ describe('unsaved-work transitions', () => {
     await expect(pending).resolves.toBe(false);
   });
 
+  it('closes the modal before restoring focus and falls back to the heading when the invoker was hidden', async () => {
+    await mountWorkspace();
+    await stageKey();
+
+    // First: a visible invoker cannot receive focus in real WebKit while the
+    // native modal <dialog> is still open (inert background).
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    refresh.focus();
+    const pendingVisible = confirmConfigClose('quit');
+    const firstDialog = (await screen.findByRole('alertdialog')) as HTMLDialogElement;
+    let dialogOpenDuringFocus: boolean | undefined;
+    const origFocus = refresh.focus.bind(refresh);
+    jest.spyOn(refresh, 'focus').mockImplementation((options) => {
+      dialogOpenDuringFocus = firstDialog.open;
+      origFocus(options);
+    });
+    fireEvent(firstDialog, new Event('cancel', { cancelable: true }));
+    await expect(pendingVisible).resolves.toBe(false);
+    expect(dialogOpenDuringFocus).toBe(false);
+    expect(refresh).toHaveFocus();
+
+    // Second: when App's quit guard revealed Golem Configuration over another
+    // tab (hiding the previous invoker under display: none), canceling lands
+    // focus on the configuration heading instead of stranding it on <body>.
+    const hiddenPane = document.createElement('div');
+    const hiddenInvoker = document.createElement('button');
+    hiddenPane.appendChild(hiddenInvoker);
+    document.body.appendChild(hiddenPane);
+    try {
+      hiddenInvoker.focus();
+      hiddenPane.style.display = 'none';
+      const pendingHidden = confirmConfigClose('quit');
+      const secondDialog = await screen.findByRole('alertdialog');
+      fireEvent(secondDialog, new Event('cancel', { cancelable: true }));
+      await expect(pendingHidden).resolves.toBe(false);
+      expect(screen.getByRole('heading', { name: 'Golem Configuration' })).toHaveFocus();
+    } finally {
+      hiddenPane.remove();
+    }
+  });
+
   it('cancels a pending challenge before it lets the app close', async () => {
     applyReturns({ status: 'consent_required', challenge: challenge() });
     await mountWorkspace();
