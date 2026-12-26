@@ -97,6 +97,31 @@ export interface GolemStatus {
   initError?: string;
 }
 
+export interface InspectPermissions {
+  mode: 'inspect';
+  workspace: string;
+  tools: string[];
+  runtime: string;
+  network: string;
+  readOnlyRoots: string[];
+  verification: string;
+}
+
+export type PermissionState = InspectPermissions | 'loading' | 'unavailable';
+const sandboxResults = [
+  'seatbelt',
+  'bwrap',
+  'missing-bwrap',
+  'namespace-check-failed',
+  'seatbelt-failed',
+  'bwrap-failed',
+  'windows',
+  'unsupported',
+  'unknown',
+] as const;
+export type SandboxResult = (typeof sandboxResults)[number];
+export type SandboxState = SandboxResult | 'checking' | 'retrying';
+
 export type RunPhase =
   | 'admitting'
   | 'needs-consent'
@@ -221,6 +246,9 @@ export type GolemHeardLine = 'outcome' | 'error' | 'approval' | 'working';
 export type GolemHeard = Partial<Record<GolemHeardLine, string>>;
 
 export interface GolemStoreState {
+  permissions?: PermissionState;
+  sandbox?: SandboxState;
+  checkPermissions(retry: boolean): void;
   conversations: Record<string, ConversationView>;
   runToConversation: Record<string, string>;
   selectedConversationId: string | null;
@@ -500,6 +528,42 @@ const sameDestination = (a: ProviderDestination, b: ProviderDestination): boolea
   a.endpoint === b.endpoint &&
   a.classification === b.classification &&
   a.digest === b.digest;
+
+export function parseSandboxResult(value: unknown): SandboxResult {
+  return sandboxResults.find((code) => code === value) ?? contractError();
+}
+
+// Both the Wails read and the detached window cross an untyped boundary.
+// Reject broken snapshots as a whole. Missing fields never mean "n/a" or none.
+export function parseInspectPermissions(value: unknown): InspectPermissions {
+  const path = (s: unknown): s is string =>
+    isString(s) && s.length > 0 && s.length <= 1024 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
+  const word = (s: unknown): s is string => isString(s) && /^[a-z_/-]{1,48}$/.test(s);
+  if (
+    !isRecord(value) ||
+    value.mode !== 'inspect' ||
+    !path(value.workspace) ||
+    !word(value.runtime) ||
+    !word(value.network) ||
+    !word(value.verification) ||
+    !Array.isArray(value.tools) ||
+    value.tools.length > 4 ||
+    !value.tools.every(word) ||
+    !Array.isArray(value.readOnlyRoots) ||
+    value.readOnlyRoots.length > 16 ||
+    !value.readOnlyRoots.every(path)
+  )
+    return contractError();
+  return {
+    mode: value.mode,
+    workspace: value.workspace,
+    tools: [...value.tools],
+    runtime: value.runtime,
+    network: value.network,
+    verification: value.verification,
+    readOnlyRoots: [...value.readOnlyRoots],
+  };
+}
 
 export function parseGolemStatus(value: unknown): GolemStatus {
   if (!isRecord(value)) return contractError();

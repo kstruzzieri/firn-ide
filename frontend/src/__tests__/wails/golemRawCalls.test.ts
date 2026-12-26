@@ -102,6 +102,7 @@ describe('adapter routing', () => {
     ['ConfirmGolemDestinationGrants', ['challenge-token']],
     ['ConfirmGolemSettingsApply', [{ request: 'confirm' }]],
     ['CreateGolemSettings', [{ request: 'create' }]],
+    ['GetGolemPermissions', [{ request: 'permissions' }]],
     ['GetGolemSettings', []],
     ['GetGolemStatus', [{ request: 'status' }]],
     ['GetGolemWindowState', []],

@@ -52,6 +52,7 @@ import {
   WrenchIcon,
 } from '../icons';
 import styles from './GolemPanel.module.css';
+import { GolemPermissions } from './GolemPermissions';
 
 /**
  * The Golem chat tree, as a passive view shared by both hosts (#271 §5.1).
@@ -731,6 +732,7 @@ const RUN_LINES: readonly GolemHeardLine[] = ['outcome', 'error', 'approval', 'w
  * here.
  */
 export interface GolemSurfaceActions {
+  retrySandbox(): void;
   send(conversationId: string, text: string): void;
   allowAndSend(conversationId: string, runId: string, challengeId: string): void;
   cancelRun(runId: string): void;
@@ -1335,6 +1337,13 @@ export function GolemSurface({
         />
       )}
 
+      <GolemPermissions
+        view={view}
+        bound={writable && !!conversation}
+        visible={visible}
+        frozen={frozen}
+        retry={actions.retrySandbox}
+      />
       {frozenNotice && <p className={styles.notice}>{frozenNotice}</p>}
       {notice && (
         <p className={styles.notice}>

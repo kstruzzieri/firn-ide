@@ -25,6 +25,8 @@ import { derivedFacts } from '../../helpers/capabilityFacts';
 import { createCommands } from '../../../utils/commands';
 
 const mockRunGolemTurn = jest.fn();
+const mockPermissions = jest.fn();
+const mockSandbox = jest.fn();
 const mockCancelGolemRun = jest.fn();
 const mockReloadGolemSettings = jest.fn();
 const mockApplyGolemSettings = jest.fn();
@@ -37,6 +39,8 @@ jest.mock('../../../wails/bindings', () => {
   return {
     ...actual,
     RunGolemTurn: (...args: unknown[]) => mockRunGolemTurn(...args),
+    GetGolemPermissions: (...args: unknown[]) => mockPermissions(...args),
+    ProbeGolemSandbox: (...args: unknown[]) => mockSandbox(...args),
     CancelGolemRun: (...args: unknown[]) => mockCancelGolemRun(...args),
     ReloadGolemSettings: (...args: unknown[]) => mockReloadGolemSettings(...args),
     ApplyGolemSettings: (...args: unknown[]) => mockApplyGolemSettings(...args),
@@ -268,6 +272,8 @@ beforeEach(() => {
   useDraftStore.setState({ drafts: {} });
   useIDEStore.setState(useIDEStore.getInitialState());
   jest.clearAllMocks();
+  mockPermissions.mockReturnValue(new Promise(() => {}));
+  mockSandbox.mockReturnValue(new Promise(() => {}));
   uuidQueue = [RUN_A, RUN_B];
   mockRunGolemTurn.mockResolvedValue(acceptedAdmission(RUN_A));
   mockCancelGolemRun.mockResolvedValue(undefined);
@@ -285,6 +291,52 @@ beforeEach(() => {
       diagnostics: [{ code: 'config_missing', subjectKind: '', subjectName: '', blocking: true }],
     },
   });
+});
+
+it('loads permissions only when visible, ignores stale roots and keeps the host result', async () => {
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/second',
+    runtime: 'n/a',
+    network: 'n/a',
+    verification: 'none',
+    tools: ['list'],
+    readOnlyRoots: [],
+  };
+  let finish!: (value: unknown) => void;
+  mockPermissions
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    )
+    .mockResolvedValueOnce(permissions);
+  mockSandbox.mockResolvedValueOnce('seatbelt-failed').mockResolvedValueOnce('seatbelt');
+  hydrate();
+  const { rerender } = render(<GolemPanel visible={false} />);
+  expect(mockPermissions).not.toHaveBeenCalled();
+  expect(mockSandbox).not.toHaveBeenCalled();
+  rerender(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText(/Seatbelt check failed/)).toBeVisible();
+  hydrate({
+    identity: { ...identity, repoEpoch: identity.repoEpoch + 1, conversationId: 'second' },
+  });
+  await flush();
+  finish({ ...permissions, workspace: '/first' });
+  await flush();
+  expect(screen.getByText('/second')).toBeVisible();
+  expect(screen.queryByText('/first')).toBeNull();
+  expect(mockSandbox).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry sandbox check' }));
+  composer().focus();
+  type('draft');
+  await flush();
+  expect(mockSandbox.mock.calls).toEqual([[false], [true]]);
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).toBeVisible();
+  expect(composer()).toHaveFocus();
+  expect(composer()).toHaveValue('draft');
+  expect(mockRunGolemTurn).not.toHaveBeenCalled();
 });
 
 // ── identity and destination ──────────────────────────────────────────────────

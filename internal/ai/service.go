@@ -181,6 +181,8 @@ type Service struct {
 	checkToken       string
 
 	lifecycleMu   sync.Mutex
+	sandbox       *sandboxAttempt // host-only, protected by lifecycleMu
+	checkSandbox  func(context.Context) string
 	closing       bool
 	active        map[string]*activeRun          // run ID -> registered run
 	conversations map[string]*conversationRecord // conversation ID -> record
@@ -266,6 +268,7 @@ func NewService(ctx context.Context, fs filesystem.FileSystem, consentPath strin
 		bindings:         NewBindings(fs),
 		sessions:         NewMemorySessionStore(), // the one store every runner shares
 		baseCtx:          baseCtx,
+		checkSandbox:     checkNativeSandbox,
 		baseCancel:       baseCancel,
 		storeCtx:         storeCtx,
 		storeCancel:      storeCancel,

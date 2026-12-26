@@ -949,6 +949,63 @@ export class GolemProfileSaveResult {
 }
 
 /**
+ * InspectPermissions is only for display in the current panel. In particular
+ * the workspace is never part of Status, a request path, or saved chat state.
+ */
+export class InspectPermissions {
+    "mode": string;
+    "workspace": string;
+    "tools": string[];
+    "runtime": string;
+    "network": string;
+    "readOnlyRoots": string[];
+    "verification": string;
+
+    /** Creates a new InspectPermissions instance. */
+    constructor($$source: Partial<InspectPermissions> = {}) {
+        if (!("mode" in $$source)) {
+            this["mode"] = "";
+        }
+        if (!("workspace" in $$source)) {
+            this["workspace"] = "";
+        }
+        if (!("tools" in $$source)) {
+            this["tools"] = [];
+        }
+        if (!("runtime" in $$source)) {
+            this["runtime"] = "";
+        }
+        if (!("network" in $$source)) {
+            this["network"] = "";
+        }
+        if (!("readOnlyRoots" in $$source)) {
+            this["readOnlyRoots"] = [];
+        }
+        if (!("verification" in $$source)) {
+            this["verification"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new InspectPermissions instance from a string or object.
+     */
+    static createFrom($$source: any = {}): InspectPermissions {
+        const $$createField2_0 = $$createType3;
+        const $$createField5_0 = $$createType3;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("tools" in $$parsedSource) {
+            $$parsedSource["tools"] = $$createField2_0($$parsedSource["tools"]);
+        }
+        if ("readOnlyRoots" in $$parsedSource) {
+            $$parsedSource["readOnlyRoots"] = $$createField5_0($$parsedSource["readOnlyRoots"]);
+        }
+        return new InspectPermissions($$parsedSource as Partial<InspectPermissions>);
+    }
+}
+
+/**
  * ListingOutcome describes the action. The projection alone supplies names,
  * counts, dates and fixed failure reasons.
  */

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useGolemPermissions } from '../../hooks/useGolemPermissions';
 import { useShallow } from 'zustand/react/shallow';
 import { useDraftStore } from '../../golem/draftStore';
 import { reportGolemWindowError, undockGolem } from '../../golem/windowRelay';
@@ -67,6 +68,7 @@ interface GolemPanelProps {
 }
 
 export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
+  useGolemPermissions(visible && !frozen);
   // The exact slices `buildGolemView` reads, shallow-compared so an unrelated
   // store change does not rebuild the projection. Deliberately NOT
   // `useShallow(buildGolemView)`: the builder makes a fresh nested
@@ -75,6 +77,8 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
   const slices = useGolemStore(
     useShallow((state) => ({
       conversations: state.conversations,
+      permissions: state.permissions,
+      sandbox: state.sandbox,
       bridgePhase: state.bridgePhase,
       bridgeError: state.bridgeError,
       hydratedIdentity: state.hydratedIdentity,
@@ -133,6 +137,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
       select: (id) => reportRefusal(useGolemStore.getState().selectConversation(id)),
       heard: (id, heard) => void useGolemStore.getState().markHeard(id, heard),
       openConfig: showGolemConfiguration,
+      retrySandbox: () => useGolemStore.getState().checkPermissions(true),
     }),
     []
   );

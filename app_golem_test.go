@@ -319,9 +319,27 @@ func TestGolemStatusNeverReturnsARepositoryRoot(t *testing.T) {
 	}
 }
 
-// The seven Golem methods — GetWorkspaceInfo plus the three that carry ai
-// structs verbatim, the error-only conversation reset, and the two zero-input
-// settings methods — must never let a caller redirect the repository root or
+func TestGolemPermissionsCurrentWorkspaceOnly(t *testing.T) {
+	app := newGolemApp(t)
+	info, err := app.GetWorkspaceInfo(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ai.ConversationIdentity{RepoEpoch: info.RepoEpoch, WorkspaceID: "project", ConversationID: ai.ConversationID(info.RepoKey, "project")}
+	p, err := app.GetGolemPermissions(id)
+	if err != nil || p.Workspace != info.Path || p.Mode != "inspect" {
+		t.Fatalf("GetGolemPermissions(project) = %+v, %v, want Inspect at %q", p, err, info.Path)
+	}
+	id.WorkspaceID = golemMarker
+	if p, err := app.GetGolemPermissions(id); err == nil || strings.Contains(err.Error(), golemMarker) || p.Workspace != "" {
+		t.Errorf("GetGolemPermissions(unbound) = %+v, %v, want a fixed rejection", p, err)
+	}
+	if got, err := new(App).ProbeGolemSandbox(false); err == nil || got != "" {
+		t.Errorf("ProbeGolemSandbox(before startup) = %q, %v, want unavailable", got, err)
+	}
+}
+
+// The Golem methods must never let a caller redirect the repository root or
 // the provider endpoint through the Wails surface.
 func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 	appType := reflect.TypeOf(&App{})
@@ -333,6 +351,8 @@ func TestGolemMethodSignaturesCarryStructsUnchanged(t *testing.T) {
 	}{
 		{"GetWorkspaceInfo", reflect.TypeOf(""), reflect.TypeOf(WorkspaceInfo{})},
 		{"GetGolemStatus", reflect.TypeOf(ai.StatusRequest{}), reflect.TypeOf(ai.Status{})},
+		{"GetGolemPermissions", reflect.TypeOf(ai.ConversationIdentity{}), reflect.TypeOf(ai.InspectPermissions{})},
+		{"ProbeGolemSandbox", reflect.TypeOf(false), reflect.TypeOf("")},
 		{"RunGolemTurn", reflect.TypeOf(ai.TurnRequest{}), reflect.TypeOf(ai.TurnAdmission{})},
 		{"CancelGolemRun", reflect.TypeOf(ai.RunIdentity{}), reflect.TypeOf(false)},
 		// The provider name only orders the retry: it is the projection's own.

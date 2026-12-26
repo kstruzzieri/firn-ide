@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useGolemPermissions } from './useGolemPermissions';
 import { GetGolemStatus, GetWorkspaceInfo } from '../wails/bindings';
 import { EventsOn } from '../wails/runtime';
 import { ingestGolemEvents, useGolemStore } from '../stores/golemStore';
@@ -35,6 +36,8 @@ const isDeltaEvent = (payload: unknown): boolean =>
   (payload as { type?: unknown }).type === 'message.delta';
 
 export function useGolemBridge(): void {
+  const detached = useGolemStore((state) => state.windowState.phase === 'ready');
+  useGolemPermissions(detached);
   const repoPath = useIDEStore((state) => state.workspace?.path ?? '');
   const workspaceId = useIDEStore((state) => state.activeWorkspaceId);
   const [repoEpoch, setRepoEpoch] = useState<number | null>(null);
