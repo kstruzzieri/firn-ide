@@ -1,4 +1,4 @@
-//go:build !darwin || !cgo
+//go:build (!darwin || !cgo) && !linux
 
 package ai
 
@@ -14,3 +14,5 @@ func checkNativeSandbox(ctx context.Context) string {
 	}
 	return probeSandbox(ctx, runtime.GOOS, constructSandbox)
 }
+
+func prepareSandboxProbeProcess() {}

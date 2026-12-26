@@ -166,3 +166,18 @@ func TestSandboxProbeTimeoutCannotOverwriteRetry(t *testing.T) {
 		}
 	})
 }
+
+func TestSandboxProbeDirectPlatformsAndExitCodes(t *testing.T) {
+	if got := probeSandbox(t.Context(), "windows", constructSandbox); got != "windows" {
+		t.Errorf("probeSandbox(windows, constructSandbox) = %q, want windows", got)
+	}
+	if got := probeSandbox(t.Context(), "freebsd", constructSandbox); got != "unsupported" {
+		t.Errorf("probeSandbox(freebsd, constructSandbox) = %q, want unsupported", got)
+	}
+	for _, code := range sandboxProbeCodes {
+		exit := sandboxExitCode(code)
+		if exit < sandboxProbeExitBase {
+			t.Errorf("sandboxExitCode(%q) = %d, want >= %d", code, exit, sandboxProbeExitBase)
+		}
+	}
+}

@@ -248,7 +248,7 @@ export type GolemHeard = Partial<Record<GolemHeardLine, string>>;
 export interface GolemStoreState {
   permissions?: PermissionState;
   sandbox?: SandboxState;
-  checkPermissions(retry: boolean): void;
+  checkPermissions(retry: boolean, reopen?: boolean): void;
   conversations: Record<string, ConversationView>;
   runToConversation: Record<string, string>;
   selectedConversationId: string | null;

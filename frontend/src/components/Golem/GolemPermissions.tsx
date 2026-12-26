@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { SandboxState } from '../../types/golem';
 import type { GolemView } from '../../types/golemWindow';
 import styles from './GolemPanel.module.css';
@@ -36,6 +36,23 @@ export function GolemPermissions({ view, bound, visible, frozen, retry }: Props)
   const retryFocused = useRef(false);
   const available = sandbox === 'seatbelt' || sandbox === 'bwrap';
   const busy = frozen || sandbox === 'retrying';
+  // Keep the live region mounted across recovery so screen readers still
+  // announce success if focus moved to chat, then drop it on the next chat,
+  // workspace or visibility change so layout rebuilds do not re-read it.
+  const contextKey = view.hydratedIdentity
+    ? `${view.hydratedIdentity.repoEpoch}:${view.hydratedIdentity.workspaceId}:${view.selectedConversationId ?? ''}`
+    : `unbound:${view.selectedConversationId ?? ''}`;
+  const [failureContext, setFailureContext] = useState<string | null>(null);
+  if (sandbox && !available && sandbox !== 'checking') {
+    if (failureContext !== contextKey) {
+      setFailureContext(contextKey);
+    }
+  } else if (available && failureContext !== null && (!visible || failureContext !== contextKey)) {
+    setFailureContext(null);
+  }
+  const announce = Boolean(
+    visible && sandbox && sandbox !== 'checking' && (!available || failureContext !== null)
+  );
   // If the successful check removes the focused button, leave focus on
   // the result. Never pull it back from someone already typing in chat.
   useLayoutEffect(() => {
@@ -80,9 +97,7 @@ export function GolemPermissions({ view, bound, visible, frozen, retry }: Props)
       <span
         ref={status}
         tabIndex={-1}
-        aria-live={
-          visible && sandbox && !available && sandbox !== 'checking' ? 'polite' : undefined
-        }
+        aria-live={announce ? 'polite' : undefined}
         aria-atomic="true"
       >
         {sandbox ? hostMessage[sandbox] : 'Host sandbox not checked yet.'}

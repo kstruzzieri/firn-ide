@@ -1260,3 +1260,79 @@ it('shows Inspect separately from the missing sandbox and preserves the draft on
   expect(composer()).toHaveValue('unfinished');
   expect(group).toHaveTextContent('Network n/a');
 });
+
+it('keeps the polite live region across recovery when focus returned to chat and shows other-workspace permissions', () => {
+  const actions = actionsMock();
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo/backend',
+    runtime: 'n/a',
+    network: 'n/a',
+    tools: ['read_file', 'search', 'glob', 'list'],
+    readOnlyRoots: ['/opt/toolchain'],
+    verification: 'none',
+  };
+  const { rerender } = render(
+    <Harness actions={actions} view={baseView({ permissions, sandbox: 'seatbelt' })} />
+  );
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).not.toHaveAttribute('aria-live');
+
+  rerender(<Harness actions={actions} view={baseView({ permissions, sandbox: 'unknown' })} />);
+  expect(screen.getByText(/temporary folder/)).toHaveAttribute('aria-live', 'polite');
+
+  composer().focus();
+  rerender(<Harness actions={actions} view={baseView({ permissions, sandbox: 'retrying' })} />);
+  rerender(<Harness actions={actions} view={baseView({ permissions, sandbox: 'seatbelt' })} />);
+  const recovered = screen.getByText('Host sandbox available (Seatbelt).');
+  expect(recovered).toHaveAttribute('aria-live', 'polite');
+  expect(composer()).toHaveFocus();
+
+  const otherId = {
+    repoEpoch: identity.repoEpoch,
+    workspaceId: 'backend',
+    conversationId: 'other',
+  };
+  const openRepoOtherWorkspace = baseView({
+    repoKey: 'repo-1',
+    selectedConversationId: 'other',
+    permissions,
+    sandbox: 'seatbelt',
+    conversations: {
+      [identity.conversationId]: {
+        ...baseView().conversations[identity.conversationId],
+        repoKey: 'repo-1',
+      },
+      other: {
+        ...baseView().conversations[identity.conversationId],
+        identity: otherId,
+        workspaceLabel: 'Backend',
+        repoKey: 'repo-1',
+      },
+    },
+  });
+  rerender(<Harness actions={actions} view={openRepoOtherWorkspace} />);
+  const group = screen.getByRole('group', { name: 'Golem permissions' });
+  expect(group).toHaveTextContent('/repo/backend');
+  expect(group).toHaveTextContent('/opt/toolchain');
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).not.toHaveAttribute('aria-live');
+
+  const closedRepoChat = baseView({
+    repoKey: 'repo-1',
+    selectedConversationId: 'closed',
+    sandbox: 'seatbelt',
+    conversations: {
+      [identity.conversationId]: {
+        ...baseView().conversations[identity.conversationId],
+        repoKey: 'repo-1',
+      },
+      closed: {
+        ...baseView().conversations[identity.conversationId],
+        identity: { repoEpoch: 1, workspaceId: 'old', conversationId: 'closed' },
+        workspaceLabel: 'Old',
+        repoKey: 'repo-old',
+      },
+    },
+  });
+  rerender(<Harness actions={actions} view={closedRepoChat} />);
+  expect(group).not.toHaveTextContent('/repo/backend');
+});

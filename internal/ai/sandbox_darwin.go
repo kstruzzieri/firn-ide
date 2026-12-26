@@ -1,3 +1,5 @@
+//go:build darwin && cgo
+
 package ai
 
 /*
@@ -22,29 +24,18 @@ import "C"
 
 import (
 	"context"
-	"errors"
 	"os"
 	"unsafe"
-
-	agenttools "github.com/kstruzzieri/go-llm/agent/tools"
-	"github.com/kstruzzieri/go-llm/golem"
 )
 
 // go-llm refuses inheritable descriptors and clears registered Mach ports
 // during its Seatbelt self-test. Isolate it from WebKit without inspecting
 // descriptors or changing the editor's process state.
 func checkNativeSandbox(ctx context.Context) string {
-	return probeSandbox(ctx, "darwin", func(ctx context.Context, opts golem.Options) error {
-		switch runSandboxChild(ctx, SeatbeltProbeArg, opts.Root) {
-		case seatbeltAvailable:
-			return nil
-		case seatbeltUnavailable:
-			return agenttools.ErrSandboxPolicy
-		default:
-			return errors.New("sandbox helper did not report a result")
-		}
-	})
+	return probeSandboxChild(ctx, runSandboxChild)
 }
+
+func prepareSandboxProbeProcess() {}
 
 func runSandboxChild(ctx context.Context, arg, root string) int {
 	exe, err := os.Executable()

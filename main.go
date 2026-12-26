@@ -153,8 +153,8 @@ func golemScreenAreas(screens []*application.Screen, mainWindow application.Wind
 }
 
 func main() {
-	if goruntime.GOOS == "darwin" && len(os.Args) == 2 && os.Args[1] == ai.SeatbeltProbeArg {
-		os.Exit(ai.SeatbeltProbeExitCode())
+	if (goruntime.GOOS == "darwin" || goruntime.GOOS == "linux") && len(os.Args) == 2 && os.Args[1] == ai.SandboxProbeArg {
+		os.Exit(ai.SandboxProbeExitCode())
 	}
 	// First, so it runs while the window loads: everything Firn starts waits
 	// for the user's login environment (#562). macOS only: launchd gives an

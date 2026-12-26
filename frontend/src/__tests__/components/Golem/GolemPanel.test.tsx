@@ -333,10 +333,71 @@ it('loads permissions only when visible, ignores stale roots and keeps the host 
   type('draft');
   await flush();
   expect(mockSandbox.mock.calls).toEqual([[false], [true]]);
-  expect(screen.getByText('Host sandbox available (Seatbelt).')).toBeVisible();
+  const hostReady = screen.getByText('Host sandbox available (Seatbelt).');
+  expect(hostReady).toBeVisible();
+  expect(hostReady).toHaveAttribute('aria-live', 'polite');
   expect(composer()).toHaveFocus();
   expect(composer()).toHaveValue('draft');
   expect(mockRunGolemTurn).not.toHaveBeenCalled();
+  rerender(<GolemPanel visible={false} />);
+  rerender(<GolemPanel visible />);
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).not.toHaveAttribute('aria-live');
+});
+
+it('refreshes permissions across chats in the open repo and retries unavailable reads', async () => {
+  const mkPerms = (workspace: string) => ({
+    mode: 'inspect',
+    workspace,
+    runtime: 'n/a',
+    network: 'n/a',
+    verification: 'none',
+    tools: ['list'],
+    readOnlyRoots: [],
+  });
+  mockSandbox.mockResolvedValue('unknown');
+  mockPermissions
+    .mockRejectedValueOnce(new Error('transient'))
+    .mockResolvedValueOnce(mkPerms('/repo/frontend'))
+    .mockResolvedValueOnce(mkPerms('/repo/backend'))
+    .mockRejectedValueOnce(new Error('transient-2'))
+    .mockResolvedValueOnce(mkPerms('/repo/frontend-reopened'));
+
+  useGolemStore.setState({ folderLabel: 'Repo', repoKey: 'repo-1' });
+  hydrate({
+    identity: { repoEpoch: EPOCH - 1, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+    workspaceLabel: 'Backend',
+  });
+  hydrate();
+
+  const { rerender } = render(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText('Workspace permissions unavailable.')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry sandbox check' }));
+  await flush();
+  expect(screen.getByText('/repo/frontend')).toBeVisible();
+
+  act(() => {
+    store().selectConversation(OTHER_CONV);
+  });
+  await flush();
+  expect(screen.getByText('/repo/backend')).toBeVisible();
+  expect(mockPermissions).toHaveBeenLastCalledWith({
+    repoEpoch: EPOCH,
+    workspaceId: OTHER_WS,
+    conversationId: OTHER_CONV,
+  });
+
+  act(() => {
+    store().selectConversation(CONV);
+  });
+  await flush();
+  expect(screen.getByText('Workspace permissions unavailable.')).toBeVisible();
+
+  rerender(<GolemPanel visible={false} />);
+  rerender(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText('/repo/frontend-reopened')).toBeVisible();
 });
 
 // ── identity and destination ──────────────────────────────────────────────────

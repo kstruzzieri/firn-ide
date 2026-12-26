@@ -1339,7 +1339,7 @@ export function GolemSurface({
 
       <GolemPermissions
         view={view}
-        bound={writable && !!conversation}
+        bound={view.bridgePhase === 'ready' && !!conversation && cause !== 'closed'}
         visible={visible}
         frozen={frozen}
         retry={actions.retrySandbox}

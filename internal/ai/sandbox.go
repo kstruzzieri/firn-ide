@@ -3,8 +3,11 @@ package ai
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"runtime"
+	"slices"
 	"time"
 
 	"github.com/kstruzzieri/go-llm/agent"
@@ -19,28 +22,34 @@ type sandboxAttempt struct {
 	result string
 }
 
-// SeatbeltProbeArg selects the private, construction-only entry point. The
+// SandboxProbeArg selects the private, construction-only entry point. The
 // launcher gives the helper a private temporary directory as its workspace.
-const SeatbeltProbeArg = "--firn-check-seatbelt"
+const SandboxProbeArg = "--firn-check-sandbox"
 
-const (
-	seatbeltAvailable = 41 + iota
-	seatbeltUnavailable
-	seatbeltUnknown
-)
+const sandboxProbeExitBase = 41
 
-// SeatbeltProbeExitCode runs before the GUI or login environment starts.
-// Only these explicit outcomes count. A normal exit cannot indicate success.
-func SeatbeltProbeExitCode() int {
-	err := constructSandbox(context.Background(), sandboxOptions(os.TempDir(), agenttools.SandboxRuntimeSeatbelt))
-	switch {
-	case err == nil:
-		return seatbeltAvailable
-	case errors.Is(err, agenttools.ErrSandboxPolicy):
-		return seatbeltUnavailable
-	default:
-		return seatbeltUnknown
+var sandboxProbeCodes = []string{
+	"seatbelt",
+	"seatbelt-failed",
+	"bwrap",
+	"missing-bwrap",
+	"namespace-check-failed",
+	"bwrap-failed",
+	"unknown",
+}
+
+// SandboxProbeExitCode runs before the GUI or login environment starts.
+// Only explicit probe outcomes count. A normal exit cannot indicate success.
+func SandboxProbeExitCode() int {
+	prepareSandboxProbeProcess()
+	return sandboxExitCode(probeSandboxAt(context.Background(), runtime.GOOS, os.TempDir(), constructSandbox))
+}
+
+func sandboxExitCode(result string) int {
+	if idx := slices.Index(sandboxProbeCodes, result); idx >= 0 {
+		return sandboxProbeExitBase + idx
 	}
+	return sandboxProbeExitBase + len(sandboxProbeCodes) - 1
 }
 
 // ProbeSandbox is lazy and shared between windows. Never hold a service lock
@@ -94,14 +103,10 @@ func (s *Service) runSandboxCheck(a *sandboxAttempt) {
 // whether it works. Native policies require Trusted, so use a disposable
 // directory, an explicitly empty ceiling and no provider or chat session.
 func probeSandbox(ctx context.Context, platform string, construct func(context.Context, golem.Options) error) (result string) {
-	var native agenttools.SandboxRuntime
 	switch platform {
-	case "darwin":
-		native = agenttools.SandboxRuntimeSeatbelt
-	case "linux":
-		native = agenttools.SandboxRuntimeBwrap
 	case "windows":
 		return "windows"
+	case "darwin", "linux":
 	default:
 		return "unsupported"
 	}
@@ -115,7 +120,23 @@ func probeSandbox(ctx context.Context, platform string, construct func(context.C
 			result = "unknown"
 		}
 	}()
-	err = construct(ctx, sandboxOptions(root, native))
+	return probeSandboxAt(ctx, platform, root, construct)
+}
+
+func probeSandboxAt(ctx context.Context, platform, root string, construct func(context.Context, golem.Options) error) string {
+	var native agenttools.SandboxRuntime
+	switch platform {
+	case "darwin":
+		native = agenttools.SandboxRuntimeSeatbelt
+	case "linux":
+		native = agenttools.SandboxRuntimeBwrap
+	case "windows":
+		return "windows"
+	default:
+		return "unsupported"
+	}
+
+	err := construct(ctx, sandboxOptions(root, native))
 	if err == nil {
 		return string(native)
 	}
@@ -128,11 +149,11 @@ func probeSandbox(ctx context.Context, platform string, construct func(context.C
 	// go-llm wraps the fixed binary's Lstat failure and the namespace
 	// probe's exit, but exposes no specific sentinel for disabled namespaces.
 	var path *os.PathError
-	if errors.As(err, &path) && path.Path == "/usr/bin/bwrap" && errors.Is(path, os.ErrNotExist) {
+	if errors.As(err, &path) && path.Path == "/usr/bin/bwrap" && errors.Is(path, fs.ErrNotExist) {
 		return "missing-bwrap"
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if errors.As(err, &exit) && (exit.ProcessState == nil || exit.Exited()) {
 		return "namespace-check-failed"
 	}
 	return "bwrap-failed"

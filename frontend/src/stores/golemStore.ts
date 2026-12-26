@@ -5,7 +5,13 @@ import {
   ProbeGolemSandbox,
   RunGolemTurn,
 } from '../wails/bindings';
-import { chatTitle, chatWorkspaceKey, isBoundTo, isEmptyChat } from '../golem/projection';
+import {
+  chatTitle,
+  chatWorkspaceKey,
+  isBoundTo,
+  isEmptyChat,
+  isInOpenRepository,
+} from '../golem/projection';
 import {
   boundedGolemMessage as boundedMessage,
   GOLEM_UNAVAILABLE,
@@ -1107,15 +1113,27 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
   };
 
   // The owner publishes each result independently. The host check can outlive
-  // any workspace. A permission read belongs to exactly one status hydration.
-  const readPermissions = async (hydrated: ConversationIdentity, id: ConversationIdentity) => {
+  // any workspace. A permission read belongs to one binding, chat and request.
+  let permissionsRequestId = 0;
+  const readPermissions = async (
+    requestId: number,
+    hydrated: ConversationIdentity,
+    conversationId: string,
+    id: ConversationIdentity
+  ) => {
     let permissions: GolemStoreState['permissions'];
     try {
       permissions = parseInspectPermissions(await GetGolemPermissions(toConversationIdentity(id)));
     } catch {
       permissions = 'unavailable';
     }
-    if (get().hydratedIdentity === hydrated) set({ permissions });
+    const current = get();
+    if (
+      requestId === permissionsRequestId &&
+      current.hydratedIdentity === hydrated &&
+      current.selectedConversationId === conversationId
+    )
+      set({ permissions });
   };
   const checkHost = async (retry: boolean) => {
     try {
@@ -1128,19 +1146,23 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
   return {
     ...initialState(),
 
-    checkPermissions(retry) {
+    checkPermissions(retry, reopen = false) {
       const state = get();
       const { hydratedIdentity, selectedConversationId, sandbox } = state;
       const selected = selectedConversationId && state.conversations[selectedConversationId];
       if (
-        !state.permissions &&
+        (!state.permissions || ((retry || reopen) && state.permissions === 'unavailable')) &&
         state.bridgePhase === 'ready' &&
         hydratedIdentity &&
         selected &&
-        isBoundTo(hydratedIdentity, selected.identity)
+        isInOpenRepository(hydratedIdentity, state.repoKey, selected)
       ) {
+        const requestId = ++permissionsRequestId;
         set({ permissions: 'loading' });
-        void readPermissions(hydratedIdentity, selected.identity);
+        void readPermissions(requestId, hydratedIdentity, selected.identity.conversationId, {
+          ...selected.identity,
+          repoEpoch: hydratedIdentity.repoEpoch,
+        });
       }
       if (
         sandbox === undefined ||
@@ -1163,6 +1185,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       // failure once any epoch had hydrated. Staleness here is the bridge's
       // job: `statusGenerationRef` drops a superseded status before it lands.
       if (status.identity.conversationId === '') {
+        permissionsRequestId += 1;
         set({
           bridgePhase: 'error',
           bridgeError: boundedMessage(status.initError ?? GOLEM_UNAVAILABLE),
@@ -1310,6 +1333,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
           ? currentWorkspaceChat
           : (state.selectedConversationId ?? conversationId);
 
+        permissionsRequestId += 1;
         return {
           ...toState(mutation),
           hydratedIdentity: status.identity,
@@ -1367,6 +1391,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
             turn.state === 'queued' ? { ...turn, state: 'reopen-required' as const } : turn
           );
         }
+        permissionsRequestId += 1;
         return {
           ...toState(mutation),
           hydratedIdentity: null,
@@ -1441,12 +1466,17 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     // IDE is not focused on: that is how a background run is reached.
     selectConversation(conversationId: string): GolemActionResult {
       if (!get().conversations[conversationId]) return refuse(NO_CONVERSATION_ERROR);
-      set((state) => ({
-        selectedConversationId: conversationId,
-        lastChatByWorkspace: rememberChat(state, conversationId),
-        refusalFocus: undefined,
-        composerFocusRevision: state.composerFocusRevision + 1,
-      }));
+      set((state) => {
+        const changed = state.selectedConversationId !== conversationId;
+        if (changed) permissionsRequestId += 1;
+        return {
+          selectedConversationId: conversationId,
+          ...(changed ? { permissions: undefined } : {}),
+          lastChatByWorkspace: rememberChat(state, conversationId),
+          refusalFocus: undefined,
+          composerFocusRevision: state.composerFocusRevision + 1,
+        };
+      });
       return OK;
     },
 
@@ -1503,9 +1533,11 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
         fresh.warnings = [...settled.warnings];
         fresh.initError = settled.initError;
         fresh.destination = settled.destination;
+        permissionsRequestId += 1;
         return {
           conversations: { ...latest.conversations, [id]: fresh },
           selectedConversationId: id,
+          permissions: undefined,
           lastChatByWorkspace: { ...latest.lastChatByWorkspace, [workspaceKey]: id },
           refusalFocus: undefined,
           composerFocusRevision: latest.composerFocusRevision + 1,

@@ -147,7 +147,7 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
     permissions:
       state.bridgePhase === 'ready' &&
       selected &&
-      isBoundTo(state.hydratedIdentity, selected.identity)
+      isInOpenRepository(state.hydratedIdentity, state.repoKey, selected)
         ? state.permissions
         : undefined,
     sandbox: state.sandbox,
@@ -263,6 +263,18 @@ export const isBoundTo = (
 export const isBound = (view: GolemView, conversation: ProjectedConversation): boolean =>
   isBoundTo(view.hydratedIdentity, conversation.identity);
 
+export const isInOpenRepository = (
+  hydrated: ConversationIdentity | null,
+  repoKey: string,
+  conversation: Pick<ProjectedConversation, 'identity' | 'repoKey'>
+): boolean => {
+  if (!hydrated) return false;
+  if (isBoundTo(hydrated, conversation.identity)) return true;
+  return conversation.repoKey && repoKey
+    ? conversation.repoKey === repoKey
+    : hydrated.repoEpoch === conversation.identity.repoEpoch;
+};
+
 // ── chats (#684) ──────────────────────────────────────────────────────────────
 
 /**
@@ -369,15 +381,9 @@ export function readOnlyCause(
   conversation: ProjectedConversation
 ): 'closed' | 'other-workspace' | null {
   if (isBound(view, conversation)) return null;
-  const hydrated = view.hydratedIdentity;
-  if (hydrated === null) return 'closed';
-  // The repository key outlives a reopen; the epoch does not. If either side's
-  // key is unknown, fall back to the epoch.
-  const sameFolder =
-    conversation.repoKey && view.repoKey
-      ? conversation.repoKey === view.repoKey
-      : hydrated.repoEpoch === conversation.identity.repoEpoch;
-  return sameFolder ? 'other-workspace' : 'closed';
+  return isInOpenRepository(view.hydratedIdentity, view.repoKey, conversation)
+    ? 'other-workspace'
+    : 'closed';
 }
 
 /**

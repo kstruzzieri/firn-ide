@@ -523,6 +523,38 @@ func TestGolemWailsMethodsReturnOnlyFixedPublicErrors(t *testing.T) {
 			want: "Golem is unavailable.",
 		},
 		{
+			name: "GetGolemPermissions before startup",
+			call: func() error { _, err := notStarted.GetGolemPermissions(ai.ConversationIdentity{}); return err },
+			want: "Golem is unavailable.",
+		},
+		{
+			name: "GetGolemPermissions with no repository bound",
+			call: func() error {
+				_, err := app.GetGolemPermissions(ai.ConversationIdentity{
+					RepoEpoch: 99, WorkspaceID: "project", ConversationID: "golem-unbound",
+				})
+				return err
+			},
+			want: "The Golem workspace is unavailable.",
+		},
+		{
+			name: "GetGolemPermissions against a stale epoch of a marker-bearing root",
+			call: func() error {
+				_, err := markerApp.GetGolemPermissions(ai.ConversationIdentity{
+					RepoEpoch:      staleIdentity.RepoEpoch,
+					WorkspaceID:    staleIdentity.WorkspaceID,
+					ConversationID: staleIdentity.ConversationID,
+				})
+				return err
+			},
+			want: "The Golem request is invalid or stale.",
+		},
+		{
+			name: "ProbeGolemSandbox before startup",
+			call: func() error { _, err := notStarted.ProbeGolemSandbox(false); return err },
+			want: "Golem is unavailable.",
+		},
+		{
 			name: "RunGolemTurn with no repository bound",
 			call: func() error {
 				_, err := app.RunGolemTurn(ai.TurnRequest{

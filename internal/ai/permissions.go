@@ -23,6 +23,14 @@ type InspectPermissions struct {
 // turn (even with no provider configured), construct the very same Inspect
 // policy without bootstrapping a model, touching the session store or running it.
 func (s *Service) Permissions(id ConversationIdentity) (InspectPermissions, error) {
+	p, err := s.inspectPermissions(id)
+	if err != nil {
+		return InspectPermissions{}, s.publicErr("permissions", err)
+	}
+	return p, nil
+}
+
+func (s *Service) inspectPermissions(id ConversationIdentity) (InspectPermissions, error) {
 	s.bindingGate.RLock()
 	defer s.bindingGate.RUnlock()
 	ws, err := s.resolveTurnIdentity(RunIdentity{RepoEpoch: id.RepoEpoch, WorkspaceID: id.WorkspaceID, ConversationID: id.ConversationID})
@@ -71,6 +79,7 @@ func describeInspect(p golem.EffectivePermissions, root string) (InspectPermissi
 		Mode: p.Profile.String(), Workspace: displayRoot(p.Root),
 		Runtime: p.Command.Runtime, Network: p.Command.Network,
 		Verification:  p.Verification.State,
+		Tools:         make([]string, 0, len(p.Tools)),
 		ReadOnlyRoots: make([]string, 0, len(p.Command.ReadOnlyRoots)),
 	}
 	for _, path := range p.Command.ReadOnlyRoots {
