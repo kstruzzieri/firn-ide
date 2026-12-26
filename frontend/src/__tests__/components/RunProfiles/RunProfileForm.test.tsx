@@ -350,6 +350,7 @@ it('leaves the live announcement to the panel and focuses a safe exit without re
   expect(screen.queryByRole('alert')).toBeNull();
   const back = screen.getByRole('button', { name: 'Back to profiles' });
   expect(back).toHaveFocus();
+  expect(back).toHaveAccessibleDescription(incomplete);
   expect(screen.queryByRole('button', { name: /Save|Delete profile/ })).toBeNull();
   fireEvent.click(back);
   expect(useIDEStore.getState().runProfileForm).toBeNull();
@@ -380,15 +381,41 @@ it('cannot dismiss or repeat a pending move, even if the panel remounts before r
   const view = editAndMove();
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Back to profiles' })).toBeDisabled();
+  expect(screen.getByLabelText('Workspace')).toBeDisabled();
+  expect(screen.getByLabelText('Name')).toBeDisabled();
   view.unmount();
   render(<StoredForm />);
+  expect(screen.getByLabelText('Workspace')).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'Saving' }));
   expect(mockMoveRunProfile).toHaveBeenCalledTimes(1);
   expect(SaveRunProfile).not.toHaveBeenCalled();
   await act(async () => refuse(new Error('Cannot move npm run dev')));
   expect(screen.getByRole('alert')).toHaveTextContent('Cannot move npm run dev');
   expect(screen.getByLabelText('Workspace')).toHaveValue('project');
+  expect(screen.getByLabelText('Workspace')).toBeEnabled();
   expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+});
+
+it('hides a prior move failure alert when switching to Save as new', async () => {
+  mockMoveRunProfile.mockRejectedValueOnce(new Error('Cannot move npm run dev'));
+  (SaveRunProfile as jest.Mock).mockResolvedValueOnce({
+    valid: false,
+    errors: [{ field: 'name', message: 'Duplicate name' }],
+  });
+  editAndMove();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Cannot move npm run dev');
+  fireEvent.click(screen.getByRole('button', { name: 'Pipeline' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Add pipeline step'), {
+    target: { value: 'detected:frontend:dev' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save as new' }));
+  expect(await screen.findByText('Duplicate name')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+  // Switching back to the original type keeps the move refusal guard active.
+  fireEvent.click(screen.getByRole('button', { name: 'Single' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('Cannot move npm run dev');
+  expect(screen.queryByRole('button', { name: /Delete profile/ })).toBeNull();
 });
 
 it('still checks the original if the workspace is changed back after a refused move and Reload', async () => {

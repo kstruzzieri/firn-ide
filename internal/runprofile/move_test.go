@@ -17,6 +17,8 @@ type moveFS struct {
 	*filesystem.OS
 	rename     func(string, string) error
 	afterWrite func(string)
+	writeSync  func(string, []byte, fs.FileMode) error
+	syncDir    func(string) error
 }
 
 func (f *moveFS) WriteFile(path string, data []byte, perm fs.FileMode) error {
@@ -27,6 +29,27 @@ func (f *moveFS) WriteFile(path string, data []byte, perm fs.FileMode) error {
 		f.afterWrite(path)
 	}
 	return nil
+}
+
+func (f *moveFS) WriteFileSync(path string, data []byte, perm fs.FileMode) error {
+	if f.writeSync != nil {
+		if err := f.writeSync(path, data, perm); err != nil {
+			return err
+		}
+	} else if err := f.OS.WriteFileSync(path, data, perm); err != nil {
+		return err
+	}
+	if f.afterWrite != nil {
+		f.afterWrite(path)
+	}
+	return nil
+}
+
+func (f *moveFS) SyncDir(path string) error {
+	if f.syncDir != nil {
+		return f.syncDir(path)
+	}
+	return f.OS.SyncDir(path)
 }
 
 func (f *moveFS) Rename(from, to string) error {
@@ -382,5 +405,473 @@ func TestMoveSnapshotUsesOnlyCurrentOwnerState(t *testing.T) {
 		if got := m.Snapshot().ProfileState[original.ID]; got.LastRunAt != 20 || got.Adopted {
 			t.Errorf("%s: old workspace state leaked: %+v", phase, got)
 		}
+	}
+
+	// Moving back must keep the newer recency and never resurrect the old adoption.
+	current := *findProfile(m.GetAllProfiles(), original.ID)
+	back := current
+	back.WorkspaceID = "frontend"
+	if result, err := m.MoveProfile(current, back); err != nil || !result.Validation.Valid {
+		t.Fatalf("move back: %+v %v", result, err)
+	}
+	for _, phase := range []string{"back before reload", "back after reload"} {
+		if phase == "back after reload" {
+			if err := m.Load(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := m.Snapshot().ProfileState[original.ID]; got.LastRunAt != 20 || got.Adopted {
+			t.Errorf("%s: stale source state resurrected: %+v", phase, got)
+		}
+	}
+}
+
+func TestSavedProfileCollidingWithOtherWorkspaceDetectedIDIsConflicted(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".firn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "frontend"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	detectedID := scopedDetectedID("frontend", "package.json", "dev")
+	for file, data := range map[string]string{
+		"go.mod":                "module example\ngo 1.21\n",
+		"frontend/package.json": `{"scripts":{"dev":"vite"}}`,
+		".firn/run-profiles.json": `{"version":3,"profiles":[
+			{"id":"` + detectedID + `","name":"Saved dev","type":"single","source":"user","command":"echo saved","workspaceId":"project"},
+			{"id":"pipe","name":"Pipe","type":"compound","source":"user","steps":["` + detectedID + `"],"workspaceId":"project"}
+		]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := openMoveProject(t, filesystem.NewOS(), root)
+	snap := m.Snapshot()
+	if findProfile(snap.Profiles, detectedID) != nil || findProfile(m.GetAllProfiles(), detectedID) != nil {
+		t.Fatalf("colliding saved/detected ID should be withheld, got %+v", snap.Profiles)
+	}
+	if !hasWarningContaining(snap.LoadWarnings, detectedID) {
+		t.Fatalf("expected conflict warning for %s, got %v", detectedID, snap.LoadWarnings)
+	}
+	if _, err := ResolveSteps(*findProfile(snap.Profiles, "pipe"), snap.Profiles); err == nil {
+		t.Fatal("pipeline should not resolve conflicting ID")
+	}
+	if err := m.PinProfile(detectedID); err == nil {
+		t.Fatal("PinProfile must refuse colliding ID")
+	}
+	if _, err := os.Stat(filepath.Join(root, "frontend", profilesFileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("PinProfile created duplicate file: %v", err)
+	}
+	if err := m.DeleteProfile(detectedID); err == nil {
+		t.Fatal("DeleteProfile must refuse colliding ID")
+	}
+	if err := m.AdoptProfile(detectedID); err == nil {
+		t.Fatal("AdoptProfile must refuse colliding ID")
+	}
+
+	// Removing the conflicting detected script clears the conflict on file change.
+	pkgPath := filepath.Join(root, "frontend", "package.json")
+	if err := os.WriteFile(pkgPath, []byte(`{"scripts":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !m.HandleFileChange(pkgPath) {
+		t.Fatal("expected HandleFileChange to re-detect")
+	}
+	if findProfile(m.GetAllProfiles(), detectedID) == nil || len(m.Snapshot().LoadWarnings) != 0 {
+		t.Fatalf("conflict should clear when detected script disappears: %+v", m.Snapshot())
+	}
+
+	// Re-adding the script re-triggers the conflict live via HandleFileChange.
+	if err := os.WriteFile(pkgPath, []byte(`{"scripts":{"dev":"vite"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !m.HandleFileChange(pkgPath) {
+		t.Fatal("expected HandleFileChange to re-detect")
+	}
+	if findProfile(m.GetAllProfiles(), detectedID) != nil || !hasWarningContaining(m.Snapshot().LoadWarnings, detectedID) {
+		t.Fatalf("conflict should trigger on live manifest change: %+v", m.Snapshot())
+	}
+}
+
+func TestMoveForeignWorkspaceMetadataProfileFromNestedStore(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "frontend", ".firn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, data := range map[string]string{
+		"go.mod":                "module example\ngo 1.21\n",
+		"frontend/package.json": `{"scripts":{"dev":"vite"}}`,
+		"frontend/.firn/run-profiles.json": `{"version":3,"profiles":[
+			{"id":"as-project","name":"Standalone project","type":"single","source":"user","command":"echo p","workspaceId":"project","workspaceName":"Project"},
+			{"id":"as-root-node","name":"Standalone node","type":"single","source":"user","command":"echo n","workspaceId":"root:node","workspaceName":"Node"}
+		]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disk := &moveFS{OS: filesystem.NewOS()}
+	m := openMoveProject(t, disk, root)
+
+	// Reassigning a standalone root:node profile to its containing frontend unit takes one write.
+	writes := 0
+	disk.rename = func(from, to string) error { writes++; return disk.OS.Rename(from, to) }
+	origNode := *findProfile(m.GetAllProfiles(), "as-root-node")
+	editNode := origNode
+	editNode.WorkspaceID = "frontend"
+	if res, err := m.MoveProfile(origNode, editNode); err != nil || !res.Validation.Valid || writes != 1 {
+		t.Fatalf("reassign foreign root:node to frontend: %+v %v writes=%d", res, err, writes)
+	}
+
+	// Moving a standalone "project" profile out of frontend into root publishes to root and removes from frontend.
+	disk.rename = nil
+	origProj := *findProfile(m.GetAllProfiles(), "as-project")
+	editProj := origProj
+	editProj.WorkspaceID = "project"
+	if res, err := m.MoveProfile(origProj, editProj); err != nil || !res.Validation.Valid || res.Incomplete != "" {
+		t.Fatalf("move foreign project out of frontend: %+v %v", res, err)
+	}
+	reopened := openMoveProject(t, disk.OS, root)
+	if len(reopened.Snapshot().LoadWarnings) != 0 {
+		t.Fatalf("unexpected warnings after moving foreign profiles: %v", reopened.Snapshot().LoadWarnings)
+	}
+	if !bytes.Contains(readMoveFile(t, root, ""), []byte(`"as-project"`)) ||
+		bytes.Contains(readMoveFile(t, root, "frontend"), []byte(`"as-project"`)) {
+		t.Fatal("as-project not moved cleanly from frontend to root")
+	}
+	gotNode := findProfile(reopened.GetAllProfiles(), "as-root-node")
+	if gotNode == nil || gotNode.WorkspaceID != "frontend" || gotNode.WorkspaceRelDir != "frontend" {
+		t.Fatalf("as-root-node not updated cleanly: %+v", gotNode)
+	}
+}
+
+func TestMoveSyncsDestinationBeforeDeletingSource(t *testing.T) {
+	t.Run("sync order including new firn parent", func(t *testing.T) {
+		m, disk, original, edited := moveFixture(t)
+		destFile := filepath.Join(m.repoRoot, profilesFileName)
+		destDir := filepath.Dir(destFile)
+		srcFile := filepath.Join(m.repoRoot, "frontend", profilesFileName)
+		var events []string
+		disk.writeSync = func(path string, data []byte, perm fs.FileMode) error {
+			if filepath.Dir(path) == destDir {
+				events = append(events, "dest-write-sync")
+			}
+			return disk.OS.WriteFileSync(path, data, perm)
+		}
+		disk.rename = func(from, to string) error {
+			switch to {
+			case destFile:
+				events = append(events, "dest-rename")
+			case srcFile:
+				events = append(events, "src-rename")
+			}
+			return disk.OS.Rename(from, to)
+		}
+		disk.syncDir = func(path string) error {
+			switch path {
+			case m.repoRoot:
+				events = append(events, "dest-parent-sync-dir")
+			case destDir:
+				events = append(events, "dest-sync-dir")
+			}
+			return disk.OS.SyncDir(path)
+		}
+		if res, err := m.MoveProfile(original, edited); err != nil || !res.Validation.Valid {
+			t.Fatalf("move: %+v %v", res, err)
+		}
+		want := []string{"dest-parent-sync-dir", "dest-write-sync", "dest-rename", "dest-sync-dir", "src-rename"}
+		if !slices.Equal(events, want) {
+			t.Fatalf("durability order = %v, want %v", events, want)
+		}
+	})
+
+	t.Run("new firn parent sync failure refuses before publication", func(t *testing.T) {
+		m, disk, original, edited := moveFixture(t)
+		srcBefore := readMoveFile(t, m.repoRoot, "frontend")
+		disk.syncDir = func(path string) error {
+			if path == m.repoRoot {
+				return errors.New("parent dir sync io error")
+			}
+			return disk.OS.SyncDir(path)
+		}
+		for _, step := range []string{"first attempt", "retry", "retry after Reload"} {
+			if step == "retry after Reload" {
+				if err := m.Load(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if res, err := m.MoveProfile(original, edited); err == nil || res.Validation.Valid {
+				t.Fatalf("%s: accepted a move while syncing the parent still fails: %+v, %v", step, res, err)
+			}
+			if _, err := os.Stat(filepath.Join(m.repoRoot, profilesFileName)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s: destination should not be published after parent sync failure: %v", step, err)
+			}
+			if !bytes.Equal(srcBefore, readMoveFile(t, m.repoRoot, "frontend")) {
+				t.Fatalf("%s: source changed after parent sync refusal", step)
+			}
+		}
+
+		disk.syncDir = nil
+		if res, err := m.MoveProfile(original, edited); err != nil || !res.Validation.Valid {
+			t.Fatalf("retry after parent sync recovered: %+v, %v", res, err)
+		}
+	})
+
+	t.Run("uncertain destination sync keeps source", func(t *testing.T) {
+		m, disk, original, edited := moveFixture(t)
+		srcBefore := readMoveFile(t, m.repoRoot, "frontend")
+		destDir := filepath.Dir(filepath.Join(m.repoRoot, profilesFileName))
+		disk.syncDir = func(path string) error {
+			if path == destDir {
+				return errors.New("dir sync io error")
+			}
+			return disk.OS.SyncDir(path)
+		}
+		res, err := m.MoveProfile(original, edited)
+		if err != nil || res.Validation.Valid || res.Incomplete == "" {
+			t.Fatalf("expected incomplete move on SyncDir failure, got %+v %v", res, err)
+		}
+		if !bytes.Equal(srcBefore, readMoveFile(t, m.repoRoot, "frontend")) {
+			t.Fatal("source was removed despite uncertain destination durability")
+		}
+		if findProfile(m.GetAllProfiles(), original.ID) != nil {
+			t.Fatal("conflicted ID still exposed after uncertain sync")
+		}
+	})
+}
+
+func TestReloadWithMalformedConflictingFileKeepsConflictBlocked(t *testing.T) {
+	m, disk, original, edited := moveFixture(t)
+	source := filepath.Join(m.repoRoot, "frontend", profilesFileName)
+	disk.rename = func(from, to string) error {
+		if to == source {
+			return fs.ErrPermission
+		}
+		return disk.OS.Rename(from, to)
+	}
+	res, err := m.MoveProfile(original, edited)
+	if err != nil || res.Incomplete == "" {
+		t.Fatalf("expected partial move, got %+v %v", res, err)
+	}
+	disk.rename = nil
+
+	// User accidentally introduces malformed JSON in frontend while reconciling.
+	broken := []byte(`{"version":3,"profiles":[broken`)
+	if err := os.WriteFile(source, broken, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if findProfile(m.GetAllProfiles(), original.ID) != nil {
+		t.Fatal("conflicting ID unblocked while other file is malformed")
+	}
+	if !hasWarningContaining(m.Snapshot().LoadWarnings, "remains unavailable") {
+		t.Fatalf("expected unreconciled conflict warning, got %v", m.Snapshot().LoadWarnings)
+	}
+	if !bytes.Equal(broken, readMoveFile(t, m.repoRoot, "frontend")) {
+		t.Fatal("malformed file was modified")
+	}
+
+	// Fixing the malformed file without the duplicate copy unblocks the surviving profile.
+	if err := os.WriteFile(source, []byte(`{"version":3,"profiles":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	snap := m.Snapshot()
+	if len(snap.LoadWarnings) != 0 || findProfile(snap.Profiles, original.ID) == nil {
+		t.Fatalf("expected clean recovery after fixing file: %+v", snap)
+	}
+}
+
+func TestSameFileDuplicateIDWarningUsesSingleFileWording(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".firn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"version":3,"profiles":[
+		{"id":"dup","name":"First","type":"single","source":"user","command":"echo 1","workspaceId":"project"},
+		{"id":"dup","name":"Second","type":"single","source":"user","command":"echo 2","workspaceId":"project"}
+	]}`
+	if err := os.WriteFile(filepath.Join(root, profilesFileName), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := openMoveProject(t, filesystem.NewOS(), root)
+	snap := m.Snapshot()
+	if findProfile(snap.Profiles, "dup") != nil {
+		t.Fatal("duplicate ID in same file should be blocked")
+	}
+	if !hasWarningContaining(snap.LoadWarnings, "Back up the file") || hasWarningContaining(snap.LoadWarnings, "Back up both files") {
+		t.Fatalf("unexpected same-file duplicate warning: %v", snap.LoadWarnings)
+	}
+}
+
+func TestUnpinRecomputesConflictsOnManifestChange(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		wantErr  error
+	}{
+		{
+			name:     "successful unpin",
+			manifest: `{"scripts":{"dev":"vite","build":"vite build"}}`,
+		},
+		{
+			name:     "refused unpin",
+			manifest: `{"scripts":{"build":"vite build"}}`,
+			wantErr:  ErrUnpinUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _, _ := moveFixture(t)
+			dev := scopedDetectedID("frontend", "package.json", "dev")
+			if err := m.PinProfile(dev); err != nil {
+				t.Fatal(err)
+			}
+			buildID := scopedDetectedID("frontend", "package.json", "build")
+			savedBuild := RunProfile{ID: buildID, Name: "Saved build", Type: ProfileTypeSingle, Command: "echo saved", WorkspaceID: "project"}
+			if res, err := m.SaveProfile(savedBuild); err != nil || !res.Valid {
+				t.Fatalf("save build: %+v %v", res, err)
+			}
+			pipe := RunProfile{ID: "pipe", Name: "Pipe", Type: ProfileTypeCompound, Steps: []string{buildID}, WorkspaceID: "project"}
+			if res, err := m.SaveProfile(pipe); err != nil || !res.Valid {
+				t.Fatalf("save pipe: %+v %v", res, err)
+			}
+			if err := os.WriteFile(filepath.Join(m.repoRoot, "frontend", "package.json"), []byte(tc.manifest), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			err := m.UnpinProfile(dev)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("UnpinProfile = %v, want %v", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("UnpinProfile: %v", err)
+			}
+
+			snap := m.Snapshot()
+			if findProfile(snap.Profiles, buildID) != nil || !hasWarningContaining(snap.LoadWarnings, buildID) {
+				t.Fatalf("build conflict not enforced after unpin: profiles=%+v warnings=%v", snap.Profiles, snap.LoadWarnings)
+			}
+			if _, err := ResolveSteps(*findProfile(snap.Profiles, "pipe"), snap.Profiles); err == nil {
+				t.Fatal("pipeline resolved conflicting build ID")
+			}
+			if err := m.DeleteProfile(buildID); err == nil {
+				t.Fatal("DeleteProfile accepted conflicting build ID")
+			}
+			if err := m.PinProfile(buildID); err == nil {
+				t.Fatal("PinProfile accepted conflicting build ID")
+			}
+		})
+	}
+}
+
+func TestConsecutiveIncompleteReloadsKeepConflictBlocked(t *testing.T) {
+	m, disk, original, edited := moveFixture(t)
+	src := filepath.Join(m.repoRoot, "frontend", profilesFileName)
+	dest := filepath.Join(m.repoRoot, profilesFileName)
+	disk.rename = func(from, to string) error {
+		if to == src {
+			return fs.ErrPermission
+		}
+		return disk.OS.Rename(from, to)
+	}
+	if res, err := m.MoveProfile(original, edited); err != nil || res.Incomplete == "" {
+		t.Fatalf("expected partial move, got %+v %v", res, err)
+	}
+	disk.rename = nil
+	destData, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload 1: both files malformed.
+	for _, p := range []string{src, dest} {
+		if err := os.WriteFile(p, []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload 2: destination repaired, source still malformed.
+	if err := os.WriteFile(dest, destData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if findProfile(m.GetAllProfiles(), original.ID) != nil {
+		t.Fatalf("conflicted ID %q exposed while source still malformed", original.ID)
+	}
+	if !hasWarningContaining(m.Snapshot().LoadWarnings, "remains unavailable") {
+		t.Fatalf("expected unreconciled conflict warning, got %v", m.Snapshot().LoadWarnings)
+	}
+
+	// Reload 3: source repaired without the duplicate ID restores clean state.
+	if err := os.WriteFile(src, []byte(`{"version":3,"profiles":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	snap := m.Snapshot()
+	if len(snap.LoadWarnings) != 0 || findProfile(snap.Profiles, original.ID) == nil {
+		t.Fatalf("expected clean recovery after repairing both files: %+v", snap)
+	}
+}
+
+func TestMoveRecencyTransferFailureRetainsSourceTimestamp(t *testing.T) {
+	m, disk, original, edited := moveFixture(t)
+	if err := m.RecordRun(original.ID, 123); err != nil {
+		t.Fatal(err)
+	}
+	destRecency := filepath.Join(m.repoRoot, recencyFileName)
+	disk.rename = func(from, to string) error {
+		if to == destRecency {
+			return fs.ErrPermission
+		}
+		return disk.OS.Rename(from, to)
+	}
+
+	res, err := m.MoveProfile(original, edited)
+	if err != nil || !res.Validation.Valid || res.Incomplete != "" {
+		t.Fatalf("move should succeed for profile definition: %+v %v", res, err)
+	}
+	if got := findProfile(m.GetAllProfiles(), original.ID); got == nil || got.WorkspaceID != "project" {
+		t.Fatalf("moved profile definition missing: %+v", got)
+	}
+	if !hasWarningContaining(m.Snapshot().LoadWarnings, recencyFileName) {
+		t.Fatalf("expected warning naming recency sidecar failure, got %v", m.Snapshot().LoadWarnings)
+	}
+	if got := m.units["frontend"].store.lastRunAt(original.ID); got != 123 {
+		t.Fatalf("source timestamp lost on dest recency refusal: got %d, want 123", got)
+	}
+
+	// Reload must retain the untransferred timestamp in source while dest has none.
+	disk.rename = nil
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.units["frontend"].store.lastRunAt(original.ID); got != 123 {
+		t.Fatalf("Reload pruned untransferred source timestamp: got %d, want 123", got)
+	}
+
+	// Moving back to frontend surfaces the retained timestamp again.
+	current := *findProfile(m.GetAllProfiles(), original.ID)
+	back := current
+	back.WorkspaceID = "frontend"
+	if res, err := m.MoveProfile(current, back); err != nil || !res.Validation.Valid {
+		t.Fatalf("move back: %+v %v", res, err)
+	}
+	if got := m.Snapshot().ProfileState[original.ID].LastRunAt; got != 123 {
+		t.Fatalf("retained timestamp missing after move back: got %d, want 123", got)
 	}
 }
