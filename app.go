@@ -1439,6 +1439,27 @@ func (a *App) SaveRunProfile(profile runprofile.RunProfile) (runprofile.Validati
 	return result, err
 }
 
+// MoveRunProfile publishes one final snapshot, including any recovery notice.
+// An edit submitted by a previous project must never mutate this one.
+func (a *App) MoveRunProfile(epoch uint64, original, edited runprofile.RunProfile) (runprofile.MoveResult, error) {
+	a.profileMu.RLock()
+	if a.profileManager == nil || (a.executor != nil && epoch != a.executor.CurrentEpoch()) {
+		a.profileMu.RUnlock()
+		return runprofile.MoveResult{}, fmt.Errorf("cannot move %q because the open project changed", original.Name)
+	}
+	result, err := a.profileManager.MoveProfile(original, edited)
+	shouldEmit := result.Incomplete != "" || (profileWriteChangedSnapshot(err) && (err != nil || result.Validation.Valid))
+	var snap runprofile.RunProfilesSnapshot
+	if shouldEmit {
+		snap = a.runProfilesSnapshot(a.profileManager)
+	}
+	a.profileMu.RUnlock()
+	if shouldEmit {
+		a.emit("runprofiles:changed", snap)
+	}
+	return result, err
+}
+
 // DeleteRunProfile removes a saved run profile by ID, emitting runprofiles:changed
 // on success. This is exposed to the frontend via Wails bindings.
 func (a *App) DeleteRunProfile(id string) error {
