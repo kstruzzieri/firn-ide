@@ -1,6 +1,8 @@
 package filesystem
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -9,10 +11,13 @@ import (
 
 // WriteOptions configures file writing behavior.
 type WriteOptions struct {
-	Encoding     string // Target encoding: "utf-8", "utf-8-bom", "utf-16le", "utf-16be"
+	Encoding     string // Target encoding: "utf-8", "utf-8-bom", "utf-16le", "utf-16be", "latin-1"
 	LineEndings  string // Target line endings: "lf", "crlf"
 	CreateBackup bool   // Create .bak file before overwrite
 	CreateDirs   bool   // Create parent directories if they don't exist
+	// BeforeRename lets a guarded save reject a stale source after temporary
+	// I/O completes. Returning an error discards the prepared file.
+	BeforeRename func() error
 }
 
 // FileWriter provides file writing functionality with encoding support.
@@ -35,6 +40,15 @@ func (w *FileWriter) WriteFileWithOptions(path string, content string, opts *Wri
 		}
 	}
 
+	// Refuse unrepresentable edits before touching the file or its backup.
+	if opts.LineEndings != "" {
+		content = w.convertLineEndings(content, opts.LineEndings)
+	}
+	data, err := w.encodeContent(content, opts.Encoding)
+	if err != nil {
+		return err
+	}
+
 	// Create parent directories if requested
 	if opts.CreateDirs {
 		dir := filepath.Dir(path)
@@ -43,34 +57,94 @@ func (w *FileWriter) WriteFileWithOptions(path string, content string, opts *Wri
 		}
 	}
 
-	// Check if file exists for backup
-	fileExists := false
-	if _, err := w.fs.Stat(path); err == nil {
-		fileExists = true
-	}
+	return w.save(path, data, opts)
+}
 
-	// Create backup if requested and file exists
-	if opts.CreateBackup && fileExists {
-		originalContent, err := w.fs.ReadFile(path)
-		if err == nil {
-			backupPath := path + ".bak"
-			if err := w.fs.WriteFile(backupPath, originalContent, 0644); err != nil {
-				return err
+func (w *FileWriter) save(path string, data []byte, opts *WriteOptions) error {
+	target, info, err := w.saveTarget(path)
+	if err != nil {
+		return err
+	}
+	perm := DefaultFileMode
+	if info != nil {
+		perm = info.Mode().Perm()
+		if opts.CreateBackup {
+			original, err := w.fs.ReadFile(target)
+			if err == nil {
+				// Back up beside the name the editor opened, even for a link.
+				if err := w.save(path+".bak", original, &WriteOptions{}); err != nil {
+					return fmt.Errorf("saving backup: %w", err)
+				}
 			}
 		}
 	}
 
-	// Convert line endings if specified
-	processedContent := content
-	if opts.LineEndings != "" {
-		processedContent = w.convertLineEndings(content, opts.LineEndings)
+	err = writeFileAtomic(w.fs, target, data, perm, func(temp string) error {
+		// Creation applied the umask. Restore an existing file's permissions
+		// on the sibling so a chmod failure cannot affect the original.
+		if chmod, ok := w.fs.(chmodFileSystem); ok && info != nil {
+			if err := chmod.Chmod(temp, perm); err != nil {
+				return err
+			}
+		}
+		if opts.BeforeRename != nil {
+			if err := opts.BeforeRename(); err != nil {
+				return err
+			}
+		}
+		// A link installed during the write would be replaced by rename.
+		// Also refuse to undo a concurrent permission change.
+		current, err := Lstat(w.fs, target)
+		if info == nil && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info == nil || current.Mode() != info.Mode() {
+			return fmt.Errorf("%w: %s", ErrPathChanged, target)
+		}
+		return nil
+	})
+	if errors.Is(err, ErrDurabilityUncertain) {
+		return fmt.Errorf("file written, but the save may not survive a crash: %w", err)
 	}
+	return err
+}
 
-	// Encode content
-	data := w.encodeContent(processedContent, opts.Encoding)
-
-	// Write file
-	return w.fs.WriteFile(path, data, 0644)
+// Rename replaces the directory entry itself. Resolve a final link first and
+// never treat a dangling or unresolvable link as a new file.
+func (w *FileWriter) saveTarget(path string) (string, fs.FileInfo, error) {
+	info, err := Lstat(w.fs, path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		resolver, ok := w.fs.(linkResolver)
+		if !ok {
+			return "", nil, fmt.Errorf("%w: cannot resolve %s", ErrSymlinkRefused, path)
+		}
+		path, err = resolver.EvalSymlinks(path)
+		if err != nil {
+			return "", nil, err
+		}
+		info, err = Lstat(w.fs, path)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%w: %s is not a regular file", ErrPathTypeMismatch, path)
+	}
+	if checker, ok := w.fs.(interface{ checkWritable(string) error }); ok {
+		if err := checker.checkWritable(path); err != nil {
+			return "", nil, err
+		}
+	}
+	return path, info, nil
 }
 
 // convertLineEndings normalizes and converts line endings.
@@ -91,23 +165,32 @@ func (w *FileWriter) convertLineEndings(content string, target string) string {
 }
 
 // encodeContent encodes the string content to bytes with the specified encoding.
-func (w *FileWriter) encodeContent(content string, encoding string) []byte {
+func (w *FileWriter) encodeContent(content string, encoding string) ([]byte, error) {
 	switch encoding {
 	case "utf-8-bom":
 		// UTF-8 with BOM
 		bom := []byte{0xEF, 0xBB, 0xBF}
-		return append(bom, []byte(content)...)
+		return append(bom, []byte(content)...), nil
 
 	case "utf-16le":
-		return w.encodeUTF16LE(content)
+		return w.encodeUTF16LE(content), nil
 
 	case "utf-16be":
-		return w.encodeUTF16BE(content)
+		return w.encodeUTF16BE(content), nil
 
-	case "utf-8", "":
-		fallthrough
+	case "latin-1":
+		// Inverse of decodeLatin1: every code point maps to its own byte.
+		data := make([]byte, 0, len(content))
+		for _, r := range content {
+			if r > 0xff {
+				return nil, fmt.Errorf("cannot save %q (%U) in Latin-1", r, r)
+			}
+			data = append(data, byte(r))
+		}
+		return data, nil
+
 	default:
-		return []byte(content)
+		return []byte(content), nil
 	}
 }
 

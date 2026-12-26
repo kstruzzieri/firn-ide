@@ -75,6 +75,11 @@ type durableFileSystem interface {
 // atomic for concurrent readers but says nothing about power loss: POSIX permits
 // the directory entry to reach disk before the data blocks do.
 func WriteFileAtomic(fsys FileSystem, path string, data []byte, perm fs.FileMode) error {
+	return writeFileAtomic(fsys, path, data, perm, nil)
+}
+
+// beforeRename can prepare or refuse a completed temp file before publication.
+func writeFileAtomic(fsys FileSystem, path string, data []byte, perm fs.FileMode, beforeRename func(string) error) error {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return fmt.Errorf("creating atomic write temp name: %w", err)
@@ -89,6 +94,11 @@ func WriteFileAtomic(fsys FileSystem, path string, data []byte, perm fs.FileMode
 	}
 	if err := write(tempPath, data, perm); err != nil {
 		return fmt.Errorf("writing atomic temp file: %w", atomicWriteError{cause: err, tempPath: tempPath, path: path})
+	}
+	if beforeRename != nil {
+		if err := beforeRename(tempPath); err != nil {
+			return atomicWriteError{cause: err, tempPath: tempPath, path: path}
+		}
 	}
 	if err := fsys.Rename(tempPath, path); err != nil {
 		return fmt.Errorf("renaming atomic temp file: %w", atomicWriteError{cause: err, tempPath: tempPath, path: path})

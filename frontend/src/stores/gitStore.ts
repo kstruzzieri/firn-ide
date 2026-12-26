@@ -1305,7 +1305,7 @@ export const useGitStore = create<GitStore>()(
           if (state.snapshot.regions.length === 0) {
             setMergeExternal(get, set, live, {
               kind: 'resolved-outside',
-              message: `The conflict markers in ${live.path} are gone — it was resolved outside Firn. Stage it from the Source Control panel.`,
+              message: `The conflict markers in ${live.path} are gone. Review the saved file before staging it from the Source Control panel.`,
             });
             return false;
           }
@@ -1547,7 +1547,7 @@ async function revalidateMergeSession(
   if (state.snapshot && state.snapshot.regions.length === 0) {
     setMergeExternal(get, set, current, {
       kind: 'resolved-outside',
-      message: `The conflict markers in ${current.path} are gone — it was resolved outside Firn. Stage it from the Source Control panel.`,
+      message: `The conflict markers in ${current.path} are gone. Review the saved file before staging it from the Source Control panel.`,
     });
     finish();
     return;
@@ -2061,8 +2061,10 @@ async function finalizeMergeSession(
       });
     } catch (err) {
       if (isSameWorkspace()) {
-        showError(`Could not write ${session.path}: ${toErrorMessage(err)}`);
-        clearCapturedSession();
+        showError(`Could not finish saving ${session.path}: ${toErrorMessage(err)}`);
+        // Keep the draft. A directory sync can fail after the file was
+        // replaced, so recheck the source before offering a retry.
+        revalidateAfter = true;
       }
       return false;
     }

@@ -438,8 +438,8 @@ func sameStageBlob(a, b *StageBlob) bool {
 }
 
 // writableConflictFormat mirrors the frontend's writable whitelist
-// (utils/fileWrites.ts): FileWriter silently re-encodes anything outside it, so
-// a guarded write refuses rather than performing a lossy write.
+// (utils/fileWrites.ts). Merge results stay limited to formats that can
+// represent every possible resolution, even when the editor supports more.
 func writableConflictFormat(encoding, lineEndings string) bool {
 	switch encoding {
 	case "utf-8", "utf-8-bom", "utf-16le", "utf-16be":
@@ -505,21 +505,47 @@ func (s *Service) WriteConflictResult(
 	ctx context.Context,
 	dir, path, expectedSourceVersion, content, encoding, lineEndings string,
 ) (ConflictGuardResult, error) {
+	return s.writeConflictResult(ctx, dir, path, expectedSourceVersion, content, encoding, lineEndings, filesystem.NewOS())
+}
+
+func (s *Service) writeConflictResult(
+	ctx context.Context,
+	dir, path, expectedSourceVersion, content, encoding, lineEndings string,
+	fsys filesystem.FileSystem,
+) (ConflictGuardResult, error) {
 	if !writableConflictFormat(encoding, lineEndings) {
 		return ConflictGuardResult{}, fmt.Errorf(
 			"cannot write %s: %s with %s line endings cannot be written back losslessly", path, encoding, lineEndings)
 	}
-	return s.guardedConflictMutation(ctx, dir, path, expectedSourceVersion, true,
+	// Writing and syncing the sibling can take time. Repeat the source check
+	// immediately before rename, including the index and operation heads.
+	var staleVersion string
+	check := func() error {
+		live, err := s.conflictState(ctx, dir, path, false)
+		if err != nil {
+			return err
+		}
+		if live.SourceVersion != expectedSourceVersion {
+			staleVersion = live.SourceVersion
+			return filesystem.ErrPathChanged
+		}
+		return nil
+	}
+	result, err := s.guardedConflictMutation(ctx, dir, path, expectedSourceVersion, true,
 		func(state ConflictState, _, abs string) error {
 			if state.Snapshot == nil {
 				return fmt.Errorf("cannot write %s: it has no text conflict to resolve", path)
 			}
-			writer := filesystem.NewFileWriter(filesystem.NewOS())
-			return writer.WriteFileWithOptions(abs, content, &filesystem.WriteOptions{
-				Encoding:    encoding,
-				LineEndings: lineEndings,
+			return filesystem.NewFileWriter(fsys).WriteFileWithOptions(abs, content, &filesystem.WriteOptions{
+				Encoding:     encoding,
+				LineEndings:  lineEndings,
+				BeforeRename: check,
 			})
 		})
+	if staleVersion != "" {
+		return ConflictGuardResult{SourceVersion: staleVersion}, nil
+	}
+	return result, err
 }
 
 // StageConflictResult stages the working-tree state of a conflicted path (its
