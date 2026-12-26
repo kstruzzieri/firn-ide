@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/kstruzzieri/go-llm/config"
 )
 
 // #490's contract fixtures. The Golem model row and its picker are frontend
@@ -110,9 +113,42 @@ func TestGolemModelRowUseModelWritesTheRouteEditorDocument(t *testing.T) {
 	if res.Status != "applied" {
 		t.Fatalf("ConfirmSettingsApply status = %q (%+v), want applied", res.Status, res)
 	}
+	for _, provider := range []string{"commandcode", "llamacpp"} {
+		if got := writtenProviderTimeout(t, h, provider); got != nil {
+			t.Errorf("ApplySettings(agent route) wrote providers.%s.timeout = %s, want absent", provider, got)
+		}
+	}
 	got := indentJSON(t, h.targetBytes(t))
 	want := indentJSON(t, readGolemModelRowFixture(t, "hybrid-cc.use-glm.written.json"))
 	if !bytes.Equal(got, want) {
 		t.Errorf("written document differs from hybrid-cc.use-glm.written.json:\n%s", got)
 	}
+}
+
+func TestGolemModelRowRoutePreservesExplicitProviderTimeout(t *testing.T) {
+	h := newApplyHarness(t, applyTargetConfigJSON)
+	change := routeChange("agent", "ollama", "tool-model", "chat", "stream", "tool_call")
+	res, err := h.svc.ApplySettings(h.request(t, change))
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("ApplySettings(agent route) = %q, %v, want applied", res.Status, err)
+	}
+	raw := writtenProviderTimeout(t, h, "remote")
+	var got config.Duration
+	if err := json.Unmarshal(raw, &got); err != nil || got.Duration != 90*time.Second {
+		t.Errorf("ApplySettings(agent route) wrote providers.remote.timeout = %s (%v), want 90s", raw, err)
+	}
+}
+
+func writtenProviderTimeout(t *testing.T, h *applyHarness, provider string) json.RawMessage {
+	t.Helper()
+	var doc struct {
+		Providers map[string]map[string]json.RawMessage `json:"providers"`
+	}
+	if err := json.Unmarshal(h.targetBytes(t), &doc); err != nil {
+		t.Fatalf("decode written providers: %v", err)
+	}
+	if doc.Providers[provider] == nil {
+		t.Fatalf("ApplySettings removed provider %q", provider)
+	}
+	return doc.Providers[provider]["timeout"]
 }

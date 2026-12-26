@@ -10,7 +10,7 @@ require (
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/google/uuid v1.6.0
-	github.com/kstruzzieri/go-llm v0.8.0
+	github.com/kstruzzieri/go-llm v0.9.0
 	github.com/wailsapp/wails/v3 v3.1.0
 	github.com/zalando/go-keyring v0.2.6
 	golang.org/x/sys v0.48.0

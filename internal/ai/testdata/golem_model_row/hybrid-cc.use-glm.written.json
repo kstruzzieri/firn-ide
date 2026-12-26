@@ -175,13 +175,11 @@
   "providers": {
     "commandcode": {
       "api_format": "openai-compat",
-      "base_url": "https://api.commandcode.ai/provider",
-      "timeout": "0s"
+      "base_url": "https://api.commandcode.ai/provider"
     },
     "llamacpp": {
       "api_format": "openai-compat",
-      "base_url": "http://127.0.0.1:8090",
-      "timeout": "0s"
+      "base_url": "http://127.0.0.1:8090"
     }
   }
 }
