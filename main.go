@@ -3,9 +3,11 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 	goruntime "runtime"
 	"time"
 
+	"firn/internal/ai"
 	"firn/internal/loginenv"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -151,6 +153,9 @@ func golemScreenAreas(screens []*application.Screen, mainWindow application.Wind
 }
 
 func main() {
+	if goruntime.GOOS == "darwin" && len(os.Args) == 2 && os.Args[1] == ai.SeatbeltProbeArg {
+		os.Exit(ai.SeatbeltProbeExitCode())
+	}
 	// First, so it runs while the window loads: everything Firn starts waits
 	// for the user's login environment (#562). macOS only: launchd gives an
 	// app opened from Finder or the Dock a bare PATH, while a Linux desktop

@@ -36,6 +36,8 @@ import type {
 export type GolemProjectionSource = Pick<
   GolemStoreState,
   | 'conversations'
+  | 'permissions'
+  | 'sandbox'
   | 'bridgePhase'
   | 'bridgeError'
   | 'hydratedIdentity'
@@ -140,7 +142,15 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
   // The chat the open workspace is on, for a read-only view's way back.
   const home = state.hydratedIdentity?.conversationId ?? null;
   const homeChat = home === null ? undefined : state.lastChatByWorkspace[home];
+  const selected = state.selectedConversationId && conversations[state.selectedConversationId];
   return {
+    permissions:
+      state.bridgePhase === 'ready' &&
+      selected &&
+      isBoundTo(state.hydratedIdentity, selected.identity)
+        ? state.permissions
+        : undefined,
+    sandbox: state.sandbox,
     bridgePhase: state.bridgePhase,
     bridgeError: state.bridgeError,
     hydratedIdentity: state.hydratedIdentity,

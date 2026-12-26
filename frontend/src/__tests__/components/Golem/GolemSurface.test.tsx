@@ -59,6 +59,7 @@ const actionsMock = (): jest.Mocked<GolemSurfaceActions> => ({
   newChat: jest.fn(),
   heard: jest.fn(),
   openConfig: jest.fn(),
+  retrySandbox: jest.fn(),
 });
 
 /** A ready, bound, idle projection — validated, so it is a legal wire payload. */
@@ -1219,4 +1220,43 @@ describe('GolemSurface buttons that go away while focused (#747)', () => {
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(actions.send).toHaveBeenCalledWith(identity.conversationId, 'mid-thought');
   });
+});
+
+it('shows Inspect separately from the missing sandbox and preserves the draft on retry', () => {
+  const actions = actionsMock();
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo/frontend',
+    runtime: 'n/a',
+    network: 'n/a',
+    tools: ['read_file', 'search', 'glob', 'list'],
+    readOnlyRoots: [],
+    verification: 'none',
+  };
+  const panel = (sandbox: string) => (
+    <Harness actions={actions} view={baseView({ permissions, sandbox })} />
+  );
+  const { rerender } = render(panel('missing-bwrap'));
+  const group = screen.getByRole('group', { name: 'Golem permissions' });
+  expect(group).toHaveTextContent('Inspect');
+  expect(group).toHaveTextContent('/repo/frontend');
+  expect(group).toHaveTextContent('Runtime n/a');
+  expect(group).toHaveTextContent('Network n/a');
+  expect(group).toHaveTextContent('Read-only toolchain roots none');
+  expect(group).toHaveTextContent('read_file, search, glob, list');
+  expect(group).toHaveTextContent('bwrap is missing. Install bubblewrap');
+  fireEvent.change(composer(), { target: { value: 'unfinished' } });
+  const retry = within(group).getByRole('button', { name: 'Retry sandbox check' });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(actions.retrySandbox).toHaveBeenCalledTimes(1);
+  rerender(panel('retrying'));
+  expect(retry).toHaveFocus();
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(retry);
+  expect(actions.retrySandbox).toHaveBeenCalledTimes(1);
+  rerender(panel('bwrap'));
+  expect(screen.getByText(/Host sandbox available/)).toHaveFocus();
+  expect(composer()).toHaveValue('unfinished');
+  expect(group).toHaveTextContent('Network n/a');
 });

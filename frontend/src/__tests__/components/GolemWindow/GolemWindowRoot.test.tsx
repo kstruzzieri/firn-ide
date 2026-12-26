@@ -51,6 +51,7 @@ const relayActions = {
   newChat: jest.fn(),
   heard: jest.fn(),
   openConfig: jest.fn(),
+  retrySandbox: jest.fn(),
 };
 
 jest.mock('../../../golem/windowSatellite', () => ({
@@ -157,6 +158,36 @@ beforeEach(() => {
 });
 
 describe('lifecycle', () => {
+  it('displays relayed permissions and asks the owner to retry without moving the draft', () => {
+    const view: GolemView = {
+      ...viewOf(),
+      permissions: {
+        mode: 'inspect',
+        workspace: '/repo/frontend',
+        runtime: 'n/a',
+        network: 'n/a',
+        verification: 'none',
+        tools: ['list'],
+        readOnlyRoots: [],
+      },
+      sandbox: 'namespace-check-failed',
+    };
+    install(view);
+    render(<GolemWindowRoot />);
+    const group = screen.getByRole('group', { name: 'Golem permissions' });
+    expect(group).toHaveTextContent('/repo/frontend');
+    expect(group).toHaveTextContent('unprivileged user namespaces');
+    const draft = screen.getByRole('textbox', { name: 'Message Golem' });
+    fireEvent.change(draft, { target: { value: 'work in progress' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sandbox check' }));
+    expect(relayActions.retrySandbox).toHaveBeenCalledTimes(1);
+    draft.focus();
+    act(() => install({ ...view, sandbox: 'bwrap' }));
+    expect(group).toHaveTextContent('Host sandbox available (bwrap)');
+    expect(draft).toHaveFocus();
+    expect(draft).toHaveValue('work in progress');
+  });
+
   it('starts the satellite on mount and stops it on unmount', () => {
     const { unmount } = render(<GolemWindowRoot />);
     expect(startSatellite).toHaveBeenCalledTimes(1);

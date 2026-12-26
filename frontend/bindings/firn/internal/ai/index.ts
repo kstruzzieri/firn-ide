@@ -25,6 +25,7 @@ export {
     GolemProfileListResult,
     GolemProfileLoadResult,
     GolemProfileSaveResult,
+    InspectPermissions,
     ListingOutcome,
     ListingPageRequest,
     ListingPageResult,

@@ -167,6 +167,9 @@ export function reportGolemWindowError(error: unknown): void {
 function execute(action: GolemViewAction): GolemActionResult | Promise<GolemActionResult> {
   const s = useGolemStore.getState();
   switch (action.type) {
+    case 'retrySandbox':
+      s.checkPermissions(true);
+      return { ok: true };
     case 'send':
       return s.submitTurn(action.conversationId, action.text);
     case 'allowAndSend':
@@ -353,6 +356,8 @@ const projectionSlices = (): ProjectionSlices => {
   const s = useGolemStore.getState();
   return [
     s.conversations,
+    s.permissions,
+    s.sandbox,
     s.bridgePhase,
     s.bridgeError,
     s.hydratedIdentity,
