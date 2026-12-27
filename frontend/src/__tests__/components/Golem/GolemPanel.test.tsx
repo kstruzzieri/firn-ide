@@ -400,6 +400,29 @@ it('refreshes permissions across chats in the open repo and retries unavailable 
   expect(screen.getByText('/repo/frontend-reopened')).toBeVisible();
 });
 
+it('rereads unavailable permissions without probing a host that can never change', async () => {
+  mockSandbox.mockResolvedValue('windows');
+  mockPermissions.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce({
+    mode: 'inspect',
+    workspace: '/repo/frontend',
+    runtime: 'n/a',
+    network: 'n/a',
+    verification: 'none',
+    tools: ['list'],
+    readOnlyRoots: [],
+  });
+  hydrate();
+  render(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText('Workspace permissions unavailable.')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry workspace permissions' }));
+  await flush();
+  expect(screen.getByText('/repo/frontend')).toBeVisible();
+  expect(mockSandbox.mock.calls).toEqual([[false]]);
+  expect(screen.getByText(/Host sandbox unavailable on Windows/)).toBeVisible();
+});
+
 // ── identity and destination ──────────────────────────────────────────────────
 
 describe('GolemPanel destination', () => {

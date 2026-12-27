@@ -48,14 +48,8 @@ func (s *Service) inspectPermissions(id ConversationIdentity) (InspectPermission
 		return InspectPermissions{}, ErrWorkspaceUnavailable
 	}
 	if conv != nil {
-		conv.mu.Lock()
-		defer conv.mu.Unlock()
-		rec := conv.runner
-		if rec != nil && !conv.runnerStale && conv.runnerEpoch == id.RepoEpoch &&
-			rec.toolRoot == ws.ToolRoot && os.SameFile(rec.rootIdentity, info) {
-			if r, ok := rec.runner.(*golemRunner); ok {
-				return describeInspect(r.runtime.EffectivePermissions(), ws.ToolRoot)
-			}
+		if live, ok := liveInspectPermissions(conv, id.RepoEpoch, ws.ToolRoot, info); ok {
+			return describeInspect(live, ws.ToolRoot)
 		}
 	}
 
@@ -69,6 +63,24 @@ func (s *Service) inspectPermissions(id ConversationIdentity) (InspectPermission
 	}
 	defer func() { _ = r.Close() }()
 	return describeInspect(r.EffectivePermissions(), ws.ToolRoot)
+}
+
+// liveInspectPermissions holds the admission mutex for the snapshot alone, so
+// describing a chat before its first turn never makes a Send wait on a
+// runtime being built.
+func liveInspectPermissions(conv *conversationRecord, epoch uint64, root string, info os.FileInfo) (golem.EffectivePermissions, bool) {
+	conv.mu.Lock()
+	defer conv.mu.Unlock()
+	rec := conv.runner
+	if rec == nil || conv.runnerStale || conv.runnerEpoch != epoch ||
+		rec.toolRoot != root || !os.SameFile(rec.rootIdentity, info) {
+		return golem.EffectivePermissions{}, false
+	}
+	r, ok := rec.runner.(*golemRunner)
+	if !ok {
+		return golem.EffectivePermissions{}, false
+	}
+	return r.runtime.EffectivePermissions(), true
 }
 
 func describeInspect(p golem.EffectivePermissions, root string) (InspectPermissions, error) {

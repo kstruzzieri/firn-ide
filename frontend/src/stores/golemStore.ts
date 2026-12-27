@@ -11,6 +11,7 @@ import {
   isBoundTo,
   isEmptyChat,
   isInOpenRepository,
+  isSandboxRetryable,
 } from '../golem/projection';
 import {
   boundedGolemMessage as boundedMessage,
@@ -1166,11 +1167,7 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
       }
       if (
         sandbox === undefined ||
-        (retry &&
-          sandbox !== 'checking' &&
-          sandbox !== 'retrying' &&
-          sandbox !== 'seatbelt' &&
-          sandbox !== 'bwrap')
+        (retry && sandbox !== 'retrying' && isSandboxRetryable(sandbox))
       ) {
         set({ sandbox: retry ? 'retrying' : 'checking' });
         void checkHost(retry);

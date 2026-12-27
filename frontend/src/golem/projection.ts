@@ -4,6 +4,7 @@ import type {
   GolemStoreState,
   ProviderDestination,
   RunPhase,
+  SandboxState,
   TranscriptEntry,
 } from '../types/golem';
 import type {
@@ -274,6 +275,16 @@ export const isInOpenRepository = (
     ? conversation.repoKey === repoKey
     : hydrated.repoEpoch === conversation.identity.repoEpoch;
 };
+
+// A retry can change any settled result except a success and a host that has
+// no native policy to check.
+export const isSandboxRetryable = (sandbox: SandboxState | undefined): boolean =>
+  sandbox !== undefined &&
+  sandbox !== 'checking' &&
+  sandbox !== 'seatbelt' &&
+  sandbox !== 'bwrap' &&
+  sandbox !== 'windows' &&
+  sandbox !== 'unsupported';
 
 // ── chats (#684) ──────────────────────────────────────────────────────────────
 

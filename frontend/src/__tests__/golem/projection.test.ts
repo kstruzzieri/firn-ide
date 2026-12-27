@@ -675,3 +675,19 @@ it('rejects malformed permission fields and host diagnostics at the relay', () =
     );
   }
 });
+
+it('accepts a larger Inspect tool set, digits in tool names and every host result', () => {
+  const view = buildGolemView(useGolemStore.getState());
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo',
+    tools: ['read_file', 'search', 'glob', 'list', 'grep2'],
+    runtime: 'n/a',
+    network: 'n/a',
+    readOnlyRoots: [],
+    verification: 'none',
+  };
+  expect(parseGolemView({ ...view, permissions }).permissions).toEqual(permissions);
+  for (const sandbox of ['timed-out', 'temp-unavailable'])
+    expect(parseGolemView({ ...view, sandbox }).sandbox).toBe(sandbox);
+});

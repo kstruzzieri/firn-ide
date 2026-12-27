@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -15,27 +15,21 @@ import (
 )
 
 func TestSandboxProbeMissingBwrap(t *testing.T) {
-	var root string
-	got := probeSandbox(t.Context(), "linux", func(_ context.Context, opts golem.Options) error {
-		root = opts.Root
-		if opts.Profile != golem.ProfileTrusted || opts.Sandbox.Runtime != agenttools.SandboxRuntimeBwrap ||
+	root := t.TempDir()
+	got, err := probeSandboxAt(t.Context(), "linux", root, func(_ context.Context, opts golem.Options) error {
+		if opts.Root != root || opts.Profile != golem.ProfileTrusted || opts.Sandbox.Runtime != agenttools.SandboxRuntimeBwrap ||
 			opts.Sandbox.AllowNetwork || opts.ToolAllowlist == nil || len(opts.ToolAllowlist) != 0 ||
 			opts.Orchestrator == nil || len(opts.Tools) != 0 || opts.SessionStore != nil {
-			t.Fatal("probe must request native bwrap with no tools, model bootstrap or session")
-		}
-		if _, err := os.Stat(root); err != nil {
-			t.Fatalf("probe workspace: %v", err)
+			t.Fatal("probe must request native bwrap at its workspace with no tools, model bootstrap or session")
 		}
 		// v0.9.0 checks a fixed absolute path. Changing PATH cannot make
 		// it missing on a CI image with bubblewrap already installed.
 		return fmt.Errorf("private diagnostic: %w: %w", agenttools.ErrSandboxPolicy,
 			&os.PathError{Op: "lstat", Path: "/usr/bin/bwrap", Err: os.ErrNotExist})
 	})
-	if got != "missing-bwrap" {
-		t.Errorf("probeSandbox(missing bwrap) = %q, want missing-bwrap", got)
-	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Errorf("probe workspace after failure: %v, want it removed", err)
+	// The cause comes back beside the fixed code so the host can log it.
+	if got != "missing-bwrap" || err == nil || !strings.Contains(err.Error(), "private diagnostic") {
+		t.Errorf("probeSandboxAt(missing bwrap) = %q, %v, want missing-bwrap with its cause", got, err)
 	}
 }
 
@@ -120,12 +114,11 @@ func TestSandboxProbePolicies(t *testing.T) {
 		{"darwin", nil, "seatbelt"},
 		{"linux", nil, "bwrap"},
 		{"darwin", fmt.Errorf("private error: %w", agenttools.ErrSandboxPolicy), "seatbelt-failed"},
-		{"linux", fmt.Errorf("private error: %w: %w", agenttools.ErrSandboxPolicy, &exec.ExitError{}), "namespace-check-failed"},
 		{"linux", agenttools.ErrSandboxPolicy, "bwrap-failed"},
 		{"darwin", os.ErrPermission, "unknown"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			got := probeSandbox(t.Context(), tc.platform, func(_ context.Context, opts golem.Options) error {
+			got, _ := probeSandboxAt(t.Context(), tc.platform, t.TempDir(), func(_ context.Context, opts golem.Options) error {
 				if tc.platform == "windows" || tc.platform == "freebsd" {
 					t.Fatal("unsupported host attempted construction")
 				}
@@ -135,7 +128,7 @@ func TestSandboxProbePolicies(t *testing.T) {
 				return tc.err
 			})
 			if got != tc.want {
-				t.Errorf("probeSandbox(%s) = %q, want %q", tc.platform, got, tc.want)
+				t.Errorf("probeSandboxAt(%s) = %q, want %q", tc.platform, got, tc.want)
 			}
 		})
 	}
@@ -153,8 +146,8 @@ func TestSandboxProbeTimeoutCannotOverwriteRetry(t *testing.T) {
 			return "bwrap"
 		}}
 		start := time.Now()
-		if got := s.ProbeSandbox(false); got != "unknown" || time.Since(start) > 10*time.Second {
-			t.Fatalf("ProbeSandbox(timeout) = %q in %v, want bounded unknown", got, time.Since(start))
+		if got := s.ProbeSandbox(false); got != "timed-out" || time.Since(start) > 10*time.Second {
+			t.Fatalf("ProbeSandbox(timeout) = %q in %v, want a bounded timed-out", got, time.Since(start))
 		}
 		if got := s.ProbeSandbox(true); got != "bwrap" {
 			t.Fatalf("ProbeSandbox(retry) = %q, want bwrap", got)
@@ -168,11 +161,10 @@ func TestSandboxProbeTimeoutCannotOverwriteRetry(t *testing.T) {
 }
 
 func TestSandboxProbeDirectPlatformsAndExitCodes(t *testing.T) {
-	if got := probeSandbox(t.Context(), "windows", constructSandbox); got != "windows" {
-		t.Errorf("probeSandbox(windows, constructSandbox) = %q, want windows", got)
-	}
-	if got := probeSandbox(t.Context(), "freebsd", constructSandbox); got != "unsupported" {
-		t.Errorf("probeSandbox(freebsd, constructSandbox) = %q, want unsupported", got)
+	for platform, want := range map[string]string{"windows": "windows", "freebsd": "unsupported"} {
+		if got, err := probeSandboxAt(t.Context(), platform, "", constructSandbox); got != want || err != nil {
+			t.Errorf("probeSandboxAt(%s, constructSandbox) = %q, %v, want %s without constructing", platform, got, err, want)
+		}
 	}
 	for _, code := range sandboxProbeCodes {
 		exit := sandboxExitCode(code)
@@ -180,4 +172,24 @@ func TestSandboxProbeDirectPlatformsAndExitCodes(t *testing.T) {
 			t.Errorf("sandboxExitCode(%q) = %d, want >= %d", code, exit, sandboxProbeExitBase)
 		}
 	}
+}
+
+// Shutdown cancels the same context a slow check runs under. Only an expired
+// deadline is a timeout the user can retry past.
+func TestSandboxProbeShutdownIsNotATimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan struct{})
+	s := &Service{storeCtx: ctx, checkSandbox: func(ctx context.Context) string {
+		close(started)
+		<-ctx.Done()
+		return "bwrap"
+	}}
+	result := make(chan string, 1)
+	go func() { result <- s.ProbeSandbox(false) }()
+	<-started
+	cancel()
+	if got := <-result; got != "unknown" {
+		t.Errorf("ProbeSandbox(shutdown) = %q, want unknown", got)
+	}
+	s.wg.Wait()
 }

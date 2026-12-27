@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kstruzzieri/go-llm/agent"
@@ -28,6 +31,18 @@ const SandboxProbeArg = "--firn-check-sandbox"
 
 const sandboxProbeExitBase = 41
 
+// sandboxProbeTimeout covers the helper's start and go-llm's own 5s bound on
+// its native subprocess.
+const sandboxProbeTimeout = 8 * time.Second
+
+// The helper has no stdio and reports only an exit code. It leaves the cause
+// in its disposable workspace for the editor to log.
+const (
+	sandboxWorkspacePrefix = "firn-sandbox-"
+	sandboxDiagnosticFile  = "probe-error"
+	sandboxDiagnosticLimit = 2048
+)
+
 var sandboxProbeCodes = []string{
 	"seatbelt",
 	"seatbelt-failed",
@@ -42,7 +57,18 @@ var sandboxProbeCodes = []string{
 // Only explicit probe outcomes count. A normal exit cannot indicate success.
 func SandboxProbeExitCode() int {
 	prepareSandboxProbeProcess()
-	return sandboxExitCode(probeSandboxAt(context.Background(), runtime.GOOS, os.TempDir(), constructSandbox))
+	return sandboxProbeExit(runtime.GOOS, os.TempDir(), constructSandbox)
+}
+
+// sandboxProbeExit writes only into a workspace the editor made. Run by hand,
+// the flag gets the shared temporary folder and must leave nothing there.
+func sandboxProbeExit(platform, root string, construct func(context.Context, golem.Options) error) int {
+	result, err := probeSandboxAt(context.Background(), platform, root, construct)
+	if err != nil && strings.HasPrefix(filepath.Base(root), sandboxWorkspacePrefix) {
+		_ = os.WriteFile(filepath.Join(root, sandboxDiagnosticFile),
+			[]byte(trimToBytes(err.Error(), sandboxDiagnosticLimit)), 0o600)
+	}
+	return sandboxExitCode(result)
 }
 
 func sandboxExitCode(result string) int {
@@ -83,7 +109,7 @@ func (s *Service) ProbeSandbox(retry bool) string {
 
 func (s *Service) runSandboxCheck(a *sandboxAttempt) {
 	defer close(a.done)
-	ctx, cancel := context.WithTimeout(s.storeCtx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(s.storeCtx, sandboxProbeTimeout)
 	defer cancel()
 	result := make(chan string, 1)
 	go func() {
@@ -94,69 +120,60 @@ func (s *Service) runSandboxCheck(a *sandboxAttempt) {
 	case a.result = <-result:
 	case <-ctx.Done():
 	}
-	if ctx.Err() != nil {
+	// Shutdown cancels the same context. Only an expired deadline is a
+	// timeout the user can retry past.
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		a.result = "timed-out"
+		log.Printf("ai: golem sandbox probe: timed-out after %s", sandboxProbeTimeout)
+	case ctx.Err() != nil:
 		a.result = "unknown"
 	}
 }
 
 // The platform only selects the policy to request. golem.New alone decides
-// whether it works. Native policies require Trusted, so use a disposable
-// directory, an explicitly empty ceiling and no provider or chat session.
-func probeSandbox(ctx context.Context, platform string, construct func(context.Context, golem.Options) error) (result string) {
-	switch platform {
-	case "windows":
-		return "windows"
-	case "darwin", "linux":
-	default:
-		return "unsupported"
-	}
-
-	root, err := os.MkdirTemp("", "firn-sandbox-*")
-	if err != nil {
-		return "unknown"
-	}
-	defer func() {
-		if os.Remove(root) != nil {
-			result = "unknown"
-		}
-	}()
-	return probeSandboxAt(ctx, platform, root, construct)
-}
-
-func probeSandboxAt(ctx context.Context, platform, root string, construct func(context.Context, golem.Options) error) string {
-	var native agenttools.SandboxRuntime
+// whether it works. A host with no native policy gets its fixed code instead.
+func nativeSandbox(platform string) (agenttools.SandboxRuntime, string) {
 	switch platform {
 	case "darwin":
-		native = agenttools.SandboxRuntimeSeatbelt
+		return agenttools.SandboxRuntimeSeatbelt, ""
 	case "linux":
-		native = agenttools.SandboxRuntimeBwrap
+		return agenttools.SandboxRuntimeBwrap, ""
 	case "windows":
-		return "windows"
-	default:
-		return "unsupported"
+		return "", "windows"
 	}
+	return "", "unsupported"
+}
 
+// Native policies require Trusted, so use a disposable directory, an
+// explicitly empty ceiling and no provider or chat session. The cause comes
+// back beside the fixed code for the host log only.
+func probeSandboxAt(ctx context.Context, platform, root string, construct func(context.Context, golem.Options) error) (string, error) {
+	native, code := nativeSandbox(platform)
+	if code != "" {
+		return code, nil
+	}
 	err := construct(ctx, sandboxOptions(root, native))
 	if err == nil {
-		return string(native)
+		return string(native), nil
 	}
 	if !errors.Is(err, agenttools.ErrSandboxPolicy) {
-		return "unknown"
+		return "unknown", err
 	}
 	if native == agenttools.SandboxRuntimeSeatbelt {
-		return "seatbelt-failed"
+		return "seatbelt-failed", err
 	}
 	// go-llm wraps the fixed binary's Lstat failure and the namespace
 	// probe's exit, but exposes no specific sentinel for disabled namespaces.
 	var path *os.PathError
 	if errors.As(err, &path) && path.Path == "/usr/bin/bwrap" && errors.Is(path, fs.ErrNotExist) {
-		return "missing-bwrap"
+		return "missing-bwrap", err
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && (exit.ProcessState == nil || exit.Exited()) {
-		return "namespace-check-failed"
+	if errors.As(err, &exit) && exit.Exited() {
+		return "namespace-check-failed", err
 	}
-	return "bwrap-failed"
+	return "bwrap-failed", err
 }
 
 func sandboxOptions(root string, native agenttools.SandboxRuntime) golem.Options {

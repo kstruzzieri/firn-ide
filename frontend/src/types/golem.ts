@@ -117,6 +117,8 @@ const sandboxResults = [
   'bwrap-failed',
   'windows',
   'unsupported',
+  'timed-out',
+  'temp-unavailable',
   'unknown',
 ] as const;
 export type SandboxResult = (typeof sandboxResults)[number];
@@ -535,10 +537,13 @@ export function parseSandboxResult(value: unknown): SandboxResult {
 
 // Both the Wails read and the detached window cross an untyped boundary.
 // Reject broken snapshots as a whole. Missing fields never mean "n/a" or none.
+// The list bound only keeps a broken payload small. The backend owns which
+// tools and roots exist, so it is far above any policy's real size.
+const MAX_PERMISSION_ITEMS = 64;
 export function parseInspectPermissions(value: unknown): InspectPermissions {
   const path = (s: unknown): s is string =>
     isString(s) && s.length > 0 && s.length <= 1024 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
-  const word = (s: unknown): s is string => isString(s) && /^[a-z_/-]{1,48}$/.test(s);
+  const word = (s: unknown): s is string => isString(s) && /^[a-z0-9_/-]{1,48}$/.test(s);
   if (
     !isRecord(value) ||
     value.mode !== 'inspect' ||
@@ -547,10 +552,10 @@ export function parseInspectPermissions(value: unknown): InspectPermissions {
     !word(value.network) ||
     !word(value.verification) ||
     !Array.isArray(value.tools) ||
-    value.tools.length > 4 ||
+    value.tools.length > MAX_PERMISSION_ITEMS ||
     !value.tools.every(word) ||
     !Array.isArray(value.readOnlyRoots) ||
-    value.readOnlyRoots.length > 16 ||
+    value.readOnlyRoots.length > MAX_PERMISSION_ITEMS ||
     !value.readOnlyRoots.every(path)
   )
     return contractError();

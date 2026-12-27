@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { SandboxState } from '../../types/golem';
+import { isSandboxRetryable } from '../../golem/projection';
+import type { InspectPermissions, SandboxState } from '../../types/golem';
 import type { GolemView } from '../../types/golemWindow';
 import styles from './GolemPanel.module.css';
 
@@ -8,7 +9,8 @@ const hostMessage: Record<SandboxState, string> = {
   retrying: 'Checking host sandbox again…',
   seatbelt: 'Host sandbox available (Seatbelt).',
   bwrap: 'Host sandbox available (bwrap).',
-  'missing-bwrap': 'Host sandbox unavailable. bwrap is missing. Install bubblewrap and retry.',
+  'missing-bwrap':
+    'Host sandbox unavailable. /usr/bin/bwrap is missing. Install bubblewrap and retry.',
   'namespace-check-failed':
     'Host sandbox unavailable. The bwrap namespace check failed. Ask your administrator to check whether unprivileged user namespaces are allowed.',
   'bwrap-failed':
@@ -18,7 +20,10 @@ const hostMessage: Record<SandboxState, string> = {
   windows: 'Host sandbox unavailable on Windows. Use Inspect here or check on macOS or Linux.',
   unsupported:
     'Host sandbox unavailable on this platform. Use Inspect here or check on macOS or Linux.',
-  unknown: 'Host sandbox availability unknown. Check access to the temporary folder and retry.',
+  'timed-out': 'Host sandbox check timed out. Retry the check.',
+  'temp-unavailable':
+    'Host sandbox availability unknown. Check access to the temporary folder and retry.',
+  unknown: 'Host sandbox availability unknown. Retry the check.',
 };
 
 interface Props {
@@ -30,8 +35,30 @@ interface Props {
 }
 
 export function GolemPermissions({ view, bound, visible, frozen, retry }: Props) {
-  const { permissions, sandbox } = view;
+  const { sandbox } = view;
 
+  // A status change or a chat switch reads the same workspace again. Keep its
+  // last permissions on screen meanwhile so the transcript does not jump. A
+  // failed read, or another workspace, starts from nothing.
+  const selected = view.selectedConversationId
+    ? view.conversations[view.selectedConversationId]
+    : undefined;
+  const workspaceKey =
+    view.hydratedIdentity && selected
+      ? `${view.hydratedIdentity.repoEpoch}:${selected.identity.workspaceId}`
+      : null;
+  const [last, setLast] = useState<{ key: string | null; value: InspectPermissions } | null>(null);
+  if (typeof view.permissions === 'object') {
+    if (last?.value !== view.permissions || last.key !== workspaceKey) {
+      setLast({ key: workspaceKey, value: view.permissions });
+    }
+  } else if (last && view.permissions === 'unavailable') {
+    setLast(null);
+  }
+  const reading = view.permissions === undefined || view.permissions === 'loading';
+  const permissions = reading && last && last.key === workspaceKey ? last.value : view.permissions;
+
+  const group = useRef<HTMLDivElement>(null);
   const status = useRef<HTMLSpanElement>(null);
   const retryFocused = useRef(false);
   const available = sandbox === 'seatbelt' || sandbox === 'bwrap';
@@ -62,6 +89,7 @@ export function GolemPermissions({ view, bound, visible, frozen, retry }: Props)
 
   return (
     <div
+      ref={group}
       className={styles.permissions}
       role="group"
       aria-label="Golem permissions"
@@ -89,9 +117,27 @@ export function GolemPermissions({ view, bound, visible, frozen, retry }: Props)
           </>
         ) : (
           <div>
-            {permissions === 'unavailable'
-              ? 'Workspace permissions unavailable.'
-              : 'Reading workspace permissions…'}
+            {permissions === 'unavailable' ? (
+              <>
+                Workspace permissions unavailable.
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  aria-disabled={frozen}
+                  onClick={(event) => {
+                    if (frozen) return;
+                    // The button goes away as the read starts. Keep keyboard
+                    // focus in the group, and leave a mouse user's focus alone.
+                    if (document.activeElement === event.currentTarget) group.current?.focus();
+                    retry();
+                  }}
+                >
+                  Retry workspace permissions
+                </button>
+              </>
+            ) : (
+              'Reading workspace permissions…'
+            )}
           </div>
         ))}
       <span
@@ -102,7 +148,7 @@ export function GolemPermissions({ view, bound, visible, frozen, retry }: Props)
       >
         {sandbox ? hostMessage[sandbox] : 'Host sandbox not checked yet.'}
       </span>
-      {sandbox && !available && sandbox !== 'checking' && (
+      {isSandboxRetryable(sandbox) && (
         <button
           type="button"
           className={styles.secondaryButton}

@@ -7,12 +7,13 @@ import (
 	"runtime"
 )
 
-func checkNativeSandbox(ctx context.Context) string {
-	if runtime.GOOS == "darwin" {
-		// Only the cgo build can isolate the Seatbelt probe from the GUI.
-		return "unknown"
+func checkNativeSandbox(context.Context) string {
+	// Only the cgo build can isolate the Seatbelt probe from the GUI, and no
+	// other host here has a native policy to construct.
+	if _, code := nativeSandbox(runtime.GOOS); code != "" {
+		return code
 	}
-	return probeSandbox(ctx, runtime.GOOS, constructSandbox)
+	return "unknown"
 }
 
 func prepareSandboxProbeProcess() {}
