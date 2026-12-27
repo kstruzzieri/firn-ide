@@ -23,6 +23,7 @@ import {
   ReadFile,
 } from '../wails/bindings';
 import type { git } from '../wails/bindings';
+import { WindowRaise } from '../wails/runtime';
 import {
   buildStatusByPath,
   classifyChange,
@@ -167,6 +168,12 @@ interface MergeSessionBase {
   /** True when a close was requested on a touched session and the discard
    * confirmation is showing. */
   closeRequested: boolean;
+  /** A folder switch or quit needs consent, but must keep the editor mounted
+   * until the transition succeeds. A tab close has no continuation. */
+  leave?: { intent: 'switch' | 'quit'; confirm: () => void };
+  /** True once another exit was tried over the open discard confirmation,
+   * which then says to answer it first. */
+  closeReminder?: boolean;
   /** Set when a revalidation found the session out of date with the file. */
   external?: MergeExternalChange;
 }
@@ -414,11 +421,11 @@ interface GitActions {
   /** Ask to close. A pristine session closes immediately; a touched one raises
    * the discard confirmation instead. Every close entry point (Esc, the merge
    * tab's X, resolved-outside) goes through here so none can bypass the guard. */
-  requestMergeClose: () => void;
+  requestMergeClose: (leave?: MergeSession['leave']) => void;
   /** Dismiss the discard confirmation, keeping the session and its decisions. */
-  cancelMergeClose: () => void;
-  /** Discard the session from the confirmation. Never writes. */
-  confirmMergeClose: () => void;
+  cancelMergeClose: (revision?: number) => void;
+  /** Accept the pending close or authorize the requesting transition. Never writes. */
+  confirmMergeClose: (revision?: number) => void;
   /** Discard the session. Never writes — worktree and markers stay intact.
    * Also invalidates any in-flight open so a closed surface cannot reappear.
    * The final primitive: UI entry points call requestMergeClose instead. */
@@ -449,6 +456,13 @@ let mergeRequestRevision = 0;
 /** True while a merge finalize is running — a second click must not start a
  * concurrent write/stage pair against the same session. */
 let mergeFinalizeInFlight = false;
+/** True while an overwrite confirmation reads the file again, before its
+ * finalize starts. Leaving then would race the write the user just asked for. */
+let checkingMergeOverwrite = false;
+/** Counts every change the user makes to the session, including Result edits
+ * that produce no new decision or store object. An answer to a discard prompt
+ * only covers the edits made before that prompt. */
+let mergeEditRevision = 0;
 /** User-initiated openDiff calls currently in flight. Background refreshes
  * yield to these: a refresh that bumped the request revision mid-click would
  * get the user's completion discarded and their click would appear dead. */
@@ -1112,6 +1126,7 @@ export const useGitStore = create<GitStore>()(
         // A phantom decision outside the region space would corrupt
         // completion accounting ("all regions decided" gates) silently.
         if (index < 0 || index >= session.regions.length) return;
+        mergeEditRevision++;
         set(
           {
             mergeSession: {
@@ -1129,6 +1144,7 @@ export const useGitStore = create<GitStore>()(
         const session = get().mergeSession;
         if (session?.kind !== 'text') return;
         const decisions = { ...session.decisions };
+        mergeEditRevision++;
         delete decisions[index];
         set({ mergeSession: { ...session, dirty: true, decisions } }, false, 'git/reopenDecision');
       },
@@ -1136,6 +1152,7 @@ export const useGitStore = create<GitStore>()(
       selectMergeSide: (side) => {
         const session = get().mergeSession;
         if (session?.kind !== 'sides') return;
+        mergeEditRevision++;
         // A different side invalidates any already-applied one: the next
         // finalize must apply the new choice before staging.
         set(
@@ -1156,7 +1173,9 @@ export const useGitStore = create<GitStore>()(
         const session = get().mergeSession;
         // Idempotent by identity: this runs on every document change, and a
         // fresh session object per keystroke would re-render every consumer.
-        if (!session || session.dirty) return;
+        if (!session) return;
+        mergeEditRevision++;
+        if (session.dirty) return;
         set({ mergeSession: { ...session, dirty: true } }, false, 'git/markMergeDirty');
       },
 
@@ -1192,7 +1211,7 @@ export const useGitStore = create<GitStore>()(
         );
       },
 
-      requestMergeClose: () => {
+      requestMergeClose: (leave) => {
         const session = get().mergeSession;
         if (!session) return;
         // Closing never writes, so the only thing at stake is the user's
@@ -1202,17 +1221,45 @@ export const useGitStore = create<GitStore>()(
           return;
         }
         if (session.closeRequested) return;
-        set({ mergeSession: { ...session, closeRequested: true } }, false, 'git/requestMergeClose');
+        set(
+          { mergeSession: { ...session, closeRequested: true, leave, closeReminder: false } },
+          false,
+          'git/requestMergeClose'
+        );
       },
 
-      cancelMergeClose: () => {
+      cancelMergeClose: (revision) => {
         const session = get().mergeSession;
-        if (!session?.closeRequested) return;
-        set({ mergeSession: { ...session, closeRequested: false } }, false, 'git/cancelMergeClose');
+        if (
+          !session?.closeRequested ||
+          (revision !== undefined && revision !== session.requestRevision)
+        )
+          return;
+        set(
+          {
+            mergeSession: {
+              ...session,
+              closeRequested: false,
+              leave: undefined,
+              closeReminder: false,
+            },
+          },
+          false,
+          'git/cancelMergeClose'
+        );
       },
 
-      confirmMergeClose: () => {
-        if (!get().mergeSession) return;
+      confirmMergeClose: (revision) => {
+        const session = get().mergeSession;
+        if (
+          !session?.closeRequested ||
+          (revision !== undefined && revision !== session.requestRevision)
+        )
+          return;
+        if (session.leave) {
+          session.leave.confirm();
+          return;
+        }
         get().closeMergeResolution();
       },
 
@@ -1237,7 +1284,7 @@ export const useGitStore = create<GitStore>()(
       mergeOverwriteAndStage: async (result) => {
         const session = get().mergeSession;
         if (!session) return false;
-        if (mergeFinalizeInFlight) return false;
+        if (mergeFinalizeInFlight || checkingMergeOverwrite) return false;
         const external = session.external;
         // Only a worktree-scoped change can be knowingly overwritten. A moved
         // head or stage means the user reviewed different sides entirely.
@@ -1258,6 +1305,7 @@ export const useGitStore = create<GitStore>()(
         const intent = beginEditorIntent();
 
         let state: git.ConflictState;
+        checkingMergeOverwrite = true;
         try {
           // Read at confirmation time: the file may have moved again while the
           // dialog was on screen, and the notice's version is already history.
@@ -1270,6 +1318,8 @@ export const useGitStore = create<GitStore>()(
               'error'
             );
           return false;
+        } finally {
+          checkingMergeOverwrite = false;
         }
         const live = get().mergeSession;
         if (!live || live.requestRevision !== session.requestRevision) return false;
@@ -1336,6 +1386,96 @@ interface MergeRevalidationBinding {
   absPath: string;
   requestRevision: number;
   epoch: number;
+}
+
+/** The answer to a leave request. `false` refuses it. The function is asked
+ * again at the moment of the switch or quit, after any other guard and flush,
+ * because the session can change in between; it says so when it answers no. */
+export type MergeLeaveDecision = false | (() => boolean);
+
+/** True while a discard prompt waits for its answer. A second exit tried over
+ * it must not fail in silence, and the prompt is the only place that can say
+ * so: the page behind a modal is inert, so a toast there is dimmed and is not
+ * read out. */
+export function mergePromptBlocksLeave(): boolean {
+  const session = useGitStore.getState().mergeSession;
+  if (!session?.closeRequested) return false;
+  if (!session.closeReminder) {
+    useGitStore.setState(
+      { mergeSession: { ...session, closeReminder: true } },
+      false,
+      'git/mergeCloseReminder'
+    );
+  }
+  return true;
+}
+
+function mergeBusy() {
+  return (
+    mergeFinalizeInFlight ||
+    checkingMergeOverwrite ||
+    useGitStore.getState().mergeSession?.reloadPending
+  );
+}
+
+/** Answers at once unless the session is touched: callers that switch folders
+ * rely on an ordinary open staying synchronous. Only one transition may own
+ * the discard prompt. Cancellation or replacement must also release a quit
+ * waiting on the native handshake. */
+export function confirmMergeLeave(
+  intent: 'switch' | 'quit'
+): MergeLeaveDecision | Promise<MergeLeaveDecision> {
+  const { mergeSession: session, epoch, requestMergeClose } = useGitStore.getState();
+  if (mergeBusy()) {
+    useIDEStore
+      .getState()
+      .showToast('Please wait for the merge operation to finish and try again.', 'info');
+    return false;
+  }
+  if (mergePromptBlocksLeave()) return false;
+  const edits = mergeEditRevision;
+  // Recheck at the actual switch or quit, after any other guard and flush.
+  const stillCurrent = () => {
+    const live = useGitStore.getState();
+    const current =
+      live.epoch === epoch &&
+      live.mergeSession?.requestRevision === session?.requestRevision &&
+      edits === mergeEditRevision &&
+      !live.mergeSession?.closeRequested &&
+      !mergeBusy();
+    // The caller stops here, so this is the one place that can say why a quit
+    // or a switch the user asked for did not happen. A quit can also be
+    // overtaken by a folder switch, with no merge involved at all.
+    if (!current) {
+      const action = intent === 'quit' ? 'quit' : 'switch folders';
+      const cause = live.epoch === epoch ? 'merge' : 'folder';
+      useIDEStore
+        .getState()
+        .showToast(`Firn did not ${action} because the ${cause} changed. Try again.`, 'info');
+    }
+    return current;
+  };
+  if (!session?.dirty) return stillCurrent;
+
+  return new Promise((resolve) => {
+    const leave = {
+      intent,
+      confirm: () => {
+        unsubscribe();
+        useGitStore.getState().cancelMergeClose();
+        resolve(stillCurrent);
+      },
+    };
+    const unsubscribe = useGitStore.subscribe(({ mergeSession }) => {
+      if (mergeSession?.leave === leave) return;
+      unsubscribe();
+      resolve(false);
+    });
+    requestMergeClose(leave);
+    // A question in a minimised or covered window is never answered, and the
+    // backend then quits over it. A switch is asked for inside the window.
+    if (intent === 'quit') WindowRaise();
+  });
 }
 
 // Generated stages are `StageBlob | null`; the presence check below already

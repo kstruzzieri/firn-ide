@@ -501,6 +501,20 @@
   line-height: 1.5;
 }
 
+/* Empty until another exit is tried over the question, and takes no room
+   until then. Only its margin changes with its text: a region whose display
+   changes together with its text is not announced. */
+.dialogReminder {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.dialogReminder:not(:empty) {
+  margin: -8px 0 16px;
+}
+
 .dialogActions {
   display: flex;
   gap: 8px;

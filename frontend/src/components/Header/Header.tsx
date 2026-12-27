@@ -41,12 +41,15 @@ export const Header = memo(function Header({
 
   const handleOpenFolder = useCallback(() => {
     setIsMenuOpen(false);
+    buttonRef.current?.focus();
     openFolder();
   }, [openFolder]);
 
   const handleOpenRecent = useCallback((path: string) => {
     setIsMenuOpen(false);
-    openWorkspaceByPath(path);
+    // The menu item unmounts. Give a discard prompt a stable return target.
+    buttonRef.current?.focus();
+    void openWorkspaceByPath(path);
   }, []);
 
   // Keyboard support on the trigger button

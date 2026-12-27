@@ -33,7 +33,7 @@ import { useWorkspaceDetection } from './hooks/useWorkspaceDetection';
 import { useConflictProjectionSync } from './hooks/useProblemsProjection';
 import { useWorkspace, useIDEStore, useSidebarView, useActiveAccent } from './stores/ideStore';
 import { useGolemStore } from './stores/golemStore';
-import { useGitStore } from './stores/gitStore';
+import { confirmMergeLeave, useGitStore } from './stores/gitStore';
 import { ReadFile } from './wails/bindings';
 import type { FileEvent } from './types/watcher';
 import { getDirectoryPath, pathsReferToSameFile } from './utils/lspUri';
@@ -71,17 +71,18 @@ function App() {
   // newer one would put the file's previous contents back in a clean tab.
   const reloadTicketRef = useRef({ next: 0, latest: new Map<string, number>() });
 
-  // The app-close handshake (§5.5) asks the configuration surface first: it may
-  // hold a dirty draft, an open editor, or a pending settings challenge that the
-  // backend must not tear down underneath. A dirty surface is revealed before it
-  // is asked, because the dialog it raises lives inside that pane.
-  const golemConfigCloseGuard = useCallback(async () => {
+  // Ask about the merge before revealing settings. Consent leaves the live
+  // result in place in case settings veto the quit or the final flush fails.
+  const closeGuard = useCallback(async () => {
+    const canLeave = await confirmMergeLeave('quit');
+    if (!canLeave || !canLeave()) return false;
     if (hasUnsavedConfigWork()) focusConfigTab();
-    return confirmConfigClose('quit');
+    if (!(await confirmConfigClose('quit'))) return false;
+    return canLeave;
   }, []);
 
   useAutosave();
-  useWorkspacePersistence(flushAllFileEdits, drainRunHistoryForClose, golemConfigCloseGuard);
+  useWorkspacePersistence(flushAllFileEdits, drainRunHistoryForClose, closeGuard);
   // Own run-event capture at the always-mounted App so collapsing the bottom
   // panel (which unmounts Terminal) cannot drop run output or history (#235).
   useRunOutputListener();

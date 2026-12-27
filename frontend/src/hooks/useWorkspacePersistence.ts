@@ -7,7 +7,7 @@ import {
   LoadWorkspaceState,
   ReadFile,
 } from '../wails/bindings';
-import { EventsOn } from '../wails/runtime';
+import { EventsOn, WindowRaise } from '../wails/runtime';
 import type { workspace, filesystem } from '../wails/bindings';
 import { createEditorFile } from '../utils/editorFile';
 import {
@@ -459,6 +459,13 @@ function restoreActiveWorkspaceId(activeWorkspaceId: string): void {
 }
 
 /**
+ * What a close guard answers. `false` cancels the close. A function is consent
+ * that can go stale: it is asked again before and after the final writes, and
+ * answering no cancels the close.
+ */
+export type CloseApproval = boolean | (() => boolean);
+
+/**
  * Main persistence hook. Handles:
  * - Debounced save on any relevant state change
  * - Restore on workspace switch (with correct flush of old workspace)
@@ -467,7 +474,7 @@ function restoreActiveWorkspaceId(activeWorkspaceId: string): void {
 export function useWorkspacePersistence(
   beforeClose?: () => Promise<void>,
   drainHistory: () => Promise<void> = drainRunHistoryForClose,
-  closeGuard?: () => Promise<boolean>
+  closeGuard?: () => Promise<CloseApproval>
 ) {
   const workspace = useIDEStore((state) => state.workspace);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -717,13 +724,19 @@ export function useWorkspacePersistence(
   // exactly as it was.
   useEffect(() => {
     // abandonClose returns the backend to idle. A transport failure is
-    // reported, never thrown: the backend backstop is the remaining net.
+    // reported, never thrown: the backend backstop is the remaining net. The
+    // app stays open after the user asked it to quit, with at most a notice to
+    // say why, so the window comes forward for a user who was not in it. One
+    // who was, and has moved to another application since, is left there.
     const abandonClose = async () => {
+      const away = !document.hasFocus();
       try {
         await CancelBeforeClose();
       } catch (err) {
         console.error('Failed to cancel app close:', err);
       }
+      // After the cancel, which is the step that must not be skipped.
+      if (away) WindowRaise();
     };
 
     const handleBeforeClose = async () => {
@@ -731,7 +744,8 @@ export function useWorkspacePersistence(
         // The guard settles anything that must not be interrupted — an
         // in-flight settings write, an unsaved draft, staged secrets — and
         // answers whether the close may proceed at all.
-        if (closeGuard && !(await closeGuard())) {
+        const approval = closeGuard ? await closeGuard() : true;
+        if (!approval || (typeof approval === 'function' && !approval())) {
           await abandonClose();
           return;
         }
@@ -744,6 +758,12 @@ export function useWorkspacePersistence(
               console.error('Failed to drain run history before close:', err);
             }),
         ]);
+        // Work can change while the final writes are settling. Consent only
+        // covers the draft the user was asked about.
+        if (typeof approval === 'function' && !approval()) {
+          await abandonClose();
+          return;
+        }
       } catch (err) {
         // Never approve data loss — and never leave the window wedged behind
         // an unanswered handshake either.
@@ -755,11 +775,19 @@ export function useWorkspacePersistence(
         await ConfirmBeforeCloseReady();
       } catch (err) {
         console.error('Failed to acknowledge app close:', err);
+        await abandonClose();
       }
     };
 
+    // Go owns repeated OS close requests. Duplicate delivery of the same
+    // frontend event must not cancel or confirm the first request early.
+    let handling = false;
     const cancel = EventsOn('app:beforeclose', () => {
-      void handleBeforeClose();
+      if (handling) return;
+      handling = true;
+      void handleBeforeClose().finally(() => {
+        handling = false;
+      });
     });
     return cancel;
   }, [beforeClose, closeGuard, drainHistory, flushSave]);

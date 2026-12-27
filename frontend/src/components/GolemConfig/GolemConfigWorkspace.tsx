@@ -32,11 +32,14 @@ import {
   useRef,
   useState,
   type ComponentProps,
-  type KeyboardEvent,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useGolemStore } from '../../stores/golemStore';
+import { useActiveAccent } from '../../stores/ideStore';
 import { showGolem } from '../../utils/commands';
+import { WindowRaise } from '../../wails/runtime';
+import { moveTwoButtonDialogFocus } from '../../utils/twoButtonDialog';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import {
   ApplyGolemSettings,
@@ -1116,6 +1119,12 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
       // with it, and no dialog can open on it.
       if (!mountedRef.current) return true;
       if (!unsavedRef.current) return true; // clean: acknowledge, no dialog
+      // The caller reveals a surface that was dirty when it looked, but a write
+      // still in flight then can leave something to ask about only now, behind
+      // another tab. The dialog is rendered outside the pane for that reason.
+      // For a quit the window may be minimised or covered as well, and the
+      // backend quits over a question nobody answers.
+      if (intent === 'quit') WindowRaise();
       const confirmLabel = intent === 'quit' ? 'Discard & quit' : 'Discard & close';
       const ok = await clearForTransitionRef.current(
         'Discard your staged configuration changes?',
@@ -3106,7 +3115,14 @@ export function GolemConfigWorkspace({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
-      {prompt !== null && <ConfirmDialog prompt={prompt} onAnswer={answer} />}
+      {/* Outside the pane: a top-layer dialog is still not rendered while an
+          ancestor is hidden, and this pane hides behind another editor tab,
+          with the Files column, or when another window asks for a surface. */}
+      {prompt !== null &&
+        createPortal(
+          <ConfirmDialog prompt={prompt} onAnswer={answer} fallbackFocus={headingRef} />,
+          document.body
+        )}
     </div>
   );
 }
@@ -3132,23 +3148,47 @@ function Countdown({ expiresAt }: { expiresAt: number }) {
   );
 }
 
+function isFocusTargetAvailable(element: HTMLElement): boolean {
+  if (element === document.body || element === document.documentElement) return false;
+  if (element.hasAttribute('disabled')) return false;
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (node.hidden || node.hasAttribute('inert') || getComputedStyle(node).display === 'none') {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The §4.6a confirmation: a native modal dialog, initially focused on the
  * non-destructive choice, cancelled by Escape, restoring focus to whatever
  * opened it. The same pattern the merge surface uses, for the same reason.
  */
-function ConfirmDialog({ prompt, onAnswer }: { prompt: Prompt; onAnswer: (ok: boolean) => void }) {
+function ConfirmDialog({
+  prompt,
+  onAnswer,
+  fallbackFocus,
+}: {
+  prompt: Prompt;
+  onAnswer: (ok: boolean) => void;
+  fallbackFocus?: RefObject<HTMLElement | null>;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
+  // The shell sets the workspace accent on its own root. This dialog is
+  // rendered outside it and would fall back to the default accent.
+  const accent = useActiveAccent();
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    // Already open: StrictMode is replaying this effect, and the control with
+    // focus is now this dialog's own button, not the invoker.
+    if (!dialog || dialog.open) return;
     const active = document.activeElement;
     invokerRef.current = active instanceof HTMLElement ? active : null;
-    if (!dialog.open) dialog.showModal();
+    dialog.showModal();
     keepRef.current?.focus();
   }, []);
 
@@ -3156,22 +3196,21 @@ function ConfirmDialog({ prompt, onAnswer }: { prompt: Prompt; onAnswer: (ok: bo
   // control the answer itself removes (the tab's close button) is simply gone
   // by then, and the pane that removed it owns focus from there.
   const settleWith = (ok: boolean) => {
+    // Everything outside a modal dialog is inert until it closes, so the
+    // invoker cannot take focus while the dialog is open.
+    dialogRef.current?.close();
     const invoker = invokerRef.current;
     onAnswer(ok);
-    if (invoker?.isConnected) invoker.focus();
-  };
-
-  /**
-   * WKWebView with "Full Keyboard Access" off skips buttons on Tab, which left
-   * this dialog with no way to reach Discard from the keyboard. A two-button
-   * dialog needs no roving index: every move key simply hands focus to the
-   * other button, so Tab, Shift+Tab and the arrows all wrap by construction.
-   */
-  const moveFocus = (event: KeyboardEvent<HTMLDialogElement>) => {
-    if (!['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-    event.preventDefault();
-    const [keep, confirm] = [keepRef.current, confirmRef.current];
-    (document.activeElement === keep ? confirm : keep)?.focus();
+    if (invoker?.isConnected && isFocusTargetAvailable(invoker)) {
+      invoker.focus();
+      if (document.activeElement === invoker) return;
+    }
+    // Revealing a hidden configuration tab before a quit prompt hides the
+    // previous surface's focused control; keep focus on this surface on cancel.
+    if (!ok) {
+      const fallback = fallbackFocus?.current;
+      if (fallback?.isConnected && isFocusTargetAvailable(fallback)) fallback.focus();
+    }
   };
 
   return (
@@ -3180,9 +3219,10 @@ function ConfirmDialog({ prompt, onAnswer }: { prompt: Prompt; onAnswer: (ok: bo
       className={styles.dialog}
       role="alertdialog"
       aria-modal="true"
+      data-accent={accent}
       aria-labelledby="golem-config-confirm-title"
       aria-describedby="golem-config-confirm-body"
-      onKeyDown={moveFocus}
+      onKeyDown={(event) => moveTwoButtonDialogFocus(event, keepRef.current, confirmRef.current)}
       onCancel={(event) => {
         event.preventDefault(); // Escape cancels the transition, not the draft
         settleWith(false);
