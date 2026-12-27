@@ -7,7 +7,7 @@ import {
   LoadWorkspaceState,
   ReadFile,
 } from '../wails/bindings';
-import { EventsOn } from '../wails/runtime';
+import { EventsOn, WindowRaise } from '../wails/runtime';
 import type { workspace, filesystem } from '../wails/bindings';
 import { createEditorFile } from '../utils/editorFile';
 import {
@@ -459,6 +459,13 @@ function restoreActiveWorkspaceId(activeWorkspaceId: string): void {
 }
 
 /**
+ * What a close guard answers. `false` cancels the close. A function is consent
+ * that can go stale: it is asked again before and after the final writes, and
+ * answering no cancels the close.
+ */
+export type CloseApproval = boolean | (() => boolean);
+
+/**
  * Main persistence hook. Handles:
  * - Debounced save on any relevant state change
  * - Restore on workspace switch (with correct flush of old workspace)
@@ -467,7 +474,7 @@ function restoreActiveWorkspaceId(activeWorkspaceId: string): void {
 export function useWorkspacePersistence(
   beforeClose?: () => Promise<void>,
   drainHistory: () => Promise<void> = drainRunHistoryForClose,
-  closeGuard?: () => Promise<boolean | (() => boolean)>
+  closeGuard?: () => Promise<CloseApproval>
 ) {
   const workspace = useIDEStore((state) => state.workspace);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -717,13 +724,19 @@ export function useWorkspacePersistence(
   // exactly as it was.
   useEffect(() => {
     // abandonClose returns the backend to idle. A transport failure is
-    // reported, never thrown: the backend backstop is the remaining net.
+    // reported, never thrown: the backend backstop is the remaining net. The
+    // app stays open after the user asked it to quit, with at most a notice to
+    // say why, so the window comes forward for a user who was not in it. One
+    // who was, and has moved to another application since, is left there.
     const abandonClose = async () => {
+      const away = !document.hasFocus();
       try {
         await CancelBeforeClose();
       } catch (err) {
         console.error('Failed to cancel app close:', err);
       }
+      // After the cancel, which is the step that must not be skipped.
+      if (away) WindowRaise();
     };
 
     const handleBeforeClose = async () => {

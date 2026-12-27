@@ -11,7 +11,11 @@
  * applied credential state.
  */
 
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useGolemStore } from '../../../stores/golemStore';
+import { useIDEStore } from '../../../stores/ideStore';
+import { WindowRaise } from '../../../wails/runtime';
 import userEvent from '@testing-library/user-event';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
 import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
@@ -2097,6 +2101,104 @@ describe('unsaved-work transitions', () => {
 
     await userEvent.click(keep);
     await expect(pending).resolves.toBe(false);
+  });
+
+  // The question must be seen whatever hides the settings pane: another editor
+  // tab, the Files column collapsing, the undocked Golem window asking for
+  // another surface. A top-layer dialog inside a hidden pane is not rendered.
+  it('asks a tab-close question where it can be seen while its pane is hidden', async () => {
+    const { container } = render(
+      <div>
+        <GolemConfigWorkspace onClose={() => {}} />
+      </div>
+    );
+    await screen.findByTestId('provider-row-hosted');
+    await openSharedConfiguration();
+    await stageKey();
+    (container.firstElementChild as HTMLElement).style.display = 'none';
+    jest.mocked(WindowRaise).mockClear();
+    const workspace = (accent: string) => ({ id: 'api', name: 'api', relDir: 'api', accent });
+    const before = useIDEStore.getState();
+    act(() =>
+      useIDEStore.setState({ workspaces: [workspace('rust')] as never, activeWorkspaceId: 'api' })
+    );
+
+    try {
+      const closing = confirmConfigClose('close');
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toBeVisible();
+      // Outside the shell, the dialog names the workspace accent itself, and
+      // follows it as the shell does.
+      expect(dialog).toHaveAttribute('data-accent', 'rust');
+      act(() => useIDEStore.setState({ workspaces: [workspace('node')] as never }));
+      expect(dialog).toHaveAttribute('data-accent', 'node');
+      expect(WindowRaise).not.toHaveBeenCalled();
+
+      fireEvent(dialog, new Event('cancel', { cancelable: true }));
+      await expect(closing).resolves.toBe(false);
+    } finally {
+      act(() =>
+        useIDEStore.setState({
+          workspaces: before.workspaces,
+          activeWorkspaceId: before.activeWorkspaceId,
+        })
+      );
+    }
+  });
+
+  // A clean surface when the caller looked, so nobody revealed it; the check
+  // still in flight then leaves an approval to ask about only afterwards.
+  it('asks a quit question that arises while it waits, in a hidden pane, and raises the window', async () => {
+    const prepare = pending();
+    (PrepareGolemDestinationGrants as jest.Mock).mockReturnValueOnce(prepare.promise);
+    const { container } = render(
+      <div>
+        <GolemConfigWorkspace onClose={() => {}} />
+      </div>
+    );
+    await screen.findByTestId('provider-row-hosted');
+    await openSharedConfiguration();
+    pressKeepingFocus(screen.getByRole('button', { name: 'Check destinations…' }));
+    (container.firstElementChild as HTMLElement).style.display = 'none';
+    // The user has since picked another editor tab.
+    act(() => useGolemStore.setState({ configTabOpen: true, configTabFocused: false }));
+    jest.mocked(WindowRaise).mockClear();
+    expect(hasUnsavedConfigWork()).toBe(false);
+
+    const closing = confirmConfigClose('quit');
+    await act(async () =>
+      prepare.settle({ status: 'consent_required', challenge: grantChallenge() })
+    );
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toBeVisible();
+    expect(WindowRaise).toHaveBeenCalledTimes(1);
+    // The late question is shown over the tab the user chose; it does not
+    // take the selection back.
+    expect(useGolemStore.getState().configTabFocused).toBe(false);
+
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    await expect(closing).resolves.toBe(false);
+  });
+
+  // StrictMode replays mount effects; the replay must not record the dialog's
+  // own button as the control to return focus to.
+  it('returns focus to the invoker under StrictMode', async () => {
+    render(
+      <StrictMode>
+        <GolemConfigWorkspace onClose={() => {}} />
+      </StrictMode>
+    );
+    await screen.findByTestId('provider-row-hosted');
+    await openSharedConfiguration();
+    await stageKey();
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    refresh.focus();
+
+    const pending = confirmConfigClose('quit');
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    await expect(pending).resolves.toBe(false);
+    expect(refresh).toHaveFocus();
   });
 
   it('closes the modal before restoring focus and falls back to the heading when the invoker was hidden', async () => {

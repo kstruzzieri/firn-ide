@@ -23,6 +23,7 @@ import {
   ReadFile,
 } from '../wails/bindings';
 import type { git } from '../wails/bindings';
+import { WindowRaise } from '../wails/runtime';
 import {
   buildStatusByPath,
   classifyChange,
@@ -170,6 +171,9 @@ interface MergeSessionBase {
   /** A folder switch or quit needs consent, but must keep the editor mounted
    * until the transition succeeds. A tab close has no continuation. */
   leave?: { intent: 'switch' | 'quit'; confirm: () => void };
+  /** True once another exit was tried over the open discard confirmation,
+   * which then says to answer it first. */
+  closeReminder?: boolean;
   /** Set when a revalidation found the session out of date with the file. */
   external?: MergeExternalChange;
 }
@@ -452,9 +456,12 @@ let mergeRequestRevision = 0;
 /** True while a merge finalize is running — a second click must not start a
  * concurrent write/stage pair against the same session. */
 let mergeFinalizeInFlight = false;
+/** True while an overwrite confirmation reads the file again, before its
+ * finalize starts. Leaving then would race the write the user just asked for. */
 let checkingMergeOverwrite = false;
-// Document changes can happen without a new decision or store object. An
-// answer to a discard prompt only covers edits made before that prompt.
+/** Counts every change the user makes to the session, including Result edits
+ * that produce no new decision or store object. An answer to a discard prompt
+ * only covers the edits made before that prompt. */
 let mergeEditRevision = 0;
 /** User-initiated openDiff calls currently in flight. Background refreshes
  * yield to these: a refresh that bumped the request revision mid-click would
@@ -1215,7 +1222,7 @@ export const useGitStore = create<GitStore>()(
         }
         if (session.closeRequested) return;
         set(
-          { mergeSession: { ...session, closeRequested: true, leave } },
+          { mergeSession: { ...session, closeRequested: true, leave, closeReminder: false } },
           false,
           'git/requestMergeClose'
         );
@@ -1229,7 +1236,14 @@ export const useGitStore = create<GitStore>()(
         )
           return;
         set(
-          { mergeSession: { ...session, closeRequested: false, leave: undefined } },
+          {
+            mergeSession: {
+              ...session,
+              closeRequested: false,
+              leave: undefined,
+              closeReminder: false,
+            },
+          },
           false,
           'git/cancelMergeClose'
         );
@@ -1374,7 +1388,27 @@ interface MergeRevalidationBinding {
   epoch: number;
 }
 
-type MergeLeaveDecision = false | (() => boolean);
+/** The answer to a leave request. `false` refuses it. The function is asked
+ * again at the moment of the switch or quit, after any other guard and flush,
+ * because the session can change in between; it says so when it answers no. */
+export type MergeLeaveDecision = false | (() => boolean);
+
+/** True while a discard prompt waits for its answer. A second exit tried over
+ * it must not fail in silence, and the prompt is the only place that can say
+ * so: the page behind a modal is inert, so a toast there is dimmed and is not
+ * read out. */
+export function mergePromptBlocksLeave(): boolean {
+  const session = useGitStore.getState().mergeSession;
+  if (!session?.closeRequested) return false;
+  if (!session.closeReminder) {
+    useGitStore.setState(
+      { mergeSession: { ...session, closeReminder: true } },
+      false,
+      'git/mergeCloseReminder'
+    );
+  }
+  return true;
+}
 
 function mergeBusy() {
   return (
@@ -1384,7 +1418,8 @@ function mergeBusy() {
   );
 }
 
-/** Keep the synchronous path for ordinary opens. Only one transition may own
+/** Answers at once unless the session is touched: callers that switch folders
+ * rely on an ordinary open staying synchronous. Only one transition may own
  * the discard prompt. Cancellation or replacement must also release a quit
  * waiting on the native handshake. */
 export function confirmMergeLeave(
@@ -1397,18 +1432,28 @@ export function confirmMergeLeave(
       .showToast('Please wait for the merge operation to finish and try again.', 'info');
     return false;
   }
-  if (session?.closeRequested) return false;
+  if (mergePromptBlocksLeave()) return false;
   const edits = mergeEditRevision;
   // Recheck at the actual switch or quit, after any other guard and flush.
   const stillCurrent = () => {
     const live = useGitStore.getState();
-    return (
+    const current =
       live.epoch === epoch &&
       live.mergeSession?.requestRevision === session?.requestRevision &&
       edits === mergeEditRevision &&
       !live.mergeSession?.closeRequested &&
-      !mergeBusy()
-    );
+      !mergeBusy();
+    // The caller stops here, so this is the one place that can say why a quit
+    // or a switch the user asked for did not happen. A quit can also be
+    // overtaken by a folder switch, with no merge involved at all.
+    if (!current) {
+      const action = intent === 'quit' ? 'quit' : 'switch folders';
+      const cause = live.epoch === epoch ? 'merge' : 'folder';
+      useIDEStore
+        .getState()
+        .showToast(`Firn did not ${action} because the ${cause} changed. Try again.`, 'info');
+    }
+    return current;
   };
   if (!session?.dirty) return stillCurrent;
 
@@ -1427,6 +1472,9 @@ export function confirmMergeLeave(
       resolve(false);
     });
     requestMergeClose(leave);
+    // A question in a minimised or covered window is never answered, and the
+    // backend then quits over it. A switch is asked for inside the window.
+    if (intent === 'quit') WindowRaise();
   });
 }
 

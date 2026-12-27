@@ -1,9 +1,11 @@
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { Editor } from '../../../components/Editor';
 import { Header } from '../../../components/Header';
 import { useAutosave } from '../../../hooks/useAutosave';
 import { useOpenFolder } from '../../../hooks/useOpenFolder';
+import { useKeyboardShortcuts } from '../../../hooks/useKeyboardShortcuts';
+import { isMac } from '../../../utils/platform';
 import { useLSPDocumentSync } from '../../../hooks/useLSPDocumentSync';
 import { confirmMergeLeave, useGitStore } from '../../../stores/gitStore';
 import { useIDEStore, type EditorFile } from '../../../stores/ideStore';
@@ -158,7 +160,7 @@ it('a watcher reload updates the hidden buffer and LSP without writing back to d
   expect(WriteFile).not.toHaveBeenCalled();
 });
 
-async function openMerge() {
+async function openMerge({ sides = false } = {}) {
   jest.mocked(GitConflictState).mockResolvedValue({
     sourceVersion: 'initial',
     stages: {
@@ -173,24 +175,26 @@ async function openMerge() {
       ours: { label: 'HEAD', hash: '123', subject: 'ours' },
       theirs: { label: 'feature', hash: '456', subject: 'theirs' },
     },
-    snapshot: {
-      content: conflict,
-      encoding: 'utf-8',
-      lineEndings: 'lf',
-      regions: [
-        {
-          index: 0,
-          startLine: 1,
-          endLine: 5,
-          ours: ['const n = 1;'],
-          theirs: ['const n = 2;'],
-          base: [],
-          hasBase: false,
-          oursLabel: 'HEAD',
-          theirLabel: 'feature',
+    snapshot: sides
+      ? undefined
+      : {
+          content: conflict,
+          encoding: 'utf-8',
+          lineEndings: 'lf',
+          regions: [
+            {
+              index: 0,
+              startLine: 1,
+              endLine: 5,
+              ours: ['const n = 1;'],
+              theirs: ['const n = 2;'],
+              base: [],
+              hasBase: false,
+              oursLabel: 'HEAD',
+              theirLabel: 'feature',
+            },
+          ],
         },
-      ],
-    },
   });
   await act(async () => {
     const store = useGitStore.getState();
@@ -219,8 +223,9 @@ it('Recent asks before switching away from a manually edited merge', async () =>
   result.focus();
   expect(screen.getByText('0 unresolved')).toBeInTheDocument();
   const before = useIDEStore.getState();
+  let switching!: Promise<void>;
   act(() => {
-    openWorkspaceByPath('/other');
+    switching = openWorkspaceByPath('/other');
   });
   expect(useIDEStore.getState().workspace).toBe(before.workspace);
   expect(useIDEStore.getState().runEventsPaused).toBe(false);
@@ -234,6 +239,8 @@ it('Recent asks before switching away from a manually edited merge', async () =>
   await act(async () => picker.result.current.openFolder());
   expect(OpenFolderDialog).not.toHaveBeenCalled();
   fireEvent.click(keep);
+  // The switch resumes after the answer: assert once it has had its chance.
+  await act(async () => switching);
   expect(result.contentDOM).toHaveFocus();
   expect(result.state.doc.toString()).toBe(draft);
   expect(screen.getByText('0 unresolved')).toBeInTheDocument();
@@ -257,6 +264,130 @@ it('rejects a stale discard if a new choice lands before the switch resumes', as
   expect(WindowSetTitle).not.toHaveBeenCalled();
   expect(useIDEStore.getState().workspace?.path).toBe('/w');
   expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
+  // The user pressed Discard and switch; a switch that then does not happen
+  // has to say so.
+  expect(useIDEStore.getState().toast).toMatchObject({
+    type: 'info',
+    message: expect.stringContaining('did not switch folders'),
+  });
+});
+
+it('says to answer the open question when another exit is tried over it', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close merge resolution' }));
+  expect(screen.getByRole('button', { name: 'Discard and close' })).toBeInTheDocument();
+
+  const dialog = screen.getByRole('alertdialog');
+  const reminder = within(dialog).getByRole('status');
+  expect(reminder).toBeEmptyDOMElement();
+
+  // Quit, as App's close guard asks it. The dialog itself says what to do: the
+  // page behind a modal is inert, so a toast there reaches nobody.
+  act(() => {
+    expect(confirmMergeLeave('quit')).toBe(false);
+  });
+  expect(reminder).toHaveTextContent('Answer this question first.');
+  expect(useIDEStore.getState().toast).toBeNull();
+
+  const picker = renderHook(useOpenFolder);
+  await act(async () => picker.result.current.openFolder());
+  expect(OpenFolderDialog).not.toHaveBeenCalled();
+
+  expect(screen.getAllByRole('alertdialog')).toEqual([dialog]);
+});
+
+// The picker lock is still held while its own prompt is open, and must not
+// swallow the second request before the prompt can answer it.
+it('a repeated Open Folder over its own discard prompt gets the reminder', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  const { result } = renderHook(useOpenFolder);
+  jest.mocked(OpenFolderDialog).mockResolvedValueOnce('/next');
+  let opening!: Promise<void>;
+  await act(async () => {
+    opening = result.current.openFolder();
+  });
+  const reminder = within(screen.getByRole('alertdialog')).getByRole('status');
+  expect(reminder).toBeEmptyDOMElement();
+
+  await act(async () => result.current.openFolder());
+  expect(reminder).toHaveTextContent('Answer this question first.');
+  expect(OpenFolderDialog).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  await act(async () => opening);
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
+});
+
+it('the Open Folder shortcut over a discard prompt gets the reminder, not the picker', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Close merge resolution' }));
+  const reminder = within(screen.getByRole('alertdialog')).getByRole('status');
+  renderHook(() => useKeyboardShortcuts(useOpenFolder().openFolder, jest.fn(), false));
+
+  const shortcut = new KeyboardEvent('keydown', {
+    key: 'o',
+    metaKey: isMac(),
+    ctrlKey: !isMac(),
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => {
+    window.dispatchEvent(shortcut);
+  });
+  // Still taken from the webview, which has its own use for the key.
+  expect(shortcut.defaultPrevented).toBe(true);
+  expect(OpenFolderDialog).not.toHaveBeenCalled();
+  expect(reminder).toHaveTextContent('Answer this question first.');
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
+});
+
+it('asks before leaving a whole-file side choice', async () => {
+  render(<Editor />);
+  await openMerge({ sides: true });
+  act(() => useGitStore.getState().selectMergeSide('ours'));
+  let switching!: Promise<void>;
+  act(() => {
+    switching = openWorkspaceByPath('/other');
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  // The switch resumes after the answer: assert once it has had its chance.
+  await act(async () => switching);
+  expect(useGitStore.getState().mergeSession).toMatchObject({ selectedSide: 'ours' });
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
+});
+
+it('keeps the result of a failed save behind both exits', async () => {
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  jest.mocked(GitWriteConflictResult).mockRejectedValueOnce(new Error('no space left on device'));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Write & stage' })));
+  expect(useIDEStore.getState().toast?.message).toContain('no space left on device');
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' }, dirty: true });
+
+  let switching!: Promise<void>;
+  act(() => {
+    switching = openWorkspaceByPath('/other');
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  await act(async () => switching);
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
+
+  let quit!: ReturnType<typeof confirmMergeLeave>;
+  act(() => {
+    quit = confirmMergeLeave('quit');
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  await expect(quit).resolves.toBe(false);
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' }, dirty: true });
+  expect(GitStageConflictResult).not.toHaveBeenCalled();
 });
 
 it('Open Folder protects a hidden choice and only the first requested switch runs', async () => {
@@ -345,10 +476,13 @@ it('refuses both exits during Write & stage and protects the result after a vers
   await act(async () => refuseWrite());
   expect(useIDEStore.getState().workspace?.path).toBe('/w');
   expect(useIDEStore.getState().toast?.message).toContain('NOT written');
+  let switching!: Promise<void>;
   act(() => {
-    openWorkspaceByPath('/other');
+    switching = openWorkspaceByPath('/other');
   });
   fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  await act(async () => switching);
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
   expect(screen.getByText('0 unresolved')).toBeVisible();
   expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
   expect(GitWriteConflictResult).toHaveBeenCalledTimes(1);

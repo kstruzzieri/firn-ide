@@ -2,7 +2,13 @@
 // `wails/runtime$`, so this specifier slips past it and the extension-strip
 // mapper resolves it back to the REAL src/wails/runtime.ts. Importing
 // '../../wails/runtime' here would test the mock instead of the adapter.
-import { EventsOn, WindowSetTitle, BrowserOpenURL, ClipboardSetText } from '../../wails/runtime.js';
+import {
+  EventsOn,
+  WindowSetTitle,
+  WindowRaise,
+  BrowserOpenURL,
+  ClipboardSetText,
+} from '../../wails/runtime.js';
 import * as bindings from '../../wails/bindings';
 
 // The adapter's '@wailsio/runtime' import is mapped to this file, so requiring
@@ -34,16 +40,65 @@ describe('wails adapter surface', () => {
   it.each([
     ['WindowSetTitle', v3.Window.SetTitle, () => WindowSetTitle('Firn — a.ts')],
     ['BrowserOpenURL', v3.Browser.OpenURL, () => BrowserOpenURL('https://example.test/docs')],
+    ['WindowRaise', v3.Window.UnMinimise, () => WindowRaise()],
   ])('logs and swallows a rejected %s promise instead of throwing', async (name, v3Fn, call) => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const err = new Error(`${name} failed`);
     v3Fn.mockReturnValueOnce(Promise.reject(err));
 
     expect(call).not.toThrow();
-    await Promise.resolve(); // flush the microtask queue so the .catch runs
+    // A full turn, not one microtask: WindowRaise's .catch sits behind its chain.
+    await new Promise((resolve) => setTimeout(resolve));
 
     expect(warn).toHaveBeenCalledWith(`${name} failed:`, err);
     warn.mockRestore();
+  });
+
+  it('WindowRaise unminimises, shows, then focuses a window the user is not in', async () => {
+    const hasFocus = jest.spyOn(document, 'hasFocus').mockReturnValue(false);
+    WindowRaise();
+    await new Promise((resolve) => setTimeout(resolve));
+    hasFocus.mockRestore();
+
+    const order = [v3.Window.UnMinimise, v3.Window.Show, v3.Window.Focus].map(
+      (fn) => fn.mock.invocationCallOrder[0]
+    );
+    expect(order.every((n) => n > 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  // One at a time: showing or focusing a window that is still being restored
+  // is a different request to the platform.
+  it('WindowRaise waits for each step before it starts the next', async () => {
+    const hasFocus = jest.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const turn = () => new Promise((resolve) => setTimeout(resolve));
+    let restored!: () => void;
+    let shown!: () => void;
+    v3.Window.UnMinimise.mockReturnValueOnce(new Promise<void>((resolve) => (restored = resolve)));
+    v3.Window.Show.mockReturnValueOnce(new Promise<void>((resolve) => (shown = resolve)));
+
+    WindowRaise();
+    hasFocus.mockRestore();
+    await turn();
+    expect(v3.Window.Show).not.toHaveBeenCalled();
+    restored();
+    await turn();
+    expect(v3.Window.Show).toHaveBeenCalledTimes(1);
+    expect(v3.Window.Focus).not.toHaveBeenCalled();
+    shown();
+    await turn();
+    expect(v3.Window.Focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('WindowRaise leaves a window that already has focus alone', async () => {
+    const hasFocus = jest.spyOn(document, 'hasFocus').mockReturnValue(true);
+    WindowRaise();
+    await new Promise((resolve) => setTimeout(resolve));
+    hasFocus.mockRestore();
+
+    expect(v3.Window.UnMinimise).not.toHaveBeenCalled();
+    expect(v3.Window.Show).not.toHaveBeenCalled();
+    expect(v3.Window.Focus).not.toHaveBeenCalled();
   });
 
   it('registers an unwrapping listener and returns the v3 cleanup unchanged', () => {

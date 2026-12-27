@@ -15,6 +15,7 @@ import {
 import { useEditorSyntaxTheme } from '../../stores/ideStore';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import { beginEditorIntent } from '../../utils/editorIntent';
+import { moveTwoButtonDialogFocus } from '../../utils/twoButtonDialog';
 import { GitConflictStages, GitFileAtRev } from '../../wails/bindings';
 import { decisionLabel, describeMergeAnnouncement } from './mergeAnnouncement';
 import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
@@ -152,14 +153,18 @@ export function MergeResolutionView({
           <MergeDiscardDialog key={session.requestRevision} session={session} />,
           document.body
         )}
-      {overwriteRequest && (
-        <MergeOverwriteDialog
-          session={session}
-          request={overwriteRequest}
-          onSettled={() => setOverwriteRequest(null)}
-          setFinalizing={setFinalizing}
-        />
-      )}
+      {/* Outside the pane for the same reason: another surface can be put in
+          front while this question is open. */}
+      {overwriteRequest &&
+        createPortal(
+          <MergeOverwriteDialog
+            session={session}
+            request={overwriteRequest}
+            onSettled={() => setOverwriteRequest(null)}
+            setFinalizing={setFinalizing}
+          />,
+          document.body
+        )}
     </section>
   );
 }
@@ -291,25 +296,19 @@ function MergeExternalNotice({
   );
 }
 
-/**
- * WKWebView with "Full Keyboard Access" off skips buttons on Tab, leaving no
- * keyboard path to the second action. With two buttons, Tab, Shift+Tab and the
- * arrow keys all hand focus to the other button.
- */
-function moveTwoButtonDialogFocus(
-  event: React.KeyboardEvent<HTMLDialogElement>,
-  first: HTMLButtonElement | null,
-  second: HTMLButtonElement | null
-) {
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  if (!['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-  event.preventDefault();
-  (document.activeElement === first ? second : first)?.focus();
-}
+/** What the discard confirmation calls each transition that can raise it. */
+const DISCARD_COPY = {
+  close: { subject: 'Closing', action: 'Discard and close' },
+  switch: { subject: 'Switching folders', action: 'Discard and switch' },
+  quit: { subject: 'Quitting', action: 'Discard and quit' },
+} as const;
 
-/** The shared discard confirmation. Closing never writes, so the only thing at
- * stake is the user's in-session work — which is exactly what this names. */
+/** The shared discard confirmation. Discarding never writes or stages the
+ * merge result, so the only thing at stake is the user's in-session work —
+ * which is exactly what this names. */
 function MergeDiscardDialog({ session }: { session: MergeSession }) {
+  const intent = session.leave?.intent ?? 'close';
+  const copy = DISCARD_COPY[intent];
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   const discardRef = useRef<HTMLButtonElement>(null);
@@ -354,9 +353,18 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
         Discard your merge decisions?
       </h2>
       <p id="merge-discard-description" className={styles.dialogBody}>
-        Closing discards the decisions you have made for {session.path} in this session. It does not
-        change the file on disk or anything you have staged — the conflict markers stay exactly as
-        they are.
+        {copy.subject} discards the decisions you have made for {session.path} in this session.
+        Discarding does not write or stage the merge result.
+        {/* The backend closes the app on a second quit request, or when this
+            one goes unanswered, without asking again. */}
+        {intent === 'quit' &&
+          ' If you quit again or leave this question unanswered, Firn closes and these decisions are lost.'}
+      </p>
+      {/* Mounted while empty: a region inserted together with its text reaches
+          VoiceOver as created, not changed, and is not spoken. Outside the
+          description above, whose text is the dialog's own description. */}
+      <p role="status" className={styles.dialogReminder}>
+        {session.closeReminder ? 'Answer this question first.' : ''}
       </p>
       <div className={styles.dialogActions}>
         <button
@@ -379,7 +387,7 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
             useGitStore.getState().confirmMergeClose(session.requestRevision);
           }}
         >
-          Discard and {session.leave?.intent ?? 'close'}
+          {copy.action}
         </button>
       </div>
     </dialog>
@@ -411,10 +419,12 @@ function MergeOverwriteDialog({
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    // Already open: StrictMode is replaying this effect, and the control with
+    // focus is now this dialog's own button, not the invoker.
+    if (!dialog || dialog.open) return;
     const active = document.activeElement;
     invokerRef.current = active instanceof HTMLElement ? active : null;
-    if (!dialog.open) dialog.showModal();
+    dialog.showModal();
     // Initial focus on the non-destructive choice.
     cancelRef.current?.focus();
   }, []);

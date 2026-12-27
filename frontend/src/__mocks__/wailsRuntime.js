@@ -21,6 +21,7 @@ module.exports = {
   CancellablePromise,
   EventsOn: jest.fn(() => jest.fn()),
   WindowSetTitle: jest.fn(),
+  WindowRaise: jest.fn(),
   BrowserOpenURL: jest.fn(),
   ClipboardSetText: jest.fn(() => Promise.resolve()),
 };
