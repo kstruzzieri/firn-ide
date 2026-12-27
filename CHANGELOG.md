@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Golem panel now shows what Golem may do in the open workspace: the
+  Inspect mode, the folder it reads, its read tools, and its runtime, network
+  and verification settings. A second line says whether this computer can run
+  Golem's host sandbox, names what is missing when it cannot, such as
+  bubblewrap on Linux, and offers **Retry sandbox check**. The undocked Golem
+  window shows the same. (#481)
+
 - The Golem model picker and Shared configuration now let you filter listed
   models or add an exact name. **Check and use** shows the destination and
   request limits before you confirm. A successful check can apply the model
