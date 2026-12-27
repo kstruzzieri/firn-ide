@@ -648,3 +648,46 @@ it('treats chats with adopted runs, titles, or failed turns as non-empty in isEm
     false
   );
 });
+
+it('rejects malformed permission fields and host diagnostics at the relay', () => {
+  const view = buildGolemView(useGolemStore.getState());
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo',
+    tools: ['list'],
+    runtime: 'n/a',
+    network: 'n/a',
+    readOnlyRoots: [],
+    verification: 'none',
+  };
+  expect(parseGolemView({ ...view, sandbox: 'windows' }).sandbox).toBe('windows');
+  expect(() => parseGolemView({ ...view, sandbox: 'raw error' })).toThrow(GolemContractError);
+  for (const change of [
+    { workspace: '/root\u202e' },
+    { workspace: 'a'.repeat(1025) },
+    { network: undefined },
+    { readOnlyRoots: null },
+    { tools: ['list\x1b'] },
+    { mode: 'trusted' },
+  ]) {
+    expect(() => parseGolemView({ ...view, permissions: { ...permissions, ...change } })).toThrow(
+      GolemContractError
+    );
+  }
+});
+
+it('accepts a larger Inspect tool set, digits in tool names and every host result', () => {
+  const view = buildGolemView(useGolemStore.getState());
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo',
+    tools: ['read_file', 'search', 'glob', 'list', 'grep2'],
+    runtime: 'n/a',
+    network: 'n/a',
+    readOnlyRoots: [],
+    verification: 'none',
+  };
+  expect(parseGolemView({ ...view, permissions }).permissions).toEqual(permissions);
+  for (const sandbox of ['timed-out', 'temp-unavailable'])
+    expect(parseGolemView({ ...view, sandbox }).sandbox).toBe(sandbox);
+});

@@ -51,6 +51,7 @@ const inertActions = {
   newChat: noop,
   heard: noop,
   openConfig: noop,
+  retrySandbox: noop,
 };
 
 const view: GolemView = {

@@ -25,6 +25,8 @@ import { derivedFacts } from '../../helpers/capabilityFacts';
 import { createCommands } from '../../../utils/commands';
 
 const mockRunGolemTurn = jest.fn();
+const mockPermissions = jest.fn();
+const mockSandbox = jest.fn();
 const mockCancelGolemRun = jest.fn();
 const mockReloadGolemSettings = jest.fn();
 const mockApplyGolemSettings = jest.fn();
@@ -37,6 +39,8 @@ jest.mock('../../../wails/bindings', () => {
   return {
     ...actual,
     RunGolemTurn: (...args: unknown[]) => mockRunGolemTurn(...args),
+    GetGolemPermissions: (...args: unknown[]) => mockPermissions(...args),
+    ProbeGolemSandbox: (...args: unknown[]) => mockSandbox(...args),
     CancelGolemRun: (...args: unknown[]) => mockCancelGolemRun(...args),
     ReloadGolemSettings: (...args: unknown[]) => mockReloadGolemSettings(...args),
     ApplyGolemSettings: (...args: unknown[]) => mockApplyGolemSettings(...args),
@@ -268,6 +272,8 @@ beforeEach(() => {
   useDraftStore.setState({ drafts: {} });
   useIDEStore.setState(useIDEStore.getInitialState());
   jest.clearAllMocks();
+  mockPermissions.mockReturnValue(new Promise(() => {}));
+  mockSandbox.mockReturnValue(new Promise(() => {}));
   uuidQueue = [RUN_A, RUN_B];
   mockRunGolemTurn.mockResolvedValue(acceptedAdmission(RUN_A));
   mockCancelGolemRun.mockResolvedValue(undefined);
@@ -285,6 +291,136 @@ beforeEach(() => {
       diagnostics: [{ code: 'config_missing', subjectKind: '', subjectName: '', blocking: true }],
     },
   });
+});
+
+it('loads permissions only when visible, ignores stale roots and keeps the host result', async () => {
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/second',
+    runtime: 'n/a',
+    network: 'n/a',
+    verification: 'none',
+    tools: ['list'],
+    readOnlyRoots: [],
+  };
+  let finish!: (value: unknown) => void;
+  mockPermissions
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+    )
+    .mockResolvedValueOnce(permissions);
+  mockSandbox.mockResolvedValueOnce('seatbelt-failed').mockResolvedValueOnce('seatbelt');
+  hydrate();
+  const { rerender } = render(<GolemPanel visible={false} />);
+  expect(mockPermissions).not.toHaveBeenCalled();
+  expect(mockSandbox).not.toHaveBeenCalled();
+  rerender(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText(/Seatbelt check failed/)).toBeVisible();
+  hydrate({
+    identity: { ...identity, repoEpoch: identity.repoEpoch + 1, conversationId: 'second' },
+  });
+  await flush();
+  finish({ ...permissions, workspace: '/first' });
+  await flush();
+  expect(screen.getByText('/second')).toBeVisible();
+  expect(screen.queryByText('/first')).toBeNull();
+  expect(mockSandbox).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry sandbox check' }));
+  composer().focus();
+  type('draft');
+  await flush();
+  expect(mockSandbox.mock.calls).toEqual([[false], [true]]);
+  const hostReady = screen.getByText('Host sandbox available (Seatbelt).');
+  expect(hostReady).toBeVisible();
+  expect(hostReady).toHaveAttribute('aria-live', 'polite');
+  expect(composer()).toHaveFocus();
+  expect(composer()).toHaveValue('draft');
+  expect(mockRunGolemTurn).not.toHaveBeenCalled();
+  rerender(<GolemPanel visible={false} />);
+  rerender(<GolemPanel visible />);
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).not.toHaveAttribute('aria-live');
+});
+
+it('refreshes permissions across chats in the open repo and retries unavailable reads', async () => {
+  const mkPerms = (workspace: string) => ({
+    mode: 'inspect',
+    workspace,
+    runtime: 'n/a',
+    network: 'n/a',
+    verification: 'none',
+    tools: ['list'],
+    readOnlyRoots: [],
+  });
+  mockSandbox.mockResolvedValue('unknown');
+  mockPermissions
+    .mockRejectedValueOnce(new Error('transient'))
+    .mockResolvedValueOnce(mkPerms('/repo/frontend'))
+    .mockResolvedValueOnce(mkPerms('/repo/backend'))
+    .mockRejectedValueOnce(new Error('transient-2'))
+    .mockResolvedValueOnce(mkPerms('/repo/frontend-reopened'));
+
+  useGolemStore.setState({ folderLabel: 'Repo', repoKey: 'repo-1' });
+  hydrate({
+    identity: { repoEpoch: EPOCH - 1, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+    workspaceLabel: 'Backend',
+  });
+  hydrate();
+
+  const { rerender } = render(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText('Workspace permissions unavailable.')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry sandbox check' }));
+  await flush();
+  expect(screen.getByText('/repo/frontend')).toBeVisible();
+
+  act(() => {
+    store().selectConversation(OTHER_CONV);
+  });
+  await flush();
+  expect(screen.getByText('/repo/backend')).toBeVisible();
+  expect(mockPermissions).toHaveBeenLastCalledWith({
+    repoEpoch: EPOCH,
+    workspaceId: OTHER_WS,
+    conversationId: OTHER_CONV,
+  });
+
+  act(() => {
+    store().selectConversation(CONV);
+  });
+  await flush();
+  expect(screen.getByText('Workspace permissions unavailable.')).toBeVisible();
+
+  rerender(<GolemPanel visible={false} />);
+  rerender(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText('/repo/frontend-reopened')).toBeVisible();
+});
+
+it('rereads unavailable permissions without probing a host that can never change', async () => {
+  mockSandbox.mockResolvedValue('windows');
+  mockPermissions.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce({
+    mode: 'inspect',
+    workspace: '/repo/frontend',
+    runtime: 'n/a',
+    network: 'n/a',
+    verification: 'none',
+    tools: ['list'],
+    readOnlyRoots: [],
+  });
+  hydrate();
+  render(<GolemPanel visible />);
+  await flush();
+  expect(screen.getByText('Workspace permissions unavailable.')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Retry workspace permissions' }));
+  await flush();
+  expect(screen.getByText('/repo/frontend')).toBeVisible();
+  expect(mockSandbox.mock.calls).toEqual([[false]]);
+  expect(screen.getByText(/Host sandbox unavailable on Windows/)).toBeVisible();
 });
 
 // ── identity and destination ──────────────────────────────────────────────────

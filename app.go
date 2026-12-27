@@ -666,6 +666,27 @@ func (a *App) GetGolemStatus(req ai.StatusRequest) (ai.Status, error) {
 	return status, nil
 }
 
+// GetGolemPermissions describes the selected chat's current workspace. The
+// request carries identity only. The returned root is for display only.
+func (a *App) GetGolemPermissions(id ai.ConversationIdentity) (ai.InspectPermissions, error) {
+	if a.aiService == nil {
+		return ai.InspectPermissions{}, a.golemError(errGolemUnavailable)
+	}
+	p, err := a.aiService.Permissions(id)
+	if err != nil {
+		return ai.InspectPermissions{}, a.golemError(err)
+	}
+	return p, nil
+}
+
+// ProbeGolemSandbox checks host availability independently of the active chat.
+func (a *App) ProbeGolemSandbox(retry bool) (string, error) {
+	if a.aiService == nil {
+		return "", a.golemError(errGolemUnavailable)
+	}
+	return a.aiService.ProbeSandbox(retry), nil
+}
+
 // RunGolemTurn submits one chat turn for admission. It returns as soon as the
 // turn is accepted or a consent decision is needed; run output arrives on the
 // golem:event and golem:run-status events.

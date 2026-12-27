@@ -420,6 +420,8 @@ Services: []application.Service{
 |-----------|------------------|---------|
 | `App.GetWorkspaceInfo(repoPath)` | `GetWorkspaceInfo(repoPath)` | `Promise<WorkspaceInfo>` |
 | `App.GetGolemStatus(req)` | `GetGolemStatus(req)` | `Promise<ai.Status>` |
+| `App.GetGolemPermissions(id)` | `GetGolemPermissions(id)` | `Promise<ai.InspectPermissions>` |
+| `App.ProbeGolemSandbox(retry)` | `ProbeGolemSandbox(retry)` | `Promise<string>` |
 | `App.RunGolemTurn(req)` | `RunGolemTurn(req)` | `Promise<ai.TurnAdmission>` |
 | `App.CancelGolemRun(identity)` | `CancelGolemRun(identity)` | `Promise<boolean>` |
 | `App.GetGolemSettings()` | `GetGolemSettings()` | `Promise<ai.SettingsProjection>` |
@@ -428,11 +430,15 @@ Services: []application.Service{
 The Golem surface is deliberately narrow. `GetWorkspaceInfo` is the only call
 that takes a path: it binds the repository, returns the canonical root the
 backend authorized plus its `repoKey`/`repoEpoch`, and unbinds when given `""`.
-The other three carry `internal/ai` structs unchanged and address work by
-identity alone — no path, no provider endpoint — so a frontend caller cannot
-redirect the repository root or the destination. Every error they return is a
-fixed public message; the raw cause is logged host-side only. Run output
-arrives asynchronously on the `golem:event`, `golem:run-status`, and
+`GetGolemStatus`, `GetGolemPermissions`, `RunGolemTurn`, and `CancelGolemRun`
+carry `internal/ai` structs unchanged and address work by identity alone — no
+caller-supplied path, no provider endpoint — so a frontend caller cannot
+redirect the repository root or the destination. `GetGolemPermissions` returns
+display-only canonical workspace and read-only toolchain roots for the
+addressed conversation while `GetGolemStatus` stays path-free; `ProbeGolemSandbox`
+takes only a retry flag and returns a fixed host sandbox state code. Every error
+they return is a fixed public message; the raw cause is logged host-side only.
+Run output arrives asynchronously on the `golem:event`, `golem:run-status`, and
 `golem:status-changed` events.
 
 `GetGolemSettings` and `ReloadGolemSettings` are a separate, deliberately
@@ -492,7 +498,7 @@ async function handleSave() {
   an own property valued `undefined` on every instance, whether or not the wire carried it — a
   presence check at a boundary must therefore mean "own key holding a defined value"
   (`hasPresentKey` in `frontend/src/types/golem.ts`), not a bare `Object.hasOwn`.
-- **Golem contract calls**: the nine object-returning Golem bindings are the one exception —
+- **Golem contract calls**: the object-returning Golem bindings are the one exception —
   the adapter reads them raw through the runtime's `Call.ByID` so the wire-contract validators
   in `frontend/src/types/golem.ts` and `golemConfig.ts` see the untouched payload instead of a
   class instance that has already defaulted missing fields and emptied null collections. The
