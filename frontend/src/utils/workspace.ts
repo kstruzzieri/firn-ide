@@ -3,9 +3,11 @@ import { confirmMergeLeave } from '../stores/gitStore';
 import { WindowSetTitle } from '../wails/runtime';
 import { reconcileTreeWithDisk } from '../hooks/useEnsurePathLoaded';
 import { getCachedWorkspaceTree } from './workspaceTreeCache';
+import { flushAllFileEdits } from './fileWrites';
 import { pathUnderRoot, relativePathFromRoot } from './workspaceRegions';
 
 const MAX_RECENT = 10;
+let latestOpen = 0;
 
 /** A drive-letter or UNC path, where `\` and `/` both separate and case folds. */
 const WINDOWS_PATH = /^[a-z]:[\\/]|^\\\\|^\/\//i;
@@ -42,6 +44,7 @@ export async function openWorkspaceByPath(folderPath: string) {
   // doing nothing leaves whatever the watcher missed on screen indefinitely (#256).
   const active = store.workspace;
   if (active && isSameWorkspacePath(folderPath, active.path)) {
+    latestOpen++;
     const visiblePaths = new Set(store.expandedPaths);
     const scope = store.workspaces.find((w) => w.id === store.activeWorkspaceId);
     if (scope?.id !== 'project' && scope?.relDir) {
@@ -58,8 +61,23 @@ export async function openWorkspaceByPath(folderPath: string) {
   }
 
   const decision = confirmMergeLeave('switch');
+  // A repeated request blocked by the merge prompt must not supersede it.
+  if (!decision) return;
+  const request = ++latestOpen;
   const canLeave = decision instanceof Promise ? await decision : decision;
-  if (!canLeave || !canLeave() || useIDEStore.getState().workspace !== active) return;
+  const isCurrent = () => request === latestOpen && useIDEStore.getState().workspace === active;
+  if (!canLeave || !isCurrent() || !canLeave()) return;
+
+  // Restore clears the outgoing tabs. Keep both drafts until the editor
+  // flush succeeds and the merge choice is still the one the user approved.
+  if (useIDEStore.getState().openFiles.some((file) => file.isModified)) {
+    try {
+      await flushAllFileEdits();
+    } catch {
+      return; // The save already surfaced its error or conflict.
+    }
+    if (!isCurrent() || !canLeave()) return;
+  }
 
   // Only a Windows path separates on `\`; on macOS and Linux it is part of a name.
   const separator = WINDOWS_PATH.test(folderPath) && folderPath.includes('\\') ? '\\' : '/';

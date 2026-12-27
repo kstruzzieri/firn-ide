@@ -24,6 +24,8 @@ import type { FileEvent } from '../types/watcher';
 const mockReadDirectory = jest.fn();
 const mockReadDirectoryShallow = jest.fn();
 const mockReadFile = jest.fn();
+const mockSaveEditorFile = jest.fn();
+const mockSnapshot = jest.fn();
 const mockUseFileWatcher = jest.fn();
 const mockDidOpen = jest.fn().mockResolvedValue(undefined);
 const mockDidChange = jest.fn().mockResolvedValue(undefined);
@@ -72,6 +74,8 @@ jest.mock('../wails/bindings', () => {
     ReadDirectoryShallow: (...args: unknown[]) => mockReadDirectoryShallow(...args),
     ReadFile: (...args: unknown[]) => mockReadFile(...args),
     WriteFile: jest.fn(),
+    SaveEditorFile: (...args: unknown[]) => mockSaveEditorFile(...args),
+    ReadEditorSnapshot: (...args: unknown[]) => mockSnapshot(...args),
     OpenFolderDialog: jest.fn(),
     GetWatchedPath: jest.fn(),
     SetWatchedPath: jest.fn(),
@@ -160,6 +164,8 @@ describe('App Component', () => {
     mockReadDirectoryShallow.mockReset();
     mockReadDirectoryShallow.mockResolvedValue([]);
     mockReadFile.mockReset();
+    mockSaveEditorFile.mockReset();
+    mockSnapshot.mockReset();
     mockUseFileWatcher.mockReset();
     __resetEnsurePathLoaded();
     // The tree cache is module-level: a tree cached by an earlier test would
@@ -295,6 +301,43 @@ describe('App Component', () => {
         expect(ConfirmBeforeCloseReady).toHaveBeenCalledTimes(1);
       }
     );
+
+    it('keeps both drafts when the editor detects an outside edit after quit approval', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const path = '/repo/notes.ts';
+      mockSaveEditorFile.mockResolvedValueOnce({
+        conflict: { version: 'v2', content: 'outside', encoding: 'utf-8', lineEndings: 'lf' },
+      });
+      act(() => {
+        useIDEStore.getState().openFile({
+          id: path,
+          path,
+          name: 'notes.ts',
+          language: 'typescript',
+          content: 'draft',
+          encoding: 'utf-8',
+          lineEndings: 'lf',
+          diskVersion: 'v1',
+          isModified: true,
+        });
+      });
+      await requestQuit();
+      expect(mockSaveEditorFile).not.toHaveBeenCalled();
+      await discard();
+      expect(config).toHaveBeenCalledTimes(1);
+      expect(CancelBeforeClose).toHaveBeenCalledTimes(1);
+      expect(ConfirmBeforeCloseReady).not.toHaveBeenCalled();
+      expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+        content: 'draft',
+        isModified: true,
+        diskConflict: { version: 'v2' },
+      });
+      expect(useGitStore.getState().mergeSession).toMatchObject({
+        decisions: { 0: 'I' },
+        dirty: true,
+        closeRequested: false,
+      });
+    });
 
     it('does not quit over a newer manual edit made during the final flush', async () => {
       jest.mocked(fileWrites.flushAllFileEdits).mockImplementationOnce(async () => {
@@ -475,12 +518,106 @@ describe('App Component', () => {
     }
   );
 
+  it.each(['Keep mine', 'Use disk'])(
+    'compares without writing and rechecks %s before resolving',
+    async (choice) => {
+      const path = '/test/notes.ts';
+      const conflict = {
+        version: 'v2',
+        content: 'outside',
+        encoding: 'latin-1',
+        lineEndings: 'crlf',
+      };
+      const later = { ...conflict, version: 'v3', content: 'changed again' };
+      mockSaveEditorFile.mockResolvedValueOnce({ conflict });
+      await act(async () => {
+        render(<App />);
+      });
+      act(() => {
+        useIDEStore.getState().openFile({
+          id: path,
+          path,
+          name: 'notes.ts',
+          language: 'typescript',
+          content: 'base',
+          encoding: 'utf-8',
+          lineEndings: 'lf',
+          diskVersion: 'v1',
+          isModified: false,
+        });
+        useIDEStore.getState().updateFileContent(path, 'draft');
+      });
+      await act(async () => jest.advanceTimersByTimeAsync(1600));
+      const compare = screen.getByRole('button', { name: 'Compare' });
+      expect(
+        screen
+          .getAllByRole('alert')
+          .filter((a) => a.textContent?.includes('notes.ts changed outside Firn'))
+      ).toHaveLength(1);
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true, metaKey: true });
+      expect(compare).toHaveFocus();
+      fireEvent.click(compare);
+      expect(screen.getByDisplayValue('draft')).toHaveAttribute('readonly');
+      expect(screen.getByDisplayValue('outside')).toHaveAttribute('readonly');
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      expect(compare).toHaveFocus();
+      expect(mockSaveEditorFile).toHaveBeenCalledTimes(1);
+      expect(mockDidSave).not.toHaveBeenCalled();
+
+      if (choice === 'Keep mine') {
+        mockSaveEditorFile
+          .mockResolvedValueOnce({ conflict: later })
+          .mockResolvedValueOnce({ version: 'v4' });
+      } else {
+        mockSnapshot.mockResolvedValue(later);
+      }
+      const resolve = () =>
+        act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: choice }));
+        });
+      await resolve();
+      expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+        content: 'draft',
+        diskConflict: later,
+        isModified: true,
+      });
+      await resolve();
+      expect(screen.queryByRole('button', { name: 'Compare' })).toBeNull();
+      if (choice === 'Keep mine') {
+        expect(mockSaveEditorFile.mock.calls.map((args) => args[4])).toEqual(['v1', 'v2', 'v3']);
+        expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+          content: 'draft',
+          diskVersion: 'v4',
+          isModified: false,
+        });
+      } else {
+        expect(mockSaveEditorFile).toHaveBeenCalledTimes(1);
+        expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+          content: 'changed again',
+          diskVersion: 'v3',
+          isModified: false,
+          encoding: 'latin-1',
+          lineEndings: 'crlf',
+        });
+        expect(mockDidChange).toHaveBeenLastCalledWith(path, expect.any(Number), [
+          { text: 'changed again' },
+        ]);
+      }
+      act(() => useIDEStore.getState().updateFileContent(path, 'next edit'));
+      mockSaveEditorFile.mockResolvedValueOnce({ version: 'v5' });
+      await act(async () => jest.advanceTimersByTimeAsync(2000));
+      expect(mockSaveEditorFile.mock.calls.at(-1)[4]).toBe(choice === 'Keep mine' ? 'v4' : 'v3');
+      expect(useIDEStore.getState().openFiles[0].isModified).toBe(false);
+    }
+  );
+
   it('should sync LSP content when an unmodified open file is externally reloaded', async () => {
     useIDEStore.setState({
       workspace: { name: 'workspace', path: '/test/workspace' },
     });
 
     mockReadFile.mockResolvedValueOnce({
+      version: 'new-version',
       content: 'const x = 2;',
       encoding: 'utf-8',
       lineEndings: 'LF',
@@ -526,6 +663,7 @@ describe('App Component', () => {
     expect(useIDEStore.getState().openFiles[0]).toEqual(
       expect.objectContaining({
         content: 'const x = 2;',
+        diskVersion: 'new-version',
         isModified: false,
       })
     );
@@ -563,6 +701,7 @@ describe('App Component', () => {
           encoding: 'utf-8',
           lineEndings: 'LF',
           content: '1\n2\n3\n4\n',
+          diskVersion: 'opened',
           isModified,
         });
       });
@@ -597,6 +736,26 @@ describe('App Component', () => {
       }));
       return { promise, resolve };
     };
+
+    it('ignores both an older read and the watcher echo of a completed save', async () => {
+      const earlier = deferredRead();
+      const fire = await openMain(false);
+      mockReadFile.mockReturnValueOnce(earlier.promise);
+      await fire('modified');
+      mockSaveEditorFile.mockResolvedValueOnce({ version: 'published' });
+      act(() => useIDEStore.getState().updateFileContent('/test/workspace/main.py', 'edit\n'));
+      await act(async () => jest.advanceTimersByTimeAsync(1600));
+      await act(async () => earlier.resolve('old\n'));
+      mockReadFile.mockResolvedValueOnce({ content: 'edit\r\n', version: 'published' });
+      await fire('created');
+      await act(async () => jest.advanceTimersByTimeAsync(1600));
+      expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+        content: 'edit\n',
+        isModified: false,
+        diskVersion: 'published',
+      });
+      expect(mockSaveEditorFile).toHaveBeenCalledTimes(1);
+    });
 
     it('keeps the newest contents when two reloads finish out of order', async () => {
       const first = deferredRead();

@@ -21,7 +21,7 @@ import {
   LSPDidClose,
   LSPDidOpen,
   LSPDidSave,
-  WriteFile,
+  SaveEditorFile,
 } from '../../../wails/bindings';
 
 jest.mock('../../../wails/bindings', () => ({
@@ -33,7 +33,7 @@ jest.mock('../../../wails/bindings', () => ({
   LSPDidSave: jest.fn().mockResolvedValue(undefined),
   LSPDidClose: jest.fn().mockResolvedValue(undefined),
   lsp: { TextDocumentContentChangeEvent: jest.fn((change) => change) },
-  WriteFile: jest.fn().mockResolvedValue(undefined),
+  SaveEditorFile: jest.fn().mockResolvedValue({ version: 'written' }),
   GitConflictState: jest.fn(),
   GitWriteConflictResult: jest.fn().mockResolvedValue({ applied: true, sourceVersion: 'written' }),
   GitStageConflictResult: jest.fn().mockResolvedValue({ applied: true }),
@@ -53,6 +53,7 @@ function file(name: string, content: string): EditorFile {
     encoding: 'utf-8',
     lineEndings: 'lf',
     content,
+    diskVersion: 'base',
     isModified: false,
   };
 }
@@ -141,8 +142,8 @@ it('a diff edit reaches the hidden buffer, LSP and autosave exactly once', async
     })
   );
   await expectSynced(view, content);
-  expect(jest.mocked(WriteFile).mock.calls).toEqual([[path, content, 'utf-8', 'lf', false]]);
-  const write = jest.mocked(WriteFile).mock.invocationCallOrder[0];
+  expect(jest.mocked(SaveEditorFile).mock.calls).toEqual([[path, content, 'utf-8', 'lf', 'base']]);
+  const write = jest.mocked(SaveEditorFile).mock.invocationCallOrder[0];
   expect(write).toBeGreaterThan(jest.mocked(LSPDidChange).mock.invocationCallOrder[0]);
   expect(write).toBeLessThan(jest.mocked(LSPDidSave).mock.invocationCallOrder[0]);
 });
@@ -157,7 +158,7 @@ it('a watcher reload updates the hidden buffer and LSP without writing back to d
     state.setFileModified(path, false);
   });
   await expectSynced(view, content);
-  expect(WriteFile).not.toHaveBeenCalled();
+  expect(SaveEditorFile).not.toHaveBeenCalled();
 });
 
 async function openMerge({ sides = false } = {}) {
@@ -436,6 +437,81 @@ it('Open Folder protects a hidden choice and only the first requested switch run
   expect(GitStageConflictResult).not.toHaveBeenCalled();
 });
 
+it.each(['Open Folder', 'Recent'])(
+  '%s keeps the merge and editor drafts if a save conflicts after discard approval',
+  async (source) => {
+    render(<Editor />);
+    await openMerge();
+    fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+    act(() => {
+      useIDEStore.getState().openFile(file('notes.md', 'base'));
+      useIDEStore.getState().updateFileContent('/w/notes.md', 'draft');
+    });
+    const { result } = renderHook(useOpenFolder);
+    if (source === 'Open Folder') jest.mocked(OpenFolderDialog).mockResolvedValueOnce('/next');
+    const disk = {
+      version: 'v2',
+      content: 'outside',
+      size: 7,
+      encoding: 'utf-8',
+      lineEndings: 'lf',
+      isBinary: false,
+    };
+    jest.mocked(SaveEditorFile).mockResolvedValueOnce({ conflict: disk, version: '', warning: '' });
+    let opening!: Promise<void>;
+    await act(async () => {
+      opening =
+        source === 'Open Folder' ? result.current.openFolder() : openWorkspaceByPath('/next');
+    });
+    expect(SaveEditorFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and switch' }));
+    await act(async () => opening);
+    expect(useIDEStore.getState().workspace?.path).toBe('/w');
+    expect(WindowSetTitle).not.toHaveBeenCalled();
+    expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+      content: 'draft',
+      isModified: true,
+      diskConflict: disk,
+    });
+    expect(useGitStore.getState().mergeSession).toMatchObject({
+      dirty: true,
+      closeRequested: false,
+      decisions: { 0: 'C' },
+    });
+  }
+);
+
+it('rechecks merge approval if a choice changes while an editor save is pending', async () => {
+  render(<Editor />);
+  await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Incoming' }));
+  act(() => {
+    useIDEStore.getState().openFile(file('notes.md', 'base'));
+    useIDEStore.getState().updateFileContent('/w/notes.md', 'draft');
+  });
+  let finish!: () => void;
+  jest.mocked(SaveEditorFile).mockImplementationOnce(
+    () =>
+      new CancellablePromise((resolve) => {
+        finish = () => resolve({ version: 'saved', warning: '', conflict: null });
+      })
+  );
+  let opening!: Promise<void>;
+  act(() => {
+    opening = openWorkspaceByPath('/next');
+  });
+  await act(async () => useGitStore.getState().confirmMergeClose());
+  expect(SaveEditorFile).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    useGitStore.getState().recordDecision(0, 'C');
+    finish();
+    await opening;
+  });
+  expect(useIDEStore.getState().workspace?.path).toBe('/w');
+  expect(useGitStore.getState().mergeSession).toMatchObject({ decisions: { 0: 'C' } });
+  expect(useIDEStore.getState().toast?.message).toContain('did not switch folders');
+});
+
 it('returns focus to the Repository menu when the recent item is gone', async () => {
   useIDEStore.setState({ recentWorkspaces: [{ name: 'other', path: '/other', lastOpened: '' }] });
   render(
@@ -502,5 +578,5 @@ it('a merge completion updates the hidden buffer and LSP without a second write'
   expect(jest.mocked(GitWriteConflictResult).mock.calls).toEqual([
     ['/w', 'a.ts', 'initial', content, 'utf-8', 'lf'],
   ]);
-  expect(WriteFile).not.toHaveBeenCalled();
+  expect(SaveEditorFile).not.toHaveBeenCalled();
 });

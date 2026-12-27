@@ -15,6 +15,7 @@ const mockSaveWorkspaceState = jest.fn((state: unknown) => {
 });
 const mockLoadWorkspaceState = jest.fn<Promise<unknown>, []>(() => Promise.resolve(null));
 const mockReadFile = jest.fn();
+const mockSaveEditorFile = jest.fn();
 // Directory listings by absolute path; anything unlisted reads as empty.
 let disk: Record<string, filesystem.FileEntry[]> = {};
 const mockReadDirectoryShallow = jest.fn((path: string, _root: string) =>
@@ -33,6 +34,7 @@ jest.mock('../../wails/bindings', () => {
     SaveWorkspaceState: mockSaveWorkspaceState,
     LoadWorkspaceState: mockLoadWorkspaceState,
     ReadFile: mockReadFile,
+    SaveEditorFile: mockSaveEditorFile,
     ReadDirectoryShallow: (...args: [string, string]) => mockReadDirectoryShallow(...args),
   };
 });
@@ -53,6 +55,7 @@ import { ensurePathLoaded, __resetEnsurePathLoaded } from '../../hooks/useEnsure
 import * as ensurePathLoadedModule from '../../hooks/useEnsurePathLoaded';
 import { useWorkspacePersistence } from '../../hooks/useWorkspacePersistence';
 import { trackRunHistoryClear } from '../../hooks/useRunOutput';
+import { flushAllFileEdits } from '../../utils/fileWrites';
 import { openWorkspaceByPath } from '../../utils/workspace';
 import { beginEditorIntent, noteFilesCollapse, recordFilePick } from '../../utils/editorIntent';
 import { focusEditorSurface } from '../../utils/editorSurface';
@@ -387,6 +390,78 @@ describe('useWorkspacePersistence', () => {
 
     act(() => resolveFlush());
     await waitFor(() => expect(mockConfirmBeforeCloseReady).toHaveBeenCalledTimes(1));
+  });
+
+  it('vetoes the close handshake on an outside edit after the earlier guard approved', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const guard = jest.fn().mockResolvedValue(true);
+      renderHook(() => useWorkspacePersistence(flushAllFileEdits, undefined, guard));
+      useIDEStore.getState().openFile({
+        id: 'a',
+        path: '/ws/a.ts',
+        name: 'a.ts',
+        content: 'draft',
+        language: 'typescript',
+        isModified: true,
+        encoding: 'utf-8',
+        lineEndings: 'lf',
+        diskVersion: 'opened',
+      });
+      mockSaveEditorFile.mockResolvedValueOnce({
+        conflict: { content: 'outside', version: 'later' },
+      });
+      act(() => beforeCloseHandler?.());
+      await waitFor(() => expect(mockCancelBeforeClose).toHaveBeenCalledTimes(1));
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(mockConfirmBeforeCloseReady).not.toHaveBeenCalled();
+      expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+        content: 'draft',
+        isModified: true,
+        diskConflict: { version: 'later' },
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('catches edits made after the editor flush while close is waiting on history', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    let release!: () => void;
+    const history = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const flush = jest.fn(flushAllFileEdits);
+    try {
+      renderHook(() => useWorkspacePersistence(flush, () => history));
+      act(() => beforeCloseHandler?.());
+      await waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+      await flush.mock.results[0].value;
+      mockSaveEditorFile.mockResolvedValueOnce({
+        conflict: { content: 'outside', version: 'latest' },
+      });
+      useIDEStore.getState().openFile({
+        id: 'a',
+        path: '/ws/a.ts',
+        name: 'a.ts',
+        content: 'late draft',
+        language: 'typescript',
+        isModified: true,
+        encoding: 'utf-8',
+        lineEndings: 'lf',
+        diskVersion: 'opened',
+      });
+      await act(async () => release());
+      expect(mockConfirmBeforeCloseReady).not.toHaveBeenCalled();
+      expect(mockCancelBeforeClose).toHaveBeenCalledTimes(1);
+      expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+        content: 'late draft',
+        isModified: true,
+        diskConflict: { version: 'latest' },
+      });
+    } finally {
+      log.mockRestore();
+    }
   });
 
   // A flush that fails must not approve data loss — and must not leave the app

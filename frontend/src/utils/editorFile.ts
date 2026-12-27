@@ -3,6 +3,7 @@ import { getLanguageName } from './editorLanguage';
 import { getFileNameFromPath, toNativeLocalPath } from './lspUri';
 
 interface ReadFileResultLike {
+  version: string;
   content: string;
   encoding: string;
   lineEndings: string;
@@ -20,6 +21,7 @@ export function createEditorFile(path: string, fileContent: ReadFileResultLike):
     encoding: fileContent.encoding,
     lineEndings: fileContent.lineEndings,
     content: fileContent.content,
+    diskVersion: fileContent.version,
     isModified: false,
   };
 }

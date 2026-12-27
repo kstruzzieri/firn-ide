@@ -15,6 +15,7 @@ jest.mock('../../wails/bindings', () => {
   const actual = jest.requireActual('../../wails/bindings');
   return {
     ...actual,
+    SaveEditorFile: jest.fn().mockResolvedValue({ version: 'written' }),
     LSPDidOpen: (...args: unknown[]) => mockDidOpen(...args),
     LSPDidChange: (...args: unknown[]) => mockDidChange(...args),
     LSPDidSave: (...args: unknown[]) => mockDidSave(...args),
@@ -25,6 +26,7 @@ jest.mock('../../wails/bindings', () => {
 
 // Import after mocks
 import { useLSPDocumentSync } from '../../hooks/useLSPDocumentSync';
+import { useAutosave } from '../../hooks/useAutosave';
 import { resetLSPDocumentSyncState } from '../../utils/lspDocumentSync';
 
 beforeEach(() => {
@@ -257,10 +259,13 @@ describe('useLSPDocumentSync', () => {
     });
 
     it('should flush pending didChange on close instead of dropping it', async () => {
-      renderHook(() => useLSPDocumentSync());
+      renderHook(() => {
+        useLSPDocumentSync();
+        useAutosave();
+      });
 
       act(() => {
-        openTestFile();
+        openTestFile({ diskVersion: 'original' });
       });
 
       await act(async () => {
@@ -276,6 +281,7 @@ describe('useLSPDocumentSync', () => {
       act(() => {
         useIDEStore.getState().closeFile('/test/workspace/main.ts');
       });
+      expect(mockDidClose).not.toHaveBeenCalled();
 
       await act(async () => {
         await Promise.resolve();

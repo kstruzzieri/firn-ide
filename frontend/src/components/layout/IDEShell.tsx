@@ -22,6 +22,7 @@ import {
 import type { WorkspaceAccent } from '../../stores/ideStore';
 import { CommandPalette } from '../CommandPalette';
 import { FilesCommandBar } from './FilesCommandBar';
+import { SaveConflictNotices } from '../Editor/SaveConflictNotice';
 import { GolemUndockedRail } from './GolemUndockedRail';
 import { PanelRail } from './PanelRail';
 import { ResizeHandle } from './ResizeHandle';
@@ -720,6 +721,7 @@ export function IDEShell({
       <header className={styles.header} onDoubleClick={handleHeaderDoubleClick}>
         {header(openCommandPalette)}
       </header>
+      <SaveConflictNotices />
       <aside className={styles.sidebar}>{sidebar}</aside>
       <main id="main-content" className={styles.content} tabIndex={-1}>
         {!isLeftPanelCollapsed && <section className={styles.leftPanel}>{leftPanel}</section>}

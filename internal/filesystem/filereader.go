@@ -8,6 +8,7 @@ import (
 
 // FileContent represents the result of reading a file with metadata.
 type FileContent struct {
+	Version     string `json:"version"` // Exact bytes, before decoding or newline conversion.
 	Content     string `json:"content"`
 	Encoding    string `json:"encoding"`    // "utf-8", "utf-8-bom", "utf-16le", "utf-16be", "latin-1"
 	LineEndings string `json:"lineEndings"` // "lf", "crlf", "cr", "mixed", "none"
@@ -41,7 +42,8 @@ func (r *FileReader) ReadFileWithMetadata(path string) (*FileContent, error) {
 // substitute different content; there is no separate decoder to drift from.
 func (r *FileReader) DecodeBytes(data []byte) *FileContent {
 	result := &FileContent{
-		Size: int64(len(data)),
+		Version: fileVersion(data),
+		Size:    int64(len(data)),
 	}
 
 	// Handle empty files

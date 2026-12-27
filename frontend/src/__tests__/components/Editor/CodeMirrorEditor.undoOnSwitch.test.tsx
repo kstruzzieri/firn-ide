@@ -212,6 +212,8 @@ describe('per-file undo across tab switch (#153)', () => {
     });
     expect(undoDepth(a.state)).toBe(1);
 
+    // This isolated Editor has no autosave hook. Complete the save before close.
+    act(() => useIDEStore.getState().setFileModified('/w/a.ts', false));
     await act(async () => useIDEStore.getState().closeFile('/w/a.ts'));
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(document.querySelector(host)).toBeNull();

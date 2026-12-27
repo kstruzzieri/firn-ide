@@ -758,6 +758,11 @@ export function useWorkspacePersistence(
               console.error('Failed to drain run history before close:', err);
             }),
         ]);
+        // History or layout persistence may have outlasted the editor flush.
+        // Give edits made in that interval the same guarded final save.
+        if (useIDEStore.getState().openFiles.some((file) => file.isModified)) {
+          await beforeClose?.();
+        }
         // Work can change while the final writes are settling. Consent only
         // covers the draft the user was asked about.
         if (typeof approval === 'function' && !approval()) {

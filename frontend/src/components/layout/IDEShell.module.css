@@ -4,10 +4,11 @@
 
 .ide {
   display: grid;
-  grid-template-rows: var(--header-height) 1fr var(--statusbar-height);
+  grid-template-rows: var(--header-height) auto minmax(0, 1fr) var(--statusbar-height);
   grid-template-columns: var(--sidebar-width) 1fr;
   grid-template-areas:
     'header header'
+    'notices notices'
     'sidebar content'
     'statusbar statusbar';
   height: 100vh;

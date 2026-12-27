@@ -111,6 +111,9 @@ export interface EditorFile {
   lineEndings: string;
   content: string;
   isModified: boolean;
+  diskVersion?: string;
+  diskConflict?: filesystem.FileContent;
+  closeRequested?: boolean;
 }
 
 export interface CursorPosition {
@@ -385,7 +388,7 @@ interface IDEActions {
   setActiveFile: (fileId: string | null) => void;
   requestEditorTabReveal: () => void;
   setCursorPosition: (position: CursorPosition) => void;
-  setFileModified: (fileId: string, isModified: boolean) => void;
+  setFileModified: (fileId: string, isModified: boolean, diskVersion?: string) => void;
   updateFileContent: (fileId: string, content: string) => void;
 
   // Toast actions
@@ -1392,6 +1395,16 @@ export const useIDEStore = create<IDEStore>()(
       closeFile: (fileId) =>
         set(
           (state) => {
+            // Autosave must settle before removing the only copy of a draft.
+            const file = state.openFiles.find((f) => f.id === fileId);
+            if (file?.isModified) {
+              if (file.closeRequested || file.diskConflict) return state;
+              return {
+                openFiles: state.openFiles.map((f) =>
+                  f === file ? { ...f, closeRequested: true } : f
+                ),
+              };
+            }
             const newFiles = state.openFiles.filter((f) => f.id !== fileId);
             if (newFiles.length === state.openFiles.length) return state;
             const newActiveId =
@@ -1427,10 +1440,12 @@ export const useIDEStore = create<IDEStore>()(
 
       setCursorPosition: (cursorPosition) => set({ cursorPosition }, false, 'setCursorPosition'),
 
-      setFileModified: (fileId, isModified) =>
+      setFileModified: (fileId, isModified, diskVersion) =>
         set(
           (state) => ({
-            openFiles: state.openFiles.map((f) => (f.id === fileId ? { ...f, isModified } : f)),
+            openFiles: state.openFiles.map((f) =>
+              f.id === fileId ? { ...f, isModified, diskVersion: diskVersion ?? f.diskVersion } : f
+            ),
           }),
           false,
           'setFileModified'
@@ -1442,7 +1457,7 @@ export const useIDEStore = create<IDEStore>()(
             openFiles: state.openFiles.map((f) => {
               if (f.id !== fileId) return f;
               if (f.content === content) return f;
-              return { ...f, content, isModified: true };
+              return { ...f, content, isModified: true, closeRequested: false };
             }),
           }),
           false,

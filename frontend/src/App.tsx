@@ -197,9 +197,14 @@ function App() {
             }
             const state = useIDEStore.getState();
             const file = state.openFiles.find((f) => f.path === event.path);
-            if (file && !file.isModified) {
+            // An intervening save or reopen can leave a clean but newer tab.
+            if (
+              file === openFile &&
+              !file.isModified &&
+              (!file.diskVersion || file.diskVersion !== result.version)
+            ) {
               state.updateFileContent(file.id, result.content);
-              state.setFileModified(file.id, false);
+              state.setFileModified(file.id, false, result.version);
             }
           })
           .catch((err) => {

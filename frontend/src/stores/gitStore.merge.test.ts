@@ -21,6 +21,7 @@ jest.mock('../wails/bindings', () => ({
   GitApplyHunk: jest.fn(),
   ReadFile: jest.fn(),
   WriteFile: jest.fn(),
+  SaveEditorFile: jest.fn(),
   GitConflictStages: jest.fn(),
   GitMergeHeads: jest.fn(),
   GitConflictSnapshot: jest.fn(),
@@ -35,6 +36,7 @@ import {
   GitStatus,
   GitStage,
   WriteFile,
+  SaveEditorFile,
   GitConflictStages,
   GitMergeHeads,
   GitConflictSnapshot,
@@ -72,6 +74,7 @@ const mockGuardedStage = GitStageConflictResult as jest.MockedFunction<
 >;
 const mockGuardedApply = GitApplyConflictSide as jest.MockedFunction<typeof GitApplyConflictSide>;
 
+const mockEditorSave = jest.mocked(SaveEditorFile);
 const mockWriteFile = WriteFile as jest.MockedFunction<typeof WriteFile>;
 const mockGitStatus = GitStatus as jest.MockedFunction<typeof GitStatus>;
 
@@ -136,6 +139,7 @@ const openFile = (over: Partial<EditorFile> = {}): EditorFile => ({
   encoding: 'utf-8',
   lineEndings: 'lf',
   content: 'buffer content',
+  diskVersion: 'base',
   isModified: false,
   ...over,
 });
@@ -204,6 +208,7 @@ beforeEach(() => {
   useIDEStore.setState({ openFiles: [], toast: null });
   mockGitStatus.mockResolvedValue(repoStatus());
   mockWriteFile.mockResolvedValue(undefined);
+  mockEditorSave.mockResolvedValue({ version: 'written', warning: '', conflict: null });
   sourceVersion = 'v1:initial';
   backendDerivesStateFromMocks();
   // Default guarded backend: every mutation is accepted and reports a fresh
@@ -337,14 +342,14 @@ describe('openMergeResolution', () => {
     const ok = await useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
 
     expect(ok).toBe(true);
-    expect(mockWriteFile).toHaveBeenCalledWith(
+    expect(mockEditorSave).toHaveBeenCalledWith(
       '/repo/file.txt',
       'unsaved edits',
       'utf-8',
       'lf',
-      false
+      'base'
     );
-    const writeOrder = mockWriteFile.mock.invocationCallOrder[0];
+    const writeOrder = mockEditorSave.mock.invocationCallOrder[0];
     const snapshotOrder = mockSnapshot.mock.invocationCallOrder[0];
     expect(writeOrder).toBeLessThan(snapshotOrder);
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(false);
@@ -368,7 +373,7 @@ describe('openMergeResolution', () => {
     const ok = await useGitStore.getState().openMergeResolution('a\\b/x.ts', ['a\\b/x.ts']);
 
     expect(ok).toBe(true);
-    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(mockEditorSave).not.toHaveBeenCalled();
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(true);
   });
 
@@ -387,7 +392,13 @@ describe('openMergeResolution', () => {
     const ok = await useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
 
     expect(ok).toBe(true);
-    expect(mockWriteFile).toHaveBeenCalledWith(`${root}/file.txt`, 'unsaved', 'utf-8', 'lf', false);
+    expect(mockEditorSave).toHaveBeenCalledWith(
+      `${root}/file.txt`,
+      'unsaved',
+      'utf-8',
+      'lf',
+      'base'
+    );
     expect(useGitStore.getState().mergeSession?.absPath).toBe(`${root}/file.txt`);
   });
 
@@ -395,7 +406,7 @@ describe('openMergeResolution', () => {
     useIDEStore.setState({
       openFiles: [openFile({ isModified: true, content: 'unsaved edits' })],
     });
-    mockWriteFile.mockRejectedValue(new Error('disk full'));
+    mockEditorSave.mockRejectedValue(new Error('disk full'));
 
     const ok = await useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
 
@@ -1199,7 +1210,7 @@ describe('review round 2 hardening', () => {
     expect(useIDEStore.getState().toast?.message).toMatch(/unsaved|preserved/i);
   });
 
-  it('warns when the tab closes during a sides apply (close-save may recreate)', async () => {
+  it('keeps a dirty tab when close is requested during a sides apply', async () => {
     useIDEStore.setState({ openFiles: [openFile({ isModified: false })] });
     mockStages.mockResolvedValue(allStages({ binary: true }));
     mockHeads.mockResolvedValue(heads());
@@ -1210,16 +1221,19 @@ describe('review round 2 hardening', () => {
 
     const call = useGitStore.getState().mergeFinalizeAndStage();
     await Promise.resolve();
-    // Edit then close mid-apply: the close-save path (useAutosave's
-    // subscription) writes the captured content and can recreate a file
-    // whose deletion was just staged.
+    // The draft stays open until its own guarded save can run.
     useIDEStore.getState().updateFileContent('f1', 'edit during apply');
     useIDEStore.getState().closeFile('f1');
     gate.resolve();
     const ok = await call;
 
     expect(ok).toBe(true);
-    expect(useIDEStore.getState().toast?.message).toMatch(/closed|check/i);
+    expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+      content: 'edit during apply',
+      isModified: true,
+      closeRequested: true,
+    });
+    expect(useIDEStore.getState().toast?.message).toMatch(/unsaved/i);
   });
 
   it('blocks staging when the tab closes with edits during the resolved write', async () => {
