@@ -164,11 +164,7 @@ func newGolemRunner(
 	if inputCeiling == 0 {
 		inputCeiling = deriveInputCeiling(target.model.ContextWindow)
 	}
-	runtime, err := golem.New(ctx, golem.Options{
-		Root:               root,
-		Profile:            golem.ProfileInspect,
-		ToolAllowlist:      golemChatTools,
-		ScopeGuard:         guard,
+	runtime, err := newInspectRuntime(ctx, root, guard, golem.Options{
 		Orchestrator:       orchestrator,
 		SessionStore:       sessions,
 		DisableCompression: true,
@@ -187,6 +183,15 @@ func newGolemRunner(
 		return nil, err
 	}
 	return &golemRunner{runtime: runtime, transport: transport}, nil
+}
+
+// Keep the pre-turn permission description and every chat on one policy.
+func newInspectRuntime(ctx context.Context, root string, guard agenttools.ScopeGuard, opts golem.Options) (*golem.Runtime, error) {
+	opts.Root = root
+	opts.Profile = golem.ProfileInspect
+	opts.ToolAllowlist = golemChatTools
+	opts.ScopeGuard = guard
+	return golem.New(ctx, opts)
 }
 
 // newFixedOrchestrator is the orchestrator Golem chat and commit generation

@@ -4,6 +4,7 @@ import type {
   GolemStoreState,
   ProviderDestination,
   RunPhase,
+  SandboxState,
   TranscriptEntry,
 } from '../types/golem';
 import type {
@@ -36,6 +37,8 @@ import type {
 export type GolemProjectionSource = Pick<
   GolemStoreState,
   | 'conversations'
+  | 'permissions'
+  | 'sandbox'
   | 'bridgePhase'
   | 'bridgeError'
   | 'hydratedIdentity'
@@ -140,7 +143,15 @@ export function buildGolemView(state: GolemProjectionSource): GolemView {
   // The chat the open workspace is on, for a read-only view's way back.
   const home = state.hydratedIdentity?.conversationId ?? null;
   const homeChat = home === null ? undefined : state.lastChatByWorkspace[home];
+  const selected = state.selectedConversationId && conversations[state.selectedConversationId];
   return {
+    permissions:
+      state.bridgePhase === 'ready' &&
+      selected &&
+      isInOpenRepository(state.hydratedIdentity, state.repoKey, selected)
+        ? state.permissions
+        : undefined,
+    sandbox: state.sandbox,
     bridgePhase: state.bridgePhase,
     bridgeError: state.bridgeError,
     hydratedIdentity: state.hydratedIdentity,
@@ -253,6 +264,28 @@ export const isBoundTo = (
 export const isBound = (view: GolemView, conversation: ProjectedConversation): boolean =>
   isBoundTo(view.hydratedIdentity, conversation.identity);
 
+export const isInOpenRepository = (
+  hydrated: ConversationIdentity | null,
+  repoKey: string,
+  conversation: Pick<ProjectedConversation, 'identity' | 'repoKey'>
+): boolean => {
+  if (!hydrated) return false;
+  if (isBoundTo(hydrated, conversation.identity)) return true;
+  return conversation.repoKey && repoKey
+    ? conversation.repoKey === repoKey
+    : hydrated.repoEpoch === conversation.identity.repoEpoch;
+};
+
+// A retry can change any settled result except a success and a host that has
+// no native policy to check.
+export const isSandboxRetryable = (sandbox: SandboxState | undefined): boolean =>
+  sandbox !== undefined &&
+  sandbox !== 'checking' &&
+  sandbox !== 'seatbelt' &&
+  sandbox !== 'bwrap' &&
+  sandbox !== 'windows' &&
+  sandbox !== 'unsupported';
+
 // ── chats (#684) ──────────────────────────────────────────────────────────────
 
 /**
@@ -359,15 +392,9 @@ export function readOnlyCause(
   conversation: ProjectedConversation
 ): 'closed' | 'other-workspace' | null {
   if (isBound(view, conversation)) return null;
-  const hydrated = view.hydratedIdentity;
-  if (hydrated === null) return 'closed';
-  // The repository key outlives a reopen; the epoch does not. If either side's
-  // key is unknown, fall back to the epoch.
-  const sameFolder =
-    conversation.repoKey && view.repoKey
-      ? conversation.repoKey === view.repoKey
-      : hydrated.repoEpoch === conversation.identity.repoEpoch;
-  return sameFolder ? 'other-workspace' : 'closed';
+  return isInOpenRepository(view.hydratedIdentity, view.repoKey, conversation)
+    ? 'other-workspace'
+    : 'closed';
 }
 
 /**

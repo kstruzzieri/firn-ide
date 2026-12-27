@@ -38,6 +38,7 @@ jest.mock('../../wails/bindings', () => {
 });
 
 jest.mock('../../wails/runtime', () => ({
+  WindowRaise: jest.fn(),
   EventsOn: jest.fn((event: string, callback: () => void) => {
     if (event === 'app:beforeclose') {
       beforeCloseHandler = callback;

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { cssRule } from '../../helpers/cssRule';
+import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MergeResolutionState } from '../../../components/Editor/codemirror';
 import type { MergeResolutionEditor } from '../../../components/Editor/codemirror';
@@ -1308,8 +1309,68 @@ describe('MergeResolutionView discard confirmation', () => {
     render(<MergeResolutionView session={closeRequested()} visible />);
 
     const dialog = screen.getByRole('alertdialog');
-    expect(dialog).toHaveTextContent('does not change the file on disk');
-    expect(dialog).toHaveTextContent('conflict markers stay exactly as they are');
+    // Only what discarding itself does. The file can already hold a result a
+    // failed stage wrote, and a quit still saves an ordinary tab's edits to it,
+    // so the dialog promises nothing about the file or its conflict markers.
+    expect(dialog).toHaveTextContent('Discarding does not write or stage the merge result');
+    expect(dialog).not.toHaveTextContent('file on disk');
+    expect(dialog).not.toHaveTextContent('conflict markers');
+  });
+
+  // The page behind a modal is inert, so a notice there is neither seen
+  // clearly nor read out: the dialog says it itself.
+  it('says to answer first once another exit was tried over it', () => {
+    const { rerender } = render(<MergeResolutionView session={closeRequested()} visible />);
+    const status = within(screen.getByRole('alertdialog')).getByRole('status');
+    expect(status).toBeEmptyDOMElement();
+
+    rerender(
+      <MergeResolutionView
+        session={{ ...closeRequested(), closeReminder: true } as MergeSession}
+        visible
+      />
+    );
+    expect(within(screen.getByRole('alertdialog')).getByRole('status')).toBe(status);
+    expect(status).toHaveTextContent('Answer this question first.');
+    // Not part of the dialog's description: text added there changes the
+    // description too, and would be announced a second time.
+    expect(document.getElementById('merge-discard-description')).not.toContainElement(status);
+    expect(document.getElementById('merge-discard-description')).not.toHaveTextContent(
+      'Answer this question first.'
+    );
+  });
+
+  it.each([
+    [undefined, 'Closing discards', 'Discard and close'],
+    ['switch', 'Switching folders discards', 'Discard and switch'],
+    ['quit', 'Quitting discards', 'Discard and quit'],
+  ] as const)('names the transition that asked (%s)', (intent, sentence, action) => {
+    const leave = intent ? { intent, confirm: jest.fn() } : undefined;
+    render(
+      <MergeResolutionView session={{ ...closeRequested(), leave } as MergeSession} visible />
+    );
+
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(sentence);
+    expect(screen.getByRole('button', { name: action })).toBeInTheDocument();
+  });
+
+  // The backend closes the app on a second quit request or an unanswered one.
+  it('warns only a quit that asking twice or not answering loses the decisions', () => {
+    const quit = { intent: 'quit', confirm: jest.fn() } as const;
+    const { unmount } = render(
+      <MergeResolutionView session={{ ...closeRequested(), leave: quit } as MergeSession} visible />
+    );
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/quit again or leave this/i);
+    unmount();
+
+    const change = { intent: 'switch', confirm: jest.fn() } as const;
+    render(
+      <MergeResolutionView
+        session={{ ...closeRequested(), leave: change } as MergeSession}
+        visible
+      />
+    );
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent(/quit again/i);
   });
 
   it('cancels through the store and restores focus to the invoker', () => {
@@ -1366,6 +1427,26 @@ describe('MergeResolutionView discard confirmation', () => {
     render(<MergeResolutionView session={closeRequested(sidesSession)} visible />);
 
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+  });
+
+  it('moves focus between Keep working and Discard on Tab and arrow keys', () => {
+    render(<MergeResolutionView session={closeRequested()} visible />);
+
+    const dialog = screen.getByRole('alertdialog');
+    const keep = screen.getByRole('button', { name: /keep working/i });
+    const discard = screen.getByRole('button', { name: /discard and close/i });
+    expect(keep).toHaveFocus();
+
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(discard).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowRight' });
+    expect(keep).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(discard).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowUp' });
+    expect(keep).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowLeft', metaKey: true });
+    expect(keep).toHaveFocus();
   });
 });
 
@@ -1572,6 +1653,59 @@ describe('MergeResolutionView overwrite consent', () => {
     expect(requestMergeClose).not.toHaveBeenCalled();
     expect(mergeOverwriteAndStage).not.toHaveBeenCalled();
     expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(write).toHaveFocus();
+  });
+
+  it('moves focus between Cancel and Overwrite and stage on Tab and arrow keys', () => {
+    render(<MergeResolutionView session={worktreeChanged()} visible />);
+    resolveAll();
+    fireEvent.click(screen.getByRole('button', { name: 'Write & stage' }));
+
+    const dialog = screen.getByRole('alertdialog');
+    const cancel = screen.getByRole('button', { name: /^cancel$/i });
+    const overwrite = screen.getByRole('button', { name: /overwrite and stage/i });
+    expect(cancel).toHaveFocus();
+
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(overwrite).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowLeft' });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(overwrite).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'ArrowDown' });
+    expect(cancel).toHaveFocus();
+  });
+
+  // Another surface can be put in front while the question is open (the
+  // undocked Golem window can ask for Configuration), and a top-layer dialog
+  // inside a hidden pane is not rendered.
+  it('stays visible when its pane is hidden while it is open', () => {
+    const { container } = render(
+      <div>
+        <MergeResolutionView session={worktreeChanged()} visible />
+      </div>
+    );
+    resolveAll();
+    fireEvent.click(screen.getByRole('button', { name: 'Write & stage' }));
+    (container.firstElementChild as HTMLElement).style.display = 'none';
+
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    expect(screen.getByRole('button', { name: /overwrite and stage/i })).toBeVisible();
+  });
+
+  // StrictMode replays mount effects; the replay must not record the dialog's
+  // own button as the control to return focus to.
+  it('returns focus to the invoker under StrictMode', () => {
+    render(
+      <StrictMode>
+        <MergeResolutionView session={worktreeChanged()} visible />
+      </StrictMode>
+    );
+    resolveAll();
+    const write = screen.getByRole('button', { name: 'Write & stage' });
+    write.focus();
+    fireEvent.click(write);
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
     expect(write).toHaveFocus();
   });
 

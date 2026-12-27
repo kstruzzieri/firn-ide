@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   createMergeResolutionEditor,
   type MergeResolutionEditor,
@@ -14,6 +15,7 @@ import {
 import { useEditorSyntaxTheme } from '../../stores/ideStore';
 import { useLiveAnnouncement } from '../../hooks/useLiveAnnouncement';
 import { beginEditorIntent } from '../../utils/editorIntent';
+import { moveTwoButtonDialogFocus } from '../../utils/twoButtonDialog';
 import { GitConflictStages, GitFileAtRev } from '../../wails/bindings';
 import { decisionLabel, describeMergeAnnouncement } from './mergeAnnouncement';
 import { AlertCircleIcon, AlertTriangleIcon } from '../icons';
@@ -145,15 +147,24 @@ export function MergeResolutionView({
           requestOverwrite={setOverwriteRequest}
         />
       )}
-      {session.closeRequested && <MergeDiscardDialog session={session} />}
-      {overwriteRequest && (
-        <MergeOverwriteDialog
-          session={session}
-          request={overwriteRequest}
-          onSettled={() => setOverwriteRequest(null)}
-          setFinalizing={setFinalizing}
-        />
-      )}
+      {/* A hidden merge tab (or collapsed Files column) must not hide the modal. */}
+      {session.closeRequested &&
+        createPortal(
+          <MergeDiscardDialog key={session.requestRevision} session={session} />,
+          document.body
+        )}
+      {/* Outside the pane for the same reason: another surface can be put in
+          front while this question is open. */}
+      {overwriteRequest &&
+        createPortal(
+          <MergeOverwriteDialog
+            session={session}
+            request={overwriteRequest}
+            onSettled={() => setOverwriteRequest(null)}
+            setFinalizing={setFinalizing}
+          />,
+          document.body
+        )}
     </section>
   );
 }
@@ -285,19 +296,30 @@ function MergeExternalNotice({
   );
 }
 
-/** The shared discard confirmation. Closing never writes, so the only thing at
- * stake is the user's in-session work — which is exactly what this names. */
+/** What the discard confirmation calls each transition that can raise it. */
+const DISCARD_COPY = {
+  close: { subject: 'Closing', action: 'Discard and close' },
+  switch: { subject: 'Switching folders', action: 'Discard and switch' },
+  quit: { subject: 'Quitting', action: 'Discard and quit' },
+} as const;
+
+/** The shared discard confirmation. Discarding never writes or stages the
+ * merge result, so the only thing at stake is the user's in-session work —
+ * which is exactly what this names. */
 function MergeDiscardDialog({ session }: { session: MergeSession }) {
+  const intent = session.leave?.intent ?? 'close';
+  const copy = DISCARD_COPY[intent];
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
+  const discardRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    if (!dialog || dialog.open) return;
     const active = document.activeElement;
     invokerRef.current = active instanceof HTMLElement ? active : null;
-    if (!dialog.open) dialog.showModal();
+    dialog.showModal();
     // Initial focus on the non-destructive choice.
     keepRef.current?.focus();
   }, []);
@@ -319,10 +341,11 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
       aria-modal="true"
       aria-labelledby="merge-discard-title"
       aria-describedby="merge-discard-description"
+      onKeyDown={(event) => moveTwoButtonDialogFocus(event, keepRef.current, discardRef.current)}
       onCancel={(event) => {
         // Escape inside the dialog cancels the request, never the session.
         event.preventDefault();
-        useGitStore.getState().cancelMergeClose();
+        useGitStore.getState().cancelMergeClose(session.requestRevision);
         restoreInvoker();
       }}
     >
@@ -330,9 +353,18 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
         Discard your merge decisions?
       </h2>
       <p id="merge-discard-description" className={styles.dialogBody}>
-        Closing discards the decisions you have made for {session.path} in this session. It does not
-        change the file on disk or anything you have staged — the conflict markers stay exactly as
-        they are.
+        {copy.subject} discards the decisions you have made for {session.path} in this session.
+        Discarding does not write or stage the merge result.
+        {/* The backend closes the app on a second quit request, or when this
+            one goes unanswered, without asking again. */}
+        {intent === 'quit' &&
+          ' If you quit again or leave this question unanswered, Firn closes and these decisions are lost.'}
+      </p>
+      {/* Mounted while empty: a region inserted together with its text reaches
+          VoiceOver as created, not changed, and is not spoken. Outside the
+          description above, whose text is the dialog's own description. */}
+      <p role="status" className={styles.dialogReminder}>
+        {session.closeReminder ? 'Answer this question first.' : ''}
       </p>
       <div className={styles.dialogActions}>
         <button
@@ -340,18 +372,22 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
           type="button"
           className={styles.secondaryButton}
           onClick={() => {
-            useGitStore.getState().cancelMergeClose();
+            useGitStore.getState().cancelMergeClose(session.requestRevision);
             restoreInvoker();
           }}
         >
           Keep working
         </button>
         <button
+          ref={discardRef}
           type="button"
           className={styles.finalizeButton}
-          onClick={() => useGitStore.getState().confirmMergeClose()}
+          onClick={() => {
+            if (session.leave) restoreInvoker();
+            useGitStore.getState().confirmMergeClose(session.requestRevision);
+          }}
         >
-          Discard and close
+          {copy.action}
         </button>
       </div>
     </dialog>
@@ -378,14 +414,17 @@ function MergeOverwriteDialog({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
+    // Already open: StrictMode is replaying this effect, and the control with
+    // focus is now this dialog's own button, not the invoker.
+    if (!dialog || dialog.open) return;
     const active = document.activeElement;
     invokerRef.current = active instanceof HTMLElement ? active : null;
-    if (!dialog.open) dialog.showModal();
+    dialog.showModal();
     // Initial focus on the non-destructive choice.
     cancelRef.current?.focus();
   }, []);
@@ -417,6 +456,7 @@ function MergeOverwriteDialog({
       aria-modal="true"
       aria-labelledby="merge-overwrite-title"
       aria-describedby="merge-overwrite-description"
+      onKeyDown={(event) => moveTwoButtonDialogFocus(event, cancelRef.current, confirmRef.current)}
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -434,7 +474,12 @@ function MergeOverwriteDialog({
         <button ref={cancelRef} type="button" className={styles.secondaryButton} onClick={close}>
           Cancel
         </button>
-        <button type="button" className={styles.finalizeButton} onClick={() => void confirm()}>
+        <button
+          ref={confirmRef}
+          type="button"
+          className={styles.finalizeButton}
+          onClick={() => void confirm()}
+        >
           Overwrite and stage
         </button>
       </div>

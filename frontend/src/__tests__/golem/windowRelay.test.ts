@@ -23,11 +23,13 @@ const postMock = jest.fn();
 const runTurnMock = jest.fn();
 const cancelRunMock = jest.fn();
 const resetMock = jest.fn();
+const sandboxMock = jest.fn();
 
 jest.mock('../../wails/bindings', () => {
   const actual = jest.requireActual('../../wails/bindings');
   return {
     ...actual,
+    ProbeGolemSandbox: (...args: unknown[]) => sandboxMock(...args),
     GetGolemWindowState: (...args: unknown[]) => stateMock(...args),
     OpenGolemWindow: (...args: unknown[]) => openMock(...args),
     FocusGolemWindow: (...args: unknown[]) => focusMock(...args),
@@ -650,6 +652,21 @@ describe('satellite actions', () => {
     expect(conversations[CONV].heard).toEqual(answer);
     expect(conversations[other].heard).toEqual(working);
     expect(acks()).toEqual([]);
+  });
+
+  it('publishes the sandbox retry result from the owner without a turn', async () => {
+    await ready();
+    sandboxMock.mockResolvedValueOnce('bwrap');
+    useGolemStore.setState({ sandbox: 'missing-bwrap', permissions: 'unavailable' });
+    emit(
+      MESSAGE_EVENT,
+      fromSatellite({ kind: 'action', id: 1, payload: { type: 'retrySandbox' } })
+    );
+    await flush();
+    expect(sandboxMock).toHaveBeenCalledWith(true);
+    expect(acks()[0]).toEqual({ id: 1, ok: true });
+    expect(parseGolemView(posted('view').at(-1)!.payload).sandbox).toBe('bwrap');
+    expect(runTurnMock).not.toHaveBeenCalled();
   });
 
   it('routes openConfig to the one app-global configuration tab', async () => {

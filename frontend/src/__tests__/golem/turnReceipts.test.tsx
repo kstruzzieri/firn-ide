@@ -124,6 +124,7 @@ const actions = (): GolemSurfaceActions => ({
   newChat: jest.fn(),
   heard: jest.fn(),
   openConfig: jest.fn(),
+  retrySandbox: jest.fn(),
 });
 
 const docked = (): GolemView => buildGolemView(store());

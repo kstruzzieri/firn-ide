@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { mergePromptBlocksLeave } from '../stores/gitStore';
 import { useIDEStore } from '../stores/ideStore';
 import { OpenFolderDialog } from '../wails/bindings';
 import { openWorkspaceByPath } from '../utils/workspace';
@@ -20,8 +21,10 @@ let isOpening = false;
  */
 export function useOpenFolder() {
   const openFolder = useCallback(async () => {
-    // Guard against concurrent invocations (e.g., rapid double-click)
-    if (isOpening) return;
+    // A discard prompt must be answered first, however this was asked for.
+    // Otherwise guard against concurrent invocations (a rapid double-click,
+    // or the picker still open).
+    if (mergePromptBlocksLeave() || isOpening) return;
     isOpening = true;
 
     try {
@@ -30,7 +33,7 @@ export function useOpenFolder() {
       // User cancelled
       if (!folderPath) return;
 
-      openWorkspaceByPath(folderPath);
+      await openWorkspaceByPath(folderPath);
     } catch (err) {
       console.error('Failed to open folder:', err);
       useIDEStore

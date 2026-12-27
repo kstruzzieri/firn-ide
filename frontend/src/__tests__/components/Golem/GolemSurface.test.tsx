@@ -59,6 +59,7 @@ const actionsMock = (): jest.Mocked<GolemSurfaceActions> => ({
   newChat: jest.fn(),
   heard: jest.fn(),
   openConfig: jest.fn(),
+  retrySandbox: jest.fn(),
 });
 
 /** A ready, bound, idle projection — validated, so it is a legal wire payload. */
@@ -1218,5 +1219,229 @@ describe('GolemSurface buttons that go away while focused (#747)', () => {
     expect(composer()).toHaveValue('mid-thought');
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(actions.send).toHaveBeenCalledWith(identity.conversationId, 'mid-thought');
+  });
+});
+
+it('shows Inspect separately from the missing sandbox and preserves the draft on retry', () => {
+  const actions = actionsMock();
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo/frontend',
+    runtime: 'n/a',
+    network: 'n/a',
+    tools: ['read_file', 'search', 'glob', 'list'],
+    readOnlyRoots: [],
+    verification: 'none',
+  };
+  const panel = (sandbox: string) => (
+    <Harness actions={actions} view={baseView({ permissions, sandbox })} />
+  );
+  const { rerender } = render(panel('missing-bwrap'));
+  const group = screen.getByRole('group', { name: 'Golem permissions' });
+  expect(group).toHaveTextContent('Inspect');
+  expect(group).toHaveTextContent('/repo/frontend');
+  expect(group).toHaveTextContent('Runtime n/a');
+  expect(group).toHaveTextContent('Network n/a');
+  expect(group).toHaveTextContent('Read-only toolchain roots none');
+  expect(group).toHaveTextContent('read_file, search, glob, list');
+  expect(group).toHaveTextContent('/usr/bin/bwrap is missing. Install bubblewrap');
+  fireEvent.change(composer(), { target: { value: 'unfinished' } });
+  const retry = within(group).getByRole('button', { name: 'Retry sandbox check' });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(actions.retrySandbox).toHaveBeenCalledTimes(1);
+  rerender(panel('retrying'));
+  expect(retry).toHaveFocus();
+  expect(retry).toHaveAttribute('aria-disabled', 'true');
+  fireEvent.click(retry);
+  expect(actions.retrySandbox).toHaveBeenCalledTimes(1);
+  rerender(panel('bwrap'));
+  expect(screen.getByText(/Host sandbox available/)).toHaveFocus();
+  expect(composer()).toHaveValue('unfinished');
+  expect(group).toHaveTextContent('Network n/a');
+});
+
+it('keeps the polite live region across recovery when focus returned to chat and shows other-workspace permissions', () => {
+  const actions = actionsMock();
+  const permissions = {
+    mode: 'inspect',
+    workspace: '/repo/backend',
+    runtime: 'n/a',
+    network: 'n/a',
+    tools: ['read_file', 'search', 'glob', 'list'],
+    readOnlyRoots: ['/opt/toolchain'],
+    verification: 'none',
+  };
+  const { rerender } = render(
+    <Harness actions={actions} view={baseView({ permissions, sandbox: 'seatbelt' })} />
+  );
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).not.toHaveAttribute('aria-live');
+
+  rerender(
+    <Harness actions={actions} view={baseView({ permissions, sandbox: 'temp-unavailable' })} />
+  );
+  expect(screen.getByText(/temporary folder/)).toHaveAttribute('aria-live', 'polite');
+
+  composer().focus();
+  rerender(<Harness actions={actions} view={baseView({ permissions, sandbox: 'retrying' })} />);
+  rerender(<Harness actions={actions} view={baseView({ permissions, sandbox: 'seatbelt' })} />);
+  const recovered = screen.getByText('Host sandbox available (Seatbelt).');
+  expect(recovered).toHaveAttribute('aria-live', 'polite');
+  expect(composer()).toHaveFocus();
+
+  const otherId = {
+    repoEpoch: identity.repoEpoch,
+    workspaceId: 'backend',
+    conversationId: 'other',
+  };
+  const openRepoOtherWorkspace = baseView({
+    repoKey: 'repo-1',
+    selectedConversationId: 'other',
+    permissions,
+    sandbox: 'seatbelt',
+    conversations: {
+      [identity.conversationId]: {
+        ...baseView().conversations[identity.conversationId],
+        repoKey: 'repo-1',
+      },
+      other: {
+        ...baseView().conversations[identity.conversationId],
+        identity: otherId,
+        workspaceLabel: 'Backend',
+        repoKey: 'repo-1',
+      },
+    },
+  });
+  rerender(<Harness actions={actions} view={openRepoOtherWorkspace} />);
+  const group = screen.getByRole('group', { name: 'Golem permissions' });
+  expect(group).toHaveTextContent('/repo/backend');
+  expect(group).toHaveTextContent('/opt/toolchain');
+  expect(screen.getByText('Host sandbox available (Seatbelt).')).not.toHaveAttribute('aria-live');
+
+  const closedRepoChat = baseView({
+    repoKey: 'repo-1',
+    selectedConversationId: 'closed',
+    sandbox: 'seatbelt',
+    conversations: {
+      [identity.conversationId]: {
+        ...baseView().conversations[identity.conversationId],
+        repoKey: 'repo-1',
+      },
+      closed: {
+        ...baseView().conversations[identity.conversationId],
+        identity: { repoEpoch: 1, workspaceId: 'old', conversationId: 'closed' },
+        workspaceLabel: 'Old',
+        repoKey: 'repo-old',
+      },
+    },
+  });
+  rerender(<Harness actions={actions} view={closedRepoChat} />);
+  expect(group).not.toHaveTextContent('/repo/backend');
+});
+
+describe('Golem permissions ways forward', () => {
+  const inspect = {
+    mode: 'inspect',
+    workspace: '/repo/frontend',
+    runtime: 'n/a',
+    network: 'n/a',
+    tools: ['read_file', 'search', 'glob', 'list'],
+    readOnlyRoots: [],
+    verification: 'none',
+  };
+  const group = () => screen.getByRole('group', { name: 'Golem permissions' });
+  const panel = (over: Record<string, unknown>, actions = actionsMock()) => (
+    <Harness
+      actions={actions}
+      view={baseView({ permissions: inspect, sandbox: 'bwrap', ...over })}
+    />
+  );
+
+  it.each(['windows', 'unsupported'])(
+    'offers no sandbox retry on a %s host, where the result can never change',
+    (sandbox) => {
+      render(panel({ sandbox }));
+      expect(group()).toHaveTextContent('Host sandbox unavailable on');
+      expect(within(group()).queryByRole('button')).toBeNull();
+    }
+  );
+
+  it('names the temporary folder only when it is the cause', () => {
+    const { rerender } = render(panel({ sandbox: 'temp-unavailable' }));
+    expect(group()).toHaveTextContent('Check access to the temporary folder');
+    rerender(panel({ sandbox: 'timed-out' }));
+    expect(group()).toHaveTextContent('timed out');
+    expect(group()).not.toHaveTextContent('temporary folder');
+    rerender(panel({ sandbox: 'unknown' }));
+    expect(group()).toHaveTextContent('availability unknown');
+    expect(group()).not.toHaveTextContent('temporary folder');
+    expect(within(group()).getByRole('button', { name: 'Retry sandbox check' })).toBeVisible();
+  });
+
+  it('offers a retry when the workspace permissions cannot be read and keeps focus in the group', () => {
+    const actions = actionsMock();
+    render(panel({ permissions: 'unavailable' }, actions));
+    expect(group()).toHaveTextContent('Workspace permissions unavailable.');
+    const retry = within(group()).getByRole('button', { name: 'Retry workspace permissions' });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(actions.retrySandbox).toHaveBeenCalledTimes(1);
+    // The button goes away as the read starts. Focus must not go with it.
+    expect(group()).toHaveFocus();
+  });
+
+  it('leaves focus in the composer when the permissions retry is clicked with the mouse', () => {
+    const actions = actionsMock();
+    render(panel({ permissions: 'unavailable' }, actions));
+    composer().focus();
+    fireEvent.click(within(group()).getByRole('button', { name: 'Retry workspace permissions' }));
+    expect(actions.retrySandbox).toHaveBeenCalledTimes(1);
+    expect(composer()).toHaveFocus();
+  });
+
+  it('keeps the last permissions on screen while the same workspace is read again', () => {
+    const { rerender } = render(panel({}));
+    for (const permissions of [undefined, 'loading']) {
+      rerender(panel({ permissions }));
+      expect(group()).toHaveTextContent('/repo/frontend');
+      expect(group()).not.toHaveTextContent('Reading workspace permissions');
+    }
+  });
+
+  it('shows a failed read at once and does not bring the old permissions back', () => {
+    const { rerender } = render(panel({}));
+    rerender(panel({ permissions: 'unavailable' }));
+    expect(group()).toHaveTextContent('Workspace permissions unavailable.');
+    expect(group()).not.toHaveTextContent('/repo/frontend');
+    rerender(panel({ permissions: 'loading' }));
+    expect(group()).toHaveTextContent('Reading workspace permissions');
+    expect(group()).not.toHaveTextContent('/repo/frontend');
+  });
+
+  it('reads another workspace from scratch instead of showing the last one', () => {
+    const { rerender } = render(panel({}));
+    const here = baseView().conversations[identity.conversationId];
+    rerender(
+      panel({
+        permissions: undefined,
+        repoKey: 'repo-1',
+        selectedConversationId: 'other',
+        conversations: {
+          [identity.conversationId]: { ...here, repoKey: 'repo-1' },
+          other: {
+            ...here,
+            identity: {
+              repoEpoch: identity.repoEpoch,
+              workspaceId: 'backend',
+              conversationId: 'other',
+            },
+            workspaceLabel: 'Backend',
+            repoKey: 'repo-1',
+          },
+        },
+      })
+    );
+    expect(group()).toHaveTextContent('Reading workspace permissions');
+    expect(group()).not.toHaveTextContent('/repo/frontend');
   });
 });

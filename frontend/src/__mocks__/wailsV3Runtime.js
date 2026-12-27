@@ -19,7 +19,12 @@ const Events = {
   Off: jest.fn(),
   Emit: jest.fn(),
 };
-const Window = { SetTitle: jest.fn(() => Promise.resolve()) };
+const Window = {
+  SetTitle: jest.fn(() => Promise.resolve()),
+  UnMinimise: jest.fn(() => Promise.resolve()),
+  Show: jest.fn(() => Promise.resolve()),
+  Focus: jest.fn(() => Promise.resolve()),
+};
 const Browser = { OpenURL: jest.fn(() => Promise.resolve()) };
 const Clipboard = { SetText: jest.fn(() => Promise.resolve()) };
 const Call = {

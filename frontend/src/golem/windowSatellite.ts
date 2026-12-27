@@ -626,6 +626,7 @@ function run(action: GolemViewAction, lockId?: string): void {
 }
 
 const ACTIONS: GolemSurfaceActions = {
+  retrySandbox: () => run({ type: 'retrySandbox' }),
   send: (conversationId, text) => run({ type: 'send', conversationId, text }, conversationId),
   // Locked like a Send until main answers: a prompt sent in between would
   // otherwise reach the chat New chat is leaving (#684).

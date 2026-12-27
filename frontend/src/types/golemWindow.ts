@@ -3,6 +3,8 @@ import {
   GolemContractError,
   isGolemChatSurface,
   isRecord,
+  parseInspectPermissions,
+  parseSandboxResult,
   readConsentChallenge,
   readConversationIdentity,
   readDestination,
@@ -134,6 +136,8 @@ export type ProjectedConversation = Pick<
 };
 
 export interface GolemView {
+  permissions?: GolemStoreState['permissions'];
+  sandbox?: GolemStoreState['sandbox'];
   bridgePhase: GolemStoreState['bridgePhase'];
   bridgeError: string | null;
   hydratedIdentity: ConversationIdentity | null;
@@ -153,6 +157,7 @@ export interface GolemView {
 export type GolemDraftMap = Record<string, string>;
 
 export type GolemViewAction =
+  | { type: 'retrySandbox' }
   | { type: 'send'; conversationId: string; text: string }
   | { type: 'allowAndSend'; conversationId: string; runId: string; challengeId: string }
   | { type: 'cancelRun'; runId: string }
@@ -450,7 +455,16 @@ export function parseGolemView(value: unknown): GolemView {
   for (const [id, conversation] of Object.entries(value.conversations))
     conversations[id] = parseConversation(id, conversation);
 
+  const { permissions, sandbox } = value;
   return {
+    permissions:
+      permissions === undefined || permissions === 'loading' || permissions === 'unavailable'
+        ? permissions
+        : parseInspectPermissions(permissions),
+    sandbox:
+      sandbox === undefined || sandbox === 'checking' || sandbox === 'retrying'
+        ? sandbox
+        : parseSandboxResult(sandbox),
     bridgePhase: value.bridgePhase,
     bridgeError: readNullableString(value.bridgeError),
     hydratedIdentity: value.hydratedIdentity === null ? null : readIdentity(value.hydratedIdentity),
@@ -504,6 +518,8 @@ export function parseGolemViewAction(value: unknown): GolemViewAction {
   if (!isRecord(value) || !isString(value.type)) return fail();
   const cid = value.conversationId;
   switch (value.type) {
+    case 'retrySandbox':
+      return { type: 'retrySandbox' };
     case 'send':
       return isString(cid) && isString(value.text)
         ? { type: 'send', conversationId: cid, text: value.text }

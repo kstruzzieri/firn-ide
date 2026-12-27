@@ -2,6 +2,7 @@
 import { Call, type CancellablePromise } from '@wailsio/runtime';
 import type {
   ConfirmSettingsApplyRequest,
+  ConversationIdentity,
   ListingPageRequest,
   NamedModelRequest,
   ModelCheckRequest,
@@ -61,6 +62,7 @@ export const GOLEM_RAW_CALL_IDS = {
   ConfirmGolemDestinationGrants: 2180243700,
   ConfirmGolemSettingsApply: 4278120228,
   CreateGolemSettings: 649660458,
+  GetGolemPermissions: 2522723923,
   GetGolemSettings: 3594143992,
   GetGolemStatus: 107712831,
   GetGolemWindowState: 180649870,
@@ -111,6 +113,9 @@ export const CreateGolemSettings = (req: SettingsApplyRequest): CancellablePromi
 
 export const GetGolemSettings = (): CancellablePromise<unknown> =>
   Call.ByID(GOLEM_RAW_CALL_IDS.GetGolemSettings);
+
+export const GetGolemPermissions = (id: ConversationIdentity): CancellablePromise<unknown> =>
+  Call.ByID(GOLEM_RAW_CALL_IDS.GetGolemPermissions, id);
 
 export const GetGolemStatus = (req: StatusRequest): CancellablePromise<unknown> =>
   Call.ByID(GOLEM_RAW_CALL_IDS.GetGolemStatus, req);

@@ -21,6 +21,8 @@ import { askGolemAboutFailure } from '../../utils/askGolemFailure';
 
 const mockGetWorkspaceInfo = jest.fn();
 const mockGetGolemStatus = jest.fn();
+const mockPermissions = jest.fn();
+const mockSandbox = jest.fn();
 const mockRunGolemTurn = jest.fn();
 const mockCancelGolemRun = jest.fn();
 
@@ -30,6 +32,8 @@ jest.mock('../../wails/bindings', () => {
     ...actual,
     GetWorkspaceInfo: (...args: unknown[]) => mockGetWorkspaceInfo(...args),
     GetGolemStatus: (...args: unknown[]) => mockGetGolemStatus(...args),
+    GetGolemPermissions: (...args: unknown[]) => mockPermissions(...args),
+    ProbeGolemSandbox: (...args: unknown[]) => mockSandbox(...args),
     RunGolemTurn: (...args: unknown[]) => mockRunGolemTurn(...args),
     CancelGolemRun: (...args: unknown[]) => mockCancelGolemRun(...args),
   };
@@ -173,12 +177,41 @@ beforeEach(() => {
     Promise.resolve({ name: 'alpha', path, repoKey: 'key', repoEpoch: path === '' ? 0 : 4 })
   );
   mockGetGolemStatus.mockResolvedValue(statusPayload());
+  mockPermissions.mockReturnValue(new Promise(() => {}));
+  mockSandbox.mockReturnValue(new Promise(() => {}));
   mockCancelGolemRun.mockResolvedValue(true);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('subscriptions', () => {
+  it('waits for a visible satellite and shares one host check through a workspace refresh', async () => {
+    openRepository();
+    renderHook(() => useGolemBridge(), { wrapper: StrictMode });
+    await settle();
+    expect(mockSandbox).not.toHaveBeenCalled();
+    expect(mockPermissions).not.toHaveBeenCalled();
+    mockSandbox.mockResolvedValueOnce('windows');
+    mockPermissions.mockRejectedValueOnce(new Error('private path'));
+    act(() =>
+      store().setWindowState({
+        mode: 'undocked',
+        phase: 'ready',
+        instance: 1,
+        restorePending: false,
+        stateRevision: 4,
+        handoff: 1,
+      })
+    );
+    await settle();
+    expect(store().sandbox).toBe('windows');
+    expect(store().permissions).toBe('unavailable');
+    emit('golem:status-changed');
+    await settle();
+    expect(mockSandbox).toHaveBeenCalledTimes(1);
+    expect(mockPermissions).toHaveBeenCalledTimes(2);
+  });
+
   it('owns exactly one subscription per Golem event and releases them on unmount', () => {
     const { unmount } = renderHook(() => useGolemBridge());
 

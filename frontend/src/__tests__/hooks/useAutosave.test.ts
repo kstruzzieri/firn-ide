@@ -132,6 +132,11 @@ describe('useAutosave', () => {
     const toast = useIDEStore.getState().toast;
     expect(toast).not.toBeNull();
     expect(toast?.type).toBe('error');
+    expect(toast?.message).toContain('Permission denied');
+    expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+      content: 'modified',
+      isModified: true,
+    });
   });
 
   it('re-arms the debounce after a failed save so autosave keeps trying', async () => {
