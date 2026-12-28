@@ -114,13 +114,8 @@ func (m *ProjectRunProfileManager) Load() error {
 		}
 	}
 
-	type loadedUnit struct {
-		relDir   string
-		owner    workspace.WorkspaceDef
-		unit     *storeUnit
-		validIDs map[string]bool
-	}
-	loaded := make([]loadedUnit, 0, len(targetOwner))
+	validByDir := make(map[string]map[string]bool, len(targetOwner))
+	savedOwners := make(map[string]*storeUnit)
 
 	for relDir, owner := range targetOwner {
 		root := m.repoRoot
@@ -149,14 +144,6 @@ func (m *ProjectRunProfileManager) Load() error {
 		det.openedRoot = m.repoRoot
 		detected := det.DetectAll()
 
-		valid := make(map[string]bool, len(saved)+len(detected))
-		for _, p := range saved {
-			valid[p.ID] = true
-		}
-		for _, p := range detected {
-			valid[p.ID] = true
-		}
-
 		u := &storeUnit{
 			relDir:    relDir,
 			ownerID:   owner.ID,
@@ -167,38 +154,19 @@ func (m *ProjectRunProfileManager) Load() error {
 		}
 		units[relDir] = u
 		order = append(order, relDir)
-		loaded = append(loaded, loadedUnit{relDir: relDir, owner: owner, unit: u, validIDs: valid})
-	}
-
-	// Track profiles that currently live in some unit with no recency recorded
-	// there (e.g. a move whose destination sidecar write failed), so pruning the
-	// old workspace does not drop the last surviving copy of its timestamp.
-	activeWithoutRecency := make(map[string]*storeUnit)
-	for _, entry := range loaded {
-		for id := range entry.validIDs {
-			if entry.unit.store.lastRunAt(id) == 0 {
-				activeWithoutRecency[id] = entry.unit
+		valid := make(map[string]bool, len(saved)+len(detected))
+		for _, p := range saved {
+			valid[p.ID] = true
+			if _, exists := savedOwners[p.ID]; exists {
+				savedOwners[p.ID] = nil // ambiguous until the user resolves the copies
+			} else {
+				savedOwners[p.ID] = u
 			}
 		}
-	}
-
-	for _, entry := range loaded {
-		// Drop profileState entries whose profile no longer exists (saved or
-		// detected), so recency for deleted profiles does not accumulate.
-		// Adopted entries are preserved through temporary branch churn, and
-		// untransferred recency is retained while the new owner has none.
-		valid := entry.validIDs
-		for id, st := range entry.unit.store.GetState() {
-			if st.LastRunAt > 0 && !valid[id] {
-				if ownerUnit, ok := activeWithoutRecency[id]; ok && ownerUnit != entry.unit {
-					valid[id] = true
-				}
-			}
+		for _, p := range detected {
+			valid[p.ID] = true
 		}
-		// An unsafe path is latched in the store and reported from PathRefusals.
-		if err := entry.unit.store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) {
-			warnings = append(warnings, fmt.Sprintf("workspace %q: could not prune stale profile state: %v", entry.owner.Name, err))
-		}
+		validByDir[relDir] = valid
 	}
 
 	// Repo root first, then subdir relDirs ascending — deterministic regardless
@@ -212,6 +180,14 @@ func (m *ProjectRunProfileManager) Load() error {
 		}
 		return order[i] < order[j]
 	})
+
+	// An unreadable store may own a timestamp left behind in another unit.
+	// Wait for a complete view before transferring or pruning those times.
+	if !hasLoadErr {
+		for _, dir := range order {
+			warnings = append(warnings, units[dir].reconcileRecency(validByDir[dir], savedOwners)...)
+		}
+	}
 
 	m.mu.Lock()
 	prevConflicts := m.conflicts
@@ -235,6 +211,44 @@ func (m *ProjectRunProfileManager) Load() error {
 	m.recomputeConflictsLocked()
 	m.mu.Unlock()
 	return nil
+}
+
+// A completed move clears adoption in the source. An adopted entry belongs to
+// its own workspace, and detected IDs cannot move between files.
+func canTransferRecency(id string, st ProfileUIState) bool {
+	return st.LastRunAt > 0 && !st.Adopted && !looksLikeDetectedID(id)
+}
+
+// reconcileRecency retries a failed move transfer before pruning the old store.
+// A round trip can leave an older, nonzero timestamp in the current owner.
+func (u *storeUnit) reconcileRecency(valid map[string]bool, savedOwners map[string]*storeUnit) []string {
+	var warnings []string
+	for id, st := range u.store.GetState() {
+		if valid[id] || !canTransferRecency(id, st) {
+			continue
+		}
+		owner, saved := savedOwners[id]
+		if !saved {
+			continue
+		}
+		if owner == nil {
+			valid[id] = true
+			continue
+		}
+		if st.LastRunAt <= owner.store.lastRunAt(id) {
+			continue
+		}
+		if err := owner.store.RecordRun(id, st.LastRunAt); err != nil {
+			valid[id] = true
+			warnings = append(warnings, fmt.Sprintf("Could not transfer the last-run time for %q to %s. Choose Reload to retry. %v",
+				id, filepath.Join(owner.relDir, recencyFileName), err))
+		}
+	}
+	// An unsafe path is latched in the store and reported from PathRefusals.
+	if err := u.store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) {
+		warnings = append(warnings, fmt.Sprintf("workspace %q: could not prune stale profile state: %v", u.ownerName, err))
+	}
+	return warnings
 }
 
 // Workspaces returns the last load's definitions without rebuilding all profiles.
@@ -732,17 +746,25 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 			owners[p.ID] = u
 		}
 	}
-	// Keep orphaned adoption through branch churn. After a move only
-	// the unit supplying the current definition can supply its state.
+	// Adoption belongs to the workspace. A moved command's newest timestamp
+	// may still be in its previous store while a transfer is pending.
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		if u == nil {
 			continue
 		}
 		for id, st := range u.store.GetState() {
-			if owner := owners[id]; !m.conflicts[id] && (owner == nil || owner == u) {
-				state[id] = st
+			if m.conflicts[id] {
+				continue
 			}
+			if owner := owners[id]; owner != nil && owner != u {
+				if !canTransferRecency(id, st) {
+					continue
+				}
+				st.Adopted = state[id].Adopted
+			}
+			st.LastRunAt = max(st.LastRunAt, state[id].LastRunAt)
+			state[id] = st
 		}
 	}
 	if merged == nil {

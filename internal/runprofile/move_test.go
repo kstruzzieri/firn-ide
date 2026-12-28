@@ -259,6 +259,78 @@ func TestMovePreservesReferencesAndPinsAcrossReload(t *testing.T) {
 	}
 }
 
+func TestMoveWorkingDirectoryFromProject(t *testing.T) {
+	for _, tc := range []struct{ dir, want string }{
+		{"", "frontend"},
+		{".", "."},
+	} {
+		t.Run("directory="+tc.dir, func(t *testing.T) {
+			m, disk, _, _ := moveFixture(t)
+			p := RunProfile{ID: "root-command", Name: "Root", Type: ProfileTypeSingle, Command: "pwd", WorkspaceID: "project", WorkingDir: tc.dir}
+			if res, err := m.SaveProfile(p); err != nil || !res.Valid {
+				t.Fatalf("seed: %+v %v", res, err)
+			}
+			original := *findProfile(m.GetAllProfiles(), p.ID)
+			edited := original
+			edited.WorkspaceID = "frontend"
+			if res, err := m.MoveProfile(original, edited); err != nil || !res.Validation.Valid {
+				t.Fatalf("move: %+v %v", res, err)
+			}
+			reopened := openMoveProject(t, disk.OS, m.repoRoot)
+			if got := findProfile(reopened.GetAllProfiles(), p.ID); got == nil || got.WorkingDir != tc.want {
+				t.Fatalf("reopened profile = %+v, want working directory %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMoveSharedFileSyncFailures(t *testing.T) {
+	m, disk, original, edited := moveFixture(t)
+	if res, err := m.MoveProfile(original, edited); err != nil || !res.Validation.Valid {
+		t.Fatalf("move to Project: %+v %v", res, err)
+	}
+	current := *findProfile(m.GetAllProfiles(), original.ID)
+	target := current
+	target.WorkspaceID = "root:go"
+	before := readMoveFile(t, m.repoRoot, "")
+
+	// Both owners share one file. A failed temp-file sync must leave it intact.
+	disk.writeSync = func(string, []byte, fs.FileMode) error { return fs.ErrPermission }
+	if res, err := m.MoveProfile(current, target); !errors.Is(err, fs.ErrPermission) || res.Validation.Valid || res.Incomplete != "" {
+		t.Fatalf("refused write: %+v %v", res, err)
+	}
+	if !bytes.Equal(before, readMoveFile(t, m.repoRoot, "")) {
+		t.Fatal("file changed before a successful sync")
+	}
+
+	// A failure after rename needs guidance for one published file.
+	disk.writeSync = nil
+	disk.syncDir = func(path string) error {
+		if path == filepath.Join(m.repoRoot, ".firn") {
+			return errors.New("directory sync failed")
+		}
+		return disk.OS.SyncDir(path)
+	}
+	res, err := m.MoveProfile(current, target)
+	if err != nil || res.Validation.Valid || !strings.Contains(res.Incomplete, "directory sync failed") ||
+		!strings.Contains(res.Incomplete, "Reload") || strings.Contains(res.Incomplete, "copies") {
+		t.Fatalf("uncertain move: %+v %v", res, err)
+	}
+	snap := m.Snapshot()
+	if findProfile(snap.Profiles, current.ID) != nil || len(snap.LoadWarnings) != 1 ||
+		!strings.Contains(snap.LoadWarnings[0], current.Name) || strings.Count(snap.LoadWarnings[0], "run-profiles.json") != 1 {
+		t.Fatalf("expected warning and blocked ID until Reload: %+v", snap)
+	}
+	disk.syncDir = nil
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	snap = m.Snapshot()
+	if got := findProfile(snap.Profiles, current.ID); got == nil || got.WorkspaceID != target.WorkspaceID || len(snap.LoadWarnings) != 0 {
+		t.Fatalf("Reload did not recover published owner: %+v", snap)
+	}
+}
+
 func TestMoveRejectsInvalidOrStaleEditsBeforePublication(t *testing.T) {
 	m, disk, original, edited := moveFixture(t)
 	disk.rename = func(_, to string) error { t.Fatalf("unexpected write: %s", to); return nil }
@@ -855,16 +927,19 @@ func TestMoveRecencyTransferFailureRetainsSourceTimestamp(t *testing.T) {
 		t.Fatalf("source timestamp lost on dest recency refusal: got %d, want 123", got)
 	}
 
-	// Reload must retain the untransferred timestamp in source while dest has none.
-	disk.rename = nil
+	// Reload must retain the untransferred timestamp while the destination refuses writes.
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.units["frontend"].store.lastRunAt(original.ID); got != 123 {
 		t.Fatalf("Reload pruned untransferred source timestamp: got %d, want 123", got)
 	}
+	if !hasWarningContaining(m.Snapshot().LoadWarnings, recencyFileName) {
+		t.Fatal("Reload cleared the warning before the transfer succeeded")
+	}
 
-	// Moving back to frontend surfaces the retained timestamp again.
+	// Moving back to frontend reuses the retained timestamp.
+	disk.rename = nil
 	current := *findProfile(m.GetAllProfiles(), original.ID)
 	back := current
 	back.WorkspaceID = "frontend"
@@ -873,5 +948,88 @@ func TestMoveRecencyTransferFailureRetainsSourceTimestamp(t *testing.T) {
 	}
 	if got := m.Snapshot().ProfileState[original.ID].LastRunAt; got != 123 {
 		t.Fatalf("retained timestamp missing after move back: got %d, want 123", got)
+	}
+}
+
+func TestMoveRecencyWaitsForOneReadableOwner(t *testing.T) {
+	m, _, original, _ := moveFixture(t)
+	// Simulate a transfer left behind in Project after moving to Frontend.
+	if err := m.units[""].store.RecordRun(original.ID, 20); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.repoRoot, "frontend", profilesFileName)
+	saved := readMoveFile(t, m.repoRoot, "frontend")
+	for _, content := range [][]byte{
+		[]byte(`{"version":3,"profiles":[broken`),
+		[]byte(`{"version":3,"profiles":[{"id":"custom"},{"id":"custom"}]}`),
+	} {
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Load(); err != nil {
+			t.Fatal(err)
+		}
+		if m.units[""].store.lastRunAt(original.ID) != 20 || m.units["frontend"].store.lastRunAt(original.ID) != 0 {
+			t.Fatalf("transferred or pruned time without one readable owner: %s", content)
+		}
+	}
+	if err := os.WriteFile(path, saved, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if m.units["frontend"].store.lastRunAt(original.ID) != 20 || m.units[""].store.lastRunAt(original.ID) != 0 {
+		t.Fatal("did not recover the timestamp after repairing the owner")
+	}
+}
+
+func TestMoveRecencyRoundTripWithStaleDestination(t *testing.T) {
+	m, disk, original, edited := moveFixture(t)
+	if err := m.RecordRun(original.ID, 10); err != nil {
+		t.Fatal(err)
+	}
+	// Refuse cleanup on the way out, then refuse the newer time on the way back.
+	stalePath := filepath.Join(m.repoRoot, "frontend", recencyFileName)
+	disk.rename = func(from, to string) error {
+		if to == stalePath {
+			return fs.ErrPermission
+		}
+		return disk.OS.Rename(from, to)
+	}
+	if res, err := m.MoveProfile(original, edited); err != nil || !res.Validation.Valid {
+		t.Fatalf("move out: %+v %v", res, err)
+	}
+	if err := m.RecordRun(original.ID, 20); err != nil {
+		t.Fatal(err)
+	}
+	current := *findProfile(m.GetAllProfiles(), original.ID)
+	back := current
+	back.WorkspaceID = original.WorkspaceID
+	if res, err := m.MoveProfile(current, back); err != nil || !res.Validation.Valid {
+		t.Fatalf("move back: %+v %v", res, err)
+	}
+
+	if snap := m.Snapshot(); snap.ProfileState[original.ID].LastRunAt != 20 || !hasWarningContaining(snap.LoadWarnings, recencyFileName) {
+		t.Fatalf("stale time immediately after move: %+v", snap)
+	}
+
+	// A fresh manager has no in-memory knowledge of the failed writes.
+	m = openMoveProject(t, disk, m.repoRoot)
+	if got := m.units[""].store.lastRunAt(original.ID); got != 20 {
+		t.Fatalf("lost newer timestamp on reopen: got %d", got)
+	}
+	if snap := m.Snapshot(); snap.ProfileState[original.ID].LastRunAt != 20 || !hasWarningContaining(snap.LoadWarnings, recencyFileName) {
+		t.Fatalf("expected newest time and a transfer warning: %+v", snap)
+	}
+
+	disk.rename = nil
+	if err := m.Load(); err != nil {
+		t.Fatal(err)
+	}
+	m = openMoveProject(t, disk.OS, m.repoRoot)
+	if m.units["frontend"].store.lastRunAt(original.ID) != 20 || m.units[""].store.lastRunAt(original.ID) != 0 ||
+		len(m.Snapshot().LoadWarnings) != 0 {
+		t.Fatalf("newer time not transferred and cleaned up: %+v", m.Snapshot())
 	}
 }

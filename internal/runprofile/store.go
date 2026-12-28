@@ -741,9 +741,8 @@ func (s *Store) writeRecencyLocked(state map[string]ProfileUIState) error {
 	return s.atomicWriteLocked(recencyFileName, data, false, nil)
 }
 
-// durableStoreFS mirrors filesystem.durableFileSystem so cross-store moves can
-// force the destination file and directory to stable storage before deleting
-// the source copy.
+// durableStoreFS mirrors filesystem.durableFileSystem so moves can flush the
+// destination even when the source and destination share a file.
 type durableStoreFS interface {
 	WriteFileSync(path string, data []byte, perm fs.FileMode) error
 	SyncDir(path string) error

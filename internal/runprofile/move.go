@@ -17,10 +17,10 @@ type MoveResult struct {
 	Incomplete string           `json:"incomplete,omitempty"`
 }
 
-// MoveProfile holds both stores under the project lock. Cross-store moves flush
-// the destination file and directory on filesystems that support WriteFileSync
-// and SyncDir (including the parent workspace directory when .firn is newly
-// created) before removing the source copy. On Windows, SyncDir is a platform
+// MoveProfile holds both stores under the project lock. Every move flushes the
+// destination file and directory on filesystems that support WriteFileSync
+// and SyncDir, even when the original is replaced in the same file. A separate
+// source is removed only after publication. On Windows, SyncDir is a platform
 // no-op after FlushFileBuffers + MoveFileEx; on macOS, SyncDir uses fsync
 // rather than F_FULLFSYNC; non-durable filesystems fall back to atomic rename.
 // Any process interruption or cleanup failure leaves recoverable copies for
@@ -52,13 +52,11 @@ func (m *ProjectRunProfileManager) MoveProfile(original, edited RunProfile) (Mov
 		if err := source.store.checkUnchanged(); err != nil {
 			return MoveResult{}, fmt.Errorf("cannot move %q from %s: %w", original.Name, sourceName, err)
 		}
-		if original.WorkingDir == "" && edited.WorkingDir == "" && dest.relDir != "" {
-			edited.WorkingDir = "." // preserve the implicit project root
-		}
 	}
-	durableDest := source != dest
-	if err := dest.store.save(profileForOwner(edited, owner), durableDest, dest.store.refuseIfChangedLocked); err != nil {
-		if durableDest && errors.Is(err, filesystem.ErrDurabilityUncertain) {
+	// As on a normal save, a blank working directory follows the selected
+	// workspace. An explicit "." continues to mean the project root.
+	if err := dest.store.save(profileForOwner(edited, owner), true, dest.store.refuseIfChangedLocked); err != nil {
+		if errors.Is(err, filesystem.ErrDurabilityUncertain) {
 			return m.recordIncompleteMoveLocked(original, edited, source, dest, err), nil
 		}
 		return MoveResult{}, fmt.Errorf("cannot move %q to %s: %w", original.Name, owner.Name, err)
@@ -102,8 +100,14 @@ func (m *ProjectRunProfileManager) recordIncompleteMoveLocked(original, edited R
 	}
 	m.moveConflicts[original.ID] = true
 	m.recomputeConflictsLocked()
-	notice := fmt.Sprintf("Move of %q incomplete. Check %q in %s and %q in %s. Back up any copies, keep ID %q on only one version, then choose Reload.",
-		edited.Name, original.Name, source.profilesPath(), edited.Name, dest.profilesPath(), original.ID)
+	var notice string
+	if source == dest {
+		notice = fmt.Sprintf("Firn wrote %q to %s but could not sync the folder. Back up the file, then choose Reload to check the saved profile.",
+			edited.Name, dest.profilesPath())
+	} else {
+		notice = fmt.Sprintf("Move of %q incomplete. Check %q in %s and %q in %s. Back up any copies, keep ID %q on only one version, then choose Reload.",
+			edited.Name, original.Name, source.profilesPath(), edited.Name, dest.profilesPath(), original.ID)
+	}
 	m.warnings = append(m.warnings, notice)
 	return MoveResult{Incomplete: fmt.Sprintf("%s %v", notice, err)}
 }

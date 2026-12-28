@@ -86,7 +86,7 @@ func TestMoveRunProfileNotifications(t *testing.T) {
 			got := emitted[0]
 			switch outcome {
 			case "moved":
-				if err != nil || !result.Validation.Valid || len(got.Profiles) != 1 || got.Profiles[0].WorkspaceID != "frontend" || got.Profiles[0].WorkingDir != "." || len(got.LoadWarnings) != 0 {
+				if err != nil || !result.Validation.Valid || len(got.Profiles) != 1 || got.Profiles[0].WorkspaceID != "frontend" || got.Profiles[0].WorkingDir != "frontend" || len(got.LoadWarnings) != 0 {
 					t.Fatalf("move: %+v, %v, %+v", result, err, got)
 				}
 			case "partial":
