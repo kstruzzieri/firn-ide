@@ -33,6 +33,13 @@ func NewFileWriter(fs FileSystem) *FileWriter {
 // WriteFileWithOptions writes content to a file with the specified options.
 // If options is nil, defaults to UTF-8 encoding with original line endings preserved.
 func (w *FileWriter) WriteFileWithOptions(path string, content string, opts *WriteOptions) error {
+	_, err := w.WriteFileVersion(path, content, opts)
+	return err
+}
+
+// WriteFileVersion writes content with opts and returns the exact-byte version
+// of the encoded bytes published to disk.
+func (w *FileWriter) WriteFileVersion(path string, content string, opts *WriteOptions) (string, error) {
 	// Default options
 	if opts == nil {
 		opts = &WriteOptions{
@@ -40,24 +47,31 @@ func (w *FileWriter) WriteFileWithOptions(path string, content string, opts *Wri
 		}
 	}
 
-	// Refuse unrepresentable edits before touching the file or its backup.
-	if opts.LineEndings != "" {
-		content = w.convertLineEndings(content, opts.LineEndings)
-	}
-	data, err := w.encodeContent(content, opts.Encoding)
+	data, err := w.prepare(content, opts)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// Create parent directories if requested
 	if opts.CreateDirs {
 		dir := filepath.Dir(path)
 		if err := w.fs.MkdirAll(dir, 0755); err != nil {
-			return err
+			return "", err
 		}
 	}
 
-	return w.save(path, data, opts)
+	if err := w.save(path, data, opts); err != nil {
+		return "", err
+	}
+	return fileVersion(data), nil
+}
+
+// Refuse unrepresentable edits before touching the file or its backup.
+func (w *FileWriter) prepare(content string, opts *WriteOptions) ([]byte, error) {
+	if opts.LineEndings != "" {
+		content = w.convertLineEndings(content, opts.LineEndings)
+	}
+	return w.encodeContent(content, opts.Encoding)
 }
 
 func (w *FileWriter) save(path string, data []byte, opts *WriteOptions) error {
@@ -88,6 +102,14 @@ func (w *FileWriter) save(path string, data []byte, opts *WriteOptions) error {
 			}
 		}
 		if opts.BeforeRename != nil {
+			// A byte check through a retargeted link would validate a different
+			// file from the one rename is about to replace.
+			if target != path {
+				resolved, err := w.fs.(linkResolver).EvalSymlinks(path)
+				if err != nil || resolved != target {
+					return fmt.Errorf("%w: %s", ErrPathChanged, path)
+				}
+			}
 			if err := opts.BeforeRename(); err != nil {
 				return err
 			}

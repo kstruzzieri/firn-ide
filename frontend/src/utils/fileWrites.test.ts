@@ -6,9 +6,11 @@ jest.mock('./platform', () => ({
 
 jest.mock('../wails/bindings', () => ({
   WriteFile: jest.fn(),
+  SaveEditorFile: jest.fn(),
+  ReadEditorSnapshot: jest.fn(),
 }));
 
-import { WriteFile } from '../wails/bindings';
+import { SaveEditorFile, WriteFile } from '../wails/bindings';
 import { CancellablePromise } from '../wails/runtime';
 import {
   flushAllFileEdits,
@@ -20,6 +22,9 @@ import { useIDEStore, type EditorFile } from '../stores/ideStore';
 
 const mockWriteFile = WriteFile as jest.MockedFunction<typeof WriteFile>;
 
+const mockSave = jest.mocked(SaveEditorFile);
+const saved = { version: 'saved', conflict: null, warning: '' };
+
 const file = (over: Partial<EditorFile> = {}): EditorFile => ({
   id: 'f1',
   name: 'conflicted.ts',
@@ -28,6 +33,7 @@ const file = (over: Partial<EditorFile> = {}): EditorFile => ({
   encoding: 'utf-8',
   lineEndings: 'lf',
   content: 'buffer content',
+  diskVersion: 'base',
   isModified: true,
   ...over,
 });
@@ -35,6 +41,7 @@ const file = (over: Partial<EditorFile> = {}): EditorFile => ({
 beforeEach(() => {
   jest.clearAllMocks();
   mockWriteFile.mockResolvedValue(undefined);
+  mockSave.mockResolvedValue(saved);
   useIDEStore.setState({ openFiles: [] });
 });
 
@@ -56,13 +63,13 @@ describe('isWritableFormat', () => {
 describe('saveOpenFileToDisk', () => {
   it('resolves without writing when the file is not open', async () => {
     await saveOpenFileToDisk('/repo/src/conflicted.ts');
-    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(mockSave).not.toHaveBeenCalled();
   });
 
   it('resolves without writing when the open buffer is clean', async () => {
     useIDEStore.setState({ openFiles: [file({ isModified: false })] });
     await saveOpenFileToDisk('/repo/src/conflicted.ts');
-    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(mockSave).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -76,7 +83,7 @@ describe('saveOpenFileToDisk', () => {
       /unsupported file format/i
     );
 
-    expect(mockWriteFile).not.toHaveBeenCalled();
+    expect(mockSave).not.toHaveBeenCalled();
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(true);
   });
 
@@ -85,12 +92,12 @@ describe('saveOpenFileToDisk', () => {
 
     await saveOpenFileToDisk('/repo/src/conflicted.ts');
 
-    expect(mockWriteFile).toHaveBeenCalledWith(
+    expect(mockSave).toHaveBeenCalledWith(
       '/repo/src/conflicted.ts',
       'buffer content',
       'utf-8-bom',
       'crlf',
-      false
+      'base'
     );
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(false);
   });
@@ -99,32 +106,34 @@ describe('saveOpenFileToDisk', () => {
     useIDEStore.setState({ openFiles: [file()] });
     // First write races with a keystroke: mutate the buffer while the write is
     // in flight, so the flush must write again with the newer content.
-    mockWriteFile.mockImplementationOnce(() => {
+    mockSave.mockImplementationOnce(() => {
       useIDEStore.setState({
         openFiles: [file({ content: 'newer content', isModified: true })],
       });
-      return CancellablePromise.resolve();
+      return CancellablePromise.resolve(saved);
     });
 
     await saveOpenFileToDisk('/repo/src/conflicted.ts');
 
-    expect(mockWriteFile).toHaveBeenCalledTimes(2);
-    expect(mockWriteFile).toHaveBeenLastCalledWith(
+    expect(mockSave).toHaveBeenCalledTimes(2);
+    expect(mockSave).toHaveBeenLastCalledWith(
       '/repo/src/conflicted.ts',
       'newer content',
       'utf-8',
       'lf',
-      false
+      'saved'
     );
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(false);
   });
 
   it('rewrites a stable buffer after a later queued write', async () => {
-    let finishInitialWrite!: () => void;
+    let finishInitialWrite!: (value: typeof saved) => void;
     let markInitialWriteStarted!: () => void;
-    const initialWrite = new CancellablePromise<void>((resolve) => (finishInitialWrite = resolve));
+    const initialWrite = new CancellablePromise<typeof saved>(
+      (resolve) => (finishInitialWrite = resolve)
+    );
     const initialWriteStarted = new Promise<void>((resolve) => (markInitialWriteStarted = resolve));
-    mockWriteFile.mockImplementationOnce(() => {
+    mockSave.mockImplementationOnce(() => {
       markInitialWriteStarted();
       return initialWrite;
     });
@@ -140,14 +149,16 @@ describe('saveOpenFileToDisk', () => {
       false
     );
 
-    finishInitialWrite();
+    finishInitialWrite(saved);
     await Promise.all([flush, staleWrite]);
 
-    expect(mockWriteFile.mock.calls.map((call) => call[1])).toEqual([
-      'buffer content',
-      'stale autosave',
-      'buffer content',
-    ]);
+    expect(mockSave.mock.calls.map((call) => call[4])).toEqual(['base', 'saved']);
+    expect(mockWriteFile.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockSave.mock.invocationCallOrder[0]
+    );
+    expect(mockWriteFile.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSave.mock.invocationCallOrder[1]
+    );
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(false);
   });
 
@@ -176,23 +187,24 @@ describe('saveOpenFileToDisk', () => {
   });
 
   it('waits for a close-triggered queued save before resolving', async () => {
-    let finishInitialWrite!: () => void;
+    let finishInitialWrite!: (value: typeof saved) => void;
     let finishCloseWrite!: () => void;
     let markInitialWriteStarted!: () => void;
     let markCloseWriteStarted!: () => void;
-    const initialWrite = new CancellablePromise<void>((resolve) => (finishInitialWrite = resolve));
+    const initialWrite = new CancellablePromise<typeof saved>(
+      (resolve) => (finishInitialWrite = resolve)
+    );
     const closeWrite = new CancellablePromise<void>((resolve) => (finishCloseWrite = resolve));
     const initialWriteStarted = new Promise<void>((resolve) => (markInitialWriteStarted = resolve));
     const closeWriteStarted = new Promise<void>((resolve) => (markCloseWriteStarted = resolve));
-    mockWriteFile
-      .mockImplementationOnce(() => {
-        markInitialWriteStarted();
-        return initialWrite;
-      })
-      .mockImplementationOnce(() => {
-        markCloseWriteStarted();
-        return closeWrite;
-      });
+    mockSave.mockImplementationOnce(() => {
+      markInitialWriteStarted();
+      return initialWrite;
+    });
+    mockWriteFile.mockImplementationOnce(() => {
+      markCloseWriteStarted();
+      return closeWrite;
+    });
     useIDEStore.setState({ openFiles: [file()] });
 
     const flush = saveOpenFileToDisk('/repo/src/conflicted.ts');
@@ -209,7 +221,7 @@ describe('saveOpenFileToDisk', () => {
     let flushSettled = false;
     void flush.then(() => (flushSettled = true));
 
-    finishInitialWrite();
+    finishInitialWrite(saved);
     await closeWriteStarted;
     await Promise.resolve();
     const settledBeforeCloseWrite = flushSettled;
@@ -227,16 +239,17 @@ describe('saveOpenFileToDisk', () => {
   });
 
   it('rejects when a later close-save fails', async () => {
-    let finishInitialWrite!: () => void;
+    let finishInitialWrite!: (value: typeof saved) => void;
     let markInitialWriteStarted!: () => void;
-    const initialWrite = new CancellablePromise<void>((resolve) => (finishInitialWrite = resolve));
+    const initialWrite = new CancellablePromise<typeof saved>(
+      (resolve) => (finishInitialWrite = resolve)
+    );
     const initialWriteStarted = new Promise<void>((resolve) => (markInitialWriteStarted = resolve));
-    mockWriteFile
-      .mockImplementationOnce(() => {
-        markInitialWriteStarted();
-        return initialWrite;
-      })
-      .mockRejectedValueOnce(new Error('close-save failed'));
+    mockSave.mockImplementationOnce(() => {
+      markInitialWriteStarted();
+      return initialWrite;
+    });
+    mockWriteFile.mockRejectedValueOnce(new Error('close-save failed'));
     useIDEStore.setState({ openFiles: [file()] });
 
     const flush = saveOpenFileToDisk('/repo/src/conflicted.ts');
@@ -250,7 +263,7 @@ describe('saveOpenFileToDisk', () => {
       false
     );
     const results = Promise.allSettled([flush, closeSave]);
-    finishInitialWrite();
+    finishInitialWrite(saved);
 
     const [flushResult, closeResult] = await results;
     expect(flushResult).toMatchObject({
@@ -288,7 +301,7 @@ describe('saveOpenFileToDisk', () => {
 
   it('does not clear isModified when the write itself fails', async () => {
     useIDEStore.setState({ openFiles: [file()] });
-    mockWriteFile.mockRejectedValueOnce(new Error('disk full'));
+    mockSave.mockRejectedValueOnce(new Error('disk full'));
 
     await expect(saveOpenFileToDisk('/repo/src/conflicted.ts')).rejects.toThrow('disk full');
     expect(useIDEStore.getState().openFiles[0].isModified).toBe(true);
@@ -310,6 +323,40 @@ describe('saveOpenFileToDisk', () => {
 });
 
 describe('flushAllFileEdits', () => {
+  it('vetoes close when a queued writer changed the reviewed bytes', async () => {
+    let release!: () => void;
+    const pending = new CancellablePromise<void>((resolve) => (release = resolve));
+    mockWriteFile.mockReturnValueOnce(pending);
+    const tab = file();
+    useIDEStore.setState({ openFiles: [tab] });
+    const previous = writeFileSerialized(tab.path, 'outside', 'utf-8', 'lf');
+    jest.mocked(SaveEditorFile).mockResolvedValueOnce({
+      version: '',
+      warning: '',
+      conflict: {
+        content: 'outside',
+        version: 'new',
+        encoding: 'utf-8',
+        lineEndings: 'lf',
+        size: 7,
+        isBinary: false,
+      },
+    });
+    const flush = flushAllFileEdits();
+    await Promise.resolve();
+    expect(SaveEditorFile).not.toHaveBeenCalled();
+    release();
+    await previous;
+    await expect(flush).rejects.toThrow(/outside Firn/);
+    expect(mockWriteFile).toHaveBeenCalledTimes(1);
+    expect(SaveEditorFile).toHaveBeenCalledWith(tab.path, tab.content, 'utf-8', 'lf', 'base');
+    expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+      content: tab.content,
+      isModified: true,
+      diskConflict: { version: 'new' },
+    });
+  });
+
   it('waits for writes that were already queued', async () => {
     let finishWrite!: () => void;
     const queuedWrite = new CancellablePromise<void>((resolve) => (finishWrite = resolve));

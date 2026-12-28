@@ -6,9 +6,50 @@
 import { Create as $Create } from "@wailsio/runtime";
 
 /**
+ * EditorSaveResult carries either the bytes that prevented publication or the
+ * version of the encoded edit. A sync warning keeps the editor dirty for retry.
+ */
+export class EditorSaveResult {
+    "version": string;
+    "conflict": FileContent | null;
+    "warning": string;
+
+    /** Creates a new EditorSaveResult instance. */
+    constructor($$source: Partial<EditorSaveResult> = {}) {
+        if (!("version" in $$source)) {
+            this["version"] = "";
+        }
+        if (!("conflict" in $$source)) {
+            this["conflict"] = null;
+        }
+        if (!("warning" in $$source)) {
+            this["warning"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new EditorSaveResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): EditorSaveResult {
+        const $$createField1_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("conflict" in $$parsedSource) {
+            $$parsedSource["conflict"] = $$createField1_0($$parsedSource["conflict"]);
+        }
+        return new EditorSaveResult($$parsedSource as Partial<EditorSaveResult>);
+    }
+}
+
+/**
  * FileContent represents the result of reading a file with metadata.
  */
 export class FileContent {
+    /**
+     * Exact bytes, before decoding or newline conversion.
+     */
+    "version": string;
     "content": string;
 
     /**
@@ -25,6 +66,9 @@ export class FileContent {
 
     /** Creates a new FileContent instance. */
     constructor($$source: Partial<FileContent> = {}) {
+        if (!("version" in $$source)) {
+            this["version"] = "";
+        }
         if (!("content" in $$source)) {
             this["content"] = "";
         }
@@ -91,7 +135,7 @@ export class FileEntry {
      * Creates a new FileEntry instance from a string or object.
      */
     static createFrom($$source: any = {}): FileEntry {
-        const $$createField5_0 = $$createType1;
+        const $$createField5_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("children" in $$parsedSource) {
             $$parsedSource["children"] = $$createField5_0($$parsedSource["children"]);
@@ -101,5 +145,7 @@ export class FileEntry {
 }
 
 // Private type creation functions
-const $$createType0 = FileEntry.createFrom;
-const $$createType1 = $Create.Array($$createType0);
+const $$createType0 = FileContent.createFrom;
+const $$createType1 = $Create.Nullable($$createType0);
+const $$createType2 = FileEntry.createFrom;
+const $$createType3 = $Create.Array($$createType2);

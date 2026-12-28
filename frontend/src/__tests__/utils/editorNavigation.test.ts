@@ -23,6 +23,7 @@ const mockWriteFile = WriteFile as jest.MockedFunction<typeof WriteFile>;
 
 function createReadFileResult(content: string) {
   return {
+    version: 'opened',
     content,
     encoding: 'utf-8',
     lineEndings: 'LF',

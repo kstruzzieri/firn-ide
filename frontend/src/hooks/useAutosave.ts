@@ -1,7 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react';
-import { useIDEStore, type EditorFile } from '../stores/ideStore';
+import { useIDEStore } from '../stores/ideStore';
 import { isMac } from '../utils/platform';
-import { writeFileSerialized } from '../utils/fileWrites';
+import { EditorConflictError, saveEditorBuffer } from '../utils/fileWrites';
 
 const AUTOSAVE_DELAY = 1500;
 
@@ -21,24 +21,27 @@ export function useAutosave() {
   const saveFile = useCallback(async (fileId: string) => {
     if (savingFiles.current.has(fileId)) return;
 
-    let file = useIDEStore.getState().openFiles.find((f) => f.id === fileId);
-    if (!file?.isModified) return;
+    const file = useIDEStore.getState().openFiles.find((f) => f.id === fileId);
+    if (!file?.isModified || file.diskConflict) return;
     const fileName = file.name;
 
     savingFiles.current.add(fileId);
 
     try {
-      while (file?.isModified) {
-        const savedContent = file.content;
-        await writeFileSerialized(file.path, savedContent, file.encoding, file.lineEndings, false);
-        file = useIDEStore.getState().openFiles.find((f) => f.id === fileId);
-        if (!file || file.content === savedContent) {
-          if (file) useIDEStore.getState().setFileModified(fileId, false);
-          failureCounts.current.delete(fileId);
-          return;
-        }
-      }
+      await saveEditorBuffer(file.path);
+      failureCounts.current.delete(fileId);
+      const current = useIDEStore.getState().openFiles.find((f) => f.id === fileId);
+      if (current?.closeRequested && !current.isModified) useIDEStore.getState().closeFile(fileId);
     } catch (err) {
+      if (err instanceof EditorConflictError) {
+        failureCounts.current.delete(fileId);
+        return;
+      }
+      useIDEStore.setState((state) => ({
+        openFiles: state.openFiles.map((f) =>
+          f.id === fileId && f.closeRequested ? { ...f, closeRequested: false } : f
+        ),
+      }));
       const failures = (failureCounts.current.get(fileId) ?? 0) + 1;
       failureCounts.current.set(fileId, failures);
       if (failures === 1) {
@@ -91,45 +94,32 @@ export function useAutosave() {
     [saveFile]
   );
 
-  // Save a file directly from captured data (for files about to leave openFiles)
-  const saveFileData = useCallback(async (file: EditorFile) => {
-    if (!file.isModified) return;
-    try {
-      await writeFileSerialized(file.path, file.content, file.encoding, file.lineEndings, false);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unknown error';
-      useIDEStore.getState().showToast(`Failed to save ${file.name}: ${message}`, 'error');
-    }
-  }, []);
-
-  // Watch for content changes (isModified transitions to true)
-  // Also save dirty files that are being closed (removed from openFiles)
+  // Closing a dirty tab requests a save. Only a successful save removes it.
   useEffect(() => {
     return useIDEStore.subscribe((state, prevState) => {
       if (state.openFiles === prevState.openFiles) return;
-      // Schedule saves for newly modified files
-      state.openFiles.forEach((file) => {
-        const prevFile = prevState.openFiles.find((f) => f.id === file.id);
-        if (file.isModified && (!prevFile || !prevFile.isModified)) {
+      for (const file of state.openFiles) {
+        const prev = prevState.openFiles.find((f) => f.id === file.id);
+        if (file.closeRequested && !prev?.closeRequested) {
+          void saveFile(file.id);
+        } else if (
+          file.isModified &&
+          !file.diskConflict &&
+          (!prev?.isModified || prev.diskConflict)
+        ) {
           scheduleSave(file.id);
         }
-      });
-
-      // Save dirty files that just left openFiles (closed tab)
-      for (const prevFile of prevState.openFiles) {
-        const stillOpen = state.openFiles.some((f) => f.id === prevFile.id);
-        if (!stillOpen && prevFile.isModified) {
-          // Cancel any pending debounce timer — we'll save directly with captured content
-          const timer = debounceTimers.current.get(prevFile.id);
-          if (timer) {
-            clearTimeout(timer);
-            debounceTimers.current.delete(prevFile.id);
-          }
-          saveFileData(prevFile);
+      }
+      for (const prev of prevState.openFiles) {
+        const file = state.openFiles.find((f) => f.id === prev.id);
+        if (!file?.isModified || file.diskConflict || file.closeRequested) {
+          clearTimeout(debounceTimers.current.get(prev.id));
+          debounceTimers.current.delete(prev.id);
+          if (!file?.isModified || file.diskConflict) failureCounts.current.delete(prev.id);
         }
       }
     });
-  }, [scheduleSave, saveFileData]);
+  }, [scheduleSave, saveFile]);
 
   // Save outgoing tab on tab switch
   useEffect(() => {
@@ -179,6 +169,11 @@ export function useAutosave() {
         e.preventDefault();
         const { activeFileId } = useIDEStore.getState();
         if (activeFileId) {
+          const compare = document.getElementById(`compare-save-${activeFileId}`);
+          if (compare) {
+            compare.focus();
+            return;
+          }
           const timer = debounceTimers.current.get(activeFileId);
           if (timer) {
             clearTimeout(timer);

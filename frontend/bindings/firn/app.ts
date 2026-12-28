@@ -1018,6 +1018,15 @@ export function ReadDirectoryShallow(path: string, rootPath: string): $Cancellab
 }
 
 /**
+ * ReadEditorSnapshot rechecks a conflict decision, including a deleted file.
+ */
+export function ReadEditorSnapshot(path: string): $CancellablePromise<filesystem$0.FileContent | null> {
+    return $Call.ByID(3100363604, path).then(($result: any) => {
+        return $$createType57($result);
+    });
+}
+
+/**
  * ReadFile reads a file and returns its contents with metadata.
  * Detects encoding (UTF-8, UTF-16, Latin-1) and line endings.
  * This is exposed to the frontend via Wails bindings.
@@ -1143,6 +1152,15 @@ export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.Tu
 }
 
 /**
+ * SaveEditorFile publishes a dirty editor buffer only against reviewed bytes.
+ */
+export function SaveEditorFile(path: string, content: string, encoding: string, lineEndings: string, expectedVersion: string): $CancellablePromise<filesystem$0.EditorSaveResult> {
+    return $Call.ByID(1327389103, path, content, encoding, lineEndings, expectedVersion).then(($result: any) => {
+        return $$createType63($result);
+    });
+}
+
+/**
  * SaveGolemProfileAs duplicates the applied configuration into the user
  * profile store as a credential-scrubbed named profile (§5.3). Absent
  * expectedRevision is create-only; present is compare-and-replace against the
@@ -1153,7 +1171,7 @@ export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.Tu
  */
 export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $CancellablePromise<ai$0.GolemProfileSaveResult> {
     return $Call.ByID(354391537, req).then(($result: any) => {
-        return $$createType63($result);
+        return $$createType64($result);
     });
 }
 
@@ -1163,7 +1181,7 @@ export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $Cancel
  */
 export function SaveRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(2441820046, profile).then(($result: any) => {
-        return $$createType64($result);
+        return $$createType65($result);
     });
 }
 
@@ -1185,7 +1203,7 @@ export function SaveWorkspaceState(state: workspace$0.State): $CancellablePromis
  */
 export function SearchWorkspace(request: search$0.SearchRequest): $CancellablePromise<search$0.SearchResponse> {
     return $Call.ByID(99753730, request).then(($result: any) => {
-        return $$createType65($result);
+        return $$createType66($result);
     });
 }
 
@@ -1286,7 +1304,7 @@ export function UnpinRunProfile(id: string): $CancellablePromise<void> {
  */
 export function ValidateRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(162550721, profile).then(($result: any) => {
-        return $$createType64($result);
+        return $$createType65($result);
     });
 }
 
@@ -1380,6 +1398,7 @@ const $$createType59 = ai$0.RefreshProviderModelsResult.createFrom;
 const $$createType60 = ai$0.SettingsReloadResult.createFrom;
 const $$createType61 = ai$0.ModelCheckRunResult.createFrom;
 const $$createType62 = ai$0.TurnAdmission.createFrom;
-const $$createType63 = ai$0.GolemProfileSaveResult.createFrom;
-const $$createType64 = runprofile$0.ValidationResult.createFrom;
-const $$createType65 = search$0.SearchResponse.createFrom;
+const $$createType63 = filesystem$0.EditorSaveResult.createFrom;
+const $$createType64 = ai$0.GolemProfileSaveResult.createFrom;
+const $$createType65 = runprofile$0.ValidationResult.createFrom;
+const $$createType66 = search$0.SearchResponse.createFrom;

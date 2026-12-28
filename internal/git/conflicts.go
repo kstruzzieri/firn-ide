@@ -142,12 +142,15 @@ type ConflictState struct {
 // ConflictGuardResult reports the outcome of a guarded conflict mutation.
 // Applied=false is the ordinary "someone else changed the file" outcome and
 // mutates nothing; SourceVersion always carries the live version so the caller
-// can re-read or re-confirm. Operational failures are returned as errors
-// instead, so a caller never has to parse error text to tell a race from a
-// broken repository.
+// can re-read or re-confirm. FileVersion carries the exact-byte editor version
+// written by WriteConflictResult so an open tab can refresh its save baseline
+// without waiting for a watcher reload. Operational failures are returned as
+// errors instead, so a caller never has to parse error text to tell a race
+// from a broken repository.
 type ConflictGuardResult struct {
 	Applied       bool   `json:"applied"`
 	SourceVersion string `json:"sourceVersion"`
+	FileVersion   string `json:"fileVersion,omitempty"`
 }
 
 // conflictSignature is the cheap identity of everything the source version
@@ -531,19 +534,25 @@ func (s *Service) writeConflictResult(
 		}
 		return nil
 	}
+	var writtenVersion string
 	result, err := s.guardedConflictMutation(ctx, dir, path, expectedSourceVersion, true,
 		func(state ConflictState, _, abs string) error {
 			if state.Snapshot == nil {
 				return fmt.Errorf("cannot write %s: it has no text conflict to resolve", path)
 			}
-			return filesystem.NewFileWriter(fsys).WriteFileWithOptions(abs, content, &filesystem.WriteOptions{
+			var writeErr error
+			writtenVersion, writeErr = filesystem.NewFileWriter(fsys).WriteFileVersion(abs, content, &filesystem.WriteOptions{
 				Encoding:     encoding,
 				LineEndings:  lineEndings,
 				BeforeRename: check,
 			})
+			return writeErr
 		})
 	if staleVersion != "" {
 		return ConflictGuardResult{SourceVersion: staleVersion}, nil
+	}
+	if err == nil && result.Applied {
+		result.FileVersion = writtenVersion
 	}
 	return result, err
 }

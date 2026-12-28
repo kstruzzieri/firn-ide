@@ -1,5 +1,5 @@
-import { WriteFile } from '../wails/bindings';
-import { useIDEStore } from '../stores/ideStore';
+import { ReadEditorSnapshot, SaveEditorFile, WriteFile } from '../wails/bindings';
+import { type EditorFile, useIDEStore } from '../stores/ideStore';
 import { normalizePathForComparison, pathsReferToSameFile } from './lspUri';
 
 /** All editor and diff writes share this queue so one path is never written
@@ -119,6 +119,97 @@ export function isWritableFormat(encoding?: string, lineEndings?: string): boole
   return WRITABLE_ENCODINGS.has(encoding ?? '') && WRITABLE_LINE_ENDINGS.has(lineEndings ?? '');
 }
 
+export class EditorConflictError extends Error {
+  constructor(file: EditorFile) {
+    super(`${file.name} changed outside Firn. Review both versions before saving.`);
+  }
+}
+
+function updateTab(file: EditorFile, changes: Partial<EditorFile>) {
+  useIDEStore.setState((state) => ({
+    openFiles: state.openFiles.map((f) => (f === file ? { ...f, ...changes } : f)),
+  }));
+}
+
+// Called only while holding the path queue. Read the tab again *inside* the
+// lock, so a queued save inherits the previous write's actual encoded version.
+// Only an explicit decision may substitute the reviewed conflict version.
+async function saveBufferLocked(path: string, decision?: EditorFile, barrier?: () => boolean) {
+  for (;;) {
+    const file = openFileFor(path);
+    if (!file?.isModified) return;
+    if (decision && file !== decision) throw new Error('The draft changed. Review it again.');
+    if (file.diskConflict && !decision) throw new EditorConflictError(file);
+    if (barrier && !isWritableFormat(file.encoding, file.lineEndings)) {
+      throw new Error(`Unsupported file format: ${file.encoding}/${file.lineEndings}`);
+    }
+    const expected = decision?.diskConflict?.version ?? file.diskVersion;
+    if (!expected) throw new Error('Missing disk version. Reopen the file before saving.');
+    markFileWriteAttempt(path);
+    const saved = await SaveEditorFile(
+      file.path,
+      file.content,
+      file.encoding,
+      file.lineEndings,
+      expected
+    );
+    const current = openFileFor(path);
+    if (!current || current.diskVersion !== file.diskVersion) return;
+    if (saved.conflict) {
+      updateTab(current, { diskConflict: saved.conflict, closeRequested: false });
+      throw new EditorConflictError(current);
+    }
+    if (!saved.version) throw new Error('The save returned no file version.');
+    const queued = barrier?.() ?? false;
+    const changed = current.content !== file.content;
+    updateTab(current, {
+      diskVersion: saved.version,
+      diskConflict: undefined,
+      isModified: changed || queued || !!saved.warning,
+    });
+    if (saved.warning) throw new Error(saved.warning);
+    if (!changed || queued) return;
+    decision = undefined;
+  }
+}
+
+export function saveEditorBuffer(path: string): Promise<void> {
+  return queueFileOperation(path, () => saveBufferLocked(path), true);
+}
+
+export function resolveEditorConflict(file: EditorFile, choice: 'mine' | 'disk'): Promise<void> {
+  return queueFileOperation(
+    file.path,
+    async () => {
+      if (!file.diskConflict || openFileFor(file.path) !== file) return;
+      if (choice === 'mine') return saveBufferLocked(file.path, file);
+
+      const live = await ReadEditorSnapshot(file.path);
+      if (!live?.version) throw new Error('Cannot read the current disk version.');
+      if (openFileFor(file.path) !== file) throw new Error('The draft changed. Review it again.');
+      if (live.version !== file.diskConflict.version) {
+        updateTab(file, { diskConflict: live });
+        throw new EditorConflictError(file);
+      }
+      if (live.version === 'missing' || live.isBinary) {
+        // Taking a deletion or binary replacement explicitly closes this text tab.
+        updateTab(file, { isModified: false, diskConflict: undefined });
+        useIDEStore.getState().closeFile(file.id);
+        return;
+      }
+      updateTab(file, {
+        content: live.content,
+        encoding: live.encoding,
+        lineEndings: live.lineEndings,
+        diskVersion: live.version,
+        diskConflict: undefined,
+        isModified: false,
+      });
+    },
+    true
+  );
+}
+
 /**
  * Await a durable flush of an open editor buffer to disk. Unlike autosave
  * (debounced, hook-local) and queueWorkingTreeEdit (whose open-file branch only
@@ -139,22 +230,9 @@ export async function saveOpenFileToDisk(absPath: string): Promise<void> {
   // absent or marked clean. Snapshot callers need that write to finish first.
   await waitForFileWrites(absPath);
   for (;;) {
-    const stable = await withFileWriteLock(absPath, async (write, hasQueuedWrites) => {
-      const file = openFileFor(absPath);
-      if (!file || !file.isModified) return true;
-      if (!isWritableFormat(file.encoding, file.lineEndings)) {
-        throw new Error(`Unsupported file format: ${file.encoding}/${file.lineEndings}`);
-      }
-      const snapshot = file.content;
-      await write(snapshot, file.encoding, file.lineEndings, false);
-      const after = openFileFor(absPath);
-      // A save queued while this write was in flight must run before we can
-      // decide which buffer revision is durably last.
-      if (hasQueuedWrites()) return false;
-      if (!after) return true;
-      if (after.content !== snapshot) return false;
-      useIDEStore.getState().setFileModified(after.id, false);
-      return true;
+    const stable = await withFileWriteLock(absPath, async (_write, hasQueuedWrites) => {
+      await saveBufferLocked(absPath, undefined, hasQueuedWrites);
+      return !hasQueuedWrites();
     });
     if (stable) return;
   }
@@ -296,13 +374,12 @@ export async function flushAllFileEdits(): Promise<void> {
   const files = useIDEStore.getState().openFiles.filter((file) => file.isModified);
   const results = await Promise.allSettled(
     files.map((file) =>
-      writeFileSerialized(file.path, file.content, file.encoding, file.lineEndings, false).catch(
-        (err) => {
-          const message = err instanceof Error ? err.message : String(err);
-          useIDEStore.getState().showToast(`Failed to save ${file.name}: ${message}`, 'error');
-          throw err;
-        }
-      )
+      saveEditorBuffer(file.path).catch((err) => {
+        if (err instanceof EditorConflictError) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        useIDEStore.getState().showToast(`Failed to save ${file.name}: ${message}`, 'error');
+        throw err;
+      })
     )
   );
   const failure = results.find((result) => result.status === 'rejected');
@@ -312,4 +389,8 @@ export async function flushAllFileEdits(): Promise<void> {
   if (failure?.status === 'rejected') throw failure.reason;
   if (preexistingWriteFailure) throw preexistingWriteFailure.reason;
   if (queuedFailure) throw queuedFailure.reason;
+  // Other tabs can become dirty while a slower path is settling.
+  if (useIDEStore.getState().openFiles.some((file) => file.isModified)) {
+    return flushAllFileEdits();
+  }
 }

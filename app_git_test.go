@@ -403,6 +403,17 @@ func TestApp_GitConflictGuards_SucceedWithTheLiveVersion(t *testing.T) {
 	if string(got) != "resolved\n" {
 		t.Errorf("worktree content = %q, want the resolved result", got)
 	}
+	readAfter, err := app.ReadFile(filepath.Join(dir, "f.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if write.FileVersion != readAfter.Version {
+		t.Errorf("GitWriteConflictResult().FileVersion = %q, want %q", write.FileVersion, readAfter.Version)
+	}
+	saved, err := app.SaveEditorFile(filepath.Join(dir, "f.txt"), "resolved!\n", readAfter.Encoding, readAfter.LineEndings, write.FileVersion)
+	if err != nil || saved.Conflict != nil || saved.Version == "" {
+		t.Errorf("SaveEditorFile(after merge write) = %+v, %v, want clean save against FileVersion", saved, err)
+	}
 }
 
 func TestApp_GitConflictState_OperationalErrorStillErrors(t *testing.T) {
