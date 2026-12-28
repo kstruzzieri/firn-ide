@@ -82,6 +82,7 @@
   "LoadGolemProfile",
   "LoadRunProfiles",
   "LoadWorkspaceState",
+  "MoveRunProfile",
   "OpenFolderDialog",
   "OpenGolemWindow",
   "OpenTerminalWindow",

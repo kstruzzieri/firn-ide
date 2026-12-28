@@ -1,5 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SaveRunProfile, DeleteRunProfile, OpenFolderDialog } from '../../wails/bindings';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  MoveRunProfile,
+  SaveRunProfile,
+  DeleteRunProfile,
+  OpenFolderDialog,
+} from '../../wails/bindings';
 import type { runprofile } from '../../wails/bindings';
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, PlusIcon, XIcon } from '../icons';
 import {
@@ -17,6 +22,7 @@ import {
   relativizeWorkingDir,
   seedName,
   type EnvRow,
+  type FormState,
   type RunProfileFormValues,
 } from '../../utils/runProfileForm';
 import { commandWorkspaceMismatch, pickWorkspaceForCommand } from '../../utils/commandWorkspace';
@@ -27,7 +33,7 @@ const ALL_TAGS: ProfileTag[] = ['build', 'test', 'dev', 'lint', 'deploy'];
 const OTHER = '__other__';
 
 interface RunProfileFormProps {
-  state: { mode: 'create'; workspaceId?: string } | { mode: 'edit'; profile: RunProfile };
+  state: NonNullable<FormState>;
 }
 
 // Two adjacent steps can reference the same profile. Move a stable key with
@@ -38,7 +44,7 @@ type FormValues = Omit<RunProfileFormValues, 'steps'> & {
 
 function initialValues(state: RunProfileFormProps['state'], activeWorkspaceId: string): FormValues {
   if (state.mode === 'edit') {
-    const p = state.profile;
+    const p = state.move?.draft ?? state.profile;
     return {
       type: p.type,
       name: p.name,
@@ -77,7 +83,16 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [dirError, setDirError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const move = state.mode === 'edit' ? state.move : undefined;
+  const moving = move?.status === 'pending';
+  const incompleteMove = move?.status === 'incomplete' ? move.message : '';
+  const incompleteMoveId = useId();
+  const recovery = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (incompleteMove) recovery.current?.focus();
+  }, [incompleteMove]);
+  const [savingLocally, setSaving] = useState(false);
+  const saving = savingLocally || moving;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // Delete profile and Confirm delete replace each other in place, so each swap
@@ -112,6 +127,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const profileType: ProfileType = values.type ?? 'single';
   const isPipeline = profileType === 'compound';
   const saveAsNew = isEdit && state.profile.type !== profileType;
+  const errorMessage = formError ?? (!saveAsNew && move?.status === 'failed' ? move.message : null);
   const saveLabel = saveAsNew ? 'Save as new' : 'Save';
   const title =
     !isEdit || saveAsNew ? 'New Profile' : customizing ? 'Customize Profile' : 'Edit Profile';
@@ -276,38 +292,57 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     }
   };
 
+  const moveProfile = async (original: RunProfile, draft: RunProfile) => {
+    const { workspaceEpoch, openRunProfileForm } = useIDEStore.getState();
+    const pending = {
+      mode: 'edit' as const,
+      profile: original,
+      move: { status: 'pending' as const, draft },
+    };
+    openRunProfileForm(pending);
+    const stillEditing = () => {
+      const current = useIDEStore.getState();
+      return current.workspaceEpoch === workspaceEpoch && current.runProfileForm === pending;
+    };
+    const report = (status: 'failed' | 'incomplete', message: string) => {
+      openRunProfileForm({ mode: 'edit', profile: original, move: { status, draft, message } });
+    };
+    try {
+      const result = await MoveRunProfile(workspaceEpoch, toBinding(original), toBinding(draft));
+      if (!stillEditing()) return;
+      if (result.incomplete) {
+        report('incomplete', result.incomplete);
+      } else if (result.validation.valid) {
+        close();
+      } else {
+        const errors = result.validation.errors?.map((e) => e.message).join(' ');
+        report('failed', errors || `Could not move ${original.name}.`);
+      }
+    } catch (err) {
+      if (stillEditing()) report('failed', err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const onSave = async () => {
     if (!canSave) return;
-    setSaving(true);
     setFormError(null);
     setFieldErrors({});
 
+    const profile = buildProfileFromForm({ ...values, steps: stepIds }, state);
+    if (
+      isUserProfile &&
+      profile.id === state.profile.id &&
+      // After a refused move, even switching back must compare the
+      // original against any newer version picked up by Reload.
+      (move?.status === 'failed' ||
+        (state.profile.workspaceId ?? '') !== (profile.workspaceId ?? ''))
+    ) {
+      await moveProfile(state.profile, profile);
+      return;
+    }
+
+    setSaving(true);
     try {
-      const profile = buildProfileFromForm({ ...values, steps: stepIds }, state);
-
-      if (
-        isUserProfile &&
-        profile.id === state.profile.id &&
-        (state.profile.workspaceId ?? '') !== (profile.workspaceId ?? '')
-      ) {
-        const original = state.profile;
-        await DeleteRunProfile(original.id);
-        let result: runprofile.ValidationResult;
-        try {
-          result = await SaveRunProfile(toBinding(profile));
-        } catch (err) {
-          await SaveRunProfile(toBinding(original)).catch(() => {});
-          throw err;
-        }
-        if (!result.valid) {
-          await SaveRunProfile(toBinding(original)).catch(() => {});
-          applyBackendErrors(result);
-          return;
-        }
-        close();
-        return;
-      }
-
       const result = await SaveRunProfile(toBinding(profile));
       if (result.valid) {
         close();
@@ -335,6 +370,33 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     }
   };
 
+  // The saved copies must be reconciled on disk. A stale form must not
+  // offer to save again or delete whichever copy survives Reload.
+  if (incompleteMove) {
+    return (
+      <div className={styles.form}>
+        <div className={styles.header}>
+          <button
+            ref={recovery}
+            type="button"
+            className={styles.cancel}
+            aria-describedby={incompleteMoveId}
+            onClick={close}
+          >
+            Back to profiles
+          </button>
+        </div>
+        <div className={styles.body}>
+          {/* The panel's persistent status region announces this move.
+              Keep the detailed cause readable without a second alert. */}
+          <div id={incompleteMoveId} className={styles.formError}>
+            {incompleteMove}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const multiWorkspace = workspaces.length > 1;
   const variantCount = state.mode === 'edit' ? (state.profile.envVariants?.length ?? 0) : 0;
   const mismatchWarning = !isPipeline
@@ -347,11 +409,17 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   return (
     <div className={styles.form}>
       <div className={styles.header}>
-        <button type="button" className={styles.back} onClick={close} aria-label="Back to profiles">
+        <button
+          type="button"
+          className={styles.back}
+          disabled={moving}
+          onClick={close}
+          aria-label="Back to profiles"
+        >
           <ChevronLeftIcon aria-hidden="true" />
         </button>
         <span className={styles.title}>{title}</span>
-        <button type="button" className={styles.cancel} onClick={close}>
+        <button type="button" className={styles.cancel} disabled={moving} onClick={close}>
           Cancel
         </button>
         <button
@@ -367,277 +435,286 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
       </div>
 
       <div className={styles.body}>
-        {formError && <div className={styles.formError}>{formError}</div>}
-
-        {!customizing && (
-          <div className={styles.group}>
-            <span className={styles.label}>Profile type</span>
-            <div className={styles.kindToggle} role="group" aria-label="Profile type">
-              <button
-                type="button"
-                className={styles.kindBtn}
-                aria-pressed={!isPipeline}
-                onClick={() => patch({ type: 'single' })}
-              >
-                Single
-              </button>
-              <button
-                type="button"
-                className={styles.kindBtn}
-                aria-pressed={isPipeline}
-                onClick={() => patch({ type: 'compound' })}
-              >
-                Pipeline
-              </button>
-            </div>
+        {errorMessage && (
+          <div className={styles.formError} role="alert">
+            {errorMessage}
           </div>
         )}
 
-        {!isEdit && !isPipeline && (
-          <label className={styles.group}>
-            <span className={styles.label}>Start from</span>
-            <select
-              className={`${styles.input} ${styles.select}`}
-              defaultValue=""
-              onChange={(e) => onPickStartFrom(e.target.value)}
-              aria-label="Start from detected command"
-            >
-              <option value="" disabled>
-                Choose a detected command…
-              </option>
-              {detectedOptions.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} — {p.command}
-                </option>
-              ))}
-              <option value={OTHER}>Other — enter manually…</option>
-            </select>
-          </label>
-        )}
-
-        {(!isEdit || isUserProfile) && multiWorkspace && (
-          <label className={styles.group}>
-            <span className={styles.label}>Workspace</span>
-            <select
-              className={`${styles.input} ${styles.select}`}
-              value={values.workspaceId}
-              onChange={(e) => {
-                setWorkspaceTouched(true);
-                patch({ workspaceId: e.target.value });
-              }}
-              aria-label="Workspace"
-            >
-              {workspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-
-        {/* Always mounted so VoiceOver announces toolchain warnings as changes. */}
-        <div role="status">
-          {saveAsNew && (
-            <div className={styles.warning}>
-              Changing type creates a new profile. The original profile and its runs stay unchanged.
+        <fieldset className={styles.fields} disabled={moving}>
+          {!customizing && (
+            <div className={styles.group}>
+              <span className={styles.label}>Profile type</span>
+              <div className={styles.kindToggle} role="group" aria-label="Profile type">
+                <button
+                  type="button"
+                  className={styles.kindBtn}
+                  aria-pressed={!isPipeline}
+                  onClick={() => patch({ type: 'single' })}
+                >
+                  Single
+                </button>
+                <button
+                  type="button"
+                  className={styles.kindBtn}
+                  aria-pressed={isPipeline}
+                  onClick={() => patch({ type: 'compound' })}
+                >
+                  Pipeline
+                </button>
+              </div>
             </div>
           )}
-          {mismatchWarning && <div className={styles.warning}>{mismatchWarning}</div>}
-          {stepWarning && <div className={styles.warning}>{stepWarning}</div>}
-        </div>
 
-        <label className={styles.group}>
-          <span className={`${styles.label} ${styles.required}`}>Name</span>
-          <input
-            className={styles.input}
-            value={values.name}
-            placeholder={isPipeline ? 'e.g. Pre-Push Check' : undefined}
-            onChange={(e) => patch({ name: e.target.value })}
-            aria-label="Name"
-          />
-          {fieldErrors.name && <span className={styles.fieldError}>{fieldErrors.name}</span>}
-        </label>
-
-        {isPipeline ? (
-          <div className={styles.group}>
-            <span className={`${styles.label} ${styles.required}`}>Pipeline steps</span>
-            <div className={styles.pipeSteps}>
-              {stepIds.length === 0 ? (
-                <div className={styles.pipeEmpty}>Add steps below to run in sequence.</div>
-              ) : (
-                values.steps.map(({ id: sid, key }, idx) => {
-                  const sp = singleProfiles.get(sid);
-                  return (
-                    <div key={key} className={styles.pipeStepItem}>
-                      <span className={styles.pipeIdx}>{idx + 1}.</span>
-                      <span className={styles.pipeStepName}>{sp ? sp.name : sid}</span>
-                      <span className={styles.pipeStepCtrls}>
-                        <button
-                          type="button"
-                          className={styles.stepCtrlBtn}
-                          data-move-step
-                          onClick={(e) => moveStep(idx, -1, e.currentTarget)}
-                          disabled={idx === 0}
-                          aria-label={`Move step ${idx + 1} up`}
-                        >
-                          <ChevronUpIcon aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.stepCtrlBtn}
-                          data-move-step
-                          onClick={(e) => moveStep(idx, 1, e.currentTarget)}
-                          disabled={idx === stepIds.length - 1}
-                          aria-label={`Move step ${idx + 1} down`}
-                        >
-                          <ChevronDownIcon aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.stepCtrlBtn}
-                          onClick={() => removeStep(idx)}
-                          aria-label={`Remove step ${idx + 1}`}
-                        >
-                          <XIcon aria-hidden="true" />
-                        </button>
-                      </span>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-            {availableSteps.length > 0 && (
+          {!isEdit && !isPipeline && (
+            <label className={styles.group}>
+              <span className={styles.label}>Start from</span>
               <select
                 className={`${styles.input} ${styles.select}`}
-                value=""
-                onChange={(e) => addStep(e.target.value)}
-                aria-label="Add pipeline step"
+                defaultValue=""
+                onChange={(e) => onPickStartFrom(e.target.value)}
+                aria-label="Start from detected command"
               >
-                <option value="">+ Add step from workspace profiles…</option>
-                {availableSteps.map((p) => (
+                <option value="" disabled>
+                  Choose a detected command…
+                </option>
+                {detectedOptions.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name}
-                    {p.workspaceName ? ` (${p.workspaceName})` : ''}
+                    {p.name} — {p.command}
+                  </option>
+                ))}
+                <option value={OTHER}>Other — enter manually…</option>
+              </select>
+            </label>
+          )}
+
+          {(!isEdit || isUserProfile) && multiWorkspace && (
+            <label className={styles.group}>
+              <span className={styles.label}>Workspace</span>
+              <select
+                className={`${styles.input} ${styles.select}`}
+                value={values.workspaceId}
+                onChange={(e) => {
+                  setWorkspaceTouched(true);
+                  patch({ workspaceId: e.target.value });
+                }}
+                aria-label="Workspace"
+              >
+                {workspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
                   </option>
                 ))}
               </select>
-            )}
-            {!stepWarning && fieldErrors.steps && (
-              <span className={styles.fieldError}>{fieldErrors.steps}</span>
-            )}
-          </div>
-        ) : (
-          <>
-            <label className={styles.group}>
-              <span className={`${styles.label} ${styles.required}`}>Command</span>
-              <input
-                className={`${styles.input} ${styles.mono}`}
-                value={values.command}
-                {...IDENTIFIER_INPUT_PROPS}
-                onChange={(e) => onCommandChange(e.target.value)}
-                aria-label="Command"
-              />
-              {fieldErrors.command && (
-                <span className={styles.fieldError}>{fieldErrors.command}</span>
-              )}
             </label>
+          )}
 
+          {/* Always mounted so VoiceOver announces toolchain warnings as changes. */}
+          <div role="status">
+            {saveAsNew && (
+              <div className={styles.warning}>
+                Changing type creates a new profile. The original profile and its runs stay
+                unchanged.
+              </div>
+            )}
+            {mismatchWarning && <div className={styles.warning}>{mismatchWarning}</div>}
+            {stepWarning && <div className={styles.warning}>{stepWarning}</div>}
+          </div>
+
+          <label className={styles.group}>
+            <span className={`${styles.label} ${styles.required}`}>Name</span>
+            <input
+              className={styles.input}
+              value={values.name}
+              placeholder={isPipeline ? 'e.g. Pre-Push Check' : undefined}
+              onChange={(e) => patch({ name: e.target.value })}
+              aria-label="Name"
+            />
+            {fieldErrors.name && <span className={styles.fieldError}>{fieldErrors.name}</span>}
+          </label>
+
+          {isPipeline ? (
             <div className={styles.group}>
-              <span className={styles.label}>Working directory</span>
-              <div className={styles.dirRow}>
+              <span className={`${styles.label} ${styles.required}`}>Pipeline steps</span>
+              <div className={styles.pipeSteps}>
+                {stepIds.length === 0 ? (
+                  <div className={styles.pipeEmpty}>Add steps below to run in sequence.</div>
+                ) : (
+                  values.steps.map(({ id: sid, key }, idx) => {
+                    const sp = singleProfiles.get(sid);
+                    return (
+                      <div key={key} className={styles.pipeStepItem}>
+                        <span className={styles.pipeIdx}>{idx + 1}.</span>
+                        <span className={styles.pipeStepName}>{sp ? sp.name : sid}</span>
+                        <span className={styles.pipeStepCtrls}>
+                          <button
+                            type="button"
+                            className={styles.stepCtrlBtn}
+                            data-move-step
+                            onClick={(e) => moveStep(idx, -1, e.currentTarget)}
+                            disabled={idx === 0}
+                            aria-label={`Move step ${idx + 1} up`}
+                          >
+                            <ChevronUpIcon aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.stepCtrlBtn}
+                            data-move-step
+                            onClick={(e) => moveStep(idx, 1, e.currentTarget)}
+                            disabled={idx === stepIds.length - 1}
+                            aria-label={`Move step ${idx + 1} down`}
+                          >
+                            <ChevronDownIcon aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.stepCtrlBtn}
+                            onClick={() => removeStep(idx)}
+                            aria-label={`Remove step ${idx + 1}`}
+                          >
+                            <XIcon aria-hidden="true" />
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              {availableSteps.length > 0 && (
+                <select
+                  className={`${styles.input} ${styles.select}`}
+                  value=""
+                  onChange={(e) => addStep(e.target.value)}
+                  aria-label="Add pipeline step"
+                >
+                  <option value="">+ Add step from workspace profiles…</option>
+                  {availableSteps.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {p.workspaceName ? ` (${p.workspaceName})` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!stepWarning && fieldErrors.steps && (
+                <span className={styles.fieldError}>{fieldErrors.steps}</span>
+              )}
+            </div>
+          ) : (
+            <>
+              <label className={styles.group}>
+                <span className={`${styles.label} ${styles.required}`}>Command</span>
                 <input
                   className={`${styles.input} ${styles.mono}`}
-                  value={values.workingDir}
+                  value={values.command}
                   {...IDENTIFIER_INPUT_PROPS}
-                  placeholder="workspace folder"
-                  onChange={(e) => patch({ workingDir: e.target.value })}
-                  aria-label="Working directory"
+                  onChange={(e) => onCommandChange(e.target.value)}
+                  aria-label="Command"
                 />
-                <button
-                  type="button"
-                  className={styles.browse}
-                  onClick={onBrowse}
-                  aria-label="Browse"
-                >
-                  Browse…
-                </button>
-              </div>
-              {dirError && <span className={styles.fieldError}>{dirError}</span>}
-            </div>
+                {fieldErrors.command && (
+                  <span className={styles.fieldError}>{fieldErrors.command}</span>
+                )}
+              </label>
 
-            <div className={styles.group}>
-              <span className={styles.label}>Environment variables</span>
-              {values.envRows.map((row, i) => (
-                <div className={styles.envRow} key={i}>
+              <div className={styles.group}>
+                <span className={styles.label}>Working directory</span>
+                <div className={styles.dirRow}>
                   <input
                     className={`${styles.input} ${styles.mono}`}
-                    value={row.key}
+                    value={values.workingDir}
                     {...IDENTIFIER_INPUT_PROPS}
-                    placeholder="KEY"
-                    aria-label={`Env key ${i + 1}`}
-                    onChange={(e) => updateEnvRow(i, { ...row, key: e.target.value })}
-                  />
-                  <span className={styles.eq}>=</span>
-                  <input
-                    className={`${styles.input} ${styles.mono}`}
-                    value={row.value}
-                    {...IDENTIFIER_INPUT_PROPS}
-                    placeholder="value"
-                    aria-label={`Env value ${i + 1}`}
-                    onChange={(e) => updateEnvRow(i, { ...row, value: e.target.value })}
+                    placeholder="workspace folder"
+                    onChange={(e) => patch({ workingDir: e.target.value })}
+                    aria-label="Working directory"
                   />
                   <button
                     type="button"
-                    className={styles.removeRow}
-                    onClick={() => removeEnvRow(i)}
-                    aria-label={`Remove env row ${i + 1}`}
+                    className={styles.browse}
+                    onClick={onBrowse}
+                    aria-label="Browse"
                   >
-                    <XIcon aria-hidden="true" />
+                    Browse…
                   </button>
                 </div>
-              ))}
-              {dupKeys.length > 0 && (
-                <span className={styles.fieldError}>Duplicate env key: {dupKeys.join(', ')}</span>
-              )}
-              <button type="button" className={styles.addRow} onClick={addEnvRow}>
-                <PlusIcon aria-hidden="true" />
-                <span>Add variable</span>
-              </button>
-            </div>
+                {dirError && <span className={styles.fieldError}>{dirError}</span>}
+              </div>
 
+              <div className={styles.group}>
+                <span className={styles.label}>Environment variables</span>
+                {values.envRows.map((row, i) => (
+                  <div className={styles.envRow} key={i}>
+                    <input
+                      className={`${styles.input} ${styles.mono}`}
+                      value={row.key}
+                      {...IDENTIFIER_INPUT_PROPS}
+                      placeholder="KEY"
+                      aria-label={`Env key ${i + 1}`}
+                      onChange={(e) => updateEnvRow(i, { ...row, key: e.target.value })}
+                    />
+                    <span className={styles.eq}>=</span>
+                    <input
+                      className={`${styles.input} ${styles.mono}`}
+                      value={row.value}
+                      {...IDENTIFIER_INPUT_PROPS}
+                      placeholder="value"
+                      aria-label={`Env value ${i + 1}`}
+                      onChange={(e) => updateEnvRow(i, { ...row, value: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className={styles.removeRow}
+                      onClick={() => removeEnvRow(i)}
+                      aria-label={`Remove env row ${i + 1}`}
+                    >
+                      <XIcon aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+                {dupKeys.length > 0 && (
+                  <span className={styles.fieldError}>Duplicate env key: {dupKeys.join(', ')}</span>
+                )}
+                <button type="button" className={styles.addRow} onClick={addEnvRow}>
+                  <PlusIcon aria-hidden="true" />
+                  <span>Add variable</span>
+                </button>
+              </div>
+
+              <div className={styles.group}>
+                <span className={styles.label}>Env file</span>
+                <input
+                  className={`${styles.input} ${styles.mono}`}
+                  value={values.envFile}
+                  {...IDENTIFIER_INPUT_PROPS}
+                  placeholder=".env.local"
+                  onChange={(e) => patch({ envFile: e.target.value })}
+                  aria-label="Env file"
+                />
+                <span className={styles.hint}>Relative to the working directory.</span>
+              </div>
+            </>
+          )}
+
+          {values.tags.length > 0 && (
             <div className={styles.group}>
-              <span className={styles.label}>Env file</span>
-              <input
-                className={`${styles.input} ${styles.mono}`}
-                value={values.envFile}
-                {...IDENTIFIER_INPUT_PROPS}
-                placeholder=".env.local"
-                onChange={(e) => patch({ envFile: e.target.value })}
-                aria-label="Env file"
-              />
-              <span className={styles.hint}>Relative to the working directory.</span>
+              <span className={styles.label}>Tags</span>
+              <div className={styles.tags}>
+                {ALL_TAGS.filter((t) => values.tags.includes(t)).map((t) => (
+                  <span key={t} className={styles.tag}>
+                    {t}
+                  </span>
+                ))}
+              </div>
             </div>
-          </>
-        )}
-
-        {values.tags.length > 0 && (
-          <div className={styles.group}>
-            <span className={styles.label}>Tags</span>
-            <div className={styles.tags}>
-              {ALL_TAGS.filter((t) => values.tags.includes(t)).map((t) => (
-                <span key={t} className={styles.tag}>
-                  {t}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
+          )}
+        </fieldset>
       </div>
 
       {!saveAsNew && (isUserProfile || variantCount > 0) && (
         <div className={styles.deleteRow} ref={deleteRow}>
+          {/* ID-only deletion needs a fresh edit after a move refusal. */}
           {isUserProfile &&
+            !move &&
             (confirmingDelete ? (
               <>
                 <button

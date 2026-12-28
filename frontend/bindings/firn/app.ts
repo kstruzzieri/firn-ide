@@ -903,6 +903,16 @@ export function LoadWorkspaceState(workspacePath: string): $CancellablePromise<w
 }
 
 /**
+ * MoveRunProfile publishes one final snapshot, including any recovery notice.
+ * An edit submitted by a previous project must never mutate this one.
+ */
+export function MoveRunProfile(epoch: number, original: runprofile$0.RunProfile, edited: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.MoveResult> {
+    return $Call.ByID(4062739946, epoch, original, edited).then(($result: any) => {
+        return $$createType52($result);
+    });
+}
+
+/**
  * OpenFolderDialog opens a native folder picker dialog.
  * Returns the selected folder path, or empty string if cancelled.
  * This is exposed to the frontend via Wails bindings.
@@ -941,7 +951,7 @@ export function PinRunProfile(id: string): $CancellablePromise<void> {
 
 export function PlanGolemModelCheck(req: ai$0.ModelCheckRequest): $CancellablePromise<ai$0.ModelCheckPlanResult> {
     return $Call.ByID(2003086225, req).then(($result: any) => {
-        return $$createType52($result);
+        return $$createType53($result);
     });
 }
 
@@ -992,7 +1002,7 @@ export function ProbeGolemSandbox(retry: boolean): $CancellablePromise<string> {
  */
 export function ReadDirectory(path: string): $CancellablePromise<filesystem$0.FileEntry[]> {
     return $Call.ByID(3882613584, path).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType55($result);
     });
 }
 
@@ -1003,7 +1013,7 @@ export function ReadDirectory(path: string): $CancellablePromise<filesystem$0.Fi
  */
 export function ReadDirectoryShallow(path: string, rootPath: string): $CancellablePromise<filesystem$0.FileEntry[]> {
     return $Call.ByID(1781218628, path, rootPath).then(($result: any) => {
-        return $$createType54($result);
+        return $$createType55($result);
     });
 }
 
@@ -1014,7 +1024,7 @@ export function ReadDirectoryShallow(path: string, rootPath: string): $Cancellab
  */
 export function ReadFile(path: string): $CancellablePromise<filesystem$0.FileContent | null> {
     return $Call.ByID(1160596971, path).then(($result: any) => {
-        return $$createType56($result);
+        return $$createType57($result);
     });
 }
 
@@ -1023,7 +1033,7 @@ export function ReadFile(path: string): $CancellablePromise<filesystem$0.FileCon
  */
 export function ReadGolemListingPage(req: ai$0.ListingPageRequest): $CancellablePromise<ai$0.ListingPageResult> {
     return $Call.ByID(3674315698, req).then(($result: any) => {
-        return $$createType57($result);
+        return $$createType58($result);
     });
 }
 
@@ -1032,7 +1042,7 @@ export function ReadGolemListingPage(req: ai$0.ListingPageRequest): $Cancellable
  */
 export function RefreshGolemProviderModels(req: ai$0.RefreshProviderModelsRequest): $CancellablePromise<ai$0.RefreshProviderModelsResult> {
     return $Call.ByID(1923939659, req).then(($result: any) => {
-        return $$createType58($result);
+        return $$createType59($result);
     });
 }
 
@@ -1044,7 +1054,7 @@ export function RefreshGolemProviderModels(req: ai$0.RefreshProviderModelsReques
  */
 export function ReloadGolemSettings(): $CancellablePromise<ai$0.SettingsReloadResult> {
     return $Call.ByID(1366669581).then(($result: any) => {
-        return $$createType59($result);
+        return $$createType60($result);
     });
 }
 
@@ -1116,7 +1126,7 @@ export function RetryGolemCredentials(provider: string): $CancellablePromise<ai$
 
 export function RunGolemModelCheck(req: string): $CancellablePromise<ai$0.ModelCheckRunResult> {
     return $Call.ByID(2878728601, req).then(($result: any) => {
-        return $$createType60($result);
+        return $$createType61($result);
     });
 }
 
@@ -1128,7 +1138,7 @@ export function RunGolemModelCheck(req: string): $CancellablePromise<ai$0.ModelC
  */
 export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.TurnAdmission> {
     return $Call.ByID(2592072505, req).then(($result: any) => {
-        return $$createType61($result);
+        return $$createType62($result);
     });
 }
 
@@ -1143,7 +1153,7 @@ export function RunGolemTurn(req: ai$0.TurnRequest): $CancellablePromise<ai$0.Tu
  */
 export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $CancellablePromise<ai$0.GolemProfileSaveResult> {
     return $Call.ByID(354391537, req).then(($result: any) => {
-        return $$createType62($result);
+        return $$createType63($result);
     });
 }
 
@@ -1153,7 +1163,7 @@ export function SaveGolemProfileAs(req: ai$0.SaveGolemProfileAsRequest): $Cancel
  */
 export function SaveRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(2441820046, profile).then(($result: any) => {
-        return $$createType63($result);
+        return $$createType64($result);
     });
 }
 
@@ -1175,7 +1185,7 @@ export function SaveWorkspaceState(state: workspace$0.State): $CancellablePromis
  */
 export function SearchWorkspace(request: search$0.SearchRequest): $CancellablePromise<search$0.SearchResponse> {
     return $Call.ByID(99753730, request).then(($result: any) => {
-        return $$createType64($result);
+        return $$createType65($result);
     });
 }
 
@@ -1276,7 +1286,7 @@ export function UnpinRunProfile(id: string): $CancellablePromise<void> {
  */
 export function ValidateRunProfile(profile: runprofile$0.RunProfile): $CancellablePromise<runprofile$0.ValidationResult> {
     return $Call.ByID(162550721, profile).then(($result: any) => {
-        return $$createType63($result);
+        return $$createType64($result);
     });
 }
 
@@ -1359,16 +1369,17 @@ const $$createType48 = $Create.Array($$createType47);
 const $$createType49 = ai$0.GolemProfileLoadResult.createFrom;
 const $$createType50 = workspace$0.State.createFrom;
 const $$createType51 = $Create.Nullable($$createType50);
-const $$createType52 = ai$0.ModelCheckPlanResult.createFrom;
-const $$createType53 = filesystem$0.FileEntry.createFrom;
-const $$createType54 = $Create.Array($$createType53);
-const $$createType55 = filesystem$0.FileContent.createFrom;
-const $$createType56 = $Create.Nullable($$createType55);
-const $$createType57 = ai$0.ListingPageResult.createFrom;
-const $$createType58 = ai$0.RefreshProviderModelsResult.createFrom;
-const $$createType59 = ai$0.SettingsReloadResult.createFrom;
-const $$createType60 = ai$0.ModelCheckRunResult.createFrom;
-const $$createType61 = ai$0.TurnAdmission.createFrom;
-const $$createType62 = ai$0.GolemProfileSaveResult.createFrom;
-const $$createType63 = runprofile$0.ValidationResult.createFrom;
-const $$createType64 = search$0.SearchResponse.createFrom;
+const $$createType52 = runprofile$0.MoveResult.createFrom;
+const $$createType53 = ai$0.ModelCheckPlanResult.createFrom;
+const $$createType54 = filesystem$0.FileEntry.createFrom;
+const $$createType55 = $Create.Array($$createType54);
+const $$createType56 = filesystem$0.FileContent.createFrom;
+const $$createType57 = $Create.Nullable($$createType56);
+const $$createType58 = ai$0.ListingPageResult.createFrom;
+const $$createType59 = ai$0.RefreshProviderModelsResult.createFrom;
+const $$createType60 = ai$0.SettingsReloadResult.createFrom;
+const $$createType61 = ai$0.ModelCheckRunResult.createFrom;
+const $$createType62 = ai$0.TurnAdmission.createFrom;
+const $$createType63 = ai$0.GolemProfileSaveResult.createFrom;
+const $$createType64 = runprofile$0.ValidationResult.createFrom;
+const $$createType65 = search$0.SearchResponse.createFrom;

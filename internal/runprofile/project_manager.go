@@ -32,14 +32,18 @@ type ProjectRunProfileManager struct {
 	repoRoot string
 	fs       filesystem.FileSystem
 
-	mu          sync.RWMutex
-	units       map[string]*storeUnit             // keyed by relDir
-	order       []string                          // relDirs in display order
-	defs        []workspace.WorkspaceDef          // the last Load's workspaces, in detection order
-	rootID      string                            // the typed root's ID since the first Load that found one; "" before
-	ownerRelDir map[string]string                 // workspaceId -> relDir
-	ownerDefs   map[string]workspace.WorkspaceDef // workspaceId -> def
-	warnings    []string                          // non-fatal store issues from the last Load; detector issues are read live (panelWarningsLocked, warningsLocked)
+	mu                    sync.RWMutex
+	units                 map[string]*storeUnit             // keyed by relDir
+	order                 []string                          // relDirs in display order
+	defs                  []workspace.WorkspaceDef          // the last Load's workspaces, in detection order
+	rootID                string                            // the typed root's ID since the first Load that found one; "" before
+	ownerRelDir           map[string]string                 // workspaceId -> relDir
+	ownerDefs             map[string]workspace.WorkspaceDef // workspaceId -> def
+	conflicts             map[string]bool                   // conflicting IDs have no safe ID-only action until resolved
+	moveConflicts         map[string]bool                   // IDs blocked by an incomplete move until Load
+	unreconciledConflicts map[string]bool                   // previously conflicted IDs kept blocked while a store failed to Load
+	conflictWarnings      []string                          // live conflict notices derived from saved/detected/unreconciled state
+	warnings              []string                          // non-fatal store issues from the last Load; detector issues are read live (panelWarningsLocked, warningsLocked)
 }
 
 // NewProjectManager creates a coordinator rooted at the opened repo.
@@ -73,6 +77,7 @@ func (m *ProjectRunProfileManager) Load() error {
 	ownerRelDir := map[string]string{}
 	ownerDefs := map[string]workspace.WorkspaceDef{}
 	var warnings []string
+	hasLoadErr := false
 
 	// Repo-root owner: the typed root-marker def if present, else project.
 	rootOwner := workspace.WorkspaceDef{ID: "project", Name: "Project", RelDir: ""}
@@ -109,6 +114,9 @@ func (m *ProjectRunProfileManager) Load() error {
 		}
 	}
 
+	validByDir := make(map[string]map[string]bool, len(targetOwner))
+	savedOwners := make(map[string]*storeUnit)
+
 	for relDir, owner := range targetOwner {
 		root := m.repoRoot
 		if relDir != "" {
@@ -126,6 +134,7 @@ func (m *ProjectRunProfileManager) Load() error {
 		if err != nil {
 			// Degrade, don't fail the whole repo: keep the unit so its detected
 			// profiles still surface, and record why its saved profiles are gone.
+			hasLoadErr = true
 			warnings = append(warnings, fmt.Sprintf("workspace %q: saved run profiles could not be loaded and changes to them will not be saved (%v); %s", owner.Name, err, loadRemedy(err)))
 		}
 		warnings = append(warnings, store.Warnings...)
@@ -135,22 +144,7 @@ func (m *ProjectRunProfileManager) Load() error {
 		det.openedRoot = m.repoRoot
 		detected := det.DetectAll()
 
-		// Drop profileState entries whose profile no longer exists (saved or
-		// detected), so recency for deleted profiles does not accumulate.
-		// Adopted entries are preserved through temporary branch churn.
-		valid := make(map[string]bool, len(saved)+len(detected))
-		for _, p := range saved {
-			valid[p.ID] = true
-		}
-		for _, p := range detected {
-			valid[p.ID] = true
-		}
-		// An unsafe path is latched in the store and reported from PathRefusals.
-		if err := store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) {
-			warnings = append(warnings, fmt.Sprintf("workspace %q: could not prune stale profile state: %v", owner.Name, err))
-		}
-
-		units[relDir] = &storeUnit{
+		u := &storeUnit{
 			relDir:    relDir,
 			ownerID:   owner.ID,
 			ownerName: owner.Name,
@@ -158,7 +152,21 @@ func (m *ProjectRunProfileManager) Load() error {
 			detector:  det,
 			detected:  detected,
 		}
+		units[relDir] = u
 		order = append(order, relDir)
+		valid := make(map[string]bool, len(saved)+len(detected))
+		for _, p := range saved {
+			valid[p.ID] = true
+			if _, exists := savedOwners[p.ID]; exists {
+				savedOwners[p.ID] = nil // ambiguous until the user resolves the copies
+			} else {
+				savedOwners[p.ID] = u
+			}
+		}
+		for _, p := range detected {
+			valid[p.ID] = true
+		}
+		validByDir[relDir] = valid
 	}
 
 	// Repo root first, then subdir relDirs ascending — deterministic regardless
@@ -173,7 +181,16 @@ func (m *ProjectRunProfileManager) Load() error {
 		return order[i] < order[j]
 	})
 
+	// An unreadable store may own a timestamp left behind in another unit.
+	// Wait for a complete view before transferring or pruning those times.
+	if !hasLoadErr {
+		for _, dir := range order {
+			warnings = append(warnings, units[dir].reconcileRecency(validByDir[dir], savedOwners)...)
+		}
+	}
+
 	m.mu.Lock()
+	prevConflicts := m.conflicts
 	m.units = units
 	m.order = order
 	m.ownerRelDir = ownerRelDir
@@ -181,8 +198,57 @@ func (m *ProjectRunProfileManager) Load() error {
 	m.defs = defs
 	m.rootID = rootID
 	m.warnings = warnings
+	m.moveConflicts = make(map[string]bool)
+	m.unreconciledConflicts = nil
+	if hasLoadErr && len(prevConflicts) > 0 {
+		// Keep every previously conflicted ID blocked across consecutive
+		// incomplete loads until every store reads cleanly.
+		m.unreconciledConflicts = make(map[string]bool, len(prevConflicts))
+		for id := range prevConflicts {
+			m.unreconciledConflicts[id] = true
+		}
+	}
+	m.recomputeConflictsLocked()
 	m.mu.Unlock()
 	return nil
+}
+
+// A completed move clears adoption in the source. An adopted entry belongs to
+// its own workspace, and detected IDs cannot move between files.
+func canTransferRecency(id string, st ProfileUIState) bool {
+	return st.LastRunAt > 0 && !st.Adopted && !looksLikeDetectedID(id)
+}
+
+// reconcileRecency retries a failed move transfer before pruning the old store.
+// A round trip can leave an older, nonzero timestamp in the current owner.
+func (u *storeUnit) reconcileRecency(valid map[string]bool, savedOwners map[string]*storeUnit) []string {
+	var warnings []string
+	for id, st := range u.store.GetState() {
+		if valid[id] || !canTransferRecency(id, st) {
+			continue
+		}
+		owner, saved := savedOwners[id]
+		if !saved {
+			continue
+		}
+		if owner == nil {
+			valid[id] = true
+			continue
+		}
+		if st.LastRunAt <= owner.store.lastRunAt(id) {
+			continue
+		}
+		if err := owner.store.RecordRun(id, st.LastRunAt); err != nil {
+			valid[id] = true
+			warnings = append(warnings, fmt.Sprintf("Could not transfer the last-run time for %q to %s. Choose Reload to retry. %v",
+				id, filepath.Join(owner.relDir, recencyFileName), err))
+		}
+	}
+	// An unsafe path is latched in the store and reported from PathRefusals.
+	if err := u.store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) {
+		warnings = append(warnings, fmt.Sprintf("workspace %q: could not prune stale profile state: %v", u.ownerName, err))
+	}
+	return warnings
 }
 
 // Workspaces returns the last load's definitions without rebuilding all profiles.
@@ -241,6 +307,7 @@ func (m *ProjectRunProfileManager) warningsLocked() []string {
 // write).
 func (m *ProjectRunProfileManager) storeWarningsLocked() []string {
 	out := append([]string{}, m.warnings...)
+	out = append(out, m.conflictWarnings...)
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		if u == nil {
@@ -287,10 +354,16 @@ func (m *ProjectRunProfileManager) combineUnitLocked(u *storeUnit) ([]RunProfile
 
 	out := make([]RunProfile, 0, len(saved)+len(u.detected))
 	for _, p := range saved {
+		if m.conflicts[p.ID] {
+			continue
+		}
 		savedIDs[p.ID] = p.Type
 		out = append(out, m.normalizeOwner(p, u))
 	}
 	for _, d := range u.detected {
+		if m.conflicts[d.ID] {
+			continue
+		}
 		if savedType, ok := savedIDs[d.ID]; ok {
 			if savedType == d.Type {
 				pinned = append(pinned, d.ID)
@@ -354,6 +427,9 @@ func (m *ProjectRunProfileManager) unitAndOwnerForWorkspaceLocked(workspaceID st
 // (searching saved then detected across units). The saved lookup uses
 // Store.Contains to avoid deep-copying every unit's profile list.
 func (m *ProjectRunProfileManager) unitForProfileIDLocked(id string) *storeUnit {
+	if m.conflicts[id] {
+		return nil
+	}
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		if u.store.Contains(id) {
@@ -394,11 +470,11 @@ func (m *ProjectRunProfileManager) ValidateProfile(p RunProfile) ValidationResul
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	_, _, result := m.validateProfileLocked(p)
+	_, _, result := m.validateProfileLocked(p, nil)
 	return result
 }
 
-func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile) (*storeUnit, workspace.WorkspaceDef, ValidationResult) {
+func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile, source *storeUnit) (*storeUnit, workspace.WorkspaceDef, ValidationResult) {
 	result := Validate(p)
 	if !result.Valid {
 		return nil, workspace.WorkspaceDef{}, result
@@ -410,7 +486,12 @@ func (m *ProjectRunProfileManager) validateProfileLocked(p RunProfile) (*storeUn
 			{Field: "workspaceId", Message: fmt.Sprintf("unknown workspace: %q", p.WorkspaceID)},
 		}}
 	}
-	if m.profileIDExistsOutsideUnitLocked(p.ID, unit) {
+	// A move may reuse the ID only in its verified source. This still
+	// rejects a collision in the destination or any third workspace.
+	if source == nil {
+		source = unit
+	}
+	if m.conflicts[p.ID] || m.profileIDExistsOutsideUnitLocked(p.ID, source) {
 		return nil, owner, ValidationResult{Errors: []ValidationError{
 			{Field: "id", Message: fmt.Sprintf("profile id already exists in another workspace: %s", p.ID)},
 		}}
@@ -434,23 +515,23 @@ func (m *ProjectRunProfileManager) SaveProfile(p RunProfile) (ValidationResult, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	unit, owner, result := m.validateProfileLocked(p)
+	unit, owner, result := m.validateProfileLocked(p, nil)
 	if !result.Valid {
 		return result, nil
 	}
 
+	return result, unit.store.Save(profileForOwner(p, owner))
+}
+
+func profileForOwner(p RunProfile, owner workspace.WorkspaceDef) RunProfile {
 	p.Source = ProfileSourceUser
 	p.WorkspaceID = owner.ID
 	p.WorkspaceName = owner.Name
 	p.WorkspaceRelDir = owner.RelDir
-	if p.WorkingDir == "" && unit.relDir != "" {
-		p.WorkingDir = unit.relDir
+	if p.WorkingDir == "" && owner.RelDir != "" {
+		p.WorkingDir = owner.RelDir
 	}
-
-	if err := unit.store.Save(p); err != nil {
-		return result, err
-	}
-	return result, nil
+	return p
 }
 
 // DeleteProfile removes a saved profile, routing by the profile's owning unit.
@@ -468,10 +549,16 @@ func (m *ProjectRunProfileManager) DeleteProfile(id string) error {
 func (m *ProjectRunProfileManager) PinProfile(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.conflicts[id] {
+		return fmt.Errorf("cannot pin a profile with conflicting copies: %s", id)
+	}
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		for i := range u.detected {
 			if u.detected[i].ID == id {
+				if m.profileIDExistsOutsideUnitLocked(id, u) {
+					return fmt.Errorf("cannot pin a profile whose ID exists in another workspace: %s", id)
+				}
 				return u.store.Pin(u.detected[i])
 			}
 		}
@@ -493,6 +580,10 @@ func (m *ProjectRunProfileManager) UnpinProfile(id string) error {
 	// A manifest edit can precede its debounced watcher event. Check the owning
 	// workspace on disk under the lock, even when the menu still shows Unpin.
 	unit.detected = unit.detector.DetectAll()
+	m.recomputeConflictsLocked()
+	if m.conflicts[id] {
+		return fmt.Errorf("cannot unpin a profile with conflicting copies: %s", id)
+	}
 	_, pinned := m.combineUnitLocked(unit)
 	if !slices.Contains(pinned, id) {
 		return fmt.Errorf("cannot unpin %q: %w", id, ErrUnpinUnavailable)
@@ -545,11 +636,19 @@ func (m *ProjectRunProfileManager) SetActiveVariant(id string, variant string) e
 func (m *ProjectRunProfileManager) ReDetect() []RunProfile {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var detected []RunProfile
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		u.detected = u.detector.DetectAll()
-		detected = append(detected, u.detected...)
+	}
+	m.recomputeConflictsLocked()
+	var detected []RunProfile
+	for _, relDir := range m.order {
+		u := m.units[relDir]
+		for _, d := range u.detected {
+			if !m.conflicts[d.ID] {
+				detected = append(detected, d)
+			}
+		}
 	}
 	if detected == nil {
 		detected = []RunProfile{}
@@ -597,6 +696,7 @@ func (m *ProjectRunProfileManager) HandleFileChange(path string) bool {
 		return false
 	}
 	unit.detected = unit.detector.DetectAll()
+	m.recomputeConflictsLocked()
 	return true
 }
 
@@ -636,16 +736,35 @@ func (m *ProjectRunProfileManager) Snapshot() RunProfilesSnapshot {
 	var merged []RunProfile
 	var pinned []string
 	state := map[string]ProfileUIState{}
+	owners := make(map[string]*storeUnit)
 	for _, relDir := range m.order {
 		u := m.units[relDir]
 		profiles, ids := m.combineUnitLocked(u)
 		merged = append(merged, profiles...)
 		pinned = append(pinned, ids...)
+		for _, p := range profiles {
+			owners[p.ID] = u
+		}
+	}
+	// Adoption belongs to the workspace. A moved command's newest timestamp
+	// may still be in its previous store while a transfer is pending.
+	for _, relDir := range m.order {
+		u := m.units[relDir]
 		if u == nil {
 			continue
 		}
-		for k, v := range u.store.GetState() {
-			state[k] = v
+		for id, st := range u.store.GetState() {
+			if m.conflicts[id] {
+				continue
+			}
+			if owner := owners[id]; owner != nil && owner != u {
+				if !canTransferRecency(id, st) {
+					continue
+				}
+				st.Adopted = state[id].Adopted
+			}
+			st.LastRunAt = max(st.LastRunAt, state[id].LastRunAt)
+			state[id] = st
 		}
 	}
 	if merged == nil {

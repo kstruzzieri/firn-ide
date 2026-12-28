@@ -44,6 +44,36 @@ export class EnvVariant {
 export type EnvVariants = EnvVariant[];
 
 /**
+ * MoveResult distinguishes a rejected edit from a published copy whose
+ * source could not be removed. Only a complete move returns Valid.
+ */
+export class MoveResult {
+    "validation": ValidationResult;
+    "incomplete"?: string;
+
+    /** Creates a new MoveResult instance. */
+    constructor($$source: Partial<MoveResult> = {}) {
+        if (!("validation" in $$source)) {
+            this["validation"] = (new ValidationResult());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new MoveResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): MoveResult {
+        const $$createField0_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("validation" in $$parsedSource) {
+            $$parsedSource["validation"] = $$createField0_0($$parsedSource["validation"]);
+        }
+        return new MoveResult($$parsedSource as Partial<MoveResult>);
+    }
+}
+
+/**
  * ProfileSource distinguishes user-created profiles from auto-detected ones.
  */
 export enum ProfileSource {
@@ -202,10 +232,10 @@ export class RunProfile {
      * Creates a new RunProfile instance from a string or object.
      */
     static createFrom($$source: any = {}): RunProfile {
-        const $$createField6_0 = $$createType0;
-        const $$createField8_0 = $$createType1;
-        const $$createField10_0 = $$createType4;
-        const $$createField11_0 = $$createType5;
+        const $$createField6_0 = $$createType1;
+        const $$createField8_0 = $$createType2;
+        const $$createField10_0 = $$createType5;
+        const $$createField11_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("env" in $$parsedSource) {
             $$parsedSource["env"] = $$createField6_0($$parsedSource["env"]);
@@ -280,11 +310,11 @@ export class RunProfilesSnapshot {
      * Creates a new RunProfilesSnapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): RunProfilesSnapshot {
-        const $$createField0_0 = $$createType5;
-        const $$createField1_0 = $$createType7;
-        const $$createField2_0 = $$createType9;
-        const $$createField4_0 = $$createType11;
-        const $$createField5_0 = $$createType5;
+        const $$createField0_0 = $$createType6;
+        const $$createField1_0 = $$createType8;
+        const $$createField2_0 = $$createType10;
+        const $$createField4_0 = $$createType12;
+        const $$createField5_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("pinnedProfileIds" in $$parsedSource) {
             $$parsedSource["pinnedProfileIds"] = $$createField0_0($$parsedSource["pinnedProfileIds"]);
@@ -384,7 +414,7 @@ export class RunStatus {
      * Creates a new RunStatus instance from a string or object.
      */
     static createFrom($$source: any = {}): RunStatus {
-        const $$createField6_0 = $$createType12;
+        const $$createField6_0 = $$createType13;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("owner" in $$parsedSource) {
             $$parsedSource["owner"] = $$createField6_0($$parsedSource["owner"]);
@@ -444,7 +474,7 @@ export class ValidationResult {
      * Creates a new ValidationResult instance from a string or object.
      */
     static createFrom($$source: any = {}): ValidationResult {
-        const $$createField1_0 = $$createType14;
+        const $$createField1_0 = $$createType15;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("errors" in $$parsedSource) {
             $$parsedSource["errors"] = $$createField1_0($$parsedSource["errors"]);
@@ -454,23 +484,24 @@ export class ValidationResult {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Map($Create.Any, $Create.Any);
-var $$createType1 = (function $$initCreateType1(...args: any[]): any {
-    if ($$createType1 === $$initCreateType1) {
-        $$createType1 = $$createType3;
+const $$createType0 = ValidationResult.createFrom;
+const $$createType1 = $Create.Map($Create.Any, $Create.Any);
+var $$createType2 = (function $$initCreateType2(...args: any[]): any {
+    if ($$createType2 === $$initCreateType2) {
+        $$createType2 = $$createType4;
     }
-    return $$createType1(...args);
+    return $$createType2(...args);
 });
-const $$createType2 = EnvVariant.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = $Create.Array($Create.Any);
+const $$createType3 = EnvVariant.createFrom;
+const $$createType4 = $Create.Array($$createType3);
 const $$createType5 = $Create.Array($Create.Any);
-const $$createType6 = RunProfile.createFrom;
-const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = ProfileUIState.createFrom;
-const $$createType9 = $Create.Map($Create.Any, $$createType8);
-const $$createType10 = workspace$0.WorkspaceDef.createFrom;
-const $$createType11 = $Create.Array($$createType10);
-const $$createType12 = RunOwner.createFrom;
-const $$createType13 = ValidationError.createFrom;
-const $$createType14 = $Create.Array($$createType13);
+const $$createType6 = $Create.Array($Create.Any);
+const $$createType7 = RunProfile.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = ProfileUIState.createFrom;
+const $$createType10 = $Create.Map($Create.Any, $$createType9);
+const $$createType11 = workspace$0.WorkspaceDef.createFrom;
+const $$createType12 = $Create.Array($$createType11);
+const $$createType13 = RunOwner.createFrom;
+const $$createType14 = ValidationError.createFrom;
+const $$createType15 = $Create.Array($$createType14);

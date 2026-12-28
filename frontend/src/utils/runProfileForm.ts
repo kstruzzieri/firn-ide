@@ -20,7 +20,16 @@ export interface RunProfileFormValues {
 export type FormState =
   | null
   | { mode: 'create'; workspaceId?: string }
-  | { mode: 'edit'; profile: RunProfile };
+  | {
+      mode: 'edit';
+      profile: RunProfile;
+      // The panel can unmount mid-request. Keep the draft and its outcome
+      // with the open edit so a remount cannot restore stale Save/Delete.
+      move?: { draft: RunProfile } & (
+        | { status: 'pending' }
+        | { status: 'failed' | 'incomplete'; message: string }
+      );
+    };
 
 /** Seed a descriptive name: "<Workspace> — <command>", or the bare name for
  *  repo-root / workspace-less profiles. */
