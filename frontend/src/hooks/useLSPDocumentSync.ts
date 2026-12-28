@@ -26,7 +26,7 @@ interface LSPReconnectPayload {
  * Responsibilities:
  * - Send didOpen when a file is first opened (not on duplicate tab opens)
  * - Send debounced didChange (150ms) when file content changes
- * - Send didSave after autosave completes
+ * - Send didSave after autosave completes or a clean reload changes the text
  * - Send didClose when the last tab for a file is closed or workspace switches
  * - Point the backend at the opened folder before any of its files are opened
  *
@@ -130,8 +130,9 @@ export function useLSPDocumentSync() {
           sendDidChange(file.path, file.content);
         }
 
-        // isModified went true→false = save completed
-        if (prevFile.isModified && !file.isModified) {
+        // A clean reload also changes the document on disk. didSave flushes
+        // the new text first, without treating it as an unsaved user edit.
+        if (!file.isModified && (prevFile.isModified || file.content !== prevFile.content)) {
           sendDidSave(file.path, file.content);
         }
       }

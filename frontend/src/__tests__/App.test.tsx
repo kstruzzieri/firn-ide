@@ -727,15 +727,145 @@ describe('App Component', () => {
     const fireOnMain = async (isModified: boolean, type: FileEvent['type']) =>
       (await openMain(isModified))(type);
 
-    const deferredRead = () => {
+    const deferredRead = (metadata = { encoding: 'utf-8', lineEndings: 'lf', version: 'read' }) => {
       let resolve!: (content: string) => void;
       const promise = new Promise<string>((r) => (resolve = r)).then((content) => ({
         content,
-        encoding: 'utf-8',
-        lineEndings: 'LF',
+        ...metadata,
       }));
       return { promise, resolve };
     };
+
+    it.each(['modified', 'created'] as const)(
+      'publishes one clean snapshot on %s and saves the next edit in its format',
+      async (type) => {
+        const fire = await openMain(false);
+        const original = useIDEStore.getState().openFiles[0];
+        const read = {
+          content: 'hi\r\n',
+          encoding: 'utf-16le',
+          lineEndings: 'crlf',
+          version: 'replacement',
+        };
+        mockReadFile.mockResolvedValueOnce(read);
+        const snapshots: (typeof original)[] = [];
+        const unsubscribe = useIDEStore.subscribe((state, prev) => {
+          if (state.openFiles !== prev.openFiles) snapshots.push(state.openFiles[0]);
+        });
+        await fire(type);
+        unsubscribe();
+        expect(snapshots).toEqual([
+          {
+            ...original,
+            content: read.content,
+            encoding: read.encoding,
+            lineEndings: read.lineEndings,
+            diskVersion: read.version,
+          },
+        ]);
+        expect(useIDEStore.getState().activeFileId).toBe(original.id);
+        await act(async () => jest.advanceTimersByTimeAsync(1600));
+        expect(mockSaveEditorFile).not.toHaveBeenCalled();
+
+        mockSaveEditorFile.mockResolvedValueOnce({ version: 'saved' });
+        act(() => useIDEStore.getState().updateFileContent(original.id, 'hi!\n'));
+        await act(async () => jest.advanceTimersByTimeAsync(1600));
+        expect(mockSaveEditorFile).toHaveBeenCalledWith(
+          original.path,
+          'hi!\n',
+          'utf-16le',
+          'crlf',
+          read.version
+        );
+      }
+    );
+
+    const binary = {
+      content: 'ab\0ÿ\n',
+      encoding: 'latin-1',
+      lineEndings: 'none',
+      isBinary: true,
+      version: 'binary',
+    };
+
+    it.each(['modified', 'created'] as const)(
+      'closes a clean binary replacement on %s with an alert and no writes',
+      async (type) => {
+        mockReadFile.mockResolvedValueOnce(binary);
+        await fireOnMain(false, type);
+        expect(useIDEStore.getState().openFiles).toHaveLength(0);
+        expect(useIDEStore.getState().activeFileId).toBeNull();
+        expect(
+          screen.getByText(/closed main\.py.*binary/i).closest('[role="alert"]')
+        ).toBeVisible();
+        expect(mockDidChange).not.toHaveBeenCalled();
+        fireEvent.blur(window);
+        fireEvent.keyDown(window, { key: 's', ctrlKey: true, metaKey: true });
+        await act(async () => jest.advanceTimersByTimeAsync(2000));
+        await fileWrites.flushAllFileEdits();
+        expect(mockSaveEditorFile).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([null, { content: 'unversioned', version: '' }, new Error('read denied')])(
+      'reports a failed reload and retains the entire previous snapshot (%p)',
+      async (failure) => {
+        const fire = await openMain(false);
+        const before = useIDEStore.getState().openFiles[0];
+        if (failure instanceof Error) mockReadFile.mockRejectedValueOnce(failure);
+        else mockReadFile.mockResolvedValueOnce(failure);
+        await fire('modified');
+        expect(useIDEStore.getState().openFiles[0]).toBe(before);
+        expect(screen.getByText(/failed to reload main\.py/i)).toBeVisible();
+        expect(mockSaveEditorFile).not.toHaveBeenCalled();
+      }
+    );
+
+    it('adopts a format-only replacement even when the decoded text is identical', async () => {
+      const fire = await openMain(false);
+      const original = useIDEStore.getState().openFiles[0];
+      mockReadFile.mockResolvedValueOnce({
+        content: original.content,
+        encoding: 'utf-16le',
+        lineEndings: 'lf',
+        version: 'bom',
+      });
+      await fire('created');
+      expect(useIDEStore.getState().openFiles[0]).toEqual({
+        ...original,
+        encoding: 'utf-16le',
+        lineEndings: 'lf',
+        diskVersion: 'bom',
+      });
+      expect(mockDidChange).not.toHaveBeenCalled();
+    });
+
+    it('ignores a binary result after closing and reopening the same path', async () => {
+      const read = deferredRead(binary);
+      mockReadFile.mockReturnValueOnce(read.promise);
+      await fireOnMain(false, 'modified');
+      const reopened = { ...useIDEStore.getState().openFiles[0] };
+      act(() => {
+        useIDEStore.getState().closeFile(reopened.id);
+        useIDEStore.getState().openFile(reopened);
+      });
+      const previousNotice = useIDEStore.getState().toast;
+      await act(async () => read.resolve(binary.content));
+      expect(useIDEStore.getState().openFiles[0]).toBe(reopened);
+      expect(useIDEStore.getState().toast).toBe(previousNotice);
+    });
+
+    it('does not apply a superseded binary read when the newest read fails', async () => {
+      const read = deferredRead(binary);
+      const fire = await openMain(false);
+      const original = useIDEStore.getState().openFiles[0];
+      mockReadFile.mockReturnValueOnce(read.promise).mockRejectedValueOnce(new Error('denied'));
+      await fire('created');
+      await fire('modified');
+      await act(async () => read.resolve(binary.content));
+      expect(useIDEStore.getState().openFiles[0]).toBe(original);
+      expect(screen.getByText(/failed to reload main\.py.*denied/i)).toBeVisible();
+    });
 
     it('ignores both an older read and the watcher echo of a completed save', async () => {
       const earlier = deferredRead();
@@ -759,14 +889,14 @@ describe('App Component', () => {
 
     it('keeps the newest contents when two reloads finish out of order', async () => {
       const first = deferredRead();
-      const second = deferredRead();
+      const second = deferredRead({ encoding: 'latin-1', lineEndings: 'crlf', version: 'newest' });
       mockReadFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
 
       const fire = await openMain(false);
       await fire('created');
       await fire('modified');
       await act(async () => {
-        second.resolve('newest\n');
+        second.resolve('café\r\n');
         await second.promise;
       });
       await act(async () => {
@@ -774,13 +904,17 @@ describe('App Component', () => {
         await first.promise;
       });
 
-      expect(useIDEStore.getState().openFiles[0]).toEqual(
-        expect.objectContaining({ content: 'newest\n', isModified: false })
-      );
+      expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+        content: 'café\r\n',
+        encoding: 'latin-1',
+        lineEndings: 'crlf',
+        diskVersion: 'newest',
+        isModified: false,
+      });
     });
 
-    it('keeps edits typed while a reload is in flight', async () => {
-      const read = deferredRead();
+    it.each(['text', 'binary'])('keeps edits typed during a %s reload', async (kind) => {
+      const read = deferredRead(kind === 'binary' ? binary : undefined);
       mockReadFile.mockReturnValueOnce(read.promise);
 
       await fireOnMain(false, 'created');
@@ -788,7 +922,7 @@ describe('App Component', () => {
         useIDEStore.getState().updateFileContent('/test/workspace/main.py', 'typed\n');
       });
       await act(async () => {
-        read.resolve('1\n2\n3\n');
+        read.resolve(kind === 'binary' ? binary.content : '1\n2\n3\n');
         await read.promise;
       });
 
@@ -799,6 +933,7 @@ describe('App Component', () => {
 
     it('reloads an unmodified tab on a created event and still refreshes its folder', async () => {
       mockReadFile.mockResolvedValueOnce({
+        version: 'created',
         content: '1\n2\n3\n',
         encoding: 'utf-8',
         lineEndings: 'LF',

@@ -34,7 +34,7 @@ import { useConflictProjectionSync } from './hooks/useProblemsProjection';
 import { useWorkspace, useIDEStore, useSidebarView, useActiveAccent } from './stores/ideStore';
 import { useGolemStore } from './stores/golemStore';
 import { confirmMergeLeave, useGitStore } from './stores/gitStore';
-import { ReadFile } from './wails/bindings';
+import { reloadCleanEditorFile } from './utils/editorFile';
 import type { FileEvent } from './types/watcher';
 import { getDirectoryPath, pathsReferToSameFile } from './utils/lspUri';
 import { isDirListingShown } from './utils/treeVisibility';
@@ -189,30 +189,10 @@ function App() {
         const tickets = reloadTicketRef.current;
         const ticket = ++tickets.next;
         tickets.latest.set(event.path, ticket);
-        ReadFile(event.path)
-          .then((result) => {
-            if (tickets.latest.get(event.path) !== ticket) return;
-            if (result === null) {
-              throw new Error(`ReadFile returned no content for ${event.path}`);
-            }
-            const state = useIDEStore.getState();
-            const file = state.openFiles.find((f) => f.path === event.path);
-            // An intervening save or reopen can leave a clean but newer tab.
-            if (
-              file === openFile &&
-              !file.isModified &&
-              (!file.diskVersion || file.diskVersion !== result.version)
-            ) {
-              state.updateFileContent(file.id, result.content);
-              state.setFileModified(file.id, false, result.version);
-            }
-          })
-          .catch((err) => {
-            console.error(`Failed to reload ${event.path}:`, err);
-          })
-          .finally(() => {
-            if (tickets.latest.get(event.path) === ticket) tickets.latest.delete(event.path);
-          });
+        const isLatest = () => tickets.latest.get(event.path) === ticket;
+        void reloadCleanEditorFile(openFile, isLatest).finally(() => {
+          if (isLatest()) tickets.latest.delete(event.path);
+        });
       }
 
       if (
