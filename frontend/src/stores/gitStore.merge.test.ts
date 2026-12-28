@@ -217,6 +217,7 @@ beforeEach(() => {
     CancellablePromise.resolve({
       applied: true,
       sourceVersion: 'v1:after-write',
+      fileVersion: 'written-bytes',
     } as git.ConflictGuardResult)
   );
   mockGuardedStage.mockImplementation(() =>

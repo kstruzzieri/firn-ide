@@ -45,7 +45,11 @@ func (r *FileReader) editorSnapshot(data []byte, version string) *FileContent {
 	if version == missingVersion {
 		return &FileContent{Version: missingVersion}
 	}
-	return r.DecodeBytes(data)
+	snap := r.DecodeBytes(data)
+	if snap.IsBinary {
+		snap.Content = ""
+	}
+	return snap
 }
 
 func (r *FileReader) ReadEditorSnapshot(path string) (*FileContent, error) {

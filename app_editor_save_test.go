@@ -70,4 +70,8 @@ func TestAppEditorVersion(t *testing.T) {
 	if got := save(deleted.Conflict.Version); got.Conflict == nil || got.Conflict.Version == deleted.Conflict.Version {
 		t.Errorf("SaveEditorFile(empty replacement) = %+v, want new conflict", got)
 	}
+	write("\x00binary")
+	if got := save(deleted.Conflict.Version); got.Conflict == nil || !got.Conflict.IsBinary || got.Conflict.Content != "" {
+		t.Errorf("SaveEditorFile(binary replacement) = %+v, want binary conflict without content", got)
+	}
 }

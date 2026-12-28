@@ -48,7 +48,8 @@ function SaveConflictNotice({
       if (error instanceof EditorConflictError) {
         compare.current?.focus();
       } else {
-        useIDEStore.getState().showToast(String(error), 'error');
+        const message = error instanceof Error ? error.message : String(error);
+        useIDEStore.getState().showToast(message, 'error');
       }
     } finally {
       setBusy(false);

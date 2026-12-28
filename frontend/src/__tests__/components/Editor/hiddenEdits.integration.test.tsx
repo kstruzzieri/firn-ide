@@ -35,7 +35,9 @@ jest.mock('../../../wails/bindings', () => ({
   lsp: { TextDocumentContentChangeEvent: jest.fn((change) => change) },
   SaveEditorFile: jest.fn().mockResolvedValue({ version: 'written' }),
   GitConflictState: jest.fn(),
-  GitWriteConflictResult: jest.fn().mockResolvedValue({ applied: true, sourceVersion: 'written' }),
+  GitWriteConflictResult: jest
+    .fn()
+    .mockResolvedValue({ applied: true, sourceVersion: 'written', fileVersion: 'merged-bytes' }),
   GitStageConflictResult: jest.fn().mockResolvedValue({ applied: true }),
   GitStatus: jest.fn().mockResolvedValue({ isRepo: true, repoRoot: '/w', files: [] }),
 }));
@@ -565,7 +567,7 @@ it('refuses both exits during Write & stage and protects the result after a vers
   expect(GitStageConflictResult).not.toHaveBeenCalled();
 });
 
-it('a merge completion updates the hidden buffer and LSP without a second write', async () => {
+it('a merge completion updates the hidden buffer, diskVersion and LSP without a second write', async () => {
   const view = await hideFile(conflict);
   const content = 'const n = 3;\n';
   await openMerge();
@@ -579,4 +581,27 @@ it('a merge completion updates the hidden buffer and LSP without a second write'
     ['/w', 'a.ts', 'initial', content, 'utf-8', 'lf'],
   ]);
   expect(SaveEditorFile).not.toHaveBeenCalled();
+  expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+    content,
+    isModified: false,
+    diskVersion: 'merged-bytes',
+  });
+
+  // A follow-up edit before any watcher reload saves against the merge bytes
+  // rather than tripping a false outside-edit conflict on the stale version.
+  const followUp = 'const n = 4;\n';
+  await act(async () => {
+    useIDEStore.getState().updateFileContent(path, followUp);
+    jest.advanceTimersByTime(1600);
+    await Promise.resolve();
+  });
+  expect(jest.mocked(SaveEditorFile).mock.calls).toEqual([
+    [path, followUp, 'utf-8', 'lf', 'merged-bytes'],
+  ]);
+  expect(useIDEStore.getState().openFiles[0]).toMatchObject({
+    content: followUp,
+    isModified: false,
+    diskVersion: 'written',
+    diskConflict: undefined,
+  });
 });

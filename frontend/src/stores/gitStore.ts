@@ -2165,7 +2165,7 @@ async function finalizeMergeSession(
         if (after) {
           const ide = useIDEStore.getState();
           ide.updateFileContent(after.id, result);
-          ide.setFileModified(after.id, false);
+          ide.setFileModified(after.id, false, written.fileVersion || undefined);
         }
 
         // Rebase the live session so a retry after a failed stage can
