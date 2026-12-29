@@ -165,7 +165,7 @@ func (s *Service) IntentToAdd(ctx context.Context, dir string, paths []string) e
 	if err := validateRepoRelPaths(paths); err != nil {
 		return err
 	}
-	_, err := s.runAtRoot(ctx, dir, append([]string{"add", "--intent-to-add", "--"}, paths...)...)
+	_, err := s.runAtRoot(ctx, dir, append([]string{literalPathspecs, "add", "--intent-to-add", "--"}, paths...)...)
 	return err
 }
 
@@ -176,10 +176,10 @@ func (s *Service) Unstage(ctx context.Context, dir string, paths []string) error
 		return err
 	}
 	if _, err := s.run(ctx, dir, "rev-parse", "--verify", "HEAD"); err != nil {
-		_, err := s.runAtRoot(ctx, dir, append([]string{"rm", "--cached", "-r", "--"}, paths...)...)
+		_, err := s.runAtRoot(ctx, dir, append([]string{literalPathspecs, "rm", "--cached", "-r", "--"}, paths...)...)
 		return err
 	}
-	_, err := s.runAtRoot(ctx, dir, append([]string{"restore", "--staged", "--"}, paths...)...)
+	_, err := s.runAtRoot(ctx, dir, append([]string{literalPathspecs, "restore", "--staged", "--"}, paths...)...)
 	return err
 }
 

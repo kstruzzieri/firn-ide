@@ -48,7 +48,7 @@ func (s *Service) FileHunks(ctx context.Context, dir, path string, staged bool) 
 		return FileHunks{}, err
 	}
 	args := []string{
-		"diff",
+		literalPathspecs, "diff",
 		"--no-color",
 		"--no-ext-diff",
 		"--no-textconv",
