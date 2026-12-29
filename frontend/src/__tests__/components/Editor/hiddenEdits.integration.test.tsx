@@ -213,6 +213,26 @@ it('returns focus to the surviving tab after binary replacement and allows a val
   });
 });
 
+it('restores focus after binary replacement when activeElement becomes null', async () => {
+  const view = await hideFile(initial);
+  act(() => useIDEStore.getState().setActiveFile(path));
+  act(() => view.focus());
+  expect(view.contentDOM).toHaveFocus();
+  const file = useIDEStore.getState().openFiles.find((f) => f.id === path)!;
+  jest.mocked(ReadFile).mockResolvedValueOnce(binary);
+  await act(async () => reloadCleanEditorFile(file, () => true));
+  const tab = screen.getByRole('tab', { name: 'other.md' });
+  const focusSpy = jest.spyOn(tab, 'focus');
+  const activeSpy = jest.spyOn(document, 'activeElement', 'get').mockReturnValue(null);
+  try {
+    await act(async () => jest.advanceTimersByTimeAsync(50));
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    activeSpy.mockRestore();
+    focusSpy.mockRestore();
+  }
+});
+
 async function openMerge({ sides = false } = {}) {
   jest.mocked(GitConflictState).mockResolvedValue({
     sourceVersion: 'initial',

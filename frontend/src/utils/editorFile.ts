@@ -49,10 +49,11 @@ function closeBinaryReplacement(file: EditorFile) {
   // Restore only focus lost with the removed tab. Never focus another text
   // buffer while the user may still be typing into the one that closed.
   requestAnimationFrame(() => {
+    const active = document.activeElement;
     if (
       ticket !== currentEditorTicket() ||
       focused?.isConnected ||
-      document.activeElement !== document.body
+      (active && active !== document.body)
     )
       return;
     const tab = document.querySelector<HTMLElement>(
