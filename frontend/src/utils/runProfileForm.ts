@@ -17,12 +17,27 @@ export interface RunProfileFormValues {
   steps?: string[];
 }
 
+export type PendingFormRequest =
+  | { status: 'pending'; kind: 'save' | 'delete' }
+  | { status: 'failed'; message?: string; fieldErrors?: Record<string, string> };
+
 export type FormState =
   | null
-  | { mode: 'create'; workspaceId?: string }
+  | {
+      mode: 'create';
+      workspaceId?: string;
+      // Keep raw fields across panel remounts while a save is in flight.
+      draft?: RunProfileFormValues;
+      request?: PendingFormRequest;
+    }
   | {
       mode: 'edit';
       profile: RunProfile;
+      // Keep raw fields (including incomplete env rows) across panel remounts.
+      draft?: RunProfileFormValues;
+      // The panel can unmount mid-request. Keep pending save/delete state and
+      // outcomes with the open form so remounts preserve completion ownership.
+      request?: PendingFormRequest;
       // The panel can unmount mid-request. Keep the draft and its outcome
       // with the open edit so a remount cannot restore stale Save/Delete.
       move?: { draft: RunProfile } & (
@@ -30,6 +45,54 @@ export type FormState =
         | { status: 'failed' | 'incomplete'; message: string }
       );
     };
+
+export function formValuesEqual(a: RunProfileFormValues, b: RunProfileFormValues): boolean {
+  const aSteps = a.steps ?? [];
+  const bSteps = b.steps ?? [];
+  return (
+    (a.type ?? 'single') === (b.type ?? 'single') &&
+    a.name === b.name &&
+    a.command === b.command &&
+    a.workingDir === b.workingDir &&
+    a.envFile === b.envFile &&
+    a.workspaceId === b.workspaceId &&
+    a.tags.length === b.tags.length &&
+    a.tags.every((t, i) => t === b.tags[i]) &&
+    aSteps.length === bSteps.length &&
+    aSteps.every((s, i) => s === bSteps[i]) &&
+    a.envRows.length === b.envRows.length &&
+    a.envRows.every((r, i) => r.key === b.envRows[i]?.key && r.value === b.envRows[i]?.value)
+  );
+}
+
+// Match the original owner, never the draft's proposed move destination.
+export function findEditedProfile(profiles: RunProfile[], original: RunProfile) {
+  return profiles.find(
+    (p) =>
+      p.id === original.id &&
+      p.workspaceId === original.workspaceId &&
+      p.workspaceRelDir === original.workspaceRelDir &&
+      p.source === original.source
+  );
+}
+
+// Compare the normalized snapshot, including fields the editor cannot display.
+// Ignore UI-only pin availability and object key order, but keep step and variant order.
+export function sameProfileVersion(a: RunProfile, b: RunProfile | undefined): boolean {
+  if (!b) return false;
+  if (a === b) return true;
+  const version = (profile: RunProfile) =>
+    JSON.stringify({ ...profile, canUnpin: undefined }, (_, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]])
+          )
+        : value
+    );
+  return version(a) === version(b);
+}
 
 /** Seed a descriptive name: "<Workspace> — <command>", or the bare name for
  *  repo-root / workspace-less profiles. */

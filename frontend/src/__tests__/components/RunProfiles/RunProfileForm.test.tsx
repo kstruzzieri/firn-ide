@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'fs';
@@ -201,6 +202,7 @@ it('flags duplicate env keys and disables Save', () => {
 
 it('shows Delete when editing a user profile, hides it when customizing detected', () => {
   const user: RunProfile = { ...detected, id: 'u1', source: 'user' };
+  useIDEStore.setState({ runProfiles: [user, detected] });
   const { rerender } = render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
   expect(screen.getByRole('button', { name: /delete profile/i })).toBeInTheDocument();
 
@@ -211,6 +213,7 @@ it('shows Delete when editing a user profile, hides it when customizing detected
 it('deletes a user profile after confirm and closes', async () => {
   (DeleteRunProfile as jest.Mock).mockResolvedValue(undefined);
   const user: RunProfile = { ...detected, id: 'u1', source: 'user' };
+  useIDEStore.setState({ runProfiles: [user, detected] });
   useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
   render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
   fireEvent.click(screen.getByRole('button', { name: /delete profile/i }));
@@ -291,6 +294,7 @@ function StoredForm() {
 
 function editAndMove() {
   const user: RunProfile = { ...detected, id: 'u1', source: 'user', workingDir: 'frontend' };
+  useIDEStore.setState({ runProfiles: [user, detected, rootDetected] });
   const form = { mode: 'edit' as const, profile: user };
   useIDEStore.getState().openRunProfileForm(form);
   const view = render(<StoredForm />);
@@ -418,10 +422,21 @@ it('hides a prior move failure alert when switching to Save as new', async () =>
   expect(screen.queryByRole('button', { name: /Delete profile/ })).toBeNull();
 });
 
-it('still checks the original if the workspace is changed back after a refused move and Reload', async () => {
+it('still checks the original when returning to the source after a refused move', async () => {
   mockMoveRunProfile
     .mockRejectedValueOnce(new Error('Changed on disk'))
     .mockRejectedValueOnce(new Error('Reopen the saved profile'));
+  editAndMove();
+  await screen.findByText('Changed on disk');
+  fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'frontend' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(SaveRunProfile).not.toHaveBeenCalled();
+  expect(await screen.findByText('Reopen the saved profile')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Delete profile/ })).toBeNull();
+});
+
+it('blocks a second move even after switching back when Reload changed the source', async () => {
+  mockMoveRunProfile.mockRejectedValueOnce(new Error('Changed on disk'));
   editAndMove();
   await screen.findByText('Changed on disk');
   const newer: RunProfile = { ...detected, id: 'u1', source: 'user', command: 'echo newer' };
@@ -431,8 +446,33 @@ it('still checks the original if the workspace is changed back after a refused m
   fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'frontend' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(SaveRunProfile).not.toHaveBeenCalled();
-  expect(await screen.findByText('Reopen the saved profile')).toBeInTheDocument();
+  expect(mockMoveRunProfile).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   expect(screen.queryByRole('button', { name: /Delete profile/ })).toBeNull();
+});
+
+it('keeps the pending move and its recovery when Reload removes the source mid-move', async () => {
+  let finish!: () => void;
+  const incomplete = 'Move incomplete. Check both files and choose Reload.';
+  mockMoveRunProfile.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = () => resolve({ validation: { valid: false }, incomplete });
+    })
+  );
+  const view = editAndMove();
+  act(() =>
+    useIDEStore.getState().setRunProfilesSnapshot([], {}, undefined, undefined, [incomplete], defs)
+  );
+  view.unmount();
+  render(<StoredForm />);
+  expect(screen.getByLabelText('Workspace')).toHaveValue('project');
+  expect(screen.queryByText(/Discard draft/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Saving' }));
+  await act(async () => finish());
+  expect(mockMoveRunProfile).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Back to profiles' })).toHaveFocus();
+  expect(screen.queryByRole('button', { name: /Save|Delete profile/ })).toBeNull();
+  expect(screen.getByText(incomplete)).toBeVisible();
 });
 
 it('ignores a move completion after switching roots and opening a different form', async () => {
@@ -505,6 +545,10 @@ it('keeps Save focusable while a save is in flight, and ignores a second press',
 // keyboard or VoiceOver press does.
 describe('delete row focus', () => {
   const user: RunProfile = { ...detected, id: 'u1', source: 'user' };
+
+  beforeEach(() => {
+    useIDEStore.setState({ runProfiles: [user] });
+  });
 
   function pressDelete() {
     const del = screen.getByRole('button', { name: 'Delete profile' });
@@ -579,6 +623,46 @@ describe('delete row focus', () => {
     expect(await screen.findByText('refused')).toBeInTheDocument();
     expect(name).toHaveFocus();
   });
+
+  it('does not rewrite store.runProfileForm when StrictMode mounts an unchanged edit form', () => {
+    const initial = { mode: 'edit' as const, profile: user };
+    useIDEStore.getState().openRunProfileForm(initial);
+    render(
+      <StrictMode>
+        <StoredForm />
+      </StrictMode>
+    );
+    expect(useIDEStore.getState().runProfileForm).toBe(initial);
+  });
+
+  it('resets Confirm delete and moves focus when a background update makes the edit stale', () => {
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
+    render(<StoredForm />);
+    pressDelete();
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' });
+    expect(confirm).toHaveFocus();
+
+    const newer: RunProfile = { ...user, command: 'npm run dev -- --host' };
+    act(() => useIDEStore.setState({ runProfiles: [newer] }));
+    expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Discard draft and load saved profile' })
+    ).toHaveFocus();
+  });
+
+  it('disarms Confirm delete if Reload starts and finishes with the profile unchanged', () => {
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
+    render(<StoredForm />);
+    pressDelete();
+    expect(screen.getByRole('button', { name: 'Confirm delete' })).toBeInTheDocument();
+
+    act(() => useIDEStore.setState({ profilesReloading: true }));
+    expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull();
+
+    act(() => useIDEStore.setState({ profilesReloading: false }));
+    expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toBeInTheDocument();
+  });
 });
 
 it('clears copied tags when customizing detected and command changes before save', () => {
@@ -591,6 +675,7 @@ it('clears copied tags when customizing detected and command changes before save
 it('preserves saved-user tags when command changes', async () => {
   (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
   const user: RunProfile = { ...detected, id: 'u1', source: 'user', tags: ['dev'] };
+  useIDEStore.setState({ runProfiles: [user, detected] });
   render(<RunProfileForm state={{ mode: 'edit', profile: user }} />);
   fireEvent.change(screen.getByLabelText(/^command/i), { target: { value: 'npm run start' } });
   fireEvent.click(screen.getByRole('button', { name: /save/i }));
@@ -608,6 +693,29 @@ describe('Pipeline builder mode', () => {
     steps: [detected.id],
     workspaceId: 'frontend',
   };
+
+  it('uses the latest ordered steps and hidden fields after explicitly discarding the draft', async () => {
+    (SaveRunProfile as jest.Mock).mockResolvedValueOnce({ valid: true });
+    const latest = {
+      ...pipeline,
+      steps: [rootDetected.id, detected.id, detected.id],
+      envVariants: [{ name: 'ci', envFile: '.ci' }],
+      activeVariant: 'ci',
+      order: 23,
+    };
+    useIDEStore.setState({ runProfiles: [pipeline, detected, rootDetected] });
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: pipeline });
+    render(<StoredForm />);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Draft' } });
+    act(() => useIDEStore.setState({ runProfiles: [latest, detected, rootDetected] }));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard draft and load saved profile' }));
+    expect(screen.getByLabelText('Name')).toHaveValue('Check');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(SaveRunProfile).toHaveBeenCalledWith(expect.objectContaining(latest))
+    );
+  });
 
   it('saves a type change as a new pipeline without overwriting or moving the running command', async () => {
     (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
@@ -631,6 +739,7 @@ describe('Pipeline builder mode', () => {
 
   it('saves a new command separately from an existing pipeline', async () => {
     (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
+    useIDEStore.setState({ runProfiles: [pipeline, detected] });
     render(<RunProfileForm state={{ mode: 'edit', profile: pipeline }} />);
     fireEvent.click(screen.getByRole('button', { name: 'Single' }));
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'npm run build' } });
@@ -669,6 +778,7 @@ describe('Pipeline builder mode', () => {
 
   it('keeps the moved step focused when a saved pipeline repeats a command', () => {
     const profile = { ...pipeline, steps: [detected.id, detected.id, rootDetected.id] };
+    useIDEStore.setState({ runProfiles: [profile, detected, rootDetected] });
     render(<RunProfileForm state={{ mode: 'edit', profile }} />);
     const move = screen.getByRole('button', { name: 'Move step 3 up' });
     move.focus();
@@ -700,6 +810,7 @@ describe('Pipeline builder mode', () => {
     const user = userEvent.setup();
     (SaveRunProfile as jest.Mock).mockResolvedValue({ valid: true, errors: [] });
     const profile = { ...pipeline, steps: [detected.id, detected.id, rootDetected.id] };
+    useIDEStore.setState({ runProfiles: [profile, detected, rootDetected] });
     render(<RunProfileForm state={{ mode: 'edit', profile }} />);
     const down = screen.getByRole('button', { name: 'Move step 1 down' });
     down.focus();

@@ -1,4 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   MoveRunProfile,
   SaveRunProfile,
@@ -18,8 +27,11 @@ import type { ProfileTag, ProfileType, RunProfile } from '../../types/runProfile
 import {
   buildProfileFromForm,
   duplicateEnvKeys,
+  findEditedProfile,
+  formValuesEqual,
   mapToEnvRows,
   relativizeWorkingDir,
+  sameProfileVersion,
   seedName,
   type EnvRow,
   type FormState,
@@ -43,6 +55,9 @@ type FormValues = Omit<RunProfileFormValues, 'steps'> & {
 };
 
 function initialValues(state: RunProfileFormProps['state'], activeWorkspaceId: string): FormValues {
+  if (state.draft) {
+    return { ...state.draft, steps: state.draft.steps?.map((id, key) => ({ id, key })) ?? [] };
+  }
   if (state.mode === 'edit') {
     const p = state.move?.draft ?? state.profile;
     return {
@@ -79,9 +94,15 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const activeWorkspaceId = useActiveWorkspaceId();
   const allProfiles = useRunProfiles();
 
+  const request = state.request;
+  const requestPending = request?.status === 'pending';
   const [values, setValues] = useState<FormValues>(() => initialValues(state, activeWorkspaceId));
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>(() =>
+    request?.status === 'failed' ? (request.fieldErrors ?? {}) : {}
+  );
+  const [formError, setFormError] = useState<string | null>(() =>
+    request?.status === 'failed' ? (request.message ?? null) : null
+  );
   const [dirError, setDirError] = useState<string | null>(null);
   const move = state.mode === 'edit' ? state.move : undefined;
   const moving = move?.status === 'pending';
@@ -92,7 +113,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
     if (incompleteMove) recovery.current?.focus();
   }, [incompleteMove]);
   const [savingLocally, setSaving] = useState(false);
-  const saving = savingLocally || moving;
+  const saving = savingLocally || moving || requestPending;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // Delete profile and Confirm delete replace each other in place, so each swap
@@ -101,6 +122,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const deleteRowButton = useRef<HTMLButtonElement>(null);
   const refocusDeleteRow = useRef(false);
   const swapDeleteRow = (confirming: boolean) => {
+    if (confirming && saving) return;
     refocusDeleteRow.current = deleteRow.current?.contains(document.activeElement) ?? false;
     setConfirmingDelete(confirming);
   };
@@ -171,7 +193,115 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const formComplete = isPipeline
     ? values.name.trim() !== '' && stepIds.length > 0 && invalidStep === -1
     : values.name.trim() !== '' && values.command.trim() !== '' && dupKeys.length === 0;
-  const canSave = formComplete && !saving;
+  const reloading = useIDEStore((s) => s.profilesReloading);
+  const paused = useIDEStore((s) => s.runEventsPaused);
+  const loadWarnings = useIDEStore((s) => s.profilesLoadWarnings);
+  const nextStepKey = useRef(values.steps.length);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const discardButton = useRef<HTMLButtonElement>(null);
+
+  const original = isEdit ? state.profile : undefined;
+  const current = useMemo(
+    () => original && findEditedProfile(allProfiles, original),
+    [original, allProfiles]
+  );
+  const stale = useMemo(
+    () => !!original && !saving && !sameProfileVersion(original, current),
+    [original, current, saving]
+  );
+  const blocked = stale || (isEdit && (reloading || paused));
+  const canSave = formComplete && !saving && !blocked;
+
+  // Clear delete confirmation when the form becomes blocked so a transient
+  // Reload cannot leave Confirm delete armed, and clear an old refusal alert
+  // after a clean Reload leaves this profile unchanged.
+  const [prevBlocked, setPrevBlocked] = useState(blocked);
+  if (blocked !== prevBlocked) {
+    setPrevBlocked(blocked);
+    if (blocked) setConfirmingDelete(false);
+  }
+  const [prevReloading, setPrevReloading] = useState(reloading);
+  if (reloading !== prevReloading) {
+    setPrevReloading(reloading);
+    if (prevReloading && !reloading && !stale && loadWarnings.length === 0) {
+      setFormError(null);
+    }
+  }
+
+  // If a background snapshot hides the delete controls while focused, move
+  // keyboard focus onto a live form action rather than letting WebKit drop it.
+  const pendingDeleteFocusLoss = useRef(false);
+  const registerDeleteControl = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node === document.activeElement) pendingDeleteFocusLoss.current = true;
+    };
+  }, []);
+  const registerPrimaryDeleteButton = useCallback(
+    (node: HTMLButtonElement | null) => {
+      deleteRowButton.current = node;
+      return registerDeleteControl(node);
+    },
+    [registerDeleteControl]
+  );
+  useLayoutEffect(() => {
+    if (!pendingDeleteFocusLoss.current) return;
+    pendingDeleteFocusLoss.current = false;
+    if (!blocked || document.activeElement !== document.body) return;
+    (discardButton.current ?? cancelButton.current)?.focus();
+  }, [blocked, current, stale]);
+
+  // A snapshot can land between render and a keyboard or pointer activation.
+  const snapshotChanged = () => {
+    const store = useIDEStore.getState();
+    return (
+      isEdit &&
+      (store.profilesReloading || store.runEventsPaused || store.runProfiles !== allProfiles)
+    );
+  };
+
+  // Focus only after React has replaced the draft's accessible value.
+  const focusSavedName = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusSavedName.current) return;
+    focusSavedName.current = false;
+    nameInput.current?.focus();
+  }, [original]);
+
+  const loadSaved = () => {
+    const store = useIDEStore.getState();
+    if (!current || saving || snapshotChanged() || store.runProfileForm !== state) return;
+    const edit = { mode: 'edit' as const, profile: current };
+    focusSavedName.current = true;
+    store.openRunProfileForm(edit);
+    const fresh = initialValues(edit, activeWorkspaceId);
+    setValues(fresh);
+    seededCommand.current = fresh.command;
+    seededTags.current = fresh.tags.length > 0;
+    nextStepKey.current = fresh.steps.length;
+    setConfirmingDelete(false);
+    setFieldErrors({});
+    setFormError(null);
+    setDirError(null);
+  };
+
+  // The panel can disappear while Reload is pending. Retain changed raw fields
+  // only on unmount, without replacing the identity of an in-flight request or
+  // rewriting unchanged state (including StrictMode's dev mount check).
+  const rememberDraft = useEffectEvent(() => {
+    const store = useIDEStore.getState();
+    if (!isEdit || saving || incompleteMove || store.runProfileForm !== state) return;
+    const draft: RunProfileFormValues = { ...values, steps: stepIds };
+    const baseline = initialValues(state, activeWorkspaceId);
+    const baselineDraft: RunProfileFormValues = {
+      ...baseline,
+      steps: baseline.steps.map((s) => s.id),
+    };
+    if (formValuesEqual(draft, baselineDraft)) return;
+    store.openRunProfileForm({ ...state, draft });
+  });
+  useLayoutEffect(() => () => rememberDraft(), []);
 
   const patch = (p: Partial<FormValues>) => setValues((v) => ({ ...v, ...p }));
 
@@ -239,7 +369,6 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   const removeEnvRow = (i: number) =>
     patch({ envRows: values.envRows.filter((_, idx) => idx !== i) });
 
-  const nextStepKey = useRef(values.steps.length);
   const addStep = (stepId: string) => {
     if (!singleProfiles.has(stepId) || stepIds.includes(stepId)) return;
     patch({ steps: [...values.steps, { id: stepId, key: nextStepKey.current++ }] });
@@ -274,7 +403,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
 
   const toBinding = (p: RunProfile) => p as unknown as runprofile.RunProfile;
 
-  const applyBackendErrors = (result: runprofile.ValidationResult) => {
+  const extractBackendErrors = (result: runprofile.ValidationResult) => {
     const errs: Record<string, string> = {};
     const other: string[] = [];
     for (const e of result.errors ?? []) {
@@ -284,12 +413,13 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
         other.push(e.message);
       }
     }
-    setFieldErrors(errs);
-    if (other.length > 0) {
-      setFormError(other.join('; '));
-    } else if (Object.keys(errs).length === 0) {
-      setFormError('Could not save profile.');
-    }
+    const formErr =
+      other.length > 0
+        ? other.join('; ')
+        : Object.keys(errs).length === 0
+          ? 'Could not save profile.'
+          : null;
+    return { errs, formErr };
   };
 
   const moveProfile = async (original: RunProfile, draft: RunProfile) => {
@@ -324,7 +454,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
   };
 
   const onSave = async () => {
-    if (!canSave) return;
+    if (!canSave || snapshotChanged()) return;
     setFormError(null);
     setFieldErrors({});
 
@@ -341,32 +471,80 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
       return;
     }
 
+    // Back can dismiss this form before the write settles. A later edit,
+    // even one of the very same profile, owns its own unsaved draft. Persist
+    // pending ownership on FormState so panel remounts cannot break close() or
+    // re-enable duplicate submits.
+    const store = useIDEStore.getState();
+    const ownsStore = store.runProfileForm === state;
+    const pending = {
+      ...state,
+      draft: { ...values, steps: stepIds },
+      request: { status: 'pending' as const, kind: 'save' as const },
+    };
+    if (ownsStore) store.openRunProfileForm(pending);
+    const submitted = ownsStore ? pending : store.runProfileForm;
     setSaving(true);
     try {
       const result = await SaveRunProfile(toBinding(profile));
       if (result.valid) {
-        close();
+        if (useIDEStore.getState().runProfileForm === submitted) close();
         return;
       }
-      applyBackendErrors(result);
+      const { errs, formErr } = extractBackendErrors(result);
+      setFieldErrors(errs);
+      if (formErr) setFormError(formErr);
+      if (ownsStore && useIDEStore.getState().runProfileForm === submitted) {
+        useIDEStore.getState().openRunProfileForm({
+          ...pending,
+          request: {
+            status: 'failed',
+            message: formErr ?? undefined,
+            fieldErrors: Object.keys(errs).length > 0 ? errs : undefined,
+          },
+        });
+      }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setFormError(message);
+      if (ownsStore && useIDEStore.getState().runProfileForm === submitted) {
+        useIDEStore.getState().openRunProfileForm({
+          ...pending,
+          request: { status: 'failed', message },
+        });
+      }
     } finally {
       setSaving(false);
     }
   };
 
   const onDelete = async () => {
-    if (state.mode !== 'edit' || saving) return;
+    if (state.mode !== 'edit' || saving || blocked || snapshotChanged()) return;
+    const store = useIDEStore.getState();
+    const ownsStore = store.runProfileForm === state;
+    const pending = {
+      ...state,
+      draft: { ...values, steps: stepIds },
+      request: { status: 'pending' as const, kind: 'delete' as const },
+    };
+    if (ownsStore) store.openRunProfileForm(pending);
+    const submitted = ownsStore ? pending : store.runProfileForm;
     setSaving(true);
     setFormError(null);
     try {
       await DeleteRunProfile(state.profile.id);
-      close();
+      if (useIDEStore.getState().runProfileForm === submitted) close();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setFormError(message);
       setSaving(false);
       swapDeleteRow(false);
+      if (ownsStore && useIDEStore.getState().runProfileForm === submitted) {
+        useIDEStore.getState().openRunProfileForm({
+          ...pending,
+          request: { status: 'failed', message },
+        });
+      }
     }
   };
 
@@ -419,15 +597,21 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
           <ChevronLeftIcon aria-hidden="true" />
         </button>
         <span className={styles.title}>{title}</span>
-        <button type="button" className={styles.cancel} disabled={moving} onClick={close}>
+        <button
+          ref={cancelButton}
+          type="button"
+          className={styles.cancel}
+          disabled={moving}
+          onClick={close}
+        >
           Cancel
         </button>
         <button
           type="button"
           className={styles.save}
           onClick={onSave}
-          disabled={!formComplete}
-          aria-disabled={saving}
+          disabled={!formComplete || blocked}
+          aria-disabled={saving || blocked}
           aria-label={saving ? 'Saving' : saveLabel}
         >
           {saving ? 'Saving…' : saveLabel}
@@ -435,7 +619,27 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
       </div>
 
       <div className={styles.body}>
-        {errorMessage && (
+        <div aria-live="polite" aria-atomic="true">
+          {stale && !saving && (
+            <div className={styles.warning}>
+              {current
+                ? 'This profile changed. Copy any edits you want to keep before discarding your draft.'
+                : 'This profile is unavailable in its original workspace. Copy any edits you want to keep before cancelling.'}
+            </div>
+          )}
+        </div>
+        {stale && !saving && current && (
+          <button
+            ref={discardButton}
+            type="button"
+            className={styles.cancel}
+            disabled={reloading || paused}
+            onClick={loadSaved}
+          >
+            Discard draft and load saved profile
+          </button>
+        )}
+        {!stale && errorMessage && (
           <div className={styles.formError} role="alert">
             {errorMessage}
           </div>
@@ -525,6 +729,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
             <span className={`${styles.label} ${styles.required}`}>Name</span>
             <input
               className={styles.input}
+              ref={nameInput}
               value={values.name}
               placeholder={isPipeline ? 'e.g. Pre-Push Check' : undefined}
               onChange={(e) => patch({ name: e.target.value })}
@@ -715,10 +920,11 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
           {/* ID-only deletion needs a fresh edit after a move refusal. */}
           {isUserProfile &&
             !move &&
+            !blocked &&
             (confirmingDelete ? (
               <>
                 <button
-                  ref={deleteRowButton}
+                  ref={registerPrimaryDeleteButton}
                   type="button"
                   className={styles.deleteConfirm}
                   onClick={onDelete}
@@ -728,6 +934,7 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
                   Confirm delete
                 </button>
                 <button
+                  ref={registerDeleteControl}
                   type="button"
                   className={styles.cancel}
                   onClick={() => swapDeleteRow(false)}
@@ -737,10 +944,11 @@ export function RunProfileForm({ state }: RunProfileFormProps) {
               </>
             ) : (
               <button
-                ref={deleteRowButton}
+                ref={registerPrimaryDeleteButton}
                 type="button"
                 className={styles.delete}
                 onClick={() => swapDeleteRow(true)}
+                aria-disabled={saving}
                 aria-label="Delete profile"
               >
                 Delete profile
