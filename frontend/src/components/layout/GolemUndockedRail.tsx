@@ -1,4 +1,5 @@
 import golemIcon from '../../assets/branding/golem-icon.svg';
+import { useWaitingFileChat } from '../../golem/approvalSession';
 import { dockGolem, focusGolemWindow, reportGolemWindowError } from '../../golem/windowRelay';
 import { useCenterOrder, useIDEStore } from '../../stores/ideStore';
 import { useGolemStore } from '../../stores/golemStore';
@@ -21,7 +22,10 @@ import styles from './PanelRail.module.css';
  * because reordering the pair is a layout act this window still owns.
  */
 export function GolemUndockedRail() {
-  const attention = useGolemStore(golemAttention);
+  const waiting = useWaitingFileChat() !== null;
+  const ordinary = useGolemStore(golemAttention);
+  const attention = waiting ? 'approval' : ordinary;
+  const focusLabel = waiting ? 'Focus Golem window — file approval needed' : 'Focus Golem window';
   const phase = useGolemStore((s) => s.windowState.phase);
   const reason = useGolemStore((s) => s.windowState.reason ?? '');
   const order = useCenterOrder();
@@ -64,14 +68,15 @@ export function GolemUndockedRail() {
       </span>
       {attention && <RailAttention attention={attention} />}
       <span className={styles.label} aria-hidden="true">
-        GOLEM
+        {waiting ? 'REVIEW' : 'GOLEM'}
       </span>
       <button
         type="button"
         className={styles.railAction}
-        aria-label="Focus Golem window"
-        title="Focus Golem window"
+        aria-label={focusLabel}
+        title={focusLabel}
         onClick={() => {
+          if (waiting) useGolemStore.getState().requestComposerFocus();
           void focusGolemWindow().catch(reportGolemWindowError);
         }}
       >

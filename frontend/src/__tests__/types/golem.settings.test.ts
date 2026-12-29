@@ -753,17 +753,19 @@ describe('parseSettingsProjection', () => {
 });
 
 describe('settings diagnostic mapping contract', () => {
-  it('contains 32 pinned upstream codes plus the unknown-future case', () => {
-    expect(settingsDiagnosticMappingCases).toHaveLength(33);
+  it('contains 35 pinned upstream codes plus the unknown-future case', () => {
+    expect(settingsDiagnosticMappingCases).toHaveLength(36);
     expect(settingsDiagnosticMappingCases.at(-1)?.input).toBe('certified_future_code');
-    expect(new Set(settingsDiagnosticMappingCases.map(({ input }) => input)).size).toBe(33);
-    // The role-lifecycle slice (#462) took the upstream vocabulary from 27 to
-    // 31; all four action codes fail closed onto config_invalid at load.
+    expect(new Set(settingsDiagnosticMappingCases.map(({ input }) => input)).size).toBe(36);
+    // Role and credential actions fail closed onto config_invalid at load.
     for (const code of [
       'role_exists',
       'role_in_use',
       'use_case_not_found',
       'drop_confirmation_required',
+      'credential_not_found',
+      'credential_store_unavailable',
+      'credential_access_denied',
     ]) {
       expect(settingsDiagnosticMappingCases.find((row) => row.input === code)?.output).toBe(
         'config_invalid'

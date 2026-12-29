@@ -30,6 +30,8 @@ func TestGolemStopReasonVocabulary(t *testing.T) {
 		agent.BudgetReached:       "budget_reached",
 		agent.ToolErrorCapReached: "tool_error_cap_reached",
 		agent.RepeatLimitReached:  "repeat_limit_reached",
+		agent.Truncated:           "truncated",
+		agent.UsageLimitReached:   "usage_limit_reached",
 	}
 	for reason, text := range want {
 		if got := reason.String(); got != text {
@@ -39,7 +41,7 @@ func TestGolemStopReasonVocabulary(t *testing.T) {
 	// A reason added upstream lands past the highest one mapped above and
 	// stringifies as "unknown"; the frontend would show it verbatim instead of
 	// its own sentence, so catch the addition here.
-	if next := agent.RepeatLimitReached + 1; next.String() != "unknown" {
+	if next := agent.UsageLimitReached + 1; next.String() != "unknown" {
 		t.Errorf("go-llm added StopReason %q: map it in golemStore.ts STOP_REASON_CAUSE", next)
 	}
 }
