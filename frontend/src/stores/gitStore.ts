@@ -207,6 +207,13 @@ export interface SidesMergeSession extends MergeSessionBase {
 
 export type MergeSession = TextMergeSession | SidesMergeSession;
 
+/** The session and outside version shown when the overwrite question opened. */
+export interface MergeOverwriteRequest {
+  requestRevision: number;
+  observedVersion: string;
+  result?: string;
+}
+
 /** Friendly post-commit summary shown in the panel instead of raw git output. */
 export interface CommitReceipt {
   branch: string;
@@ -439,10 +446,8 @@ interface GitActions {
    * error toast says what still needs doing. */
   mergeFinalizeAndStage: (result?: string) => Promise<boolean>;
   /** Write and stage over a working-tree change the user has explicitly chosen
-   * to overwrite. Reads the conflict state again at confirmation time and
-   * finalizes against THAT version, so a file that moved while the dialog was
-   * open is refused rather than clobbered. */
-  mergeOverwriteAndStage: (result?: string) => Promise<boolean>;
+   * to overwrite. Recheck the reviewed version before the guarded mutation. */
+  mergeOverwriteAndStage: (request: MergeOverwriteRequest) => Promise<boolean>;
 }
 
 type GitStore = GitState & GitActions;
@@ -1281,14 +1286,26 @@ export const useGitStore = create<GitStore>()(
 
       mergeFinalizeAndStage: async (result) => finalizeMergeSession(get, set, result, null),
 
-      mergeOverwriteAndStage: async (result) => {
+      mergeOverwriteAndStage: async ({ requestRevision, observedVersion, result }) => {
         const session = get().mergeSession;
-        if (!session) return false;
+        if (!session || session.requestRevision !== requestRevision || session.reloadPending)
+          return false;
         if (mergeFinalizeInFlight || checkingMergeOverwrite) return false;
         const external = session.external;
         // Only a worktree-scoped change can be knowingly overwritten. A moved
         // head or stage means the user reviewed different sides entirely.
         if (external?.kind !== 'changed' || external.scope !== 'worktree') return false;
+        const refuseChange = () => {
+          useIDEStore
+            .getState()
+            .showToast(
+              `${session.path} changed again. Nothing was written or staged. Review the outside change before retrying.`,
+              'error'
+            );
+          return false;
+        };
+        // A watcher can replace the notice underneath an open question.
+        if (external.observedVersion !== observedVersion) return refuseChange();
         // Refused before the ticket, as Finish is: a refused click must not
         // push the action before it into the background. The finalize checks
         // again after the read below.
@@ -1307,8 +1324,6 @@ export const useGitStore = create<GitStore>()(
         let state: git.ConflictState;
         checkingMergeOverwrite = true;
         try {
-          // Read at confirmation time: the file may have moved again while the
-          // dialog was on screen, and the notice's version is already history.
           state = await GitConflictState(session.repoRoot, session.path);
         } catch (err) {
           useIDEStore
@@ -1322,7 +1337,8 @@ export const useGitStore = create<GitStore>()(
           checkingMergeOverwrite = false;
         }
         const live = get().mergeSession;
-        if (!live || live.requestRevision !== session.requestRevision) return false;
+        if (!live || live.requestRevision !== requestRevision || live.reloadPending) return false;
+        if (live.external !== external) return refuseChange();
 
         if (!state.stages.base && !state.stages.ours && !state.stages.theirs) {
           setMergeExternal(get, set, live, {
@@ -1368,9 +1384,18 @@ export const useGitStore = create<GitStore>()(
           });
           return false;
         }
-        // The fresh read is NOT installed: the user is overwriting on purpose,
-        // and their decisions are the whole point of the operation.
-        return finalizeMergeSession(get, set, result, state.sourceVersion, intent);
+        // A watcher may not have delivered the next outside edit yet. Refresh
+        // the notice without replacing the user's result or authorizing a write.
+        if (state.sourceVersion !== observedVersion) {
+          setMergeExternal(get, set, live, {
+            kind: 'changed',
+            hidden: false,
+            scope: 'worktree',
+            observedVersion: state.sourceVersion,
+          });
+          return refuseChange();
+        }
+        return finalizeMergeSession(get, set, result, observedVersion, intent);
       },
     }),
     { name: 'git-store' }
@@ -1816,7 +1841,7 @@ export const useGitBranchInfo = () =>
  * The one finalize implementation, shared by the ordinary Write and stage and
  * by the explicit overwrite confirmation.
  *
- * `expectedVersionOverride` is the version an overwrite read at confirmation
+ * `expectedVersionOverride` is the reviewed version rechecked at confirmation
  * time; null means finalize against the version the session was built from.
  * Either way the backend re-derives it inside the same call as the mutation, so
  * this function's own checks are about Firn's surfaces (open buffers, queued
@@ -1835,7 +1860,7 @@ async function finalizeMergeSession(
   // a concurrent write/stage pair against the same session.
   if (mergeFinalizeInFlight) return false;
   // An unresolved external state means this session is outdated or
-  // unverifiable. The overwrite path supplies its own freshly read version and
+  // unverifiable. The overwrite path supplies its own rechecked version and
   // is the only way past this.
   if (session.external && expectedVersionOverride === null) return false;
   // Fail BEFORE the write when staging would be refused anyway — runOp's

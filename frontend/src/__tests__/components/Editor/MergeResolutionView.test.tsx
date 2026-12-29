@@ -1610,7 +1610,11 @@ describe('MergeResolutionView overwrite consent', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /overwrite and stage/i }));
     });
-    expect(mergeOverwriteAndStage).toHaveBeenCalledWith('resolved result');
+    expect(mergeOverwriteAndStage).toHaveBeenCalledWith({
+      requestRevision: textSession.requestRevision,
+      observedVersion: 'v1:moved',
+      result: 'resolved result',
+    });
   });
 
   it('cancelling the overwrite writes nothing and restores focus', () => {
@@ -1730,7 +1734,11 @@ describe('MergeResolutionView overwrite consent', () => {
     });
 
     // A sides session has no document to submit, only the recorded side.
-    expect(mergeOverwriteAndStage).toHaveBeenCalledWith(undefined);
+    expect(mergeOverwriteAndStage).toHaveBeenCalledWith({
+      requestRevision: sidesSession.requestRevision,
+      observedVersion: 'v1:moved',
+      result: undefined,
+    });
   });
 
   it('focuses the Result after a finalize that advanced to another file', async () => {

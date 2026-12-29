@@ -234,7 +234,7 @@ it('restores focus after binary replacement when activeElement becomes null', as
 });
 
 async function openMerge({ sides = false } = {}) {
-  jest.mocked(GitConflictState).mockResolvedValue({
+  const state: Awaited<ReturnType<typeof GitConflictState>> = {
     sourceVersion: 'initial',
     stages: {
       path: 'a.ts',
@@ -268,11 +268,13 @@ async function openMerge({ sides = false } = {}) {
             },
           ],
         },
-  });
+  };
+  jest.mocked(GitConflictState).mockResolvedValue(state);
   await act(async () => {
     const store = useGitStore.getState();
     expect(await store.openMergeResolution('a.ts', ['a.ts'])).toBe(true);
   });
+  return state;
 }
 
 it('does not displace a focused merge when a file behind it becomes binary', async () => {
@@ -448,6 +450,35 @@ it('asks before leaving a whole-file side choice', async () => {
   await act(async () => switching);
   expect(useGitStore.getState().mergeSession).toMatchObject({ selectedSide: 'ours' });
   expect(useIDEStore.getState().workspace?.path).toBe('/w');
+});
+
+it('an open overwrite question cannot approve a newer change reported by the watcher', async () => {
+  render(<Editor />);
+  const state = await openMerge();
+  fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
+  const reportChange = async (sourceVersion: string) => {
+    jest.mocked(GitConflictState).mockResolvedValue({ ...state, sourceVersion });
+    await act(async () => useGitStore.getState().notifyMergeFileChanged(path));
+  };
+  await reportChange('outside');
+  fireEvent.click(screen.getByRole('button', { name: 'Keep working' }));
+  const write = screen.getByRole('button', { name: 'Write & stage' });
+  write.focus();
+  fireEvent.click(write);
+  await reportChange('newer');
+  await act(async () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Overwrite and stage' }))
+  );
+
+  expect(GitWriteConflictResult).not.toHaveBeenCalled();
+  expect(GitStageConflictResult).not.toHaveBeenCalled();
+  expect(useGitStore.getState().mergeSession).toMatchObject({
+    decisions: { 0: 'C' },
+    external: { observedVersion: 'newer', hidden: false },
+  });
+  expect(useIDEStore.getState().toast?.message).toContain('Nothing was written or staged');
+  expect(write).toHaveFocus();
+  expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
 it('keeps the result of a failed save behind both exits', async () => {
