@@ -2720,6 +2720,77 @@ describe('explicit overwrite consent', () => {
     );
   });
 
+  it('clears the outside-change notice when the file reverts to the session baseline before confirmation', async () => {
+    await openDirtyWithWorktreeChange();
+    const request = overwriteRequest('resolved\n');
+    // Reverted back to the session's original sourceVersion before the watcher fired.
+    mockState.mockResolvedValue(conflictState());
+
+    expect(await useGitStore.getState().mergeOverwriteAndStage(request)).toBe(false);
+    expect(mockGuardedWrite).not.toHaveBeenCalled();
+    expect(mockGuardedStage).not.toHaveBeenCalled();
+    expect(useGitStore.getState().mergeSession?.external).toBeUndefined();
+    expect(useIDEStore.getState().toast?.message).toContain('Nothing was written or staged');
+
+    // Without a bogus external notice, an ordinary Write & stage now succeeds cleanly.
+    expect(await useGitStore.getState().mergeFinalizeAndStage('resolved\n')).toBe(true);
+    expect(mockGuardedWrite).toHaveBeenCalledWith(
+      '/repo',
+      'file.txt',
+      'v1:initial',
+      'resolved\n',
+      'utf-8',
+      'lf'
+    );
+  });
+
+  it('clears the worktree notice after an overwrite write succeeds so a failed stage can retry cleanly', async () => {
+    await openDirtyWithWorktreeChange();
+    mockGuardedStage.mockRejectedValueOnce(new Error('index.lock held'));
+
+    expect(
+      await useGitStore.getState().mergeOverwriteAndStage(overwriteRequest('resolved\n'))
+    ).toBe(false);
+    expect(mockGuardedWrite).toHaveBeenCalledTimes(1);
+    expect(useGitStore.getState().mergeSession).toMatchObject({
+      sourceVersion: 'v1:after-write',
+    });
+    expect(useGitStore.getState().mergeSession?.external).toBeUndefined();
+
+    mockGuardedStage.mockResolvedValueOnce({
+      applied: true,
+      sourceVersion: 'v1:after-stage',
+    } as git.ConflictGuardResult);
+    expect(await useGitStore.getState().mergeFinalizeAndStage('resolved\n')).toBe(true);
+    expect(mockGuardedStage).toHaveBeenLastCalledWith('/repo', 'file.txt', 'v1:after-write');
+  });
+
+  it('clears the worktree notice after a sides overwrite apply succeeds so a failed stage retries only staging', async () => {
+    const sides = { stages: allStages({ binary: true }), snapshot: undefined };
+    mockState.mockResolvedValue(conflictState({ ...sides, sourceVersion: 'v1:initial' }));
+    await useGitStore.getState().openMergeResolution('file.txt', ['file.txt']);
+    useGitStore.getState().selectMergeSide('ours');
+    mockState.mockResolvedValue(conflictState({ ...sides, sourceVersion: 'v1:outside' }));
+    await useGitStore.getState().notifyMergeFileChanged('/repo/file.txt');
+    mockGuardedStage.mockRejectedValueOnce(new Error('index.lock held'));
+
+    expect(await useGitStore.getState().mergeOverwriteAndStage(overwriteRequest())).toBe(false);
+    expect(mockGuardedApply).toHaveBeenCalledTimes(1);
+    expect(useGitStore.getState().mergeSession).toMatchObject({
+      sourceVersion: 'v1:after-apply',
+      appliedSide: { side: 'ours', sourceVersion: 'v1:after-apply' },
+    });
+    expect(useGitStore.getState().mergeSession?.external).toBeUndefined();
+
+    mockGuardedStage.mockResolvedValueOnce({
+      applied: true,
+      sourceVersion: 'v1:after-stage',
+    } as git.ConflictGuardResult);
+    expect(await useGitStore.getState().mergeFinalizeAndStage()).toBe(true);
+    expect(mockGuardedApply).toHaveBeenCalledTimes(1);
+    expect(mockGuardedStage).toHaveBeenLastCalledWith('/repo', 'file.txt', 'v1:after-apply');
+  });
+
   it('does not apply an old answer to a replacement session at the same path and version', async () => {
     await openDirtyWithWorktreeChange();
     const request = overwriteRequest('resolved\n');

@@ -1741,6 +1741,84 @@ describe('MergeResolutionView overwrite consent', () => {
     });
   });
 
+  it('ignores double-confirm and cancel while an overwrite confirmation is in flight', async () => {
+    let finish!: (ok: boolean) => void;
+    mergeOverwriteAndStage.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolveConfirm) => {
+          finish = resolveConfirm;
+        })
+    );
+    const onFinalizingChange = jest.fn();
+    render(
+      <MergeResolutionView
+        session={worktreeChanged()}
+        visible
+        onFinalizingChange={onFinalizingChange}
+      />
+    );
+    resolveAll();
+    fireEvent.click(screen.getByRole('button', { name: 'Write & stage' }));
+
+    const confirm = screen.getByRole('button', { name: /overwrite and stage/i });
+    const cancel = screen.getByRole('button', { name: /^cancel$/i });
+    fireEvent.click(confirm);
+    // Second click, cancel click, and Escape must not prematurely close or clear finalizing.
+    fireEvent.click(confirm);
+    fireEvent.click(cancel);
+    fireEvent(screen.getByRole('alertdialog'), new Event('cancel', { cancelable: true }));
+
+    expect(mergeOverwriteAndStage).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(cancel).toBeDisabled();
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(onFinalizingChange).toHaveBeenLastCalledWith(true);
+
+    await act(async () => {
+      finish(false);
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onFinalizingChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('dismisses an open overwrite dialog when the session is replaced', () => {
+    const { rerender } = render(<MergeResolutionView session={worktreeChanged()} visible />);
+    resolveAll();
+    fireEvent.click(screen.getByRole('button', { name: 'Write & stage' }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+
+    rerender(
+      <MergeResolutionView
+        session={worktreeChanged(textSession, { requestRevision: 2, path: 'src/other.ts' })}
+        visible
+      />
+    );
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('focuses the Result instead of a newly disabled Write & stage after a conflict refusal', async () => {
+    const initial = worktreeChanged();
+    storeSession = initial;
+    render(<MergeResolutionView session={initial} visible />);
+    resolveAll();
+    const write = screen.getByRole('button', { name: 'Write & stage' });
+    write.focus();
+    fireEvent.click(write);
+    (controller.view.focus as jest.Mock).mockClear();
+
+    mergeOverwriteAndStage.mockImplementationOnce(() => {
+      storeSession = conflictChanged();
+      return Promise.resolve(false);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /overwrite and stage/i }));
+    });
+
+    expect(controller.view.focus).toHaveBeenCalled();
+  });
+
   it('focuses the Result after a finalize that advanced to another file', async () => {
     storeSession = textSession;
     render(<MergeResolutionView session={textSession} visible />);

@@ -1387,12 +1387,16 @@ export const useGitStore = create<GitStore>()(
         // A watcher may not have delivered the next outside edit yet. Refresh
         // the notice without replacing the user's result or authorizing a write.
         if (state.sourceVersion !== observedVersion) {
-          setMergeExternal(get, set, live, {
-            kind: 'changed',
-            hidden: false,
-            scope: 'worktree',
-            observedVersion: state.sourceVersion,
-          });
+          if (state.sourceVersion === live.sourceVersion) {
+            clearMergeExternal(get, set, live);
+          } else {
+            setMergeExternal(get, set, live, {
+              kind: 'changed',
+              hidden: false,
+              scope: 'worktree',
+              observedVersion: state.sourceVersion,
+            });
+          }
           return refuseChange();
         }
         return finalizeMergeSession(get, set, result, observedVersion, intent);
@@ -2025,21 +2029,19 @@ async function finalizeMergeSession(
               applying?.kind === 'sides' &&
               applying.requestRevision === session.requestRevision
             ) {
-              set(
-                {
-                  mergeSession: {
-                    ...applying,
-                    sourceVersion: stageVersion,
-                    appliedSide: { side, sourceVersion: stageVersion },
-                    // The apply is a Firn-owned worktree write: record it, or the stage
-                    // retry would see its own apply as somebody else's save and
-                    // invalidate the session.
-                    fileWriteRevision: getFileWriteRevision(session.absPath),
-                  },
-                },
-                false,
-                'git/mergeSideApplied'
-              );
+              const updated: SidesMergeSession = {
+                ...applying,
+                sourceVersion: stageVersion,
+                appliedSide: { side, sourceVersion: stageVersion },
+                // The apply is a Firn-owned worktree write: record it, or the stage
+                // retry would see its own apply as somebody else's save and
+                // invalidate the session.
+                fileWriteRevision: getFileWriteRevision(session.absPath),
+              };
+              // Clear any worktree notice this apply just overwrote so a stage
+              // retry does not trap itself in a stale overwrite confirmation.
+              delete updated.external;
+              set({ mergeSession: updated }, false, 'git/mergeSideApplied');
             }
           }
           const ok = await stageGuarded(stageVersion);
@@ -2197,21 +2199,19 @@ async function finalizeMergeSession(
         // submit a corrected result without comparing to old markers.
         const live = get().mergeSession;
         if (live?.kind === 'text' && live.requestRevision === session.requestRevision) {
-          set(
-            {
-              mergeSession: {
-                ...live,
-                content: result,
-                fileWriteRevision: resolvedWriteRevision,
-                // The write's own watcher event reports THIS version, so recording it
-                // is what makes that event a no-op instead of a false
-                // "changed outside Firn".
-                sourceVersion: written.sourceVersion,
-              },
-            },
-            false,
-            'git/mergeWriteBaseline'
-          );
+          const updated: TextMergeSession = {
+            ...live,
+            content: result,
+            fileWriteRevision: resolvedWriteRevision,
+            // The write's own watcher event reports THIS version, so recording it
+            // is what makes that event a no-op instead of a false
+            // "changed outside Firn".
+            sourceVersion: written.sourceVersion,
+          };
+          // Clear any worktree notice this write just overwrote so a stage
+          // retry does not re-open a stale overwrite confirmation.
+          delete updated.external;
+          set({ mergeSession: updated }, false, 'git/mergeWriteBaseline');
         }
 
         // Holding the path queue through GitStage prevents an

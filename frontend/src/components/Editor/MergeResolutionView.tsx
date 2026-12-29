@@ -162,10 +162,13 @@ export function MergeResolutionView({
       {/* Outside the pane for the same reason: another surface can be put in
           front while this question is open. */}
       {overwriteRequest &&
+        overwriteRequest.requestRevision === session.requestRevision &&
         createPortal(
           <MergeOverwriteDialog
+            key={overwriteRequest.requestRevision}
             session={session}
             request={overwriteRequest}
+            focusResult={focusResult}
             onSettled={() => setOverwriteRequest(null)}
             setFinalizing={setFinalizing}
           />,
@@ -410,11 +413,13 @@ function MergeDiscardDialog({ session }: { session: MergeSession }) {
 function MergeOverwriteDialog({
   session,
   request,
+  focusResult,
   onSettled,
   setFinalizing,
 }: {
   session: MergeSession;
   request: MergeOverwriteRequest;
+  focusResult: FocusResult;
   onSettled: () => void;
   setFinalizing: (finalizing: boolean) => void;
 }) {
@@ -422,6 +427,8 @@ function MergeOverwriteDialog({
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -435,22 +442,43 @@ function MergeOverwriteDialog({
     cancelRef.current?.focus();
   }, []);
 
-  const close = () => {
+  const closeNow = () => {
     // See restoreInvoker in MergeDiscardDialog: the invoker is inert until the
     // dialog itself closes.
     dialogRef.current?.close();
     const invoker = invokerRef.current;
     onSettled();
-    if (invoker?.isConnected) invoker.focus();
+    const live = useGitStore.getState().mergeSession;
+    const sameSession = live?.requestRevision === request.requestRevision;
+    const invokerDisabled =
+      (invoker instanceof HTMLButtonElement && invoker.disabled) ||
+      (sameSession &&
+        Boolean(live.external) &&
+        !(live.external?.kind === 'changed' && live.external.scope === 'worktree'));
+    if (invoker?.isConnected && !invokerDisabled) {
+      invoker.focus();
+    } else if (sameSession) {
+      focusResult();
+    }
+  };
+
+  const cancel = () => {
+    if (submittingRef.current) return;
+    closeNow();
   };
 
   const confirm = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
     setFinalizing(true);
     try {
       await useGitStore.getState().mergeOverwriteAndStage(request);
     } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
       setFinalizing(false);
-      close();
+      closeNow();
     }
   };
 
@@ -465,7 +493,7 @@ function MergeOverwriteDialog({
       onKeyDown={(event) => moveTwoButtonDialogFocus(event, cancelRef.current, confirmRef.current)}
       onCancel={(event) => {
         event.preventDefault();
-        close();
+        cancel();
       }}
     >
       <h2 id="merge-overwrite-title" className={styles.dialogTitle}>
@@ -477,13 +505,20 @@ function MergeOverwriteDialog({
         write lands, it will be refused instead.
       </p>
       <div className={styles.dialogActions}>
-        <button ref={cancelRef} type="button" className={styles.secondaryButton} onClick={close}>
+        <button
+          ref={cancelRef}
+          type="button"
+          className={styles.secondaryButton}
+          disabled={submitting}
+          onClick={cancel}
+        >
           Cancel
         </button>
         <button
           ref={confirmRef}
           type="button"
           className={styles.finalizeButton}
+          aria-disabled={submitting}
           onClick={() => void confirm()}
         >
           Overwrite and stage
