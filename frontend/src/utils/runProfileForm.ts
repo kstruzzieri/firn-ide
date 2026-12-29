@@ -23,6 +23,8 @@ export type FormState =
   | {
       mode: 'edit';
       profile: RunProfile;
+      // Keep raw fields (including incomplete env rows) across panel remounts.
+      draft?: RunProfileFormValues;
       // The panel can unmount mid-request. Keep the draft and its outcome
       // with the open edit so a remount cannot restore stale Save/Delete.
       move?: { draft: RunProfile } & (
@@ -30,6 +32,35 @@ export type FormState =
         | { status: 'failed' | 'incomplete'; message: string }
       );
     };
+
+// Match the original owner, never the draft's proposed move destination.
+export function findEditedProfile(profiles: RunProfile[], original: RunProfile) {
+  return profiles.find(
+    (p) =>
+      p.id === original.id &&
+      p.workspaceId === original.workspaceId &&
+      p.workspaceRelDir === original.workspaceRelDir &&
+      p.source === original.source
+  );
+}
+
+// Compare the normalized snapshot, including fields the editor cannot display.
+// Ignore UI-only pin availability and object key order, but keep step and variant order.
+export function sameProfileVersion(a: RunProfile, b: RunProfile | undefined): boolean {
+  if (!b) return false;
+  if (a === b) return true;
+  const version = (profile: RunProfile) =>
+    JSON.stringify({ ...profile, canUnpin: undefined }, (_, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]])
+          )
+        : value
+    );
+  return version(a) === version(b);
+}
 
 /** Seed a descriptive name: "<Workspace> — <command>", or the bare name for
  *  repo-root / workspace-less profiles. */
