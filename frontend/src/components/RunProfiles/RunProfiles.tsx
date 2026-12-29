@@ -570,6 +570,9 @@ export function RunProfiles() {
       if (remaining.length > 0) {
         showToast('Run profiles reloaded, but a problem remains', 'error');
       } else {
+        if (now.runProfileForm?.request?.status === 'failed') {
+          now.openRunProfileForm({ ...now.runProfileForm, request: undefined });
+        }
         const region = document.querySelector<HTMLElement>('[data-run-profiles-status]');
         const active = document.activeElement;
         if (
@@ -582,7 +585,8 @@ export function RunProfiles() {
         showToast('Run profiles reloaded', 'info');
       }
     } catch (err: unknown) {
-      if (useIDEStore.getState().workspaceEpoch !== before.workspaceEpoch) return;
+      const now = useIDEStore.getState();
+      if (now.runEventsPaused || now.workspaceEpoch !== before.workspaceEpoch) return;
       const message = err instanceof Error ? err.message : String(err);
       showToast(`Could not reload run profiles: ${message}`, 'error');
     } finally {
@@ -703,6 +707,8 @@ export function RunProfiles() {
               epoch,
               runProfileForm.mode,
               runProfileForm.mode === 'edit' && runProfileForm.profile.workspaceId,
+              runProfileForm.mode === 'edit' && runProfileForm.profile.workspaceRelDir,
+              runProfileForm.mode === 'edit' && runProfileForm.profile.source,
               runProfileForm.mode === 'edit' && runProfileForm.profile.id,
             ])}
             state={runProfileForm}

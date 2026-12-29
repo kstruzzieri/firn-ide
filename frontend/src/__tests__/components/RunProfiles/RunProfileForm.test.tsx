@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'fs';
@@ -621,6 +622,46 @@ describe('delete row focus', () => {
 
     expect(await screen.findByText('refused')).toBeInTheDocument();
     expect(name).toHaveFocus();
+  });
+
+  it('does not rewrite store.runProfileForm when StrictMode mounts an unchanged edit form', () => {
+    const initial = { mode: 'edit' as const, profile: user };
+    useIDEStore.getState().openRunProfileForm(initial);
+    render(
+      <StrictMode>
+        <StoredForm />
+      </StrictMode>
+    );
+    expect(useIDEStore.getState().runProfileForm).toBe(initial);
+  });
+
+  it('resets Confirm delete and moves focus when a background update makes the edit stale', () => {
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
+    render(<StoredForm />);
+    pressDelete();
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' });
+    expect(confirm).toHaveFocus();
+
+    const newer: RunProfile = { ...user, command: 'npm run dev -- --host' };
+    act(() => useIDEStore.setState({ runProfiles: [newer] }));
+    expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Discard draft and load saved profile' })
+    ).toHaveFocus();
+  });
+
+  it('disarms Confirm delete if Reload starts and finishes with the profile unchanged', () => {
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: user });
+    render(<StoredForm />);
+    pressDelete();
+    expect(screen.getByRole('button', { name: 'Confirm delete' })).toBeInTheDocument();
+
+    act(() => useIDEStore.setState({ profilesReloading: true }));
+    expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull();
+
+    act(() => useIDEStore.setState({ profilesReloading: false }));
+    expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete profile' })).toBeInTheDocument();
   });
 });
 

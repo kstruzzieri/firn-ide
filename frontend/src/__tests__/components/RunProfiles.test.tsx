@@ -31,10 +31,12 @@ const mockReloadRunProfiles = jest.fn<Promise<unknown>, []>(() =>
 // A promise the test settles by hand, to hold a reload in flight.
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 jest.mock('../../utils/editorNavigation', () => ({
@@ -752,6 +754,53 @@ describe('RunProfiles panel — load warnings notice', () => {
     act(() => useIDEStore.getState().setRunProfilesSnapshot([first], {}, undefined, undefined, []));
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(mockSaveProfile).not.toHaveBeenCalled();
+  });
+
+  it('clears the refusal alert and allows saving when Reload only changed another profile', async () => {
+    const user = userEvent.setup();
+    const original = { ...pinnedProfile, command: 'make a' };
+    const sibling = { ...detectedProfile, id: 'sibling', name: 'Sibling', command: 'make s1' };
+    const updatedSibling = { ...sibling, command: 'make s2' };
+    useIDEStore.setState({ runProfiles: [original, sibling] });
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: original });
+    render(<RunProfiles />);
+    const warning = 'Changed on disk. Choose Reload.';
+    mockSaveProfile
+      .mockImplementationOnce(async () => {
+        useIDEStore
+          .getState()
+          .setRunProfilesSnapshot([original, sibling], {}, undefined, undefined, [warning]);
+        throw new Error(warning);
+      })
+      .mockResolvedValueOnce({ valid: true, errors: [] });
+    mockReloadRunProfiles.mockImplementationOnce(async () => {
+      useIDEStore
+        .getState()
+        .setRunProfilesSnapshot([original, updatedSibling], {}, undefined, undefined, []);
+      return { ...reloadSnapshot([]), profiles: [original, updatedSibling] };
+    });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(warning);
+    await user.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/Discard draft/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(mockSaveProfile).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Renamed' }));
+    expect(useIDEStore.getState().runProfileForm).toBeNull();
+  });
+
+  it('does not show a Reload error toast if workspace events were paused before Reload rejects', async () => {
+    const user = userEvent.setup();
+    const reload = deferred<unknown>();
+    mockReloadRunProfiles.mockReturnValueOnce(reload.promise);
+    useIDEStore.setState({ profilesLoadWarnings: ['Choose Reload'] });
+    render(<RunProfiles />);
+    await user.click(screen.getByRole('button', { name: 'Reload' }));
+    act(() => useIDEStore.getState().pauseRunEvents());
+    await act(async () => reload.reject(new Error('no workspace loaded')));
+    expect(useIDEStore.getState().toast).toBeNull();
   });
 
   it('shows the load warnings in the status region and Reload re-reads in place without reopening the workspace', async () => {
@@ -1705,6 +1754,88 @@ describe('RunProfiles panel — focus after the profile form closes', () => {
 
     await waitFor(() => expect(useIDEStore.getState().runProfileForm).toBeNull());
     expect(newProfile()).toHaveFocus();
+  });
+
+  it.each(['Save', 'Save as new', 'Delete profile'] as const)(
+    'preserves pending %s ownership and closes after panel unmount/remount',
+    async (action) => {
+      const user = userEvent.setup();
+      const pending = deferred<void>();
+      if (action === 'Delete profile') {
+        mockDeleteProfile.mockReturnValueOnce(pending.promise);
+      } else {
+        mockSaveProfile.mockReturnValueOnce(pending.promise.then(() => ({ valid: true })));
+      }
+      useIDEStore.setState({ runProfiles: [pinnedProfile, detectedProfile] });
+      useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: pinnedProfile });
+      const firstView = render(<RunProfiles />);
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'In-flight edit' } });
+      if (action === 'Save as new') {
+        await user.click(screen.getByRole('button', { name: 'Pipeline' }));
+        fireEvent.change(screen.getByLabelText('Add pipeline step'), {
+          target: { value: detectedProfile.id },
+        });
+      }
+      await user.click(screen.getByRole('button', { name: action }));
+      if (action === 'Delete profile') {
+        await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
+      }
+      // Collapse and reopen while still pending: draft stays intact and duplicate submits are ignored.
+      firstView.unmount();
+      const midView = render(<RunProfiles />);
+      expect(screen.getByLabelText('Name')).toHaveValue('In-flight edit');
+      const savingBtn = screen.getByRole('button', { name: 'Saving' });
+      expect(savingBtn).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(savingBtn);
+      expect(
+        action === 'Delete profile' ? mockDeleteProfile : mockSaveProfile
+      ).toHaveBeenCalledTimes(1);
+      // Unmount again before completion, then resolve with the updated snapshot.
+      midView.unmount();
+      await act(async () => {
+        if (action === 'Delete profile') {
+          useIDEStore
+            .getState()
+            .setRunProfilesSnapshot([detectedProfile], {}, undefined, undefined, []);
+        } else if (action === 'Save') {
+          useIDEStore
+            .getState()
+            .setRunProfilesSnapshot(
+              [{ ...pinnedProfile, name: 'In-flight edit' }, detectedProfile],
+              {},
+              undefined,
+              undefined,
+              []
+            );
+        }
+        pending.resolve();
+      });
+      expect(useIDEStore.getState().runProfileForm).toBeNull();
+      render(<RunProfiles />);
+      expect(screen.queryByLabelText('Name')).toBeNull();
+    }
+  );
+
+  it('recovers cleanly when Save fails while the panel is unmounted', async () => {
+    const user = userEvent.setup();
+    const pending = deferred<unknown>();
+    mockSaveProfile
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ valid: true, errors: [] });
+    useIDEStore.setState({ runProfiles: [pinnedProfile] });
+    useIDEStore.getState().openRunProfileForm({ mode: 'edit', profile: pinnedProfile });
+    const view = render(<RunProfiles />);
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Draft on error' } });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    view.unmount();
+    await act(async () => pending.reject(new Error('disk full')));
+    render(<RunProfiles />);
+    expect(screen.getByLabelText('Name')).toHaveValue('Draft on error');
+    expect(screen.getByRole('alert')).toHaveTextContent('disk full');
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toHaveAttribute('aria-disabled', 'false');
+    await user.click(save);
+    expect(useIDEStore.getState().runProfileForm).toBeNull();
   });
 
   it.each(['Save', 'Delete profile'])(
