@@ -10,6 +10,8 @@ import { useLSPDocumentSync } from '../../../hooks/useLSPDocumentSync';
 import { confirmMergeLeave, useGitStore } from '../../../stores/gitStore';
 import { useIDEStore, type EditorFile } from '../../../stores/ideStore';
 import { queueWorkingTreeEdit } from '../../../utils/fileWrites';
+import { reloadCleanEditorFile } from '../../../utils/editorFile';
+import { ensureEditorFileOpen } from '../../../utils/editorNavigation';
 import { openWorkspaceByPath } from '../../../utils/workspace';
 import { CancellablePromise, WindowSetTitle } from '../../../wails/runtime';
 import {
@@ -17,6 +19,7 @@ import {
   GitStageConflictResult,
   GitWriteConflictResult,
   OpenFolderDialog,
+  ReadFile,
   LSPDidChange,
   LSPDidClose,
   LSPDidOpen,
@@ -26,6 +29,7 @@ import {
 
 jest.mock('../../../wails/bindings', () => ({
   OpenFolderDialog: jest.fn(),
+  ReadFile: jest.fn(),
   ReadDirectoryShallow: jest.fn().mockResolvedValue([]),
   SetLSPWorkspaceRoot: jest.fn().mockResolvedValue(undefined),
   LSPDidOpen: jest.fn().mockResolvedValue(undefined),
@@ -108,7 +112,7 @@ async function hideFile(content: string) {
   return view;
 }
 
-async function expectSynced(view: EditorView, content: string) {
+async function expectSynced(view: EditorView, content: string, expectedEdits = 1) {
   // Settle both the LSP change debounce and any autosave, including their promises.
   await act(async () => jest.advanceTimersByTimeAsync(2000));
   expect(view.dom).toBeInTheDocument();
@@ -118,9 +122,8 @@ async function expectSynced(view: EditorView, content: string) {
   expect(view.dom).toBeVisible();
   await act(async () => jest.advanceTimersByTimeAsync(2000));
 
-  // An echo of the external update would call the store a second time, even
-  // if its same-text guard subsequently suppressed another change or write.
-  expect(useIDEStore.getState().updateFileContent).toHaveBeenCalledTimes(1);
+  // An echo would count as an extra edit even if the same-text guard suppressed a write.
+  expect(useIDEStore.getState().updateFileContent).toHaveBeenCalledTimes(expectedEdits);
   expect(useIDEStore.getState().openFiles.find((f) => f.id === path)?.isModified).toBe(false);
   expect(LSPDidOpen).toHaveBeenCalledTimes(1);
   expect(LSPDidClose).not.toHaveBeenCalled();
@@ -153,14 +156,81 @@ it('a diff edit reaches the hidden buffer, LSP and autosave exactly once', async
 it('a watcher reload updates the hidden buffer and LSP without writing back to disk', async () => {
   const view = await hideFile(initial);
   const content = '// from disk\n' + initial;
-  // App's watcher publishes the read and marks the file clean in the same turn.
-  act(() => {
-    const state = useIDEStore.getState();
-    state.updateFileContent(path, content);
-    state.setFileModified(path, false);
+  const file = useIDEStore.getState().openFiles.find((f) => f.id === path)!;
+  jest.mocked(ReadFile).mockResolvedValueOnce({
+    content,
+    version: 'replacement',
+    encoding: 'utf-16le',
+    lineEndings: 'lf',
+    size: 2 + content.length * 2,
+    isBinary: false,
   });
-  await expectSynced(view, content);
+  await act(async () => reloadCleanEditorFile(file, () => true));
+  expect(useIDEStore.getState().activeFileId).toBe('/w/other.md');
+  await expectSynced(view, content, 0);
   expect(SaveEditorFile).not.toHaveBeenCalled();
+});
+
+const binary = {
+  content: 'ab\0ÿ\n',
+  version: 'binary',
+  encoding: 'latin-1',
+  lineEndings: 'none',
+  size: 5,
+  isBinary: true,
+};
+
+it('returns focus to the surviving tab after binary replacement and allows a valid reopen', async () => {
+  const view = await hideFile(initial);
+  act(() => useIDEStore.getState().setActiveFile(path));
+  act(() => view.focus());
+  expect(view.contentDOM).toHaveFocus();
+  const file = useIDEStore.getState().openFiles.find((f) => f.id === path)!;
+  jest.mocked(ReadFile).mockResolvedValueOnce(binary).mockResolvedValueOnce(binary);
+  await act(async () => reloadCleanEditorFile(file, () => true));
+  await act(async () => jest.advanceTimersByTimeAsync(50));
+  expect(view.dom).not.toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'other.md' })).toHaveFocus();
+  await act(async () => {
+    expect(await ensureEditorFileOpen(path)).toBeNull();
+  });
+  fireEvent.blur(window);
+  await act(async () => jest.advanceTimersByTimeAsync(2000));
+  expect(SaveEditorFile).not.toHaveBeenCalled();
+  jest.mocked(ReadFile).mockResolvedValueOnce({
+    content: 'valid\n',
+    version: 'valid',
+    encoding: 'utf-8',
+    lineEndings: 'lf',
+    size: 6,
+    isBinary: false,
+  });
+  await act(async () => {
+    expect(await ensureEditorFileOpen(path)).toMatchObject({
+      content: 'valid\n',
+      diskVersion: 'valid',
+    });
+  });
+});
+
+it('restores focus after binary replacement when activeElement becomes null', async () => {
+  const view = await hideFile(initial);
+  act(() => useIDEStore.getState().setActiveFile(path));
+  act(() => view.focus());
+  expect(view.contentDOM).toHaveFocus();
+  const file = useIDEStore.getState().openFiles.find((f) => f.id === path)!;
+  jest.mocked(ReadFile).mockResolvedValueOnce(binary);
+  await act(async () => reloadCleanEditorFile(file, () => true));
+  const tab = screen.getByRole('tab', { name: 'other.md' });
+  const focusSpy = jest.spyOn(tab, 'focus');
+  const activeSpy = jest.spyOn(document, 'activeElement', 'get').mockReturnValue(null);
+  try {
+    await act(async () => jest.advanceTimersByTimeAsync(50));
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    activeSpy.mockRestore();
+    focusSpy.mockRestore();
+  }
 });
 
 async function openMerge({ sides = false } = {}) {
@@ -204,6 +274,21 @@ async function openMerge({ sides = false } = {}) {
     expect(await store.openMergeResolution('a.ts', ['a.ts'])).toBe(true);
   });
 }
+
+it('does not displace a focused merge when a file behind it becomes binary', async () => {
+  await hideFile(initial);
+  const behind = useIDEStore.getState().openFiles.find((f) => f.name === 'other.md')!;
+  await openMerge();
+  const edit = screen.getByRole('button', { name: 'Edit manually' });
+  act(() => edit.focus());
+  jest.mocked(ReadFile).mockResolvedValueOnce(binary);
+  await act(async () => reloadCleanEditorFile(behind, () => true));
+  await act(async () => jest.advanceTimersByTimeAsync(50));
+  expect(useIDEStore.getState().activeFileId).toBe(path);
+  expect(edit).toBeVisible();
+  expect(edit).toHaveFocus();
+  expect(SaveEditorFile).not.toHaveBeenCalled();
+});
 
 it('leaves a pristine merge without a prompt or a write', async () => {
   render(<Editor />);
