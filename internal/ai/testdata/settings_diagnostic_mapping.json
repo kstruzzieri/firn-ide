@@ -142,6 +142,24 @@
     "blocking": true
   },
   {
+    "input": "credential_not_found",
+    "output": "config_invalid",
+    "keepSubject": false,
+    "blocking": true
+  },
+  {
+    "input": "credential_store_unavailable",
+    "output": "config_invalid",
+    "keepSubject": false,
+    "blocking": true
+  },
+  {
+    "input": "credential_access_denied",
+    "output": "config_invalid",
+    "keepSubject": false,
+    "blocking": true
+  },
+  {
     "input": "certified_future_code",
     "output": "config_invalid",
     "keepSubject": false,

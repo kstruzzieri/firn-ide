@@ -481,13 +481,13 @@ describe('CI Workflow', () => {
     // A loop that only asserts inside its body passes vacuously if nothing
     // ever matches, so both counts are exact censuses rather than floors.
     //
-    // Eight Linux steps that compile the app or the Wails CLI: test.yml
-    // backend-tests (two `go test` steps), lint.yml golangci-lint, the
+    // Nine Linux steps that compile the app or the Wails CLI: test.yml
+    // backend-tests (three `go test` steps), lint.yml golangci-lint, the
     // `go install ... cmd/wails3` and `wails3 task linux:build` steps in
     // build.yml, the same two in release.yml's build-linux job, and
     // govulncheck.yml's `go build`. govulncheck.yml's `go install` of the
     // scanner compiles Go too, but no app code, so it needs no tag.
-    expect(matchedSteps).toBe(8);
+    expect(matchedSteps).toBe(9);
     // Nine Linux jobs: build.yml build, test.yml frontend-tests and
     // backend-tests, lint.yml eslint and golangci-lint, govulncheck.yml
     // govulncheck, and release.yml build-linux, verify and release.

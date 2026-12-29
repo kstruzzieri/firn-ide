@@ -1875,8 +1875,8 @@ func loadSettingsDiagnosticMapping(t *testing.T) []settingsDiagnosticMappingCase
 // addition fails nothing by itself, because this list cannot know about it:
 // whoever bumps the pin must read config/diagnostic.go and add the new codes
 // here, which then fails TestUpstreamDiagnosticVocabularyPinned until each has
-// a mapping row. The role-lifecycle slice (#462) took this from 27 to 31, and
-// go-llm v0.8.0 (#480) to 32 with key_reference_refused.
+// a mapping row. Firn owns its credential store, so the three upstream
+// store errors use the same load-time fallback as other action-only codes.
 var upstreamDiagnosticCodes = []config.ErrorCode{
 	config.CodeConfigNotFound, config.CodeConfigDiscoveryInvalid, config.CodeIO,
 	config.CodeParseError, config.CodeRenderError, config.CodeDuplicateKeys,
@@ -1891,7 +1891,8 @@ var upstreamDiagnosticCodes = []config.ErrorCode{
 	config.CodeTargetExists, config.CodeRevisionConflict,
 	config.CodeDurabilityUncertain, config.CodeRoleExists, config.CodeRoleInUse,
 	config.CodeUseCaseNotFound, config.CodeDropConfirmationRequired,
-	config.CodeKeyReferenceRefused,
+	config.CodeKeyReferenceRefused, config.CodeCredentialNotFound,
+	config.CodeCredentialStoreUnavailable, config.CodeCredentialAccessDenied,
 }
 
 // TestUpstreamDiagnosticVocabularyPinned is the drift check: every pinned
@@ -1899,8 +1900,8 @@ var upstreamDiagnosticCodes = []config.ErrorCode{
 // the constant set. A future upstream addition therefore fails here (missing
 // row) instead of silently failing closed in production.
 func TestUpstreamDiagnosticVocabularyPinned(t *testing.T) {
-	if len(upstreamDiagnosticCodes) != 32 {
-		t.Fatalf("pinned upstream vocabulary = %d codes, want 32", len(upstreamDiagnosticCodes))
+	if len(upstreamDiagnosticCodes) != 35 {
+		t.Fatalf("pinned upstream vocabulary = %d codes, want 35", len(upstreamDiagnosticCodes))
 	}
 	rows := map[string]bool{}
 	for _, tc := range loadSettingsDiagnosticMapping(t) {
@@ -1920,8 +1921,8 @@ func TestUpstreamDiagnosticVocabularyPinned(t *testing.T) {
 
 func TestMapConfigDiagnosticContract(t *testing.T) {
 	cases := loadSettingsDiagnosticMapping(t)
-	if len(cases) != 33 {
-		t.Fatalf("mapping rows = %d, want 32 upstream codes plus unknown", len(cases))
+	if len(cases) != len(upstreamDiagnosticCodes)+1 {
+		t.Fatalf("mapping rows = %d, want %d upstream codes plus unknown", len(cases), len(upstreamDiagnosticCodes))
 	}
 	if got := cases[len(cases)-1].Input; got != "certified_future_code" {
 		t.Fatalf("last mapping input = %q, want unknown-future sentinel", got)

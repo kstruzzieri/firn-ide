@@ -238,6 +238,9 @@ func (a *App) startup(ctx context.Context) {
 		consentPath = filepath.Join(a.firnDir, "golem-consent.json")
 	}
 	a.aiService = ai.NewService(ctx, a.osFS, consentPath, a.emit, firnUserAgent())
+	if b := a.golemWin.approvals; b != nil {
+		b.broker.ObserveLifecycle(a.aiService)
+	}
 	a.gitMsgGen.SetScopeSource(func(root string) (git.StagedScope, error) {
 		scope, err := a.aiService.StagedScope(root)
 		return git.StagedScope(scope), err
@@ -415,6 +418,9 @@ func (a *App) enterCloseDrain(reason string) bool {
 		a.closeMu.Unlock()
 		return false
 	}
+	a.golemWinMu.Lock()
+	a.golemWin.endApprovalsLocked()
+	a.golemWinMu.Unlock()
 	a.closePhase = closeDraining
 	a.stopCloseBackstopLocked()
 	a.closeMu.Unlock()

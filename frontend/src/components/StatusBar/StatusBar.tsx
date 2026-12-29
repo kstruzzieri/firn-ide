@@ -4,6 +4,7 @@ import { StatusBranchIcon, CheckIcon, AlertCircleIcon } from '../icons';
 import { useActiveFile, useEditorWordWrap, useIDEStore } from '../../stores/ideStore';
 import { useGitBranchInfo, useGitStore } from '../../stores/gitStore';
 import { useGolemStore } from '../../stores/golemStore';
+import { useWaitingFileChat } from '../../golem/approvalSession';
 import { golemChromeStatus } from '../../utils/golemAttention';
 import { computeProblemsSeverityTotals } from '../../stores/lspStore';
 import { useProblemsProjection } from '../../hooks/useProblemsProjection';
@@ -120,6 +121,7 @@ export function StatusBar() {
  * workspace would otherwise have nowhere to be seen.
  */
 function GolemIndicator() {
+  const waiting = useWaitingFileChat();
   const conversations = useGolemStore((state) => state.conversations);
   const lastActiveConversationId = useGolemStore((state) => state.lastActiveConversationId);
   const activityRevision = useGolemStore((state) => state.activityRevision);
@@ -129,6 +131,8 @@ function GolemIndicator() {
   const lastChatByWorkspace = useGolemStore((state) => state.lastChatByWorkspace);
 
   const { label, state, conversationId } = useMemo(() => {
+    if (waiting)
+      return { label: 'File approval needed', state: 'attention', conversationId: waiting };
     return golemChromeStatus({
       conversations,
       lastActiveConversationId,
@@ -139,6 +143,7 @@ function GolemIndicator() {
       lastChatByWorkspace,
     });
   }, [
+    waiting,
     conversations,
     lastActiveConversationId,
     activityRevision,

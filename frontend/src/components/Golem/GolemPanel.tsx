@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
+import { useFileApproval } from '../../golem/approvalSession';
 import { useGolemPermissions } from '../../hooks/useGolemPermissions';
 import { useShallow } from 'zustand/react/shallow';
 import { useDraftStore } from '../../golem/draftStore';
@@ -7,6 +8,7 @@ import {
   activeRunOf,
   buildGolemView,
   chatPlace,
+  isBoundTo,
   newChatState,
   readOnlyCause,
   selectedConversation,
@@ -93,6 +95,43 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
   );
   const view = useMemo(() => buildGolemView(slices), [slices]);
   const windowPhase = useGolemStore((state) => state.windowState.phase);
+  const session = useFileApproval()?.session;
+  useLayoutEffect(() => {
+    if (!session) return;
+    // Observe committed owner changes even if two selections are batched into
+    // one render. A collapse or transfer keeps the same chat and run.
+    const sync = (state: ReturnType<typeof useGolemStore.getState>) => {
+      const id = state.selectedConversationId;
+      const chat = id ? state.conversations[id] : null;
+      if (
+        !chat?.available ||
+        state.bridgePhase !== 'ready' ||
+        !isBoundTo(state.hydratedIdentity, chat.identity)
+      ) {
+        session.visibility(false, null);
+        return;
+      }
+      session.visibility(
+        visible && !frozen && !state.hostFrozen && state.windowState.phase === 'closed',
+        { ...chat.identity, runId: chat.activeRunId ?? '' }
+      );
+    };
+    sync(useGolemStore.getState());
+    const offChat = useGolemStore.subscribe(sync);
+    // The isolated chat owns a disposable root. It still has to retire
+    // when the IDE commits a different folder or workspace in either host.
+    const offWorkspace = useIDEStore.subscribe((state, previous) => {
+      if (
+        state.workspace?.path !== previous.workspace?.path ||
+        state.activeWorkspaceId !== previous.activeWorkspaceId
+      )
+        session.retire();
+    });
+    return () => {
+      offChat();
+      offWorkspace();
+    };
+  }, [session, visible, frozen]);
 
   const conversation = selectedConversation(view);
   const conversationId = conversation?.identity.conversationId ?? null;
@@ -236,6 +275,7 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
         focusRevision={view.composerFocusRevision}
         visible={visible}
         shownElsewhere={windowPhase === 'ready'}
+        fileReviewHost={windowPhase === 'closed'}
       />
     </div>
   );

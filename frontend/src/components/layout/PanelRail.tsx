@@ -1,4 +1,5 @@
 import golemIcon from '../../assets/branding/golem-icon.svg';
+import { useWaitingFileChat } from '../../golem/approvalSession';
 import { useCenterOrder, useIDEStore } from '../../stores/ideStore';
 import { useGolemStore } from '../../stores/golemStore';
 import type { CenterPanel } from '../../utils/centerLayout';
@@ -46,12 +47,14 @@ interface PanelRailProps {
  * and an expand chevron. The whole rail is the target.
  */
 export function PanelRail({ panel, onExpand }: PanelRailProps) {
-  const attention = useGolemStore(panel === 'golem' ? golemAttention : NO_ATTENTION);
+  const waiting = useWaitingFileChat() !== null && panel === 'golem';
+  const ordinary = useGolemStore(panel === 'golem' ? golemAttention : NO_ATTENTION);
+  const attention = waiting ? 'approval' : ordinary;
   const label = LABEL[panel];
   const order = useCenterOrder();
   const side = (panel === 'files') === (order === 'files-first') ? 'left' : 'right';
   const name = attention
-    ? `Expand ${label} panel — ${GOLEM_ATTENTION_TEXT[attention]}`
+    ? `Expand ${label} panel — ${waiting ? 'file approval needed' : GOLEM_ATTENTION_TEXT[attention]}`
     : `Expand ${label} panel`;
 
   return (
@@ -83,7 +86,7 @@ export function PanelRail({ panel, onExpand }: PanelRailProps) {
       </span>
       {attention && <RailAttention attention={attention} />}
       <span className={styles.label} aria-hidden="true">
-        {label.toUpperCase()}
+        {waiting ? 'REVIEW' : label.toUpperCase()}
       </span>
       <span className={styles.chevron} aria-hidden="true">
         <ChevronRightIcon />

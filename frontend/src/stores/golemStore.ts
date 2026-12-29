@@ -75,16 +75,15 @@ const RUN_FAILED_ERROR = 'The Golem run failed.';
  * nothing: the panel keeps the user turn and the tool chips, the status bar
  * returns to idle, and the run looks hung.
  *
- * These name each cap in the transcript instead. The set mirrors
- * `agent.StopReason.String()` and is pinned against it by
- * `TestGolemStopReasonVocabulary`; an unrecognized reason is still named
- * verbatim, because an unmapped value must not collapse back into silence.
+ * Name each limit in the transcript, including a truncated final reply.
+ * TestGolemStopReasonVocabulary pins the upstream strings. Preserve any
+ * unknown reason verbatim so that a new limit cannot end a run silently.
  *
  * A Map, not an object literal: this key comes off the wire, and an object
  * literal answers `constructor` (and every other Object.prototype name) with a
  * function that `??` does not treat as absent, which would interpolate native
  * code into the transcript. Nothing this store reads from the boundary is
- * trusted, including a key it only expects to be one of five words.
+ * trusted, including a stop reason.
  */
 const COMPLETED_STOP_REASON = 'completed';
 const STOP_REASON_CAUSE = new Map<string, string>([
@@ -92,6 +91,8 @@ const STOP_REASON_CAUSE = new Map<string, string>([
   ['budget_reached', 'it reached its token budget'],
   ['tool_error_cap_reached', 'too many tool calls failed'],
   ['repeat_limit_reached', 'it kept repeating the same tool call'],
+  ['truncated', 'the model reached its output limit'],
+  ['usage_limit_reached', 'it reached its usage limit'],
 ]);
 const NO_ANSWER_ERROR = 'The Golem run ended without an answer.';
 const NO_SECURE_UUID_ERROR =

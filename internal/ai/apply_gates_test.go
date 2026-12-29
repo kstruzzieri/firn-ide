@@ -22,41 +22,14 @@ import (
 // change leaves alone is never checked and never asked about; a route the
 // change touches never gets a new shortfall.
 
-// golemUseCaseRequirements is a copy of Golem's consumer declaration for the
-// same models.json (go-llm v0.8.0, cmd/golem/models_inventory.go,
-// golemViewRequirements). cmd/golem is a main package, so the copy is the
-// pin: bump it with go-llm.
-var golemUseCaseRequirements = map[string]provider.Capability{
-	"agent":      agent.ModelCallCapabilities(true),
-	"planning":   agent.ModelCallCapabilities(true),
-	"chat":       agent.ModelCallCapabilities(false),
-	"analysis":   agent.ModelCallCapabilities(false),
-	"embedding":  provider.CapEmbed,
-	"completion": provider.CapGenerate | provider.CapInsert,
-}
-
-// TestFirnFloorsMatchGolemExceptCompletion: Firn's floor table is Golem's,
-// with one listed difference. `completion` stays out (deferred): `insert` is
-// never derived from a model type, so every dense or moe card without an
-// explicit list naming it would fall short.
-func TestFirnFloorsMatchGolemExceptCompletion(t *testing.T) {
-	deferred := map[string]bool{"completion": true}
-	for useCase, golem := range golemUseCaseRequirements {
-		firn, ok := firnUseCaseFloors[useCase]
-		if deferred[useCase] {
-			if ok {
-				t.Errorf("Firn has a floor for %q, which is deferred", useCase)
-			}
-			continue
-		}
-		if !ok || firn != golem {
-			t.Errorf("floor for %q = %v, Golem declares %v", useCase, firn.Names(), golem.Names())
-		}
-	}
-	for useCase := range firnUseCaseFloors {
-		if _, ok := golemUseCaseRequirements[useCase]; !ok {
-			t.Errorf("Firn has a floor for %q, which Golem does not declare", useCase)
-		}
+// Compare with the same declaration Golem uses for models.json. Firn
+// keeps completion and code-review behind the unknown-use-case check.
+func TestFirnFloorsMatchGolem(t *testing.T) {
+	want := agent.UseCaseRequirements()
+	delete(want, "completion")
+	delete(want, "code-review")
+	if !maps.Equal(firnUseCaseFloors, want) {
+		t.Errorf("Firn use case floors = %v, want %v", firnUseCaseFloors, want)
 	}
 }
 

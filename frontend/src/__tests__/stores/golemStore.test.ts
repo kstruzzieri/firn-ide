@@ -644,7 +644,9 @@ describe('event reduction', () => {
     ['budget_reached', 'it reached its token budget'],
     ['tool_error_cap_reached', 'too many tool calls failed'],
     ['repeat_limit_reached', 'it kept repeating the same tool call'],
-  ])('names the %s cap in the transcript', (stopReason, cause) => {
+    ['usage_limit_reached', 'it reached its usage limit'],
+    ['truncated', 'the model reached its output limit'],
+  ])('explains %s in the transcript', (stopReason, cause) => {
     send({
       seq: 1,
       type: 'tool.started',
@@ -671,23 +673,24 @@ describe('event reduction', () => {
     ).toEqual(['Golem stopped: too many tool calls failed. It did not answer.']);
   });
 
-  it('keeps a partial answer and still says the run stopped early', () => {
+  it.each([
+    ['step_cap_reached', 'it reached its tool-call limit'],
+    ['truncated', 'the model reached its output limit'],
+  ])('keeps a partial answer and explains %s', (stopReason, cause) => {
     send({ seq: 1, type: 'message.delta', payload: { messageId: 'm1', text: 'Looking at ' } });
     send({
       seq: 2,
       type: 'tool.started',
       payload: { toolCallId: 't1', name: 'list', preview: 'list()' },
     });
-    send({ seq: 3, type: 'run.finished', payload: { stopReason: 'step_cap_reached' } });
+    send({ seq: 3, type: 'run.finished', payload: { stopReason } });
 
     expect(conv().transcript.filter((e) => e.kind === 'assistant')[0].text).toBe('Looking at ');
     expect(
       conv()
         .transcript.filter((e) => e.kind === 'error')
         .map((e) => e.text)
-    ).toEqual([
-      'Golem stopped: it reached its tool-call limit. The answer above may be incomplete.',
-    ]);
+    ).toEqual([`Golem stopped: ${cause}. The answer above may be incomplete.`]);
   });
 
   it('names an unrecognized stop reason rather than dropping it', () => {

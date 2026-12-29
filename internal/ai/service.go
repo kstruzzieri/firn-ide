@@ -161,11 +161,12 @@ type loadedSnapshot struct {
 // call (Probe/Get/Set/Delete) runs while bindingGate, a conversation's mutex,
 // snapshotMu, challengeMu or lifecycleMu is held.
 type Service struct {
-	fs       filesystem.FileSystem
-	emit     func(string, any)
-	bindings *Bindings
-	consent  *ConsentStore
-	sessions *MemorySessionStore
+	fs        filesystem.FileSystem
+	emit      func(string, any)
+	bindings  *Bindings
+	consent   *ConsentStore
+	sessions  *MemorySessionStore
+	approvals *ApprovalBroker // lifecycle only, always nil in Inspect
 
 	baseCtx     context.Context
 	baseCancel  context.CancelFunc
@@ -847,6 +848,9 @@ func (s *Service) BindRepository(repoPath string) (RepositoryIdentity, string, e
 // not the bound repository.
 func (s *Service) RefreshWorkspaces(repoPath string, defs []workspace.WorkspaceDef) bool {
 	changed, err := s.bindings.Refresh(repoPath, defs)
+	if changed {
+		s.retireApprovals()
+	}
 	if err != nil {
 		log.Printf("ai: golem workspace refresh: %v", err)
 	}
@@ -892,6 +896,7 @@ func (s *Service) UnbindRepository() {
 // re-resolution through goroutine launch, so no conversation is `starting`
 // here — a run is either registered active or was never admitted.
 func (s *Service) retireBinding(b *serviceBinding) []*runnerRecord {
+	s.retireApprovals()
 	b.policy.Detach()
 	var idle []*runnerRecord
 	for _, conv := range s.conversationsSnapshot() {
@@ -1727,6 +1732,18 @@ func (s *Service) runTurn(ctx context.Context, cancel context.CancelFunc, conv *
 			// Cross-run/thread event: stop the run; never emit it.
 			return fmt.Errorf("golem event identity mismatch: run %q thread %q", e.RunID, e.ThreadID)
 		}
+		// Only Inspect reads can reach this relay. Refuse an unexpected
+		// effect before constructing either Payload or its serialized Raw
+		// copy. Never include the rejected preview in diagnostics.
+		if e.Type == "tool.started" || e.Type == "tool.finished" {
+			var call struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(e.Payload, &call) != nil || !slices.Contains(golemChatTools, call.Name) {
+				cancel()
+				return errors.New("unexpected tool event in Inspect")
+			}
+		}
 		if e.Type == "message.delta" {
 			var delta struct {
 				Text string `json:"text"`
@@ -1848,6 +1865,9 @@ func isCancellationErr(err error) bool {
 // pending-consent conversation gets its decline path here instead of a
 // fourth Wails API.
 func (s *Service) Cancel(id RunIdentity) (bool, error) {
+	if s.approvals != nil && s.approvals.cancelRun(id) {
+		return true, nil
+	}
 	s.lifecycleMu.Lock()
 	ar := s.active[id.RunID]
 	s.lifecycleMu.Unlock()
@@ -1932,6 +1952,9 @@ func (s *Service) resetConversation(id ConversationIdentity) error {
 	}
 	// Delete also advances the conversation's generation, so the next opencode
 	// request carries a new x-opencode-session value (sessionHeaderID).
+	if s.approvals != nil && s.approvals.scope.Chat == id {
+		s.retireApprovals()
+	}
 	s.sessions.Delete(id.ConversationID)
 	return nil
 }
@@ -1945,6 +1968,7 @@ func (s *Service) ReloadPolicy(absChangedPath string) bool {
 	if b == nil || !b.policy.Watches(absChangedPath) {
 		return false
 	}
+	s.retireApprovals()
 	b.policy.Reload()
 	return true
 }
@@ -2129,6 +2153,7 @@ func (s *Service) conversationsBusy() bool {
 // host-only: it never resurrects the cache entry and never turns an already
 // published configuration into a false failure.
 func (s *Service) retireCachedRunners(op string) {
+	s.retireApprovals()
 	for _, conv := range s.conversationsSnapshot() {
 		conv.mu.Lock()
 		rec := conv.runner
@@ -2964,6 +2989,7 @@ func (s *Service) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.lifecycleMu.Lock()
 		s.closing = true
+		s.retireApprovals()
 		cancels := make([]context.CancelFunc, 0, len(s.active))
 		for _, ar := range s.active {
 			cancels = append(cancels, ar.cancel)

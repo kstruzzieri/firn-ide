@@ -232,6 +232,7 @@ export function GolemWindowRoot() {
             composerPending={composerPending}
             focusRevision={view.composerFocusRevision}
             visible={visible}
+            fileReviewHost={visible && error === null}
           />
         )}
       </div>

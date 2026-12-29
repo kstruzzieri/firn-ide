@@ -77,6 +77,7 @@ type golemTimer interface{ Stop() bool }
 // golemWinMu, never the other way round. Hooks and timer callbacks follow the
 // same order.
 type golemWindowRuntime struct {
+	approvals      *ApprovalBridge // nil in Inspect
 	mode           string
 	phase          GolemWindowPhase
 	instance       uint64
@@ -160,6 +161,7 @@ func (r *golemWindowRuntime) snapshot() GolemWindowState {
 // transition bumps the revision consumers use to reject a stale snapshot and
 // returns the state to emit once the lock is released.
 func (r *golemWindowRuntime) transition() GolemWindowState {
+	r.presentApprovalLocked()
 	r.stateRevision++
 	r.saveGen++
 	return r.snapshot()
@@ -1270,6 +1272,7 @@ func (a *App) acceptGolemViewError(instance uint64, msg GolemWindowMessage) erro
 	}
 	msg.Payload = append(json.RawMessage(nil), msg.Payload...)
 	a.golemWin.viewError = &msg
+	a.golemWin.endApprovalsLocked()
 	return nil
 }
 
@@ -1328,6 +1331,9 @@ func (a *App) acceptGolemAck(instance uint64, from string, msg GolemWindowMessag
 			msg.Revision, a.golemWin.transferID)
 	}
 	a.golemWin.transferAcked = accepted
+	if !accepted {
+		a.golemWin.endApprovalsLocked()
+	}
 	return nil
 }
 
@@ -1515,6 +1521,7 @@ func (a *App) OpenGolemWindow(ctx context.Context) error {
 	a.golemWin.instance = a.golemWin.instanceSeq
 	a.golemWin.handoff = a.golemWin.handoffSeq
 	a.golemWin.phase = golemPhaseBootstrapping
+	a.golemWin.presentApprovalLocked() // freeze before the native creation call
 	// Startup restoration stays pending only until the first attempted restore,
 	// so a failure cannot become an automatic reopen loop. The attempt remembers
 	// that it is the restore: ready then shows the window without focusing it.
@@ -1616,6 +1623,7 @@ func (a *App) abandonGolemOpen(instance uint64) {
 		a.golemWinMu.Unlock()
 		return
 	}
+	a.golemWin.endApprovalsLocked()
 	state := a.golemWin.retireLocked()
 	a.golemWinMu.Unlock()
 	a.emitGolemState(state)

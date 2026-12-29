@@ -11,6 +11,9 @@ import {
 } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { useFileApproval } from '../../golem/approvalSession';
+import { sameRun } from '../../golem/approvals';
+import { ApprovalReview } from './ApprovalReview';
 import {
   activeRunOf,
   chatName,
@@ -779,6 +782,8 @@ export interface GolemSurfaceProps {
    * the conversation's `heard`.
    */
   shownElsewhere?: boolean;
+  /** Only a fully delivered docked or detached presentation may take input. */
+  fileReviewHost?: boolean;
   /** Optional host-level handoff notice shown below the chat band when frozen. */
   frozenNotice?: string;
 }
@@ -793,6 +798,7 @@ export function GolemSurface({
   focusRevision,
   visible,
   shownElsewhere = false,
+  fileReviewHost = false,
   frozenNotice,
 }: GolemSurfaceProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -937,6 +943,18 @@ export function GolemSurface({
 
   const activeRun = activeRunOf(conversation);
   const pending = conversation?.pendingConsentTurn ?? null;
+  const fileApproval = useFileApproval();
+  const reviewRef = useRef<HTMLButtonElement>(null);
+  const request = fileApproval?.snapshot?.pending;
+  const fileRequest =
+    request &&
+    writable &&
+    conversation?.available &&
+    !pending &&
+    activeRun?.phase === 'running' &&
+    sameRun(activeRun.identity, request.identity)
+      ? request
+      : undefined;
   const statusLabel = activeRun ? STATUS_LABEL[activeRun.phase] : undefined;
   const composerLocked = frozen || composerPending || conversationId === null || cause !== null;
   const canSend = notice === null && !composerLocked && draft.trim() !== '';
@@ -1005,7 +1023,7 @@ export function GolemSurface({
   // a run refused at once then says only how it ended, and a cancel refused at
   // once only its error. Once "canceling" was read, "working" is news again.
   const workingWords =
-    activeRun && isWorkingPhase(activeRun.phase)
+    !fileRequest && activeRun && isWorkingPhase(activeRun.phase)
       ? activeRun.phase === 'canceling'
         ? 'Golem is canceling.'
         : 'Golem is working.'
@@ -1056,11 +1074,18 @@ export function GolemSurface({
     ? RUN_LINES.filter((line) => said[line].text !== '' && heard[line] !== said[line].id)
     : [];
   const chatMoved = (announcing || shownElsewhere) && regions.chatHeard !== chatEvent.key;
-  if (announcing !== regions.announcing || switched || news.length > 0 || chatMoved) {
+  const interrupted = !!(announcing && fileRequest && heard.working);
+  if (
+    announcing !== regions.announcing ||
+    switched ||
+    news.length > 0 ||
+    chatMoved ||
+    interrupted
+  ) {
     let nowHeard = heard;
-    if (news.length > 0) {
+    if (news.length > 0 || interrupted) {
       nowHeard = { ...heard };
-      if (news.includes('approval')) delete nowHeard.working;
+      if (news.includes('approval') || interrupted) delete nowHeard.working;
       for (const line of news) nowHeard[line] = said[line].id;
     }
     let chat = announcing && regions.announcing ? regions.chat : SILENT;
@@ -1069,14 +1094,14 @@ export function GolemSurface({
       announcing,
       conversationId,
       heard: nowHeard,
-      read: news.length > 0 || (regions.read && !opened),
+      read: interrupted || news.length > 0 || (regions.read && !opened),
       run:
         news.length > 0
           ? {
               id: news.map((line) => said[line].id).join(' '),
               text: news.map((line) => said[line].text).join(' '),
             }
-          : announcing && !opened
+          : announcing && !opened && !interrupted
             ? regions.run
             : SILENT,
       chat,
@@ -1107,6 +1132,14 @@ export function GolemSurface({
   useEffect(() => {
     if (!visible || frozen || composerPending) return;
     if (consumedFocusRevision.current === focusRevision) return;
+    // Revealing a waiting chat from either rail or the status bar is a route
+    // to Review. It never opens a decision or focuses an Allow control.
+    if (fileRequest && reviewRef.current) {
+      reviewRef.current.focus();
+      if (document.activeElement === reviewRef.current)
+        consumedFocusRevision.current = focusRevision;
+      return;
+    }
     const focus = view.refusalFocus;
     if (focus) {
       const buttons =
@@ -1160,7 +1193,16 @@ export function GolemSurface({
       // the user switches back to this workspace in the header.
       if (cause !== null) consumedFocusRevision.current = focusRevision;
     }
-  }, [focusRevision, visible, frozen, composerPending, composerLocked, cause, view.refusalFocus]);
+  }, [
+    focusRevision,
+    visible,
+    frozen,
+    composerPending,
+    composerLocked,
+    cause,
+    view.refusalFocus,
+    fileRequest,
+  ]);
 
   // [#747] Cancel, the approval buttons, Retry and Remove go away when they are
   // pressed, or when the run ends by itself. WebKit then moves keyboard focus
@@ -1169,20 +1211,25 @@ export function GolemSurface({
   // where an Enter still held down from the press does nothing. React reports
   // no blur for a button its own commit removes, so one still recorded here
   // held focus until it went away.
-  const leavingRef = useRef<HTMLButtonElement | null>(null);
+  const leavingRef = useRef<HTMLElement | null>(null);
   const handsFocusOn = {
-    onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
-      leavingRef.current = event.currentTarget;
+    onFocus: (event: ReactFocusEvent<HTMLElement>) => {
+      leavingRef.current = event.target;
     },
-    onBlur: (event: ReactFocusEvent<HTMLButtonElement>) => {
+    onBlur: (event: ReactFocusEvent<HTMLElement>) => {
       // Still the active element: the window lost focus, not the button.
-      if (document.activeElement !== event.currentTarget) leavingRef.current = null;
+      if (document.activeElement !== event.target) leavingRef.current = null;
     },
   };
   useLayoutEffect(() => {
     const button = leavingRef.current;
     // Frozen disables every button for a moment, and the message box with them.
-    if (!button || frozen || (button.isConnected && !button.disabled)) return;
+    if (
+      !button ||
+      frozen ||
+      (button.isConnected && !(button instanceof HTMLButtonElement && button.disabled))
+    )
+      return;
     leavingRef.current = null;
     const active = document.activeElement;
     const unclaimed = !active || active === document.body || active === button;
@@ -1453,7 +1500,22 @@ export function GolemSurface({
         })}
       </div>
 
-      {conversation && activeRun && isWorkingPhase(activeRun.phase) && (
+      {fileApproval &&
+        fileReviewHost &&
+        visible &&
+        !frozen &&
+        writable &&
+        conversation?.available && (
+          <ApprovalReview
+            {...handsFocusOn}
+            approval={fileApproval}
+            chat={conversation}
+            request={fileRequest}
+            reviewRef={reviewRef}
+          />
+        )}
+
+      {!fileRequest && conversation && activeRun && isWorkingPhase(activeRun.phase) && (
         <RunningNotice
           key={activeRun.identity.runId}
           activity={workingActivity(conversation, activeRun)}

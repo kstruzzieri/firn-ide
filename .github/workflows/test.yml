@@ -98,6 +98,9 @@ jobs:
       - name: Run tests
         run: go test -tags gtk3 ./... -v
 
+      - name: Test isolated single-file promotion
+        run: go test -tags gtk3,go_llm_scratch_test -run '^TestApprovalRealPromotion' ./internal/ai
+
       - name: Run tests with coverage
         run: go test -tags gtk3 ./... -coverprofile=coverage.out
 
