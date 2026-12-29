@@ -121,6 +121,8 @@ func TestApprovalRunDeadlineAndReceiptExpiry(t *testing.T) {
 		time.Sleep(receiptLifetime)
 		if s := b.Snapshot(); len(s.Outcomes) != 0 || s.Revision <= rev {
 			t.Fatal("stale receipt")
+		} else if len(s.History) != 1 || s.History[0].Outcome != "expired" {
+			t.Fatal("expired decision missing when reopening the chat")
 		}
 	})
 }
@@ -213,21 +215,26 @@ func TestApprovalInspectRefusesUnexpectedPreviews(t *testing.T) {
 }
 
 func TestApprovalNoHarnessList(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil || len(files) == 0 {
-		t.Fatal("cannot check policy sources")
-	}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
+	for _, pattern := range []string{
+		"*.go", "../../*.go", "../../frontend/src/golem/*.ts*",
+		"../../frontend/src/components/Golem/*.tsx", "../../frontend/src/components/GolemWindow/*.tsx",
+	} {
+		files, err := filepath.Glob(filepath.FromSlash(pattern))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("cannot check policy sources for %s: %v", pattern, err)
 		}
-		raw, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, example := range []string{"CLAUDE.md", "AGENTS.md", ".claude/settings.json"} {
-			if bytes.Contains(raw, []byte(example)) {
-				t.Errorf("%s duplicates runtime classification", file)
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") || strings.Contains(file, ".test.") {
+				continue
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, example := range []string{"CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".mcp.json", ".github/hooks/", ".vscode/settings.json"} {
+				if bytes.Contains(raw, []byte(example)) {
+					t.Errorf("%s duplicates runtime classification for %s", file, example)
+				}
 			}
 		}
 	}
@@ -263,4 +270,33 @@ func TestApprovalOldReceiptDoesNotInvalidateDecision(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestApprovalHistoryBoundedAcrossTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, r := reviewFixture(t)
+		for range receiptLimit + 2 {
+			done := make(chan agent.ApprovalDecision, 1)
+			go func() { done <- requestWrite(t, r, "") }()
+			reply := waitApproval(t, b)
+			reply.Choice = "deny"
+			if !b.Decide("main", reply) || (<-done).Approved {
+				t.Fatal("expected denial")
+			}
+		}
+		r.Finish(true)
+		time.Sleep(receiptLifetime)
+		if _, err := b.Begin(t.Context(), b.scope, uuid.NewString()); err != nil {
+			t.Fatal(err)
+		}
+		s := b.Snapshot()
+		if len(s.History) != receiptLimit || len(s.Outcomes) != 0 {
+			t.Fatalf("wrong history length: %d archived, %d live", len(s.History), len(s.Outcomes))
+		}
+		for i, item := range s.History {
+			if item.Number != uint64(i+3) || item.Outcome != "denied" || b.Claim("main", item.ID, "outcome", s.Revision) {
+				t.Fatalf("incorrect or replayable decision: %+v", item)
+			}
+		}
+	})
 }

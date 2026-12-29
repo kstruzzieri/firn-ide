@@ -162,11 +162,7 @@ func (r *ApprovalRun) approve(ctx context.Context, c provider.ToolCall, key stri
 	b.pending = q
 	b.expireLocked()
 	if b.pending != nil {
-		if eligible && b.grant != nil && b.host != "" {
-			b.settleLocked("reused")
-		} else {
-			b.changedLocked()
-		}
+		b.presentPendingLocked()
 	}
 	b.mu.Unlock()
 
@@ -213,7 +209,9 @@ func (b *ApprovalBroker) executionLocked(id, state string) {
 		rec := &b.receipts[i]
 		if rec.ID == id {
 			rec.Execution = state
-			rec.expires = time.Now().Add(receiptLifetime)
+			if state != "running" {
+				rec.expires = time.Now().Add(receiptLifetime)
+			}
 			b.changedLocked()
 			return
 		}

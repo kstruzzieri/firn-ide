@@ -132,3 +132,54 @@ func TestApprovalTransferAndExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestApprovalGrantWhileHidden(t *testing.T) {
+	for _, scenario := range []string{"reopen", "transfer", "protected", "expired", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, r := reviewFixture(t)
+				b.grant = &r.id
+				b.Present("", 2)
+				key := tools.WriteClassApprovalKey
+				if scenario == "protected" {
+					key = ""
+				}
+				done := make(chan agent.ApprovalDecision, 1)
+				go func() { done <- requestWrite(t, r, key) }()
+				synctest.Wait()
+				if b.Snapshot().Pending == nil || len(done) != 0 {
+					t.Fatal("grant ran without a visible host")
+				}
+				host := "main"
+				switch scenario {
+				case "transfer":
+					host = "satellite"
+				case "expired":
+					time.Sleep(reviewLimit)
+				case "cancel":
+					r.Finish(false)
+				}
+				b.Present(host, 3)
+				synctest.Wait()
+				if scenario == "protected" {
+					s := b.Snapshot()
+					if !s.Granted || s.Pending == nil || s.Pending.CanGrant {
+						t.Fatal("protected request did not remain one-shot")
+					}
+					r.Finish(false)
+					synctest.Wait()
+				}
+				want := scenario == "transfer" || scenario == "reopen"
+				select {
+				case decision := <-done:
+					if decision.Approved != want || decision.ViaGrant != want {
+						t.Fatalf("wrong grant decision: %+v", decision)
+					}
+				default:
+					r.Finish(false)
+					t.Fatal("prompted again despite an active grant")
+				}
+			})
+		})
+	}
+}

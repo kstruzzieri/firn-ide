@@ -109,6 +109,7 @@ it('keeps a failed visibility change retired across later invalidations', async 
     </ApprovalProvider>
   );
   await screen.findByText(/File review unavailable/);
+  expect(screen.queryByText(/smaller/i)).toBeNull();
   expect(transport.lost).toHaveBeenCalledTimes(1);
   expect(transport.visibility).toHaveBeenCalledTimes(1);
   expect(transport.snapshot).not.toHaveBeenCalled();
@@ -186,7 +187,13 @@ it('publishes one complete update for rapid decisions and the next pending file'
     });
     act(() => jest.advanceTimersByTime(101));
     const live = screen.getByText(/Approval needed/);
-    const first = { id: pending.id, operation: 'create', outcome: 'granted', identity } as const;
+    const first = {
+      number: 1,
+      id: pending.id,
+      operation: 'create',
+      outcome: 'granted',
+      identity,
+    } as const;
     await publish({
       revision: 2,
       granted: true,
@@ -200,7 +207,14 @@ it('publishes one complete update for rapid decisions and the next pending file'
       pending: { ...pending, id: 'third', canGrant: false },
       outcomes: [
         { ...first, execution: 'completed' },
-        { id: 'second', identity, operation: 'edit', outcome: 'reused', execution: 'completed' },
+        {
+          number: 2,
+          id: 'second',
+          identity,
+          operation: 'edit',
+          outcome: 'reused',
+          execution: 'completed',
+        },
       ],
     });
     expect(transport.claim).toHaveBeenCalledTimes(1);
@@ -268,7 +282,7 @@ it('reconciles a lost reply once, ignoring stale views, conflicting clicks and f
   await publish({
     revision: 3,
     granted: false,
-    outcomes: [{ id: pending.id, operation: 'create', outcome: 'allowed', identity }],
+    outcomes: [{ number: 1, id: pending.id, operation: 'create', outcome: 'allowed', identity }],
   });
   expect(session.get().problem).toBe('');
   expect(transport.decide).toHaveBeenCalledTimes(1);
@@ -289,8 +303,15 @@ it('returns focus on settlement, records reuse and keeps revocation available af
     granted: true,
     grantIdentity: identity,
     outcomes: [
-      { id: pending.id, operation: 'create', outcome: 'granted', identity },
-      { id: 'next', operation: 'edit', outcome: 'reused', execution: 'completed', identity },
+      { number: 1, id: pending.id, operation: 'create', outcome: 'granted', identity },
+      {
+        number: 2,
+        id: 'next',
+        operation: 'edit',
+        outcome: 'reused',
+        execution: 'completed',
+        identity,
+      },
     ],
   });
   expect(screen.getByRole('textbox', { name: /message golem/i })).toHaveFocus();
@@ -363,6 +384,7 @@ it.each(['docked', 'detached'])(
         {
           identity,
           id: 'promoted',
+          number: 1,
           operation: 'promote',
           outcome: 'allowed',
           execution: 'indeterminate',
@@ -600,5 +622,98 @@ it.each(['docked', 'detached'])(
     expect(transport.checkEvidence).toHaveBeenCalled();
     expect(transport.lost).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: /Review file change|Allow once/ })).toBeNull();
+  }
+);
+
+it.each([
+  ['deny', 'denied'],
+  ['cancel', 'canceled'],
+] as const)('submits %s once and reconciles its terminal receipt', async (choice, outcome) => {
+  const { transport } = broker();
+  const session = new ApprovalSession(transport);
+  const disconnect = session.connect();
+  await session.refresh();
+  const current = session.get().snapshot!;
+  transport.snapshot.mockResolvedValueOnce({
+    revision: 2,
+    granted: false,
+    outcomes: [{ number: 1, id: pending.id, operation: 'create', outcome, identity }],
+  });
+  await session.answer(current, choice);
+  await session.answer(current, choice);
+  expect(transport.decide).toHaveBeenCalledTimes(1);
+  expect(transport.decide).toHaveBeenCalledWith({ revision: 1, id: pending.id, identity, choice });
+  expect(session.get().snapshot?.outcomes[0].outcome).toBe(outcome);
+  expect(session.get().problem).toBe('');
+  disconnect();
+});
+
+it('refreshes at the deadline, removes controls and keeps expiry in the transcript across a move', async () => {
+  jest.useFakeTimers();
+  try {
+    const { transport, publish } = broker();
+    await publish({ ...initial, pending: { ...pending, deadline: Date.now() + 1000 } });
+    const item = {
+      id: pending.id,
+      number: 8,
+      operation: 'create',
+      outcome: 'expired',
+      identity,
+    } as const;
+    const panel = (detached: boolean) => (
+      <ApprovalProvider transport={transport}>
+        {detached ? <GolemWindowRoot /> : <GolemPanel visible />}
+      </ApprovalProvider>
+    );
+    const view = render(panel(false));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review file change' }));
+    screen.getByRole('button', { name: /Deny/ }).focus();
+    transport.snapshot.mockResolvedValueOnce({ revision: 2, granted: false, outcomes: [item] });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1101);
+    });
+    expect(screen.queryByRole('button', { name: /Review file change|Allow once/ })).toBeNull();
+    expect(screen.getByRole('textbox', { name: /Message Golem/i })).toHaveFocus();
+    expect(transport.decide).not.toHaveBeenCalled();
+    expect(transport.claim).toHaveBeenCalledWith(item.id, 'outcome', 2);
+    await publish({ revision: 3, granted: false, outcomes: [], history: [item] });
+    await act(async () => view.rerender(panel(true)));
+    const transcript = screen.getByRole('region', { name: 'Golem transcript' });
+    const decisions = within(transcript).getByRole('list', { name: 'File decisions' });
+    expect(within(decisions).getByRole('listitem')).toHaveAttribute('value', '8');
+    expect(decisions).toHaveTextContent('Create file. Expired. Action did not run.');
+    expect(decisions).not.toHaveTextContent('two.txt');
+    expect(screen.getAllByText(/Expired. Action did not run/)).toHaveLength(1);
+    expect(transport.claim.mock.calls.filter(([, kind]) => kind === 'outcome')).toHaveLength(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it.each([
+  ['denied', 'Declined. No file was changed by this request.'],
+  ['canceled', 'Canceled. Action did not run.'],
+  ['unavailable', 'Review unavailable. The change did not run.'],
+] as const)(
+  'shows the %s decision in the transcript without repeating evidence',
+  async (outcome, message) => {
+    const { transport, publish } = broker();
+    render(
+      <ApprovalProvider transport={transport}>
+        <GolemPanel visible />
+      </ApprovalProvider>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Review file change' }));
+    screen.getByRole('button', { name: /Deny/ }).focus();
+    await publish({
+      revision: 2,
+      granted: false,
+      outcomes: [{ id: pending.id, number: 1, identity, operation: 'create', outcome }],
+    });
+    const transcript = screen.getByRole('region', { name: 'Golem transcript' });
+    expect(within(transcript).getByRole('listitem')).toHaveTextContent(message);
+    expect(transcript).not.toHaveTextContent('two.txt');
+    expect(screen.getByRole('textbox', { name: /Message Golem/i })).toHaveFocus();
+    expect(screen.queryByRole('button', { name: /Review file change/ })).toBeNull();
   }
 );

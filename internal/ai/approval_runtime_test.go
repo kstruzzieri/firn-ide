@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"firn/internal/filesystem"
@@ -399,6 +400,61 @@ func (j *failingCommitJournal) Prepare(tools.MutationRecord) (tools.PreparedMuta
 	return j, nil
 }
 func (j *failingCommitJournal) Commit() error { j.committed = true; return errFileEvidence }
+
+type slowApprovalJournal struct {
+	evidenceJournal
+	broker *ApprovalBroker
+	during []ApprovalOutcome
+}
+
+func (j *slowApprovalJournal) Prepare(tools.MutationRecord) (tools.PreparedMutation, error) {
+	return j, nil
+}
+
+func (j *slowApprovalJournal) Commit() error {
+	time.Sleep(receiptLifetime + time.Second)
+	j.during = j.broker.Snapshot().Outcomes
+	return errFileEvidence
+}
+
+func TestApprovalSlowCommitPreservesWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, r := reviewFixture(t)
+		j := &slowApprovalJournal{broker: b}
+		tool := r.FileTools(j)[0]
+		call := scriptedToolCall("id", "write_file", `{"path":"note","content":"after"}`).ToolCalls[0]
+		args := call.Function.Arguments
+		p, err := tool.(agent.PlanningTool).Plan(r.ctx, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan bool, 1)
+		go func() {
+			d, _ := r.ApproveKeyed(r.ctx, call, "", p.ApprovalKey)
+			done <- d.Approved
+		}()
+		a := waitApproval(t, b)
+		if !b.Decide("main", a) || !<-done {
+			t.Fatal("decision refused")
+		}
+		result, err := tool.Invoke(r.ctx, args)
+		got, readErr := os.ReadFile(filepath.Join(b.scope.Root, "note"))
+		if readErr != nil || string(got) != "after" || err == nil && !result.IsError {
+			t.Fatalf("expected a failed commit after installation: %q %v %v", got, readErr, err)
+		}
+		if len(j.during) != 1 || j.during[0].Execution != "running" {
+			t.Fatal("running receipt expired")
+		}
+		time.Sleep(receiptLifetime - time.Second)
+		if s := b.Snapshot(); len(s.Outcomes) != 1 || s.Outcomes[0].Execution != "indeterminate" {
+			t.Fatalf("lost the warning after installation: %+v", s)
+		}
+		time.Sleep(time.Second)
+		if s := b.Snapshot(); len(s.Outcomes) != 0 || len(s.History) != 1 || s.History[0].Execution != "indeterminate" {
+			t.Fatalf("warning missing from chat history: %+v", s)
+		}
+	})
+}
 
 func TestApprovalOrdinaryCommitFailure(t *testing.T) {
 	for _, name := range []string{"write_file", "edit_file"} {

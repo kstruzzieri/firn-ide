@@ -15,7 +15,7 @@ interface Presentation {
   problem: string;
 }
 
-const UNAVAILABLE = 'File review unavailable. Request a smaller, complete change.';
+const UNAVAILABLE = 'File review unavailable. Check the chat status before continuing.';
 const UNKNOWN = 'Outcome unavailable. Check the status before continuing.';
 
 /**
@@ -225,7 +225,7 @@ export class ApprovalSession {
       choice === 'revoke'
         ? !current || current.granted
         : !pending ||
-          !current?.outcomes.some(
+          ![...(current?.history ?? []), ...(current?.outcomes ?? [])].some(
             (item) => item.id === pending.id && sameRun(item.identity, pending.identity)
           )
     ) {

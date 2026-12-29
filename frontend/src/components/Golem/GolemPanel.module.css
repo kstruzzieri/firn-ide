@@ -1056,7 +1056,7 @@
   margin-top: 8px;
 }
 
-.fileActivity :is(h3, .evidence, .fileDecisions):focus-visible {
+.fileActivity :is(h3, .evidence):focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
@@ -1096,10 +1096,12 @@
 }
 
 .fileDecisions {
-  padding-left: 18px;
-  max-height: 6em;
-  overflow: auto;
+  margin: 0;
+  padding-inline-start: 0;
+  list-style: decimal inside;
   color: var(--golem-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .consentCopy {

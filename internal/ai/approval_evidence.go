@@ -26,7 +26,7 @@ const (
 	protectedFileWarning = "This file may control an agent or a tool, or its use could not be verified. Approval applies once."
 )
 
-var errFileEvidence = errors.New("cannot review this change safely. Request a smaller, complete file change")
+var errFileEvidence = errors.New("complete file review unavailable")
 
 // ApprovalEvidence is a display copy. Only the original tool and its private
 // pending plan can apply a change. Never put this copy in the activity stream.
@@ -111,26 +111,66 @@ func (e ApprovalEvidence) valid() bool {
 // Check display framing only. The bytes authorized for mutation come from
 // the pinned plan and are checked independently by reviewJournal.Prepare.
 func (e ApprovalEvidence) validDiff() bool {
-	hasPrior := e.Operation == "edit" || e.Operation == "overwrite"
-	if strings.HasPrefix(e.Diff, "- ") != hasPrior {
-		return false
-	}
-	var previous byte
-	terminated := false
+	hunks := e.Operation == "edit" || e.Operation == "overwrite"
+	var oldLeft, newLeft, oldEnd, newEnd int
+	var header, changed, oldDone, newDone bool
 	for row := range strings.SplitSeq(e.Diff, "\n") {
-		if len(row) < 4 || row[1] != ' ' || (row[0] != '+' && row[0] != '-') || (previous == '+' && row[0] == '-') {
+		if hunks && strings.HasPrefix(row, "@@") {
+			if oldLeft != 0 || newLeft != 0 || header && !changed || oldDone || newDone {
+				return false
+			}
+			var a, b int
+			if _, err := fmt.Sscanf(row, "@@ -%d,%d +%d,%d @@", &a, &oldLeft, &b, &newLeft); err != nil ||
+				row != fmt.Sprintf("@@ -%d,%d +%d,%d @@", a, oldLeft, b, newLeft) ||
+				a < 0 || b < 0 || a > approvalMaxBytes || b > approvalMaxBytes ||
+				oldLeft < 0 || newLeft < 0 || oldLeft > approvalMaxLines || newLeft > approvalMaxLines {
+				return false
+			}
+			if oldLeft > 0 {
+				a--
+			}
+			if newLeft > 0 {
+				b--
+			}
+			if a < oldEnd || a-oldEnd != b-newEnd {
+				return false
+			}
+			oldEnd, newEnd = a+oldLeft, b+newLeft
+			header, changed = true, false
+			continue
+		}
+		if len(row) < 4 || row[1] != ' ' || (row[0] != ' ' && row[0] != '-' && row[0] != '+') ||
+			hunks && !header || !hunks && row[0] != '+' {
 			return false
 		}
 		line, err := strconv.Unquote(row[2:])
-		if err != nil || !utf8.ValidString(line) || strings.ContainsRune(line, 0) || strconv.QuoteToASCII(line) != row[2:] {
+		if err != nil || !utf8.ValidString(line) || strings.ContainsRune(line, 0) || strconv.QuoteToASCII(line) != row[2:] ||
+			strings.Contains(strings.TrimSuffix(line, "\n"), "\n") || line == "" && (hunks || row != e.Diff) {
 			return false
 		}
-		if previous == row[0] && (!terminated || line == "") || strings.Contains(strings.TrimSuffix(line, "\n"), "\n") {
-			return false
+		last := !strings.HasSuffix(line, "\n")
+		if row[0] != '+' {
+			if oldDone || oldLeft == 0 {
+				return false
+			}
+			oldLeft--
+			oldDone = last
 		}
-		previous, terminated = row[0], strings.HasSuffix(line, "\n")
+		if row[0] != '-' {
+			if newDone {
+				return false
+			}
+			if hunks {
+				if newLeft == 0 {
+					return false
+				}
+				newLeft--
+			}
+			newDone = last
+		}
+		changed = changed || row[0] != ' '
 	}
-	return previous == '+'
+	return changed && oldLeft == 0 && newLeft == 0
 }
 
 type filePlan struct {
@@ -300,7 +340,7 @@ func planFile(ctx context.Context, ws *tools.Workspace, root string, journal too
 		}
 		tool = tools.NewWriteFile(ws, guard)
 	}
-	if len(before)+len(after) > approvalMaxBytes || bytes.Contains(after, []byte{0}) {
+	if len(after) > approvalMaxBytes || bytes.Contains(after, []byte{0}) {
 		return nil, errFileEvidence
 	}
 	guard.afterHash = tools.ContentHash(after)
@@ -337,23 +377,19 @@ func planFile(ctx context.Context, ws *tools.Workspace, root string, journal too
 // Each quoted line includes its original terminator. A literal backslash-n
 // and a newline are distinct, as are an empty file and one blank line.
 func fileEvidence(operation, path string, before, after []byte) ApprovalEvidence {
-	var diff strings.Builder
-	write := func(prefix string, data []byte) {
-		for line := range strings.SplitAfterSeq(string(data), "\n") {
-			if line == "" && len(data) > 0 {
+	var diff string
+	if operation == "edit" || operation == "overwrite" {
+		diff = approvalDiff(before, after)
+	} else {
+		var rows []string
+		for line := range strings.SplitAfterSeq(string(after), "\n") {
+			if line == "" && len(after) > 0 {
 				break
 			}
-			if diff.Len() > 0 {
-				diff.WriteByte('\n')
-			}
-			diff.WriteString(prefix)
-			diff.WriteString(strconv.QuoteToASCII(line))
+			rows = append(rows, "+ "+strconv.QuoteToASCII(line))
 		}
+		diff = strings.Join(rows, "\n")
 	}
-	if operation == "edit" || operation == "overwrite" {
-		write("- ", before)
-	}
-	write("+ ", after)
 	consequence := "no final newline"
 	switch {
 	case len(after) == 0:
@@ -368,7 +404,7 @@ func fileEvidence(operation, path string, before, after []byte) ApprovalEvidence
 		unit = "byte"
 	}
 	return ApprovalEvidence{
-		Operation: operation, Path: strconv.QuoteToASCII(path), Diff: diff.String(),
+		Operation: operation, Path: strconv.QuoteToASCII(path), Diff: diff,
 		Detail: fmt.Sprintf("Result is %d %s (%s).", len(after), unit, consequence),
 	}
 }

@@ -28,6 +28,7 @@ export interface ApprovalRequest {
 
 export interface ApprovalOutcome {
   id: string;
+  number: number;
   identity: RunIdentity;
   operation: Operation | '';
   outcome: 'allowed' | 'granted' | 'reused' | 'denied' | 'expired' | 'canceled' | 'unavailable';
@@ -41,6 +42,7 @@ export interface ApprovalSnapshot {
   granted: boolean;
   grantIdentity?: RunIdentity;
   outcomes: ApprovalOutcome[];
+  history?: ApprovalOutcome[];
 }
 
 export interface ApprovalReply {
@@ -127,6 +129,44 @@ function validPromotion(p: unknown, path: string, detail: string, diff: string):
   );
 }
 
+// Hunk counts cover the complete change, including context on both sides.
+// Go compares the exact copy again before the host enables the controls.
+function validDiff(action: Operation, diff: string): boolean {
+  const rows = diff.split('\n');
+  if (action === 'create' || action === 'promote')
+    return rows.every((row) => /^\+ "(?:[^"\\]|\\.)*"$/.test(row));
+
+  let oldLeft = 0;
+  let newLeft = 0;
+  let oldEnd = 0;
+  let newEnd = 0;
+  let changed = false;
+  for (const [index, row] of rows.entries()) {
+    const header = /^@@ -(\d+),(\d+) \+(\d+),(\d+) @@$/.exec(row);
+    if (header) {
+      if (oldLeft || newLeft || (index && !changed)) return false;
+      const [oldStart, removed, newStart, added] = header.slice(1).map(Number);
+      if (oldStart > MAX_BYTES || newStart > MAX_BYTES || removed > 400 || added > 400)
+        return false;
+      const a = oldStart - Number(removed > 0);
+      const b = newStart - Number(added > 0);
+      if (a < oldEnd || a - oldEnd !== b - newEnd) return false;
+      oldEnd = a + removed;
+      newEnd = b + added;
+      oldLeft = removed;
+      newLeft = added;
+      changed = false;
+      continue;
+    }
+    if (!/^[ +-] "(?:[^"\\]|\\.)+"$/.test(row)) return false;
+    if (row[0] !== '+') oldLeft--;
+    if (row[0] !== '-') newLeft--;
+    if (oldLeft < 0 || newLeft < 0) return false;
+    if (row[0] !== ' ') changed = true;
+  }
+  return changed && !oldLeft && !newLeft;
+}
+
 function validRequest(value: unknown): value is ApprovalRequest {
   if (!record(value) || !identifier(value.id) || !validIdentity(value.identity)) return false;
   if (
@@ -159,11 +199,7 @@ function validRequest(value: unknown): value is ApprovalRequest {
     )
       return false;
   } else if (Object.keys(evidence).length !== 5) return false;
-  const rows = diff.split('\n');
-  if (!rows.every((line) => /^[+-] "(?:[^"\\]|\\.)*"$/.test(line))) return false;
-  const added = rows.findIndex((line) => line.startsWith('+'));
-  if (added < 0 || rows.slice(added).some((line) => line.startsWith('-'))) return false;
-  if ((action === 'create' || action === 'promote') !== (added === 0)) return false;
+  if (!validDiff(action, diff)) return false;
   // JSON.stringify doesn't apply encoding/json's six-byte HTML escapes.
   return JSON.stringify(evidence).replace(/[<>&]/g, 'xxxxxx').length <= MAX_BYTES;
 }
@@ -172,6 +208,9 @@ function validOutcome(value: unknown): value is ApprovalOutcome {
   if (!record(value) || !identifier(value.id) || !validIdentity(value.identity)) return false;
   const { outcome, execution, heard } = value;
   return (
+    typeof value.number === 'number' &&
+    Number.isSafeInteger(value.number) &&
+    value.number > 0 &&
     (heard === undefined ||
       (Array.isArray(heard) &&
         heard.length <= 5 &&
@@ -203,20 +242,28 @@ function validOutcome(value: unknown): value is ApprovalOutcome {
 
 export function parseApprovalSnapshot(value: unknown): ApprovalSnapshot | null {
   if (!record(value)) return null;
-  const { revision, pending, granted, grantIdentity } = value;
-  const outcomes = value.outcomes === null ? [] : value.outcomes;
+  const { revision, pending, granted, grantIdentity, outcomes, history = [] } = value;
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return null;
   if (typeof granted !== 'boolean' || (granted && !validIdentity(grantIdentity))) return null;
   if (pending != null && !validRequest(pending)) return null;
-  if (!Array.isArray(outcomes) || outcomes.length > 32 || !outcomes.every(validOutcome))
+  if (
+    !Array.isArray(outcomes) ||
+    !Array.isArray(history) ||
+    outcomes.length + history.length > 32 ||
+    !outcomes.every(validOutcome) ||
+    !history.every(validOutcome)
+  )
     return null;
-  const ids = new Set(outcomes.map((item) => item.id));
-  if (ids.size !== outcomes.length || (pending && ids.has(pending.id))) return null;
+  const all = [...history, ...outcomes];
+  const ids = new Set(all.map((item) => item.id));
+  if (ids.size !== all.length || (pending && ids.has(pending.id))) return null;
+  if (new Set(all.map((item) => item.number)).size !== all.length) return null;
   return {
     revision,
     granted,
     ...(granted && validIdentity(grantIdentity) && { grantIdentity }),
     ...(pending && { pending }),
     outcomes,
+    ...(history.length > 0 && { history }),
   };
 }

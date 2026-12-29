@@ -37,7 +37,7 @@ const DECISION = {
   denied: 'Declined. No file was changed by this request.',
   expired: 'Expired. Action did not run.',
   canceled: 'Canceled. Action did not run.',
-  unavailable: 'Review unavailable. Request a smaller, complete change.',
+  unavailable: 'Review unavailable. The change did not run.',
 };
 const EXECUTION = {
   running: 'Running.',
@@ -269,7 +269,9 @@ function Request({
               )}
             </p>
             <p>
-              Complete change. Minus removes a line. Plus adds a line. Line endings are escaped.
+              Minus removes a line. Plus adds a line. Line endings are escaped.
+              {(evidence.operation === 'overwrite' || evidence.operation === 'edit') &&
+                ' Each @@ header gives the old and new line ranges. Unmarked lines are context.'}
             </p>
             <pre dir="ltr">{evidence.diff}</pre>
             {canGrant && (
@@ -298,16 +300,34 @@ function Request({
   );
 }
 
+// The transcript retains numbered decisions after their announcement window
+// closes. No file path, diff or promotion evidence is part of a receipt.
+export function FileDecisions({ approval, chat }: Pick<ReviewProps, 'approval' | 'chat'>) {
+  const { snapshot } = approval;
+  if (!snapshot) return null;
+  const entries = [...(snapshot.history ?? []), ...snapshot.outcomes]
+    .filter((item) => sameChat(chat.identity, item.identity))
+    .sort((a, b) => a.number - b.number);
+  if (!entries.length) return null;
+  return (
+    <ol aria-label="File decisions" className={styles.fileDecisions}>
+      {entries.map((item) => (
+        <li key={item.id} value={item.number}>
+          {result(item)} {item.execution && EXECUTION[item.execution]}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function ApprovalReview(props: ReviewProps) {
   const { approval, request, chat, onFocus, onBlur } = props;
   const { snapshot, problem } = approval;
   const granted = snapshot?.grantIdentity && sameChat(chat.identity, snapshot.grantIdentity);
-  const outcomes =
-    snapshot?.outcomes.filter((item) => sameChat(item.identity, chat.identity)) ?? [];
   return (
     <>
       <Announcements key={chat.identity.conversationId} {...props} />
-      {(request || granted || outcomes.length > 0 || problem) && (
+      {(request || granted || problem) && (
         <div className={styles.fileActivity} onFocus={onFocus} onBlur={onBlur}>
           {problem && <p>{problem}</p>}
           {request && <Request key={request.id} {...props} request={request} />}
@@ -318,15 +338,6 @@ export function ApprovalReview(props: ReviewProps) {
               choice="revoke"
               label="Stop allowing writes"
             />
-          )}
-          {outcomes.length > 0 && (
-            <ul aria-label="File decisions" className={styles.fileDecisions} tabIndex={0}>
-              {outcomes.map((item) => (
-                <li key={item.id}>
-                  {result(item)} {item.execution && EXECUTION[item.execution]}
-                </li>
-              ))}
-            </ul>
           )}
         </div>
       )}

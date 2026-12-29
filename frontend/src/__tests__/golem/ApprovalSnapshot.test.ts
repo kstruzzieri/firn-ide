@@ -6,7 +6,7 @@ const evidence = {
   path: '"docs/one.txt"',
   detail: 'Final newline added.',
   warning: '',
-  diff: '- "old"\n+ "new\\n"',
+  diff: '@@ -1,1 +1,1 @@\n- "old"\n+ "new\\n"',
 };
 const pending = { identity, id: 'a', deadline: Date.now() + 10000, canGrant: true, evidence };
 const snapshot = { revision: 1, granted: false, pending, outcomes: [] };
@@ -22,8 +22,8 @@ it('accepts only complete, bounded printable evidence and counts JSON escaping l
   const exact = '&'.repeat(Math.floor(remaining / 6)) + 'x'.repeat(remaining % 6);
   expect(withEvidence({ warning: exact })).not.toBeNull();
   expect(withEvidence({ warning: exact + 'x' })).toBeNull();
-  expect(withEvidence({ warning: 'a\n'.repeat(394) + 'a' })).not.toBeNull();
-  expect(withEvidence({ warning: 'a\n'.repeat(395) + 'a' })).toBeNull();
+  expect(withEvidence({ warning: 'a\n'.repeat(393) + 'a' })).not.toBeNull();
+  expect(withEvidence({ warning: 'a\n'.repeat(394) + 'a' })).toBeNull();
   for (const change of [
     { operation: 'command' },
     { operation: 'promote' },
@@ -38,6 +38,37 @@ it('accepts only complete, bounded printable evidence and counts JSON escaping l
   ]) {
     expect(withEvidence(change)).toBeNull();
   }
+});
+
+it('accepts complete unified hunks and rejects omitted, overlapping and damaged rows', () => {
+  const diff =
+    '@@ -2,2 +2,3 @@\n  "old\\n"\n- "line\\n"\n+ "one\\n"\n+ "two\\n"\n@@ -19,1 +20,1 @@\n- "end"\n+ "new"';
+  expect(withEvidence({ diff })).not.toBeNull();
+  expect(withEvidence({ diff: '@@ -1,1 +0,0 @@\n- "only"' })).not.toBeNull();
+  for (const broken of [
+    diff.replace('+ "two\\n"\n', ''),
+    diff.replace('-19,1', '-2,1'),
+    diff.replace('+20,1', '+19,1'),
+    diff.replace('  "old\\n"', '  "old\u202e\\n"'),
+    '- "old"\n+ "new"',
+    '@@ -1,1 +1,1 @@\n  "unchanged"',
+  ])
+    expect(withEvidence({ diff: broken })).toBeNull();
+});
+
+it('requires explicit outcomes and one bounded history with unique decisions', () => {
+  const item = { identity, id: 'r', number: 1, operation: 'create', outcome: 'expired' };
+  const archived = { ...snapshot, history: [item] };
+  expect(parseApprovalSnapshot(archived)).toEqual(archived);
+  for (const change of [
+    { outcomes: null },
+    { outcomes: undefined },
+    { history: null },
+    { outcomes: [item] },
+    { history: [{ ...item, number: 0 }] },
+    { history: Array.from({ length: 33 }, (_, i) => ({ ...item, number: i + 1, id: String(i) })) },
+  ])
+    expect(parseApprovalSnapshot({ ...archived, ...change })).toBeNull();
 });
 
 it('requires every promotion fact, the exact parent, and the entire escaped addition', () => {

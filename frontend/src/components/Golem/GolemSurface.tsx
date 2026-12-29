@@ -13,7 +13,7 @@ import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useFileApproval } from '../../golem/approvalSession';
 import { sameRun } from '../../golem/approvals';
-import { ApprovalReview } from './ApprovalReview';
+import { ApprovalReview, FileDecisions } from './ApprovalReview';
 import {
   activeRunOf,
   chatName,
@@ -1253,7 +1253,7 @@ export function GolemSurface({
   useEffect(() => {
     const element = transcriptRef.current;
     if (element && pinnedRef.current) element.scrollTop = element.scrollHeight;
-  }, [transcript]);
+  }, [transcript, fileApproval?.snapshot?.revision]);
 
   // Grouping is a pure fold over the entry list and the runs' receipts,
   // memoised on the conversation so it re-runs once per conversation change (a
@@ -1498,6 +1498,9 @@ export function GolemSurface({
             />
           );
         })}
+        {fileApproval && fileReviewHost && conversation && (
+          <FileDecisions approval={fileApproval} chat={conversation} />
+        )}
       </div>
 
       {fileApproval &&

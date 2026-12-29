@@ -100,6 +100,22 @@ func TestApprovalEvidenceExactLimits(t *testing.T) {
 	}
 }
 
+func TestApprovalEvidenceSmallEditLongFile(t *testing.T) {
+	ws, root := evidenceWorkspace(t)
+	before := strings.Repeat("line\n", 199) + "only\n"
+	if err := os.WriteFile(filepath.Join(root, "note"), []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"path":"note","old_string":"only","new_string":"changed"}`)
+	p, err := planFile(t.Context(), ws, root, nil, "edit_file", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "@@ -197,4 +197,4 @@\n" + strings.Repeat("  \"line\\n\"\n", 3) + "- \"only\\n\"\n+ \"changed\\n\""; p.evidence.Diff != want {
+		t.Fatalf("missing context or changed lines: %s", p.evidence.Diff)
+	}
+}
+
 func TestApprovalEvidenceQuotedUntrustedText(t *testing.T) {
 	const path = "name\n\u202E.go"
 	const content = "\x1b]8;;https://example.invalid\a\u200D\u2066\n+ forged\n\\n\n<img src=x>\r"
@@ -265,10 +281,10 @@ func TestApprovalEvidenceFileChanges(t *testing.T) {
 	}{
 		{"create", "write_file", `{"path":"file","content":"one\ntwo"}`, "", "one\ntwo", "+ \"one\\n\"\n+ \"two\"", "no final newline"},
 		{"create", "write_file", `{"path":"file","content":""}`, "", "", `+ ""`, "empty file"},
-		{"overwrite", "write_file", `{"path":"file","content":""}`, "a", "", "- \"a\"\n+ \"\"", "empty file"},
-		{"overwrite", "write_file", `{"path":"file","content":"a\n"}`, "a", "a\n", "- \"a\"\n+ \"a\\n\"", "ends with LF"},
-		{"edit", "edit_file", `{"path":"file","old_string":"\n","new_string":""}`, "a\n", "a", "- \"a\\n\"\n+ \"a\"", "no final newline"},
-		{"edit", "edit_file", `{"path":"file","old_string":"a","new_string":"b"}`, "a\r\n", "b\r\n", "- \"a\\r\\n\"\n+ \"b\\r\\n\"", "ends with CRLF"},
+		{"overwrite", "write_file", `{"path":"file","content":""}`, "a", "", "@@ -1,1 +0,0 @@\n- \"a\"", "empty file"},
+		{"overwrite", "write_file", `{"path":"file","content":"a\n"}`, "a", "a\n", "@@ -1,1 +1,1 @@\n- \"a\"\n+ \"a\\n\"", "ends with LF"},
+		{"edit", "edit_file", `{"path":"file","old_string":"\n","new_string":""}`, "a\n", "a", "@@ -1,1 +1,1 @@\n- \"a\\n\"\n+ \"a\"", "no final newline"},
+		{"edit", "edit_file", `{"path":"file","old_string":"a","new_string":"b"}`, "a\r\n", "b\r\n", "@@ -1,1 +1,1 @@\n- \"a\\r\\n\"\n+ \"b\\r\\n\"", "ends with CRLF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws, root := evidenceWorkspace(t)
@@ -294,5 +310,47 @@ func TestApprovalEvidenceFileChanges(t *testing.T) {
 				t.Fatalf("file %q, error %v", got, err)
 			}
 		})
+	}
+}
+
+func TestApprovalDiffMultipleHunks(t *testing.T) {
+	// Repeated lines and a shifted second hunk exercise both cursors.
+	common := strings.Repeat("same\n", 150)
+	before := "remove\nold\r\n" + common + "last\n"
+	after := "new\r\n" + common + "last"
+	e := fileEvidence("overwrite", "note", []byte(before), []byte(after))
+	context := strings.Repeat("  \"same\\n\"\n", 3)
+	want := "@@ -1,5 +1,4 @@\n- \"remove\\n\"\n- \"old\\r\\n\"\n+ \"new\\r\\n\"\n" + context +
+		"@@ -150,4 +149,4 @@\n" + context + "- \"last\\n\"\n+ \"last\""
+	if !e.valid() || e.Diff != want {
+		t.Fatalf("wrong hunks: %s", e.Diff)
+	}
+	for _, bad := range []string{
+		strings.Replace(want, "+149,4", "+150,4", 1),
+		strings.Replace(want, "-1,5", "-1,6", 1),
+		strings.TrimSuffix(want, "\n+ \"last\""),
+		strings.Replace(want, "  \"same", "  \"\u202esame", 1),
+		"@@ -1,1 +1,1 @@\n  \"no change\"",
+		"@@ -1,2 +1,0 @@\n- \"unterminated\"\n- \"next\"",
+	} {
+		e.Diff = bad
+		if e.valid() {
+			t.Fatalf("accepted malformed hunk: %q", bad)
+		}
+	}
+}
+
+func TestApprovalDiffLineBudget(t *testing.T) {
+	before := []byte(strings.Repeat("a\n", 198))
+	after := []byte(strings.Repeat("b\n", 198))
+	e := fileEvidence("overwrite", "note", before, after)
+	if !e.valid() || strings.Count(e.Diff, "\n") != 396 {
+		t.Fatal("expected 396 changes, one header and three metadata lines")
+	}
+	for _, extra := range []int{1, 10, 500} {
+		data := append(after, strings.Repeat("b\n", extra)...)
+		if fileEvidence("overwrite", "note", before, data).valid() {
+			t.Fatal("oversized change was truncated or accepted")
+		}
 	}
 }

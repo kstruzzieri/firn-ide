@@ -51,6 +51,7 @@ type ApprovalReply struct {
 
 type ApprovalOutcome struct {
 	ID        string      `json:"id"`
+	Number    uint64      `json:"number"`
 	Identity  RunIdentity `json:"identity"`
 	Operation string      `json:"operation"`
 	Outcome   string      `json:"outcome"`
@@ -64,6 +65,7 @@ type ApprovalSnapshot struct {
 	Granted       bool              `json:"granted"`
 	GrantIdentity *RunIdentity      `json:"grantIdentity,omitempty"`
 	Outcomes      []ApprovalOutcome `json:"outcomes"`
+	History       []ApprovalOutcome `json:"history,omitempty"`
 }
 
 const (
@@ -74,7 +76,8 @@ const (
 
 type receipt struct {
 	ApprovalOutcome
-	expires time.Time
+	expires  time.Time // zero until the operation settles
+	archived bool      // still in the transcript, no longer announced
 }
 
 type review struct {
@@ -104,6 +107,7 @@ type ApprovalBroker struct {
 	grant                           *RunIdentity
 	pending                         *review
 	receipts                        []receipt
+	decisionCount                   uint64
 }
 
 // ApprovalRun is both the run capability and its approver. A successor never
@@ -145,6 +149,11 @@ func (b *ApprovalBroker) Begin(parent context.Context, scope ApprovalScope, runI
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed || b.run != nil || scope != b.scope || !isCanonicalV4RunID(runID) || parent.Err() != nil {
+		return nil, errApprovalUnavailable
+	}
+	// Cancellation can finish a turn while its installation is still
+	// returning. Keep the single mutation slot reserved until it settles.
+	if slices.ContainsFunc(b.receipts, func(r receipt) bool { return r.expires.IsZero() }) {
 		return nil, errApprovalUnavailable
 	}
 	c := scope.Chat
@@ -195,6 +204,17 @@ func (b *ApprovalBroker) Present(host string, generation uint64) {
 	}
 	b.host, b.generation = host, generation
 	b.presented = b.revision + 1
+	b.expireLocked()
+	b.presentPendingLocked()
+}
+
+// A matching grant can resume only with a confirmed host. The waiting
+// approver rechecks the plan, generation and grant before issuing a permit.
+func (b *ApprovalBroker) presentPendingLocked() {
+	if b.pending != nil && b.pending.CanGrant && b.grant != nil && b.host != "" {
+		b.settleLocked("reused")
+		return
+	}
 	b.changedLocked()
 }
 
@@ -213,6 +233,10 @@ func (b *ApprovalBroker) Snapshot() ApprovalSnapshot {
 	}
 	for _, rec := range b.receipts {
 		o := rec.ApprovalOutcome
+		if rec.archived {
+			s.History = append(s.History, o)
+			continue
+		}
 		o.Heard = slices.Clone(o.Heard)
 		s.Outcomes = append(s.Outcomes, o)
 	}
@@ -221,10 +245,17 @@ func (b *ApprovalBroker) Snapshot() ApprovalSnapshot {
 
 func (b *ApprovalBroker) expireLocked() {
 	now := time.Now()
-	n := len(b.receipts)
-	b.receipts = slices.DeleteFunc(b.receipts, func(r receipt) bool { return !now.Before(r.expires) })
-	if len(b.receipts) != n {
-		// Pruning history updates readers, but does not retire gestures.
+	changed := false
+	for i := range b.receipts {
+		r := &b.receipts[i]
+		if !r.archived && !r.expires.IsZero() && !now.Before(r.expires) {
+			r.archived = true
+			r.Heard = nil
+			changed = true
+		}
+	}
+	if changed {
+		// Archiving a receipt does not retire a pending gesture.
 		b.revision++
 		b.notifyLocked()
 	}
@@ -258,7 +289,7 @@ func (b *ApprovalBroker) Claim(host, id, kind string, rev uint64) bool {
 	}
 	for i := range b.receipts {
 		r := &b.receipts[i]
-		if r.ID == id && !slices.Contains(r.Heard, kind) && (kind == "outcome" || (kind != "" && kind == r.Execution)) {
+		if !r.archived && r.ID == id && !slices.Contains(r.Heard, kind) && (kind == "outcome" || (kind != "" && kind == r.Execution)) {
 			r.Heard = append(r.Heard, kind)
 			return true
 		}
@@ -330,9 +361,22 @@ func (b *ApprovalBroker) settleLocked(outcome string) {
 
 func (b *ApprovalBroker) recordLocked(o ApprovalOutcome) {
 	if len(b.receipts) == receiptLimit {
-		b.receipts = slices.Delete(b.receipts, 0, 1)
+		// Never evict a decision that still needs its execution result.
+		i := slices.IndexFunc(b.receipts, func(r receipt) bool { return !r.expires.IsZero() })
+		if i >= 0 {
+			b.receipts = slices.Delete(b.receipts, i, i+1)
+		}
 	}
-	b.receipts = append(b.receipts, receipt{ApprovalOutcome: o, expires: time.Now().Add(receiptLifetime)})
+	b.decisionCount++
+	o.Number = b.decisionCount
+	rec := receipt{ApprovalOutcome: o}
+	switch o.Outcome {
+	case "allowed", "granted", "reused":
+		// executionLocked starts the clock after invocation or interruption.
+	default:
+		rec.expires = time.Now().Add(receiptLifetime)
+	}
+	b.receipts = append(b.receipts, rec)
 	b.changedLocked()
 }
 
