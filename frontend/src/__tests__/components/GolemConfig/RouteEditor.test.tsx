@@ -4457,9 +4457,9 @@ describe('GolemConfigWorkspace route editing', () => {
     expect(screen.getByText('2 staged changes')).toBeInTheDocument();
   });
 
-  // An editor reopened on its staged change keeps the values it opened with.
-  // A Done that only renames or annotates the new role must not stage them
-  // again, last, over what a sibling staged for the same model since.
+  // A Done that only renames or annotates the new role replaces the staged
+  // change where it stands: what a sibling staged for the same model since is
+  // neither undone nor made this route's own.
   it.each(['Note', 'New role name'])(
     "keeps a sibling's staged Think when only a staged fork's %s changes",
     async (field) => {
@@ -4522,6 +4522,837 @@ describe('GolemConfigWorkspace route editing', () => {
       ).not.toBeInTheDocument();
     }
   );
+
+  // An open editor holds only what the user changed in it. Everything else
+  // follows the draft, so a Done never puts back what another route has staged
+  // for the model since: not the values, and not without Pending naming them.
+  describe('an editor open while another route stages the same model', () => {
+    const editor = (useCase: string) =>
+      within(screen.getByRole('group', { name: `Route ${useCase}` }));
+    const done = async (useCase: string) =>
+      await userEvent.click(editor(useCase).getByRole('button', { name: 'Done' }));
+    /** The exposure checklist's chip, not the declare form's box of the same name. */
+    const cap = (useCase: string, name: string) =>
+      within(
+        editor(useCase).getByRole('group', { name: /^(Capabilities exposed to|What) / })
+      ).getByRole('checkbox', { name: new RegExp(`^${name}`) });
+    const rowThink = (useCase: string, mode: string) =>
+      within(screen.getByTestId(`route-row-${useCase}`)).queryByText(mode);
+    const facets = (useCase: string) =>
+      Array.from(
+        editor(useCase).getByTestId('editor-changes').querySelectorAll('[data-facet]'),
+        (li) => li.textContent
+      );
+
+    /** chat shares fast; analysis runs gpt-5, the model chat is moved to. */
+    const open = async (fast: Partial<ModelProjection> = {}) => {
+      (ReloadGolemSettings as jest.Mock).mockResolvedValue({
+        busy: false,
+        projection: {
+          ...readyProjection,
+          routes: [
+            { useCase: 'analysis', role: other.role },
+            { useCase: 'chat', role: 'fast' },
+            { useCase: 'summarize', role: 'fast' },
+          ],
+          models: [
+            model({ ...fast, role: 'fast', routedUseCases: ['chat', 'summarize'] }),
+            model({ ...other, routedUseCases: ['analysis'], removable: false }),
+          ],
+        },
+      });
+      render(<GolemConfigWorkspace onClose={() => {}} />);
+      await openSharedConfiguration();
+      await screen.findByTestId('route-row-chat');
+    };
+    const stageThink = async (useCase: string, mode: string) => {
+      await userEvent.selectOptions(editor(useCase).getByLabelText('Think mode'), mode);
+      await done(useCase);
+    };
+    const chooseRole = async (useCase: string, role: string) => {
+      await userEvent.click(editor(useCase).getByRole('button', { name: /^Role / }));
+      await userEvent.click(
+        within(screen.getByRole('listbox', { name: 'Role' })).getByRole('option', {
+          name: new RegExp(`^${role} `),
+        })
+      );
+    };
+    /** The declare form's box, which declares; `cap` is the chip that exposes. */
+    const declares = (useCase: string, name: string) =>
+      within(
+        editor(useCase).getByRole('group', { name: 'Capabilities this model supports' })
+      ).getByLabelText(name);
+    const declare = async (useCase: string, name = 'custom-x') => {
+      const filter = editor(useCase).getByLabelText('Filter models');
+      await userEvent.clear(filter);
+      await userEvent.type(filter, name);
+      await userEvent.click(
+        editor(useCase).getByRole('option', { name: new RegExp(`Declare "${name}"`) })
+      );
+      await userEvent.selectOptions(editor(useCase).getByLabelText('Type'), 'dense');
+    };
+    const declareBoth = async () => {
+      for (const useCase of ['chat', 'analysis']) {
+        await openRoute(useCase);
+        await declare(useCase);
+      }
+    };
+
+    it("keeps the sibling's Think when a reopened editor stages a capability", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stage();
+      await openRoute('chat');
+      await openRoute('analysis');
+      await stageThink('analysis', 'always');
+
+      // The open editor reads as the row does, with nothing of its own to stage.
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+
+      await userEvent.click(cap('chat', 'tool_call'));
+      expect(facets('chat')).toEqual(['Capabilities: − tool_call.']);
+      await done('chat');
+      expect(rowThink('chat', 'always')).toBeInTheDocument();
+      expect(rowThink('analysis', 'always')).toBeInTheDocument();
+    });
+
+    it("keeps the sibling's Think when the capability was edited before it was staged", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.click(cap('chat', 'tool_call'));
+      await openRoute('analysis');
+      await stageThink('analysis', 'always');
+
+      expect(cap('chat', 'tool_call')).not.toBeChecked();
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      await done('chat');
+      expect(rowThink('chat', 'always')).toBeInTheDocument();
+      expect(rowThink('analysis', 'always')).toBeInTheDocument();
+    });
+
+    it("keeps the sibling's capability edit when a reopened editor stages a Think", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stage();
+      await openRoute('chat');
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'insert'));
+      await done('analysis');
+
+      expect(cap('chat', 'insert')).toBeChecked();
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+      expect(facets('chat')).toEqual(['Think mode: Always (was Default).']);
+      await done('chat');
+      await openRoute('analysis');
+      expect(cap('analysis', 'insert')).toBeChecked();
+      expect(editor('analysis').getByLabelText('Think mode')).toHaveValue('always');
+    });
+
+    it("keeps the user's own capability and Think edits beside the sibling's", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.click(cap('chat', 'tool_call'));
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'insert'));
+      await done('analysis');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      await done('chat');
+
+      await openRoute('analysis');
+      expect(cap('analysis', 'insert')).toBeChecked();
+      expect(cap('analysis', 'tool_call')).not.toBeChecked();
+      expect(editor('analysis').getByLabelText('Think mode')).toHaveValue('always');
+    });
+
+    it('clears a Think that came with the sibling when its thinking is unticked', async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.click(cap('chat', 'thinking'));
+      await stage();
+      await openRoute('chat');
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'thinking'));
+      await stageThink('analysis', 'always');
+
+      await userEvent.click(cap('chat', 'thinking'));
+      expect(facets('chat')).toEqual([
+        'Capabilities: − thinking.',
+        'Think mode: cleared (was Always).',
+      ]);
+    });
+
+    it("reads a role chosen on the staged model by that role's own Think", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stageThink('chat', 'always');
+      await openRoute('chat');
+      await chooseRole('chat', other.role);
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent(
+        `chat will use ${other.role} with gpt-5 from hosted.`
+      );
+
+      // Chosen, not edited: a later change to that role's model still shows here.
+      await openRoute('analysis');
+      await stageThink('analysis', 'auto');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('auto');
+    });
+
+    it("stays clean when the sibling's change acknowledges a question this one never asked", async () => {
+      // Taking thinking from summarize, which has no floor on record, is asked
+      // about; analysis answers for the model, chat's staged change did not.
+      (ReloadGolemSettings as jest.Mock).mockResolvedValue({
+        busy: false,
+        projection: {
+          ...readyProjection,
+          routes: [
+            { useCase: 'analysis', role: other.role },
+            { useCase: 'chat', role: 'chat-role' },
+            { useCase: 'summarize', role: 'sum-role' },
+          ],
+          models: [
+            model(),
+            model({ ...other, routedUseCases: ['analysis'], removable: false }),
+            model({
+              ...other,
+              role: 'sum-role',
+              routedUseCases: ['summarize'],
+              removable: false,
+            }),
+          ],
+        },
+      });
+      render(<GolemConfigWorkspace onClose={() => {}} />);
+      await openSharedConfiguration();
+      await screen.findByTestId('route-row-chat');
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stage();
+      await openRoute('chat');
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'thinking'));
+      await userEvent.click(editor('analysis').getByLabelText('Apply anyway'));
+      await done('analysis');
+
+      expect(cap('chat', 'thinking')).not.toBeChecked();
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    });
+
+    it('follows the draft again once an edit is undone', async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stage();
+      await openRoute('chat');
+      await userEvent.click(cap('chat', 'insert'));
+      await userEvent.click(cap('chat', 'insert'));
+      await openRoute('analysis');
+      await stageThink('analysis', 'always');
+
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    });
+
+    it('drops a Think edit once the sibling takes thinking away', async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stage();
+      await openRoute('chat');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'thinking'));
+      await done('analysis');
+
+      // Nothing on screen could change the mode back, so none is staged.
+      expect(cap('chat', 'thinking')).not.toBeChecked();
+      expect(editor('chat').queryByLabelText('Think mode')).not.toBeInTheDocument();
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    });
+
+    it('binds to the source role of a staged fork once that role is chosen again', async () => {
+      // The fork was made from other-role, with a Think of its own.
+      await open();
+      await openRoute('chat');
+      await chooseRole('chat', other.role);
+      await stageThink('chat', 'always');
+      await openRoute('chat');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      await chooseRole('chat', 'fast');
+      await chooseRole('chat', other.role);
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent(
+        `chat will use ${other.role} with gpt-5 from hosted.`
+      );
+    });
+
+    it('keeps a staged fork a fork when a sibling gives its source the same values', async () => {
+      // One model under two roles, so analysis's Think reaches fast as well.
+      await open({ ...other, routedUseCases: [] });
+      await openRoute('chat');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+      await userEvent.click(editor('chat').getByRole('button', { name: 'Change…' }));
+      await userEvent.type(editor('chat').getByLabelText('Note'), 'Kept');
+      await done('chat');
+      await openRoute('chat');
+      await openRoute('analysis');
+      await stageThink('analysis', 'auto');
+
+      const chat = editor('chat');
+      expect(chat.getByLabelText('Think mode')).toHaveValue('auto');
+      expect(chat.getByTestId('editor-changes')).toHaveTextContent(/^Staged/);
+      expect(chat.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+      await userEvent.click(chat.getByRole('button', { name: 'Change…' }));
+      expect(chat.getByLabelText('Note')).toHaveValue('Kept');
+      await userEvent.type(chat.getByLabelText('Note'), ' too');
+      await done('chat');
+      expect(screen.getByText('2 staged changes')).toBeInTheDocument();
+      await openRoute('chat');
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent('Note: “Kept too”.');
+    });
+
+    it('keeps a staged change to another role when a sibling gives that role the same values', async () => {
+      const spare = model({ ...other, role: 'spare-role' });
+      const routes = [
+        { useCase: 'analysis', role: other.role },
+        { useCase: 'chat', role: 'chat-role' },
+      ];
+      const own: RouteChange = {
+        ...probeRouteChange('chat', spare),
+        changeRole: 'spare-role',
+        thinkMode: 'always',
+      };
+      renderRouting({
+        routes,
+        models: [model(), model({ ...other, routedUseCases: ['analysis'] }), spare],
+        draft: draftWith(own, { ...probeRouteChange('analysis', other), thinkMode: 'auto' }),
+      });
+      await openRoute('chat');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('auto');
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    });
+
+    it("takes the model's staged Think with a role once its checklist is edited", async () => {
+      // Binding to a role writes nothing; an edited one writes for every route.
+      renderRouting({
+        routes: [
+          { useCase: 'analysis', role: 'an-role' },
+          { useCase: 'chat', role: 'chat-role' },
+        ],
+        models: [
+          model(),
+          model({ role: 'an-role', modelName: 'gpt-4', routedUseCases: ['analysis'] }),
+          other,
+        ],
+        draft: draftWith({ ...probeRouteChange('analysis', other), thinkMode: 'always' }),
+      });
+      await openRoute('chat');
+      await chooseRole('chat', other.role);
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+      await userEvent.click(cap('chat', 'insert'));
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      expect(facets('chat')).toContain('Think mode: Always (was Default).');
+      await userEvent.click(cap('chat', 'insert'));
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+    });
+
+    it("takes the model's staged Think when a reopened binding is edited", async () => {
+      renderRouting({
+        routes: [
+          { useCase: 'analysis', role: 'an-role' },
+          { useCase: 'chat', role: 'chat-role' },
+        ],
+        models: [
+          model(),
+          model({ role: 'an-role', modelName: 'gpt-4', routedUseCases: ['analysis'] }),
+          other,
+        ],
+        draft: draftWith(
+          { ...probeRouteChange('chat', other), role: other.role },
+          { ...probeRouteChange('analysis', other), thinkMode: 'always' }
+        ),
+      });
+      await openRoute('chat');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+      await userEvent.click(cap('chat', 'insert'));
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      expect(facets('chat')).toContain('Think mode: Always (was Default).');
+    });
+
+    it('keeps the staged Think when the Golem picker turns a binding into a model change', async () => {
+      // Slots on the applied model ask for a confirmation, which is an edit.
+      const agent = model({ role: 'agent-role', routedUseCases: ['agent'], hasSlots: true });
+      const base = {
+        routes: [
+          { useCase: 'agent', role: 'agent-role' },
+          { useCase: 'analysis', role: 'an-role' },
+        ],
+        models: [
+          agent,
+          model({ role: 'an-role', modelName: 'gpt-4', routedUseCases: ['analysis'] }),
+          other,
+        ],
+      };
+      const draft = draftWith(
+        { ...probeRouteChange('agent', other), role: other.role },
+        { ...probeRouteChange('analysis', other), thinkMode: 'always' }
+      );
+      const onStage = jest.fn();
+      render(
+        <RouteEditor
+          id="picker"
+          rowKey="picker"
+          useCase="agent"
+          role="agent-role"
+          current={agent}
+          providers={[providerRow()]}
+          models={base.models}
+          base={base}
+          draft={draft}
+          staged={projectDraft(base, draft).changes[0]}
+          onStage={onStage}
+          onStaged={jest.fn()}
+          onClose={jest.fn()}
+          onUnstagedChange={jest.fn()}
+          golem={{ applies: false, onNotListed: jest.fn() }}
+        />
+      );
+      await userEvent.click(screen.getByLabelText('Remove them and continue'));
+      await stage();
+      expect(onStage.mock.calls[0][0][0]).toMatchObject({ useCase: 'agent', thinkMode: 'always' });
+    });
+
+    it("keeps the sibling's stated list on a declaration of the same model", async () => {
+      // chat states a list that happens to be what the type derives. Staged
+      // without it, this route would withdraw it and Apply keep the old one;
+      // with it, the join meets the list chat's role still holds.
+      const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+      const wide: CapabilityName[] = [...derived, 'tool_call'];
+      const chatModel = model({
+        capabilityOverride: wide,
+        exposedCapabilities: wide,
+        effectiveCapabilities: wide,
+        capabilityFacts: listedFacts(wide),
+      });
+      const { onStage } = renderRouting({
+        routes: [
+          { useCase: 'analysis', role: other.role },
+          { useCase: 'chat', role: 'chat-role' },
+        ],
+        models: [chatModel, model({ ...other, routedUseCases: ['analysis'] })],
+        draft: draftWith({
+          ...probeRouteChange('chat', chatModel),
+          exposedCaps: derived,
+          assertCapabilities: derived,
+        }),
+      });
+      await openRoute('analysis');
+      await declare('analysis', 'gpt-5-min');
+      await userEvent.type(editor('analysis').getByLabelText('Model name'), 'i');
+      await userEvent.tab();
+      expect(cap('analysis', 'tool_call')).not.toBeChecked();
+      expect(cap('analysis', 'generate')).toBeChecked();
+      await done('analysis');
+      expect(onStage).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /^chat already exposes chat, generate, stream, tool_call on this model/
+      );
+    });
+
+    it.each([
+      ['another model', async () => await pickModel('gpt-5')],
+      ['another role', async () => await chooseRole('chat', other.role)],
+      ['the same role again', async () => await chooseRole('chat', 'fast')],
+      ['a declared model', async () => await declare('chat')],
+    ])('leaves a chosen Think behind when %s is chosen', async (_name, choose) => {
+      await open({ ...other, modelName: 'gpt-5-think', routedUseCases: [] });
+      await openRoute('chat');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+      await choose();
+      if (!(cap('chat', 'thinking') as HTMLInputElement).checked)
+        await userEvent.click(cap('chat', 'thinking'));
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+    });
+
+    it('keeps the Think on screen when a staged declaration is renamed', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+      await openRoute('chat');
+      await userEvent.type(editor('chat').getByLabelText('Model name'), '-2');
+      await userEvent.tab();
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+    });
+
+    it("judges a reopened declaration's own list against its type again", async () => {
+      const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+      const { onStage } = renderRouting({
+        draft: draftWith({
+          kind: 'route',
+          useCase: 'chat',
+          modelFacts: { provider: 'hosted', model: 'handmade', type: 'embedding' },
+          capabilityFacts: { caps: derived, knownCaps: [...CAPABILITY_NAMES] },
+          exposedCaps: derived,
+          assertCapabilities: derived,
+          thinkMode: '',
+          confirmUnknown: false,
+        }),
+      });
+      await openRoute('chat');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Type'), 'dense');
+      await done('chat');
+      expect(onStage.mock.calls[0][0][0]).toMatchObject({ exposedCaps: derived });
+      expect(onStage.mock.calls[0][0][0].assertCapabilities).toBeUndefined();
+    });
+
+    it.each(['insert', 'thinking'])(
+      'keeps a chosen Think when %s is toggled twice',
+      async (name) => {
+        renderRouting({
+          routes: [
+            { useCase: 'analysis', role: 'an-role' },
+            { useCase: 'chat', role: 'chat-role' },
+          ],
+          models: [
+            model(),
+            model({ role: 'an-role', modelName: 'gpt-4', routedUseCases: ['analysis'] }),
+            other,
+          ],
+          draft: draftWith({ ...probeRouteChange('analysis', other), thinkMode: 'always' }),
+        });
+        await openRoute('chat');
+        await chooseRole('chat', other.role);
+        await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+        await userEvent.click(cap('chat', name));
+        await userEvent.click(cap('chat', name));
+        expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+      }
+    );
+
+    it('keeps a chosen Think after a sibling stages the same one and then another', async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'always');
+      await openRoute('analysis');
+      await stageThink('analysis', 'always');
+      await openRoute('analysis');
+      await stageThink('analysis', 'auto');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+
+      // Set back to what the draft holds, it is no edit and follows again.
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'auto');
+      await openRoute('analysis');
+      await stageThink('analysis', 'none');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('none');
+    });
+
+    it("reads a role chosen over a narrowed fork by the role's own capabilities", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.click(cap('chat', 'tool_call'));
+      await stage();
+      await openRoute('chat');
+      expect(cap('chat', 'tool_call')).not.toBeChecked();
+      await chooseRole('chat', other.role);
+      expect(cap('chat', 'tool_call')).toBeChecked();
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent(
+        `chat will use ${other.role} with gpt-5 from hosted.`
+      );
+    });
+
+    it('keeps an edit through a renamed declaration', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('analysis', 'insert'));
+      const name = editor('analysis').getByLabelText('Model name');
+      await userEvent.clear(name);
+      await userEvent.type(name, 'custom-y');
+      await userEvent.tab();
+      await declare('chat', 'custom-y');
+      await userEvent.click(cap('chat', 'thinking'));
+      await done('chat');
+      expect(cap('analysis', 'insert')).toBeChecked();
+      expect(cap('analysis', 'thinking')).toBeChecked();
+    });
+
+    it("returns to the applied role's own values when that role is chosen over its fork", async () => {
+      await open({ ...other, routedUseCases: [] });
+      await openRoute('chat');
+      await stageThink('chat', 'always');
+      await openRoute('chat');
+      await chooseRole('chat', 'fast');
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+      await done('chat');
+      expect(screen.queryByText(/staged change/)).not.toBeInTheDocument();
+    });
+
+    it("gives a staged fork up when the user sets its source role's own values", async () => {
+      await open({ ...other, routedUseCases: [] });
+      await openRoute('chat');
+      await stageThink('chat', 'always');
+      await openRoute('chat');
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent('gets its own role');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), '');
+      expect(editor('chat').getByTestId('editor-changes')).not.toHaveTextContent(
+        'gets its own role'
+      );
+      await done('chat');
+      expect(screen.queryByText(/staged change/)).not.toBeInTheDocument();
+    });
+
+    it("opens a role assigned to the route on that role's own values, not the staged ones", async () => {
+      // chat's private fork and spare-role run one model; only the fork is Always.
+      renderRouting({
+        routes: [
+          { useCase: 'chat', role: 'fast' },
+          { useCase: 'summarize', role: 'fast' },
+        ],
+        models: [model({ role: 'fast', routedUseCases: ['chat', 'summarize'] }), other],
+        draft: draftWith({
+          ...probeRouteChange('chat', other),
+          thinkMode: 'always',
+          forkFrom: 'fast',
+          newRole: 'chat-m',
+        }),
+      });
+      await userEvent.click(
+        screen.getByRole('button', { name: `Assign… model gpt-5, role ${other.role}` })
+      );
+      await userEvent.click(
+        within(screen.getByRole('listbox', { name: 'Assign gpt-5 to' })).getByRole('option', {
+          name: 'chat',
+        })
+      );
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('');
+    });
+
+    it('follows a sibling onto a model both declared by hand', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+
+      // One more declared capability keeps the Think chat staged for the model.
+      expect(cap('analysis', 'thinking')).toBeChecked();
+      await userEvent.click(declares('analysis', 'insert'));
+      await done('analysis');
+      expect(rowThink('chat', 'always')).toBeInTheDocument();
+
+      // Reopened, a declaration still follows what the other route stages.
+      await openRoute('chat');
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'tool_call'));
+      await done('analysis');
+      for (const name of ['thinking', 'insert', 'tool_call'])
+        expect(cap('chat', name)).toBeChecked();
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+    });
+
+    it('starts from what is staged when the same name is declared again', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+      await declare('analysis');
+      expect(cap('analysis', 'thinking')).toBeChecked();
+      await done('analysis');
+      expect(rowThink('chat', 'always')).toBeInTheDocument();
+    });
+
+    it("keeps apart what each route declares without exposing, the user's and the sibling's", async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'thinking'));
+      await done('chat');
+      await done('analysis');
+      await openRoute('chat');
+      await openRoute('analysis');
+
+      // Ticked and unticked: insert stays declared by analysis, exposed by neither.
+      await userEvent.click(cap('analysis', 'insert'));
+      await userEvent.click(cap('analysis', 'insert'));
+      await done('analysis');
+      expect(declares('chat', 'insert')).toBeChecked();
+      expect(editor('chat').queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+
+      // chat's own declaration survives what analysis stages next.
+      await userEvent.click(cap('chat', 'tool_call'));
+      await userEvent.click(cap('chat', 'tool_call'));
+      expect(facets('chat')).toEqual(['Declares: + tool_call.']);
+      await openRoute('analysis');
+      await stageThink('analysis', 'always');
+      expect(facets('chat')).toEqual(['Declares: + tool_call.']);
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('always');
+    });
+
+    it('keeps a capability declared while the user exposes it, though the sibling drops it', async () => {
+      await open();
+      await declareBoth();
+      // Declared, not exposed; analysis, still open, declares it with chat.
+      await userEvent.click(cap('chat', 'insert'));
+      await userEvent.click(cap('chat', 'insert'));
+      await done('chat');
+      expect(declares('analysis', 'insert')).toBeChecked();
+      await openRoute('chat');
+      await userEvent.click(cap('chat', 'insert'));
+      await userEvent.click(declares('analysis', 'insert'));
+      await done('analysis');
+
+      expect(cap('chat', 'insert')).toBeChecked();
+      expect(declares('chat', 'insert')).toBeChecked();
+    });
+
+    it('keeps an edit made after switching to another declared model', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('analysis', 'insert'));
+      await done('analysis');
+      await openRoute('analysis');
+      // insert came with custom-x; on custom-y it is the user's own tick.
+      await declare('analysis', 'custom-y');
+      expect(cap('analysis', 'insert')).not.toBeChecked();
+      await userEvent.click(cap('analysis', 'insert'));
+      await declare('chat', 'custom-y');
+      await userEvent.click(cap('chat', 'thinking'));
+      await done('chat');
+      expect(cap('analysis', 'insert')).toBeChecked();
+      expect(declares('analysis', 'insert')).toBeChecked();
+      expect(cap('analysis', 'thinking')).toBeChecked();
+    });
+
+    it('never exposes what the user stopped declaring', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'insert'));
+      await userEvent.click(cap('chat', 'insert'));
+      await done('chat');
+      await done('analysis');
+      await openRoute('chat');
+      await userEvent.click(declares('chat', 'insert'));
+      await openRoute('analysis');
+      await userEvent.click(cap('analysis', 'insert'));
+      await done('analysis');
+      expect(declares('chat', 'insert')).not.toBeChecked();
+      expect(cap('chat', 'insert')).not.toBeChecked();
+    });
+
+    it('declares one more capability without exposing one that is declared but hidden', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'insert'));
+      await userEvent.click(cap('chat', 'insert'));
+      await done('chat');
+      await openRoute('chat');
+      await userEvent.click(declares('chat', 'tool_call'));
+      expect(cap('chat', 'tool_call')).toBeChecked();
+      expect(cap('chat', 'insert')).not.toBeChecked();
+      expect(facets('chat')).toEqual(['Declares: + tool_call.', 'Capabilities: + tool_call.']);
+    });
+
+    it('keeps a chosen Think while another capability is declared, and clears it with thinking', async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+      await openRoute('chat');
+      await userEvent.selectOptions(editor('chat').getByLabelText('Think mode'), 'auto');
+      await userEvent.click(declares('chat', 'insert'));
+      expect(editor('chat').getByLabelText('Think mode')).toHaveValue('auto');
+
+      await userEvent.click(declares('chat', 'thinking'));
+      expect(editor('chat').queryByLabelText('Think mode')).not.toBeInTheDocument();
+      expect(facets('chat')).toContain('Think mode: Default (was Always).');
+      await done('chat');
+      expect(rowThink('chat', 'always')).not.toBeInTheDocument();
+    });
+
+    it("follows a sibling's staged Think after declaring a non-thinking capability first", async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(declares('analysis', 'insert'));
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+
+      expect(editor('analysis').getByLabelText('Think mode')).toHaveValue('always');
+      await done('analysis');
+      expect(rowThink('chat', 'always')).toBeInTheDocument();
+      expect(rowThink('analysis', 'always')).toBeInTheDocument();
+    });
+
+    it("follows a sibling's staged Think after withdrawing an unconfigured thinking declaration", async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(declares('analysis', 'thinking'));
+      await userEvent.click(declares('analysis', 'thinking'));
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+
+      expect(cap('analysis', 'thinking')).toBeChecked();
+      expect(editor('analysis').getByLabelText('Think mode')).toHaveValue('always');
+    });
+
+    it("reads a role chosen after switching away from a narrowed fork by the role's own capabilities", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.click(cap('chat', 'tool_call'));
+      await stage();
+      await openRoute('chat');
+      await chooseRole('chat', 'fast');
+      await chooseRole('chat', other.role);
+
+      expect(cap('chat', 'tool_call')).toBeChecked();
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent(
+        `chat will use ${other.role} with gpt-5 from hosted.`
+      );
+    });
+
+    it("keeps a sibling's stated list when a reopened second declaration stages an edit", async () => {
+      const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+      const chatDeclared: RouteChange = {
+        kind: 'route',
+        useCase: 'chat',
+        modelFacts: { provider: 'hosted', model: 'handmade', type: 'dense' },
+        capabilityFacts: { caps: derived, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: derived,
+        assertCapabilities: derived,
+        thinkMode: '',
+        confirmUnknown: false,
+      };
+      const analysisDeclared: RouteChange = {
+        ...chatDeclared,
+        useCase: 'analysis',
+      };
+      const { onStage } = renderRouting({
+        routes: [
+          { useCase: 'analysis', role: other.role },
+          { useCase: 'chat', role: 'chat-role' },
+        ],
+        models: [model(), model({ ...other, routedUseCases: ['analysis'] })],
+        draft: draftWith(chatDeclared, analysisDeclared),
+      });
+      await openRoute('analysis');
+      await userEvent.type(editor('analysis').getByLabelText('Context window'), '32768');
+      await done('analysis');
+
+      expect(onStage.mock.calls[0][0][0]).toMatchObject({
+        useCase: 'analysis',
+        assertCapabilities: derived,
+      });
+    });
+  });
 
   it('keeps a route diagnostic on its row and the rest on the page', async () => {
     (ReloadGolemSettings as jest.Mock).mockResolvedValue({
@@ -5722,6 +6553,60 @@ describe('[#506] the Declare form context window', () => {
       )
     ).toBeVisible();
   });
+});
+
+it('stays clean when the listing of a staged model comes back while the editor is open', async () => {
+  // Its provider's listing was hidden when the route was reopened, so the
+  // staged model reads as declared by hand; the card that returns answers fewer.
+  const current = model({ ...other, routedUseCases: ['agent'] });
+  const listed = model({
+    role: '',
+    modelName: 'org/ready',
+    routedUseCases: [],
+    capabilityFacts: derivedFacts(['chat', 'stream', 'tool_call'], 'probe'),
+    exposedCapabilities: ['chat', 'stream', 'tool_call'],
+  });
+  const staged: RouteChange = {
+    ...probeRouteChange('agent', listed),
+    capabilityFacts: {
+      caps: ['chat', 'generate', 'stream', 'tool_call'],
+      knownCaps: ['chat', 'generate', 'stream', 'tool_call'],
+    },
+  };
+  const view = (choices: ModelProjection[]) => (
+    <ModelDiscoveryContext.Provider
+      value={
+        {
+          choices,
+          pending: new Set(),
+          busy: false,
+          loading: false,
+          epoch: 1,
+        } as unknown as ModelDiscovery
+      }
+    >
+      <RouteEditor
+        id="test-relisted"
+        rowKey="agent"
+        useCase="agent"
+        role={current.role}
+        current={current}
+        providers={[providerRow({ listingState: 'ready' })]}
+        models={[current]}
+        base={{ routes: [{ useCase: 'agent', role: current.role }], models: [current] }}
+        draft={draftWith(staged)}
+        staged={staged}
+        onStage={jest.fn()}
+        onStaged={jest.fn()}
+        onClose={jest.fn()}
+        onUnstagedChange={jest.fn()}
+      />
+    </ModelDiscoveryContext.Provider>
+  );
+  const { rerender } = render(view([]));
+  expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
+  rerender(view([listed]));
+  expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
 });
 
 describe('#496 shared model band', () => {
