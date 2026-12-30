@@ -425,6 +425,25 @@ describe('#459 evidence in Golem Configuration', () => {
 });
 
 describe('the picker', () => {
+  it('keeps current on the model Golem runs and marks a pending pick selected', async () => {
+    await mount();
+    const fold = await openPicker();
+    const can = within(fold).getByRole('group', { name: 'Can run Golem' });
+    const strip = () => within(fold).getByTestId('model-detail');
+    expect(strip()).toHaveAttribute('data-state', 'current');
+
+    await userEvent.click(optionNamed(can, 'gemma4:31b'));
+    const current = optionNamed(can, 'qwen3.6:35b-a3b');
+    const pick = optionNamed(can, 'gemma4:31b');
+    expect(within(current).getByText('current')).toBeVisible();
+    expect(current).toHaveAttribute('aria-selected', 'false');
+    expect(pick).toHaveAttribute('aria-selected', 'true');
+    expect(within(pick).getByText('selected')).toBeVisible();
+    expect(within(pick).getByText('selected')).toHaveAttribute('aria-hidden', 'true');
+    expect(within(strip()).getByText('selected')).toBeVisible();
+    expect(strip()).toHaveAttribute('data-state', 'selected');
+  });
+
   it('lists every authored model once: who can run Golem first, then unverified choices with their reasons', async () => {
     await mount();
     const fold = await openPicker();

@@ -1136,6 +1136,14 @@ select.input {
   gap: 10px 26px;
 }
 
+/* A shown legend can name a model, and a model id is often one long
+   unbroken word: without this it widens the whole route. */
+.capabilities > legend {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .capabilities > legend:not(.srOnly) + .abilityColumns {
   margin-top: 8px;
 }
@@ -1777,13 +1785,16 @@ select.input {
   background-color: color-mix(in srgb, var(--palette-cyan) 10%, var(--surface-elevated));
 }
 
-.modelCard:hover:not([aria-disabled='true']) {
+/* A card that was just chosen is still under the pointer: hover must not
+   take its selected edge and tint away. */
+.modelCard:hover:not([aria-disabled='true'], [aria-selected='true']) {
   border-color: var(--text-primary);
   background-color: var(--surface-hover);
 }
 
+/* A model check disables every card for a moment. That is not the dashed
+   edge of a card that cannot serve the route (.modelCardBlocked). */
 .modelCard[aria-disabled='true'] {
-  border-style: dashed;
   cursor: default;
 }
 
@@ -1914,13 +1925,21 @@ select.input {
   gap: 8px;
 }
 
+/* Dashed as a slot to fill, in the accent of its own name, so it does not
+   read as a card that cannot serve the route. */
 .modelCardDeclare {
   border-style: dashed;
+  border-color: var(--accent-project);
 }
 
 .modelCardDeclare .modelName {
   color: var(--accent-project);
   font-weight: 400;
+}
+
+/* Shown for its reason, never chosen. */
+.modelCardBlocked {
+  border-style: dashed;
 }
 
 .modelCardBlocked .modelName {

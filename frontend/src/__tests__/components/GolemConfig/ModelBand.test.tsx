@@ -722,9 +722,39 @@ describe('ModelBand stylesheet coverage', () => {
       'utf8'
     );
     expect(css).not.toContain('.modelCard[data-active]');
-    expect(css).toMatch(/\.modelCard\[aria-selected='true'\] \{[^}]*border-width: 2px/);
-    expect(css).toMatch(/\.modelCard:focus-visible \{[^}]*outline-offset: -\d+px/);
-    expect(css).toMatch(/\.modelCard\[aria-disabled='true'\] \{[^}]*border-style: dashed/);
+    const selected = css.match(/^\.modelCard\[aria-selected='true'\] \{[^}]*\}/ms)?.[0] ?? '';
+    const focus = css.match(/^\.modelCard:focus-visible \{[^}]*\}/ms)?.[0] ?? '';
+    const edge = Number(selected.match(/border-width: (\d+)px/)?.[1]);
+    const ring = Number(focus.match(/outline: (\d+)px/)?.[1]);
+    const inset = -Number(focus.match(/outline-offset: (-\d+)px/)?.[1]);
+    expect(edge).toBe(2);
+    expect(ring).toBeGreaterThanOrEqual(2);
+    // The ring is drawn outward from its offset: its outer edge has to stay
+    // inside the selected border with a gap, or the two read as one line.
+    expect(inset - ring).toBeGreaterThan(edge);
+  });
+
+  it('keeps the selected edge under the pointer and the dashed edge for cards that cannot serve', () => {
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../../../components/GolemConfig/GolemConfig.module.css'),
+      'utf8'
+    );
+    // A card that was just clicked is still under the pointer.
+    expect(css).toMatch(
+      /^\.modelCard:hover:not\(\[aria-disabled='true'\], \[aria-selected='true'\]\) \{/m
+    );
+    // A model check disables every card for a moment. Only a card that cannot
+    // serve the route is dashed.
+    expect(css).toMatch(/^\.modelCardBlocked \{[^}]*border-style: dashed/ms);
+    expect(css.match(/^\.modelCard\[aria-disabled='true'\] \{[^}]*\}/ms)?.[0] ?? '').not.toContain(
+      'border'
+    );
+    // The card that adds a model is not an unavailable one.
+    expect(css).toMatch(
+      /^\.modelCardDeclare \{[^}]*border-style: dashed;\s*border-color: var\(--accent-project\)/ms
+    );
+    // A shown legend names a model, and a model id can be one unbroken word.
+    expect(css).toMatch(/^\.capabilities > legend \{[^}]*overflow-wrap: anywhere/ms);
   });
 
   // rev 7 retires the strip's facts half with the checkbox grid that lived in
@@ -869,6 +899,35 @@ describe('ModelBand detail strip', () => {
     expect(within(cardNamed('gpt-5')).getByText('assigned')).toBeVisible();
   });
 
+  it('says no model is selected while the route still runs an applied one', () => {
+    renderBand({ current: agentModel });
+    expect(strip()).toHaveTextContent(/^No model selected\./);
+    expect(strip()).toHaveAttribute('data-state', 'empty');
+    expect(within(cardNamed('gpt-5')).getByText('assigned')).toBeVisible();
+    expect(within(cardNamed('gpt-5')).getByText('assigned')).not.toHaveAttribute('aria-hidden');
+  });
+
+  it('marks a pick the route does not run yet as selected', () => {
+    renderBand({ selected: agentModel });
+    expect(strip()).toHaveAttribute('data-state', 'selected');
+    expect(within(strip()).getByText('selected')).toBeVisible();
+    expect(within(cardNamed('gpt-5')).getByText('selected')).toBeVisible();
+    expect(within(cardNamed('gpt-5')).getByText('selected')).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('labels the preview chips so they read as a projection, not as controls', async () => {
+    renderBand({ current: agentModel, selected: agentModel });
+    act(() => cards()[0].focus());
+    await userEvent.keyboard('{ArrowRight}');
+
+    // It names the walked card, not the selection the editor is bound to.
+    const group = within(strip()).getByRole('group', {
+      name: 'Capabilities gpt-5-mini would expose to chat',
+    });
+    expect(within(group).getByText(/would expose to/)).not.toHaveClass('srOnly');
+    for (const box of within(group).getAllByRole('checkbox')) expect(box).toBeDisabled();
+  });
+
   it('never expands a card: its abilities are one line, never the strip chips', () => {
     renderBand({ selected: agentModel });
     const card = cardNamed('gpt-5');
@@ -949,6 +1008,11 @@ describe('ModelBand detail strip', () => {
   });
 
   it("prints the assigned model's note in the strip too, every role named when there are several", () => {
+    const general = model({
+      role: 'general',
+      modelName: 'gemma4:31b',
+      description: 'Dense reasoning.',
+    });
     // The card ellipsises it and the popup needs a pointer: the strip is where a
     // keyboard reaches the full text, in EITHER state.
     renderBand({
@@ -956,11 +1020,8 @@ describe('ModelBand detail strip', () => {
         model({ role: 'general', modelName: 'gemma4:31b', description: 'Dense reasoning.' }),
         model({ role: 'agent', modelName: 'gemma4:31b', description: 'Agent / tool-use.' }),
       ],
-      selected: model({
-        role: 'general',
-        modelName: 'gemma4:31b',
-        description: 'Dense reasoning.',
-      }),
+      current: general,
+      selected: general,
     });
     const detail = strip();
     expect(detail).toHaveAttribute('data-state', 'assigned');
@@ -994,7 +1055,7 @@ describe('ModelBand detail strip', () => {
     expect(strip()).toHaveAttribute('data-state', 'previewing');
 
     await userEvent.keyboard('{Escape}');
-    expect(strip()).toHaveAttribute('data-state', 'assigned');
+    expect(strip()).toHaveAttribute('data-state', 'selected');
     expect(within(strip()).getByText('gpt-5')).toBeVisible();
   });
 
@@ -1174,7 +1235,7 @@ describe('ModelBand preview lifetime', () => {
     // Tabbing or clicking out must not leave the hint over another model's
     // facts while the checkboxes belong to the assignment.
     await userEvent.click(screen.getByLabelText('Filter models'));
-    expect(strip()).toHaveAttribute('data-state', 'assigned');
+    expect(strip()).toHaveAttribute('data-state', 'selected');
   });
 
   it('ends the preview when the filter is typed', async () => {
@@ -1185,7 +1246,7 @@ describe('ModelBand preview lifetime', () => {
 
     // The filter re-points the active index with no navigation at all.
     await userEvent.type(screen.getByLabelText('Filter models'), 'g');
-    expect(strip()).toHaveAttribute('data-state', 'assigned');
+    expect(strip()).toHaveAttribute('data-state', 'selected');
   });
 });
 

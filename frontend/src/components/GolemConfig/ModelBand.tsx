@@ -243,8 +243,10 @@ export function ModelBand({
   const optionKey = (model: ModelProjection) => (model.role ? groupKey(model) : selectorKey(model));
   const same = (a: ModelProjection | null, b: ModelProjection): boolean =>
     a !== null && groupKey(a) === groupKey(b);
+  /** What the applied model is called: Golem runs one, a route is assigned one. */
+  const appliedMark = golem ? 'current' : 'assigned';
   const modelMark = (model: ModelProjection) => {
-    if (same(current, model)) return golem ? 'current' : 'assigned';
+    if (same(current, model)) return appliedMark;
     return same(selected, model) ? 'selected' : null;
   };
   /**
@@ -787,6 +789,8 @@ export function ModelBand({
   // A chat link can preview the failed route while Shared configuration
   // holds a declaration. Keep that edit intact behind the preview.
   const declaration = (request || inspection) && previewingOther ? null : manual;
+  /** The strip's own mark while it reads the selection: a pick the route does not run yet is not assigned. */
+  const selectionMark = detail !== null && same(current, detail) ? appliedMark : 'selected';
   const detailState =
     declaration !== null
       ? 'declaring'
@@ -794,7 +798,7 @@ export function ModelBand({
         ? 'empty'
         : previewingOther
           ? 'previewing'
-          : 'assigned';
+          : selectionMark;
 
   /** [#506] A declaration with no window yet: blank, not text that is no number. */
   const windowUnset = manual !== null && declaredWindow(manual.contextWindow) === undefined;
@@ -1148,7 +1152,7 @@ export function ModelBand({
                           {mark && (
                             <span
                               className={styles.modelCardMark}
-                              aria-hidden={mark === 'selected'}
+                              aria-hidden={mark === 'selected' || undefined}
                             >
                               {mark}
                             </span>
@@ -1412,7 +1416,8 @@ export function ModelBand({
           </>
         ) : detail === null ? (
           golem === undefined ? (
-            'No model assigned. Select a card above — its facts and the exposure editor land here, together.'
+            // A route that runs a model has one assigned whatever the editor holds.
+            `${current === null ? 'No model assigned.' : 'No model selected.'} Select a card above — its facts and the exposure editor land here, together.`
           ) : (
             'Choose a model above.'
           )
@@ -1422,11 +1427,17 @@ export function ModelBand({
               <span className={styles.detailName}>{detail.modelName}</span>
               <span className={styles.factTag}>{detail.type}</span>
               {previewingOther ? (
-                <span className={styles.detailHint}>
-                  {previewed.verdict.eligible ? 'press Enter to choose' : 'preview'}
-                </span>
+                <>
+                  {/* Walking back onto the applied card must not read as a model the route lacks. */}
+                  {same(current, detail) && (
+                    <span className={styles.modelCardMark}>{appliedMark}</span>
+                  )}
+                  <span className={styles.detailHint}>
+                    {previewed.verdict.eligible ? 'press Enter to choose' : 'preview'}
+                  </span>
+                </>
               ) : (
-                <span className={styles.modelCardMark}>{modelMark(detail)}</span>
+                <span className={styles.modelCardMark}>{selectionMark}</span>
               )}
               {detailFacts !== '' && <span className={styles.detailFacts}>{detailFacts}</span>}
               {/* Who already routes to this card — a PREVIEW's reading. An
@@ -1497,6 +1508,8 @@ export function ModelBand({
                     model={detail.modelName}
                     selected={previewed.shape.offered}
                     readOnly
+                    // The preview's chips match the editor's, so its legend says what they are.
+                    legendVisible
                   />
                   <span className={styles.detailCard}>
                     {`${detail.modelName} answers yes for: ${abilitiesLine(detail.capabilityFacts.caps)}`}
