@@ -160,12 +160,17 @@ describe('LSPSetupCard', () => {
   // inserted together with its text, and VoiceOver says nothing; the packaged app
   // recorded that for "Using a fallback interpreter". jsdom has no accessibility tree, so this pins the
   // cause: the region is mounted before the text arrives and keeps its class.
+  // Its wrapper keeps its layout class too: a packaged build whose wrapper gained
+  // that class together with the text recorded AXLiveRegionCreated beside the change.
   it('keeps its status region mounted and unstyled while there is no notice', () => {
-    const { rerender } = render(
+    const { container, rerender } = render(
       <LSPSetupCard status={status({ setupState: 'ready' })} workspacePath="/proj" />
     );
     const region = screen.getByRole('status');
+    const card = container.firstElementChild;
     expect(region).toBeEmptyDOMElement();
+    expect(card).toHaveClass('card');
+    expect(card).not.toHaveClass('visible');
 
     rerender(
       <LSPSetupCard status={status({ setupState: 'missing_interpreter' })} workspacePath="/proj" />
@@ -173,6 +178,8 @@ describe('LSPSetupCard', () => {
     expect(screen.getByRole('status')).toBe(region);
     expect(region).toHaveTextContent(/no python interpreter/i);
     expect(region).not.toHaveAttribute('class');
+    expect(container.firstElementChild).toBe(card);
+    expect(card).toHaveClass('card', 'visible');
   });
 
   // Keep the named tone from #697 available separately from the live text.
