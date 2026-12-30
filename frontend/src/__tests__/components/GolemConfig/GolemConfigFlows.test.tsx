@@ -631,6 +631,12 @@ describe('terminal apply results', () => {
     const setThink = async (useCase: string, mode: string) => {
       await openRoute(useCase);
       await userEvent.selectOptions(screen.getByLabelText('Think mode'), mode);
+      // The source already sets Think. A copy cannot disagree on the same model.
+      expect(screen.getByRole('button', { name: 'Change…' })).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      );
+      await userEvent.click(screen.getByRole('radio', { name: /Change chat-role for/ }));
       const ack = screen.queryByLabelText('Apply anyway');
       if (ack !== null) await userEvent.click(ack);
       await stage();
@@ -3017,6 +3023,13 @@ describe('selector-wide siblings (firn-ide#315)', () => {
 
     await openRoute('reasoning');
     await userEvent.click(screen.getByRole('checkbox', { name: /^tool_call/ }));
+    // Exposure is selector-wide. A private copy could not isolate this change.
+    expect(screen.getByRole('button', { name: 'Change…' })).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+    expect(screen.getByText(/Exposure applies to every role/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: /Change cloud-pro for/ }));
     // [#350] completion and reasoning have no floor on record, but ticking a
     // capability only widens what they receive: nothing to ask.
     expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
@@ -3068,6 +3081,7 @@ describe('selector-wide siblings (firn-ide#315)', () => {
       expect.objectContaining({
         kind: 'route',
         useCase: 'reasoning',
+        changeRole: 'cloud-pro',
         exposedCaps: ['chat', 'stream', 'tool_call'],
       }),
     ]);

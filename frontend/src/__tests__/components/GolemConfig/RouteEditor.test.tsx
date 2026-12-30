@@ -116,7 +116,9 @@ const stage = async () => await userEvent.click(screen.getByRole('button', { nam
 
 /** The footer's Pending summary without its eyebrow. */
 const summary = () =>
-  (screen.getByTestId('editor-changes').textContent ?? '').replace(/^Pending:?\s*/, '');
+  Array.from(screen.getByTestId('editor-changes').querySelectorAll('[data-facet]'), (li) =>
+    li.textContent?.slice(0, -1)
+  ).join(' · ');
 
 /** Choose a model card in the band. Card text is name + type + facts, so the
  *  card is found by its NAME node rather than its whole accessible name. */
@@ -161,7 +163,7 @@ it.each([true, false])(
     await openRoute('agent', 'Assign');
     await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');
     if (!eligible) {
-      await userEvent.click(screen.getByRole('button', { name: /cannot serve/ }));
+      await userEvent.click(screen.getByRole('button', { name: /\d+ cannot serve/ }));
     }
     const card = within(screen.getByRole('listbox', { name: 'Models for agent' }))
       .queryAllByRole('option')
@@ -389,7 +391,7 @@ describe('RoutingCard defined models', () => {
       providers: [providerRow(), providerRow({ name: 'zeta-local' })],
     });
 
-    const defined = screen.getByRole('table', { name: 'Defined models' });
+    const defined = screen.getByRole('table', { name: 'Unused roles' });
     expect(
       within(defined)
         .getAllByRole('row')
@@ -2719,6 +2721,7 @@ describe('RouteEditor', () => {
 
     await userEvent.click(screen.getByLabelText(/^generate/));
     await userEvent.click(screen.getByLabelText(/^tool_call/));
+    await userEvent.click(screen.getByRole('radio', { name: /^Change / }));
     expect(screen.getByText(/^This change/)).toHaveTextContent(
       'This change takes tool_call from completion and summarize.'
     );
@@ -3335,6 +3338,7 @@ describe('RouteEditor', () => {
         {
           kind: 'route',
           useCase: 'embedding',
+          newRole: 'embedding-m',
           modelFacts: { provider: 'hosted', model: 'nomic-embed', type: 'embedding' },
           // [#459] Ticks that equal what the embedding type derives assert
           // nothing and write no list; the request carries what go-llm
@@ -3394,7 +3398,7 @@ describe('RouteEditor', () => {
     const toolCall = screen.getByRole('checkbox', { name: /^tool_call/ });
     await userEvent.click(toolCall);
     expect(screen.getByRole('button', { name: 'Done' })).toHaveAccessibleDescription(
-      'Pending: Capabilities: + tool_call'
+      'Pending chat will use chat-role with gpt-5-mini from hosted. Capabilities: + tool_call. No fallbacks.'
     );
     // The quiet button is the same element relabelled, so focus on it survives the flip.
     expect(screen.getByRole('button', { name: 'Cancel' })).toBe(quiet);
@@ -3671,7 +3675,7 @@ describe('RouteEditor', () => {
     await openRoute('analysis');
     expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /\d+ cannot serve/ })).not.toBeInTheDocument();
     await pickModel('gpt-5');
     await pickModel('deepseek');
     expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument();
@@ -3774,7 +3778,7 @@ describe('RouteEditor', () => {
     });
     await openRoute('analysis');
     expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /\d+ cannot serve/ })).not.toBeInTheDocument();
     expect(screen.getByLabelText('Think mode')).toHaveValue('auto');
     await pickModel('gpt-5');
     // The keyboard preview of the applied card reads the same verdict: no
@@ -4394,6 +4398,7 @@ describe('GolemConfigWorkspace route editing', () => {
     expect(screen.queryByLabelText('Apply anyway')).not.toBeInTheDocument();
     // #284: a successful Done closes the editor itself now — no Cancel
     // needed to collapse it back to its row.
+    await userEvent.click(screen.getByRole('radio', { name: /^Change / }));
     await stage();
 
     expect(within(screen.getByTestId('route-row-chat')).getByText('Modified')).toBeInTheDocument();
@@ -4539,7 +4544,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     expect(screen.getByRole('alert')).toBeEmptyDOMElement();
     expect(screen.getByText('Can serve chat')).toBeInTheDocument();
     expect(names().sort()).toEqual(['gpt-5', 'gpt-5-mini']);
-    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /\d+ cannot serve/ })).not.toBeInTheDocument();
 
     // Another card, then the assigned one again: nothing to stage.
     await pickModel('gpt-5');
@@ -4674,6 +4679,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await userEvent.click(screen.getByLabelText(/^thinking/));
     // [#493] The group then gives summarize what it has today: nothing to ask.
     expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: /^Change / }));
     await stage();
     expect(onStage).toHaveBeenCalledTimes(1);
     const [staged, dropped] = onStage.mock.calls[0];
@@ -4888,7 +4894,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
         ],
       });
       await openRoute('analysis');
-      expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /\d+ cannot serve/ })).not.toBeInTheDocument();
       await pickModel('mimo');
       expect(screen.queryByText(/does not declare|takes it from/)).not.toBeInTheDocument();
       expect(screen.queryByRole('checkbox', { name: 'Apply anyway' })).not.toBeInTheDocument();
@@ -4912,7 +4918,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
     await openRoute('chat');
     expect(screen.getByText('Can serve chat')).toBeInTheDocument();
     expect(names().sort()).toEqual(['gpt-5', 'gpt-5-mid', 'gpt-5-mini']);
-    expect(screen.queryByRole('button', { name: /cannot serve/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /\d+ cannot serve/ })).not.toBeInTheDocument();
   });
   it('names no chain for the edited use case itself when it would move onto its fallback model', async () => {
     // [#311] agent runs on front-role and falls back to pro-role on deepseek.
@@ -4933,7 +4939,7 @@ describe('RouteEditor union floor (wave 4c)', () => {
       models: [model(), front, pro],
     });
     await openRoute('agent');
-    await userEvent.click(screen.getByRole('button', { name: /cannot serve/ }));
+    await userEvent.click(screen.getByRole('button', { name: /\d+ cannot serve/ }));
     expect(within(cardNamed('deepseek')).getByText('agent needs tool_call')).toBeInTheDocument();
     expect(screen.queryByText(/\(via /)).not.toBeInTheDocument();
   });
@@ -5855,5 +5861,176 @@ describe('#496 shared model band', () => {
     expect(screen.getByLabelText('Filter models')).toHaveValue('');
     expect(screen.queryByText(/org\/ready/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Use model' })).toBeNull();
+  });
+});
+
+it('binds the chosen role by identity even when its model matches and leaves slots alone', async () => {
+  const fast = model({ hasSlots: true });
+  const judge = model({
+    role: 'judge',
+    description: 'Judge answers',
+    routedUseCases: [],
+    removable: true,
+  });
+  const { onStage } = renderRouting({ models: [fast, judge] });
+  await openRoute('chat');
+  const trigger = screen.getByRole('button', { name: /Role.*chat-role/ });
+  await userEvent.click(trigger);
+  const list = screen.getByRole('listbox', { name: 'Role' });
+  expect(list).toHaveFocus();
+  expect(list).toHaveTextContent('Judge answers');
+  await userEvent.keyboard('{End}{ArrowUp}{Enter}');
+  expect(trigger).toHaveFocus();
+  expect(screen.getByTestId('editor-changes')).toHaveTextContent('judge');
+  await stage();
+  const change = onStage.mock.calls[0][0][0];
+  expect(
+    buildApplyRequest(
+      { models: [fast, judge], routes: [{ useCase: 'chat', role: fast.role }] },
+      draftWith(change),
+      vault(),
+      'apply',
+      'file'
+    ).changes
+  ).toEqual([{ kind: 'route', useCase: 'chat', role: 'judge' }]);
+});
+
+describe('role selection in Shared configuration', () => {
+  const fast = model({
+    role: 'fast',
+    routedUseCases: ['analysis', 'chat', 'agent'],
+    fallbacks: ['first', 'last'],
+  });
+  const setup = () =>
+    renderRouting({
+      models: [
+        fast,
+        other,
+        model({
+          role: 'first',
+          modelName: 'first-m',
+          fallbacks: ['last'],
+          routedUseCases: fast.routedUseCases,
+        }),
+        model({ role: 'last', modelName: 'last-m', routedUseCases: fast.routedUseCases }),
+        model({
+          role: 'deep',
+          modelName: 'deep-m',
+          fallbacks: ['fast'],
+          routedUseCases: ['analysis'],
+        }),
+      ],
+      routes: [
+        { useCase: 'chat', role: 'fast' },
+        { useCase: 'agent', role: 'fast' },
+        { useCase: 'analysis', role: 'deep' },
+      ],
+    });
+  it('keeps the safe copy folded, describes it once, and restores focus after Done', async () => {
+    const { onStage } = setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const change = screen.getByRole('button', { name: 'Change…' });
+    const fieldset = document.getElementById(change.getAttribute('aria-controls')!)!;
+    expect(fieldset).toHaveAttribute('hidden');
+    expect(change).toHaveAttribute('aria-expanded', 'false');
+    const pending = screen.getByTestId('editor-changes');
+    expect(within(pending).getByRole('list')).toHaveTextContent(
+      /chat alone will use chat-m with gpt-5 from hosted/
+    );
+    expect(pending).toHaveTextContent(
+      /copy of fast with its note, sampling options and fallbacks first .*last /
+    );
+    expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
+    expect(pending.closest('[aria-live]')).toBeNull();
+    await userEvent.click(change);
+    expect(change).toHaveFocus();
+    expect(fieldset).toBeVisible();
+    expect(screen.getByRole('radio', { name: /Copy as/ })).toBeChecked();
+    const name = screen.getByLabelText('New role name');
+    expect(name).toHaveValue('chat-m');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'fast');
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'mine');
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ newRole: 'mine', forkFrom: 'fast' });
+    expect(screen.getByRole('button', { name: 'Edit route chat' })).toHaveFocus();
+    expect(screen.getByText('chat role staged: mine')).toBeInTheDocument();
+  });
+  it('names direct and fallback routes before an explicit shared change', async () => {
+    const { onStage } = setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.click(screen.getByRole('radio', { name: /Change fast/ }));
+    expect(screen.getByRole('button', { name: 'Done' })).toHaveAccessibleDescription(
+      /Change fast for chat\s*, agent and analysis/
+    );
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ changeRole: 'fast' });
+    expect(onStage.mock.calls[0][0][0]).not.toHaveProperty('newRole');
+  });
+  it('reveals disabled roles and reasons, navigates groups and returns focus on Escape', async () => {
+    setup();
+    await openRoute('agent');
+    const trigger = screen.getByRole('button', { name: /Role fast/ });
+    await userEvent.click(trigger);
+    const list = screen.getByRole('listbox', { name: 'Role' });
+    expect(within(list).queryByRole('option', { name: /first-m/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /roles cannot serve/ }));
+    expect(within(list).getByRole('group', { name: 'Fallback only' })).toHaveTextContent(
+      'Fallback for fast'
+    );
+    await userEvent.keyboard('{Home}{Enter}');
+    expect(list).toHaveFocus();
+    const active = document.getElementById(list.getAttribute('aria-activedescendant')!)!;
+    expect(active).toHaveAttribute('aria-disabled', 'true');
+    expect(active).toHaveTextContent('lacks tool_call');
+    await userEvent.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+    expect(list).not.toBeInTheDocument();
+  });
+  it('moves a displaced role to Fallback only when its new route still reaches it', async () => {
+    const parent = model({ role: 'parent', fallbacks: ['chat-role'], routedUseCases: [] });
+    renderRouting({
+      models: [model(), parent, model({ ...other, routedUseCases: ['analysis'] })],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'analysis', role: other.role },
+      ],
+      draft: draftWith({
+        kind: 'route',
+        useCase: 'chat',
+        role: 'parent',
+        modelFacts: { provider: parent.provider, model: parent.modelName, type: parent.type },
+        capabilityFacts: listedFacts(['chat', 'stream']),
+        exposedCaps: ['chat', 'stream'],
+        thinkMode: '',
+        confirmUnknown: false,
+      }),
+    });
+    await openRoute('analysis');
+    await userEvent.click(screen.getByRole('button', { name: /Role other-role/ }));
+    const list = within(screen.getByRole('listbox', { name: 'Role' }));
+    expect(list.getByRole('group', { name: 'Fallback only' })).toHaveTextContent(
+      'Fallback for parent'
+    );
+    expect(list.getByRole('group', { name: 'Routed' })).not.toHaveTextContent('chat-role');
+  });
+  it('creates a fresh role with a deduplicated name and no inherited chain', async () => {
+    const { onStage } = renderRouting({
+      models: [model({ hasSlots: true }), model({ ...other, role: 'chat-m' })],
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: /Role chat-role/ }));
+    await userEvent.keyboard('{End}{Enter}');
+    expect(screen.getByLabelText('New role name')).toHaveValue('chat-m-2');
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ newRole: 'chat-m-2' });
+    expect(onStage.mock.calls[0][0][0]).not.toHaveProperty('forkFrom');
   });
 });

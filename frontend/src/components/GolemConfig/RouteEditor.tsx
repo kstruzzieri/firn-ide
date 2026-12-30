@@ -63,6 +63,8 @@ import {
   changeStableID,
   exposureAfter,
   answersOf,
+  answersAfter,
+  roleUsers,
   TYPE_DERIVED_CAPABILITIES,
   draftProbe,
   factsAfterDraft,
@@ -105,6 +107,8 @@ import { AbilityChips } from './AbilityChips';
 import { AccessLine, CapabilityDetails } from './CapabilityDetails';
 import { golemSummary } from './golemModel';
 import styles from './GolemConfig.module.css';
+import { RolePicker } from './RolePicker';
+import { roleChain } from './routingRows';
 import { ModelBand } from './ModelBand';
 import { canonicalCaps, selectorKey } from './modelRows';
 import { useModelDiscovery } from './modelDiscovery';
@@ -115,6 +119,9 @@ import {
   THINK_LABEL,
   editReachOf,
   pendingOf,
+  generateRoleName,
+  fallbackError,
+  roleReason,
   usedByOf,
   WINDOW_IN_FILE,
   WINDOW_UNSET,
@@ -388,7 +395,10 @@ function seedFrom(
   // truth, so only the user's own tick may assert one.
   if (staged?.kind === 'route') {
     const facts = staged.modelFacts;
-    const listed = models.find((model) => sameModelFacts(model, facts)) ?? null;
+    const listed =
+      models.find((model) => model.role === staged.role) ??
+      models.find((model) => sameModelFacts(model, facts)) ??
+      null;
     // [#459] The card is the projection's own: its evidence is live and its
     // facts (context window, parameters, dimensions) are kept. What the user
     // stated by hand rides on the change as its assertion, and the exposure
@@ -529,6 +539,25 @@ export function RouteEditor({
   const others = draft.changes.filter(
     (change) => !(change.kind === 'route' && change.useCase === useCase)
   );
+  const prior = staged?.kind === 'route' ? staged : undefined;
+  const taken = new Set([
+    ...authored.map((m) => m.role),
+    ...others.flatMap((c) => (c.kind === 'route' && c.newRole ? [c.newRole] : [])),
+  ]);
+  const [chosen, setChosen] = useState(
+    preselect?.role ??
+      prior?.role ??
+      prior?.forkFrom ??
+      prior?.changeRole ??
+      (prior?.newRole ? null : role)
+  );
+  const suggestedName = generateRoleName(useCase, taken);
+  const [newName, setNewName] = useState(() => prior?.newRole ?? suggestedName);
+  const [retargetScope, setRetargetScope] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const source = golem ? current : (authored.find((m) => m.role === chosen) ?? null);
+  const users = source ? (roleUsers(base, others).get(source.role) ?? []) : [];
+  const affectedRoutes = [useCase, ...users.filter((u) => u !== useCase)];
   /**
    * [#512] The route's own model arrives with what its role exposes after the
    * draft (`exposureAfter`), as the editor opens on it and the band judges its
@@ -743,7 +772,10 @@ export function RouteEditor({
       setExposed(liveExposed);
       setArrivalExposed(liveExposed);
     }
-    const liveThink = authority?.thinkMode ?? defined?.thinkMode ?? '';
+    const liveThink =
+      defined && chosen === defined.role && chosen !== role
+        ? heldSeed(undefined, defined, models, base, others).think
+        : (authority?.thinkMode ?? defined?.thinkMode ?? '');
     if (liveThink !== think) setThink(liveThink);
     const held = heldSeed(staged, current, models, base, others);
     if (held.exposed.join(',') !== baseline.exposed.join(',') || held.think !== baseline.think)
@@ -823,25 +855,94 @@ export function RouteEditor({
               providers.find((row) => row.name === facts.provider)?.apiFormat
             );
 
+  const desiredThink = effectiveThink(
+    { provider, defined, manual, exposed, think, ackUnknown, ackDrops },
+    arrival
+  );
+  const sourceSeed = heldSeed(undefined, source, models, base, others);
+  const matches =
+    source !== null &&
+    facts !== null &&
+    sameModelFacts(source, facts) &&
+    sameCaps(sourceSeed.exposed, exposed) &&
+    sourceSeed.think === desiredThink;
+  const bind = !golem && matches && source?.role !== role;
+  const sharedEdit =
+    !golem &&
+    source !== null &&
+    !matches &&
+    facts !== null &&
+    (affectedRoutes.length > 1 ||
+      source.routedUseCases.length > 1 ||
+      isFallbackTarget(base, source.role));
+  // A choice never authorizes a different model or a newly affected route.
+  const scope = JSON.stringify([chosen, affectedRoutes, facts]);
+  const [initialScope] = useState(prior?.changeRole && !preselect ? scope : undefined);
+  const retarget = (retargetScope ?? initialScope) === scope;
+  const copy = sharedEdit && !retarget;
+  const creating = !golem && !source;
+  const naming = creating || copy;
+  const changeShared = sharedEdit && retarget;
+  const action: Pick<RouteChange, 'role' | 'newRole' | 'forkFrom' | 'changeRole'> = golem
+    ? {}
+    : bind
+      ? { role: source!.role }
+      : naming
+        ? { newRole: newName, ...(copy && { forkFrom: source!.role }) }
+        : source && (changeShared || source.role !== role)
+          ? { changeRole: source.role }
+          : {};
+  const nameError = !naming
+    ? ''
+    : !isIdentifier(newName) || !newName.trim()
+      ? 'Enter a role name of 1 to 256 bytes without control or format characters.'
+      : taken.has(newName)
+        ? 'That role name is already taken.'
+        : '';
+  const chainError = source && facts && !golem ? fallbackError(source, authored, facts.type) : '';
+  const copyError =
+    copy &&
+    source &&
+    facts &&
+    facts.provider === source.provider &&
+    facts.model === source.modelName &&
+    !sameCaps(sourceSeed.exposed, exposed)
+      ? 'Exposure applies to every role on this model. Choose another model or change the shared role.'
+      : '';
+  const conflict =
+    source &&
+    others.some(
+      (c) =>
+        c.kind === 'route' &&
+        ((c.changeRole === source.role && !sameModelFacts(source, c.modelFacts)) ||
+          (changeShared &&
+            facts &&
+            !sameModelFacts(source, facts) &&
+            (c.role === source.role || c.forkFrom === source.role)))
+    );
+  const removedSource =
+    source && others.some((change) => change.kind === 'role-remove' && change.role === source.role);
+  const roleError =
+    (removedSource && !golem ? 'This role is marked for removal. Undo its removal first.' : '') ||
+    (conflict && !golem ? 'This role has a competing edit. Apply or undo that edit first.' : '') ||
+    nameError ||
+    chainError ||
+    copyError ||
+    (bind && source ? roleReason(base, others, source, useCase) : '');
   const candidate: RouteChange | null =
     facts === null || capabilityFacts === null
       ? null
       : {
           kind: 'route',
           useCase,
+          ...action,
           modelFacts: facts,
-          capabilityFacts,
+          capabilityFacts:
+            bind && source ? requestFactsFrom(answersAfter(base, others, source)) : capabilityFacts,
           // The checked set, nothing added: what the checklist shows is what is sent.
           exposedCaps: exposed,
-          ...(assertion === undefined ? {} : { assertCapabilities: assertion }),
-          // The select's value while `thinking` is exposed; cleared once a
-          // `thinking` the selected model arrived with is unticked; kept as
-          // held behind a `thinking` nothing removed ([#311], the same rule
-          // the footer reads through `pendingOf`).
-          thinkMode: effectiveThink(
-            { provider, defined, manual, exposed, think, ackUnknown, ackDrops },
-            arrival
-          ),
+          ...(bind || assertion === undefined ? {} : { assertCapabilities: assertion }),
+          thinkMode: desiredThink,
           confirmUnknown: false,
         };
 
@@ -863,6 +964,9 @@ export function RouteEditor({
   const heldThink = held.think;
   const unchanged = useCallback(
     (change: RouteChange): boolean =>
+      !change.role &&
+      change.newRole === undefined &&
+      !change.changeRole &&
       current !== null &&
       sameModelFacts(current, change.modelFacts) &&
       change.exposedCaps.join(',') === heldExposed &&
@@ -924,11 +1028,17 @@ export function RouteEditor({
    * reaches nothing; undefined when nothing else changes.
    */
   const reach = editReachOf(
-    candidate === null || unchanged(candidate) ? undefined : editReachFor(base, draft, candidate),
+    candidate === null || bind || unchanged(candidate)
+      ? undefined
+      : editReachFor(base, draft, candidate),
     useCase
   );
   // Nothing to apply, nothing to acknowledge: the question is asked only for a
   // change that would be staged.
+  const scopeRoutes =
+    changeShared && reach
+      ? [...new Set([...affectedRoutes, ...reach.uses, ...reach.fallsBack])]
+      : affectedRoutes;
   const unknownUseCases =
     candidate !== null && unchanged(candidate)
       ? []
@@ -942,7 +1052,8 @@ export function RouteEditor({
    * join or fork writes Think to its own role alone. The same question the
    * backend's planRouteChanges asks, through the same comparison.
    */
-  const isOverride = current !== null && facts !== null && sameModelFacts(current, facts);
+  const isOverride =
+    !bind && !naming && source !== null && facts !== null && sameModelFacts(source, facts);
   /**
    * [W5-2][W5-3][W5-4] Where Think lands. The reducer coalesces a selector
    * group onto its latest change, so Think always reaches every OTHER staged
@@ -965,7 +1076,9 @@ export function RouteEditor({
         )
   );
   const thinkEverywhere =
-    isOverride || (candidate !== null && overridesSelector(base, others, candidate.modelFacts));
+    isOverride ||
+    !!copyError ||
+    (candidate !== null && overridesSelector(base, others, candidate.modelFacts));
   /** Without an override Think reaches the staged peers alone, never a fallback or a defined role. */
   const thinkReach = reach?.uses.filter((other) => peers.has(other)) ?? [];
   const thinkEveryReach =
@@ -981,9 +1094,9 @@ export function RouteEditor({
    * exactly the backend's rule.
    */
   const drops: DropField[] =
-    current === null || facts === null || isOverride
+    source === null || facts === null || isOverride || bind
       ? []
-      : DROP_ORDER.filter((field) => (field === 'slots' ? current.hasSlots : current.hasThinkTags));
+      : DROP_ORDER.filter((field) => (field === 'slots' ? source.hasSlots : source.hasThinkTags));
 
   /**
    * [#480] go-llm clears a hand-written price and quality context ceiling when
@@ -999,14 +1112,14 @@ export function RouteEditor({
    * model keeps both. '' when the model picked keeps both.
    */
   const pricingNotice =
-    current === null ||
+    source === null ||
     facts === null ||
-    (current.provider === facts.provider && current.modelName === facts.model)
+    (source.provider === facts.provider && source.modelName === facts.model)
       ? ''
       : handSetNotice(
           [
-            ...(current.hasPrice ? ['a price'] : []),
-            ...(current.hasQualityCtxCeiling ? ['a quality context ceiling'] : []),
+            ...(source.hasPrice ? ['a price'] : []),
+            ...(source.hasQualityCtxCeiling ? ['a quality context ceiling'] : []),
           ],
           (pronoun) => `This change will not copy ${pronoun} to the model you pick.`
         );
@@ -1076,7 +1189,7 @@ export function RouteEditor({
   };
   const lockedBy = new Set<string>();
   let lockedCaps: CapabilityName[] | undefined;
-  if (!isOverride && candidate !== null) {
+  if (!bind && !isOverride && candidate !== null) {
     // This row's own staged change is what Done replaces, never a sibling's
     // departure or rewrite: read the OTHER staged routes.
     const staged = stagedRoutes(others);
@@ -1152,9 +1265,11 @@ export function RouteEditor({
       // backend forks it then, and the lock stays) — and only if no other
       // mutation of the group runs before it and meets the old lock.
       const rewritten =
-        sibling.role === role && sharedRole.length === 0 && !isFallbackTarget(base, role);
+        sibling.role === source?.role &&
+        !naming &&
+        (changeShared || (sharedRole.length === 0 && !isFallbackTarget(base, sibling.role)));
       const gone =
-        sibling.role === role
+        sibling.role === source?.role
           ? rewritten && runsBefore(joinId)
           : departure !== undefined && runsBefore(changeStableID(departure));
       if (gone) return null;
@@ -1443,7 +1558,46 @@ export function RouteEditor({
    * hand looked no different from a pending one.
    */
   const pending = pendingOf(now, was, arrival);
-  const unstaged = pending.length > 0;
+  const legacy = prior && !prior.role && !prior.newRole && !prior.changeRole;
+  // A sibling may already supply this staged override's selector values.
+  // Matching them on reopen is not a decision to discard the retained edit.
+  const retainedOverride = matches && chosen === role && prior?.changeRole === chosen;
+  const roleDirty =
+    !golem &&
+    !retainedOverride &&
+    !(legacy && !preselect && chosen === role && newName === suggestedName && !retarget) &&
+    (action.role !== prior?.role ||
+      action.newRole !== prior?.newRole ||
+      action.forkFrom !== prior?.forkFrom ||
+      action.changeRole !== prior?.changeRole) &&
+    (facts !== null || !!prior || newName !== suggestedName);
+  const unstaged =
+    pending.length > 0 || roleDirty || (creating && newName !== (prior?.newRole ?? suggestedName));
+  const chain = source && facts ? roleChain(source.role, authored, facts) : [];
+  const copyConflict =
+    copy && (thinkConflicts.length > 0 || capsConflict !== null || windowConflicts.length > 0);
+  const foldOpen = expanded || !!roleError || copyConflict;
+  const nameField = (
+    <label className={styles.field}>
+      <span className={styles.fieldLabel}>New role name</span>
+      <input
+        className={styles.input}
+        value={newName}
+        disabled={!naming}
+        aria-invalid={!!roleError}
+        aria-describedby={roleError ? id + '-role-error' : undefined}
+        onChange={(e) => {
+          setNewName(e.target.value);
+          setRefusal('');
+        }}
+      />
+    </label>
+  );
+  const errorLine = roleError && (
+    <p className={styles.fieldError} id={id + '-role-error'}>
+      {roleError}
+    </p>
+  );
   // A conflict or transport rejection marks every retained change Needs review,
   // and Apply stays refused until each is kept, re-staged or discarded. A
   // reopened editor seeds from that very change, so nothing differs: Done must
@@ -1464,6 +1618,7 @@ export function RouteEditor({
       setRefusal(stageBlocked);
       return;
     }
+
     if (provider === '') {
       setRefusal('Choose a provider first — a model needs the endpoint it runs on.');
       return;
@@ -1502,6 +1657,10 @@ export function RouteEditor({
     // a join alike (roleOptions → applyRoleOverridesFromOpts: len == 0
     // clears); never the empty set the checklist shows (§4.4). After the
     // floor clause, which names what a floored route is missing.
+    if (roleError) {
+      setRefusal(roleError);
+      return;
+    }
     if (exposed.length === 0) {
       setRefusal(EMPTY_EXPOSURE);
       return;
@@ -1562,7 +1721,9 @@ export function RouteEditor({
     setRefusal('');
     onStaged(
       golem === undefined
-        ? `${useCase} model staged: ${candidate.modelFacts.model}`
+        ? bind || naming || changeShared
+          ? `${useCase} role staged: ${candidate.role ?? candidate.newRole ?? candidate.changeRole}`
+          : `${useCase} model staged: ${candidate.modelFacts.model}`
         : `Golem model staged: ${candidate.modelFacts.model}`
     );
   };
@@ -1641,6 +1802,38 @@ export function RouteEditor({
        * edited and what it applies to are one surface — but its STATE stays
        * here, where staging already reads it.
        */}
+      {!golem && (
+        <>
+          <RolePicker
+            id={id + '-roles'}
+            base={base}
+            changes={others}
+            value={chosen}
+            useCase={useCase}
+            onChoose={(model) => {
+              setChosen(model?.role ?? null);
+              setRetargetScope('');
+              setExpanded(false);
+              setNewName(suggestedName);
+              setAckDrops(false);
+              setAckUnknown(false);
+              clearRefusal();
+              if (!model) return;
+              const held = heldSeed(undefined, model, models, base, others);
+              setProvider(model.provider);
+              setSelectedID(model.role);
+              setManual(null);
+              completedManualName.current = null;
+              setExposed(held.exposed);
+              setArrivalExposed(held.exposed);
+              setThink(held.think);
+              setChecklistEdited(false);
+            }}
+          />
+          {creating && nameField}
+          {!sharedEdit && errorLine}
+        </>
+      )}
       <ModelBand
         id={id}
         useCase={useCase}
@@ -1795,16 +1988,25 @@ export function RouteEditor({
           uses it, falls back to it or is defined on it: [W4-8]/[W5-2]/[W5-4],
           Think reaching the applied siblings only through an override). */}
       {golem === undefined &&
-      ((current !== null && assignedSiblings.length > 0) || reach !== undefined) ? (
+      ((source === current &&
+        current !== null &&
+        assignedSiblings.length > 0 &&
+        !changeShared &&
+        !creating) ||
+        reach !== undefined) ? (
         <div className={styles.disclosure} data-tone="caution">
-          {current !== null && assignedSiblings.length > 0 && (
-            <p className={styles.disclosureText}>
-              {boldList([useCase, ...assignedSiblings])} run on {current.modelName}. Picking a
-              different model here changes <strong>{useCase} only</strong>;{' '}
-              {listUseCases(assignedSiblings)} {agrees(assignedSiblings, 'keeps', 'keep')}{' '}
-              {current.modelName}.
-            </p>
-          )}
+          {source === current &&
+            current !== null &&
+            assignedSiblings.length > 0 &&
+            !changeShared &&
+            !creating && (
+              <p className={styles.disclosureText}>
+                {boldList([useCase, ...assignedSiblings])} run on {current.modelName}. Picking a
+                different model here changes <strong>{useCase} only</strong>;{' '}
+                {listUseCases(assignedSiblings)} {agrees(assignedSiblings, 'keeps', 'keep')}{' '}
+                {current.modelName}.
+              </p>
+            )}
           {reach !== undefined && (
             <p className={styles.disclosureText}>
               {reachClauses(reach)}.{' '}
@@ -1899,7 +2101,7 @@ export function RouteEditor({
       {drops.length > 0 && (
         <div className={styles.disclosure} data-tone="blocking">
           <p className={styles.disclosureText}>
-            {dropNotice(current?.hasThinkTags === true, current?.hasSlots === true)}
+            {dropNotice(source?.hasThinkTags === true, source?.hasSlots === true)}
           </p>
           <p className={styles.disclosureText}>
             They live in the configuration file and are not shown here. Golem confirms exactly what
@@ -2011,11 +2213,125 @@ export function RouteEditor({
       )}
 
       {golem === undefined && unstaged && (
-        <p className={styles.editorChanges} id={`${id}-changes`} data-testid="editor-changes">
-          {/* The colon keeps the eyebrow (uppercase by CSS only) from running
-              into the first clause's own capitalised label, for AT and eye alike. */}
-          <b>Pending:</b> {pending.join(' · ')}
-        </p>
+        <div
+          className={styles.editorChanges}
+          data-testid="editor-changes"
+          data-tone={changeShared ? 'caution' : undefined}
+        >
+          <div id={id + '-changes'}>
+            <b>Pending</b>
+            <ul role="list" className={styles.impactList}>
+              {facts && (
+                <li>
+                  {changeShared ? (
+                    <>
+                      Change <code>{source?.role}</code> for{' '}
+                      {scopeRoutes.map((u, i) => (
+                        <Fragment key={u}>
+                          {i > 0 ? (i === scopeRoutes.length - 1 ? ' and ' : ', ') : ''}
+                          <code>{u}</code>
+                        </Fragment>
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <code>{useCase}</code>
+                      {copy ? ' alone' : ''} will use <code>{naming ? newName : source?.role}</code>
+                    </>
+                  )}{' '}
+                  with <strong>{facts.model}</strong> from {facts.provider}.
+                </li>
+              )}
+              {pending.map((clause) => (
+                <li key={clause} data-facet="true">
+                  {clause}.
+                </li>
+              ))}
+              {facts && (
+                <li>
+                  {copy && (
+                    <>
+                      It is a copy of <code>{source?.role}</code> with its note, sampling options
+                      and{' '}
+                    </>
+                  )}
+                  {chain.length === 0 ? (
+                    copy ? (
+                      'no fallbacks'
+                    ) : (
+                      'No fallbacks'
+                    )
+                  ) : (
+                    <>
+                      {copy ? 'fallbacks' : 'Falls back to'}{' '}
+                      {chain.map((name, i) => {
+                        const model = authored.find((m) => m.role === name);
+                        return (
+                          <Fragment key={name}>
+                            {i ? ', ' : ''}
+                            <code>{name}</code> ({model?.modelName}, {model?.provider})
+                          </Fragment>
+                        );
+                      })}
+                    </>
+                  )}
+                  .
+                </li>
+              )}
+            </ul>
+          </div>
+          {sharedEdit && (
+            <>
+              <button
+                className={styles.button}
+                type="button"
+                aria-expanded={foldOpen}
+                aria-controls={id + '-scope'}
+                onClick={() => setExpanded(!foldOpen)}
+              >
+                Change…
+              </button>
+              <fieldset id={id + '-scope'} hidden={!foldOpen}>
+                <legend>Change the shared role?</legend>
+                <label>
+                  <input
+                    type="radio"
+                    name={id + '-scope'}
+                    checked={!retarget}
+                    onChange={() => {
+                      setRetargetScope('');
+                      setAckDrops(false);
+                      clearRefusal();
+                    }}
+                  />
+                  Copy as a new role for {useCase} only
+                </label>
+                {nameField}
+                {errorLine}
+                {copyConflict && !roleError && (
+                  <p className={styles.fieldError}>
+                    A copy cannot use conflicting settings on this model. Resolve the conflict above
+                    or choose another model.
+                  </p>
+                )}
+                <label>
+                  <input
+                    type="radio"
+                    name={id + '-scope'}
+                    checked={retarget}
+                    onChange={() => {
+                      setExpanded(true);
+                      setRetargetScope(scope);
+                      setAckDrops(false);
+                      clearRefusal();
+                    }}
+                  />
+                  Change {source?.role} for {listUseCases(affectedRoutes)}
+                </label>
+              </fieldset>
+            </>
+          )}
+        </div>
       )}
 
       {refusal.text !== '' && <p className={styles.fieldError}>{refusal.text}</p>}

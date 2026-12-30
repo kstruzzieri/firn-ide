@@ -125,7 +125,10 @@ function reachDeltaLine(group: ReachGroup): ReactNode {
   const capsLine = () => `capabilities ${group.staged.exposedCaps.join(', ')}`;
   const thinkLine = () =>
     group.staged.thinkMode === '' ? '' : ` · Think ${group.staged.thinkMode}`;
-  if (!group.selectorHadRoles)
+  const bindings = group.edited.flatMap((edit) =>
+    edit.role ? [`${edit.useCase} → ${edit.role}`] : []
+  );
+  if (!group.selectorHadRoles && !bindings.length)
     return `routes ${listUseCases(group.joins)} · ${capsLine()}${thinkLine()}`;
   const thinkPart = (mode: string) => (
     <>
@@ -142,6 +145,7 @@ function reachDeltaLine(group: ReachGroup): ReactNode {
     ...group.removedCaps.map((cap) => pill('−', cap)),
   ];
   const parts = [
+    ...bindings,
     // One pill per changed capability, as the row prints them; `·` means "next part" only.
     pills.length > 0 ? (
       <>

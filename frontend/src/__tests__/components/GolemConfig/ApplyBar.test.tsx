@@ -482,3 +482,8 @@ it('keeps opted-in providers visible and names the wait when Apply requests list
   ).toBeDisabled();
   expect(screen.getByText('Applying and requesting model lists…')).toBeVisible();
 });
+
+it('names a bind by role in the delta even if the selector is unchanged', () => {
+  renderBar({ ...route(), role: 'analysis-role', assertCapabilities: undefined });
+  expect(deltaText('gpt-5')).toContain('agent → analysis-role');
+});

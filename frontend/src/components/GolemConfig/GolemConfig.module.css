@@ -1314,27 +1314,42 @@ select.input {
   margin-top: 16px;
 }
 
-/* What Done would stage, above the footer — amber italic, the staged-value
-   grammar the rows use, so a pending edit reads the same before and after Done. */
-.editorChanges {
-  margin: 14px 0 0;
-  font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 1.5;
-  font-style: italic;
-  color: var(--status-warning);
-  /* [A3] identifiers can be 256 bytes; never let the card scroll for them. */
+.rolePicker {
+  margin-bottom: 12px;
   overflow-wrap: anywhere;
 }
-
+.rolePicker code,
+.editorChanges code {
+  font: 600 12px var(--font-mono);
+  color: var(--text-primary);
+}
+.editorChanges {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
 .editorChanges b {
-  margin-right: 4px;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-style: normal;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  color: var(--status-warning);
+  font: 600 11px var(--font-mono);
   text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.editorChanges fieldset {
+  min-width: 0;
+  margin: 8px 0;
+  border: 1px solid var(--surface-border-subtle);
+}
+.editorChanges label {
+  display: block;
+  margin: 6px 0;
+}
+.editorChanges input[type='radio'] {
+  accent-color: var(--accent);
+}
+.editorChanges button {
+  margin-top: 6px;
 }
 
 /* ── #490 the Golem model row, its picker and Shared configuration ───────── */
@@ -1599,6 +1614,7 @@ select.input {
 }
 
 .notice[data-tone='caution'],
+.editorChanges[data-tone='caution'],
 .disclosure[data-tone='caution'],
 .panel[data-tone='caution'],
 .rowDiagnostic[data-tone='caution'],

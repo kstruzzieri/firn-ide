@@ -538,8 +538,9 @@ const emptyBase: DraftBaseProjection = { routes: [], models: [] };
 const stage = (changes: readonly Change[], vault: KeyVault = vaultOf()): Draft =>
   changes.reduce((draft, change) => stageChange(draft, change, vault), cleanDraft(REVISION_A));
 
-const selectorFields = (change: Change) => {
-  if (change.kind !== 'route') throw new Error('expected a route change');
+const selectorFields = (change: ReturnType<typeof buildApplyRequest>['changes'][number]) => {
+  if (change.kind !== 'route' || !('modelFacts' in change))
+    throw new Error('expected a route change');
   return {
     exposedCaps: change.exposedCaps,
     capabilityFacts: change.capabilityFacts,
@@ -4038,4 +4039,34 @@ describe('model listing wire contract', () => {
     ])
       expect(() => page(bad)).toThrow(GolemContractError);
   });
+});
+
+it('projects shared retargets onto direct and fallback users and asks about floorless routes', () => {
+  const base = {
+    routes: [
+      { useCase: 'chat', role: 'fast' },
+      { useCase: 'agent', role: 'fast' },
+      { useCase: 'completion', role: 'parent' },
+    ],
+    models: [
+      modelRow({ role: 'fast', routedUseCases: ['agent', 'chat', 'completion'] }),
+      modelRow({
+        role: 'parent',
+        modelName: 'parent',
+        fallbacks: ['fast'],
+        routedUseCases: ['completion'],
+      }),
+    ],
+  };
+  const change = routeChange({
+    changeRole: 'fast',
+    modelFacts: { provider: 'hosted', model: 'new', type: 'dense' },
+    confirmUnknown: true,
+  });
+  const projection = projectDraft(base, stage([change]));
+  expect(projection.routeReach.get('agent')?.reach).toBe('same-model');
+  expect(projection.routeReach.get('completion')?.reach).toBe('fallback');
+  expect(projection.confirmUseCases.get('chat')).toEqual(['completion']);
+  expect(projection.governedUseCases.get('chat')).toContain('agent');
+  expect(effectiveRoutes(base, [change]).get('agent')?.model).toBe('new');
 });

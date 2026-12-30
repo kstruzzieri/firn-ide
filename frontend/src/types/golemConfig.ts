@@ -120,7 +120,21 @@ export interface ModelFacts {
   dimensions?: number;
 }
 
+// Draft binds carry display facts for the model grid. Only the role and
+// any floorless-route acknowledgement cross the wire for a bind.
+interface RoleBinding {
+  kind: 'route';
+  useCase: string;
+  role: string;
+  confirmUnknown?: true;
+  confirmUnknownUseCases?: string[];
+}
+
 export interface RouteChange {
+  role?: string;
+  newRole?: string;
+  forkFrom?: string;
+  changeRole?: string;
   kind: 'route';
   useCase: string;
   modelFacts: ModelFacts;
@@ -166,7 +180,7 @@ export type Change =
 export interface SettingsApplyRequest {
   targetRevision?: string;
   source: ApplySource;
-  changes: Change[];
+  changes: (Change | RoleBinding)[];
   keys: Record<string, string>;
   keyDestination?: KeyDestination;
 }
@@ -486,11 +500,49 @@ function readRequestCapabilityFacts(value: unknown): CapabilityFacts | null {
   return { caps, knownCaps };
 }
 
-function readRouteChange(value: Record<string, unknown>): Change | null {
+function readRouteChange(value: Record<string, unknown>): Change | RoleBinding | null {
+  if (hasPresentKey(value, 'role')) {
+    if (
+      !hasOnlyKeys(value, [
+        'kind',
+        'useCase',
+        'role',
+        'confirmUnknown',
+        'confirmUnknownUseCases',
+      ]) ||
+      !isIdentifier(value.useCase) ||
+      !isIdentifier(value.role) ||
+      !value.role.trim()
+    )
+      return null;
+    const ack = readOptional(value, 'confirmUnknownUseCases', readSortedIdentifiers);
+    if (
+      ack === null ||
+      (ack.present ? value.confirmUnknown !== true : hasPresentKey(value, 'confirmUnknown'))
+    )
+      return null;
+    return {
+      kind: 'route',
+      useCase: value.useCase,
+      role: value.role,
+      ...(ack.present ? { confirmUnknown: true as const, confirmUnknownUseCases: ack.value } : {}),
+    };
+  }
+  const names: Pick<RouteChange, 'newRole' | 'forkFrom' | 'changeRole'> = {};
+  for (const key of ['newRole', 'forkFrom', 'changeRole'] as const) {
+    if (!hasPresentKey(value, key)) continue;
+    const name = value[key];
+    if (!isIdentifier(name) || !name.trim()) return null;
+    names[key] = name;
+  }
+  if ((names.forkFrom && !names.newRole) || (names.changeRole && names.newRole)) return null;
   if (
     !hasOnlyKeys(value, [
       'kind',
       'useCase',
+      'newRole',
+      'forkFrom',
+      'changeRole',
       'modelFacts',
       'capabilityFacts',
       'exposedCaps',
@@ -538,6 +590,7 @@ function readRouteChange(value: Record<string, unknown>): Change | null {
   return {
     kind: 'route',
     useCase,
+    ...names,
     modelFacts,
     capabilityFacts,
     exposedCaps,
@@ -551,7 +604,7 @@ function readRouteChange(value: Record<string, unknown>): Change | null {
   };
 }
 
-function readChange(value: unknown): Change | null {
+function readChange(value: unknown): Change | RoleBinding | null {
   if (!isRecord(value)) return null;
   switch (value.kind) {
     case 'route':
@@ -632,7 +685,7 @@ function readChange(value: unknown): Change | null {
  * change ids the backend reports. One id per semantic target, never one per
  * change kind.
  */
-export function changeStableID(change: Change): string {
+export function changeStableID(change: Change | RoleBinding): string {
   switch (change.kind) {
     case 'route':
     case 'route-unassign':
@@ -650,14 +703,22 @@ export function changeStableID(change: Change): string {
   }
 }
 
-function changesAreConsistent(changes: readonly Change[], keys: Record<string, string>): boolean {
+function changesAreConsistent(
+  changes: readonly (Change | RoleBinding)[],
+  keys: Record<string, string>
+): boolean {
   const identities = new Set<string>();
+  const newRoles = new Set<string>();
   const keySets = new Set<string>();
   const removedProviders = new Set<string>();
   const keyedProviders = new Set<string>();
   const migratedProviders = new Set<string>();
   const endpointUpdatedProviders = new Set<string>();
   for (const change of changes) {
+    if (change.kind === 'route' && 'newRole' in change && change.newRole) {
+      if (newRoles.has(change.newRole)) return false;
+      newRoles.add(change.newRole);
+    }
     const identity = changeStableID(change);
     if (identities.has(identity)) return false;
     identities.add(identity);
@@ -1658,6 +1719,7 @@ export interface RowMarkers {
 export type RouteReach = 'edited' | 'same-model' | 'fallback';
 
 export interface ReachEdit {
+  role?: string;
   useCase: string;
   /** The applied provider/model this route leaves; null for an override or an unrouted use case. */
   was: { provider: string; model: string } | null;
@@ -1812,9 +1874,14 @@ export const overridesSelector = (
       change.modelFacts.model !== selector.model
     )
       return false;
-    const role = roleOf.get(change.useCase);
+    const role = change.changeRole ?? roleOf.get(change.useCase);
     const current = role === undefined ? undefined : modelOf.get(role);
-    return current !== undefined && sameModelFacts(current, change.modelFacts);
+    return (
+      !change.role &&
+      !change.newRole &&
+      current !== undefined &&
+      sameModelFacts(current, change.modelFacts)
+    );
   });
 };
 
@@ -1880,9 +1947,20 @@ export const retargetOf = (
   staged: ReadonlyMap<string, RouteChange>,
   model: ModelProjection
 ): RouteChange | undefined =>
-  model.routedUseCases.length === 1 && !isFallbackTarget(base, model.role)
-    ? leavingRoutes(base, staged, model).get(model.routedUseCases[0])
-    : undefined;
+  [...staged.values()].find((change) => {
+    if (change.role || change.newRole) return false;
+    if (change.changeRole)
+      return (
+        change.changeRole === model.role &&
+        (change.modelFacts.provider !== model.provider ||
+          change.modelFacts.model !== model.modelName)
+      );
+    return (
+      model.routedUseCases.length === 1 &&
+      !isFallbackTarget(base, model.role) &&
+      leavingRoutes(base, staged, model).get(model.routedUseCases[0]) === change
+    );
+  });
 
 /**
  * [#311] The `fallbacks[role]` half of the backend's fork test: a role any
@@ -1892,6 +1970,76 @@ export const retargetOf = (
  */
 export const isFallbackTarget = (base: DraftBaseProjection, role: string): boolean =>
   base.models.some((model) => model.fallbacks?.includes(role) === true);
+
+// Rejoin defaults by role identity, including transitive fallbacks. Keep the
+// applied graph for classifying legacy writes and computing the before values.
+export function roleUsers(
+  base: DraftBaseProjection,
+  changes: readonly Change[]
+): Map<string, string[]> {
+  const users = new Map(base.models.map((m) => [m.role, new Set(m.routedUseCases)]));
+  const byName = new Map(base.models.map((m) => [m.role, m]));
+  for (const change of changes) {
+    if (change.kind !== 'route' && change.kind !== 'route-unassign') continue;
+    if (change.kind === 'route' && !change.role && !change.newRole && !change.changeRole) continue;
+    for (const set of users.values()) set.delete(change.useCase);
+    if (change.kind === 'route-unassign') continue;
+    const visit = (name: string) => {
+      const set = users.get(name);
+      if (!set || set.has(change.useCase)) return;
+      set.add(change.useCase);
+      byName.get(name)?.fallbacks?.forEach(visit);
+    };
+    const target = change.role ?? change.changeRole;
+    if (target) visit(target);
+    if (change.forkFrom) byName.get(change.forkFrom)?.fallbacks?.forEach(visit);
+  }
+  return new Map([...users].map(([name, set]) => [name, [...set].sort(compareString)]));
+}
+
+// Like go-llm's gate, compare the chain position by position even when
+// distinct roles happen to name the same primary model.
+function roleChainNarrows(base: DraftBaseProjection, change: RouteChange): boolean {
+  if (
+    !change.role &&
+    !change.newRole &&
+    (!change.changeRole ||
+      change.changeRole === base.routes.find((r) => r.useCase === change.useCase)?.role)
+  )
+    return false;
+  const byName = new Map(base.models.map((m) => [m.role, m]));
+  function chain(root?: string) {
+    const seen = new Set<ModelProjection>();
+    const visit = (name: string) => {
+      const model = byName.get(name);
+      if (!model || seen.has(model)) return;
+      seen.add(model);
+      model.fallbacks?.forEach(visit);
+    };
+    if (root) visit(root);
+    return [...seen];
+  }
+  const was = chain(base.routes.find((r) => r.useCase === change.useCase)?.role);
+  const next = chain(change.role ?? change.forkFrom ?? change.changeRole);
+  if (!was.length || was.length !== Math.max(1, next.length)) return true;
+  return was.some((old, i) => {
+    const facts = i === 0 ? change.modelFacts : modelFactsOf(next[i]);
+    const caps = i === 0 ? change.exposedCaps : next[i].exposedCapabilities;
+    const think = i === 0 ? change.thinkMode : next[i].thinkMode;
+    return (
+      !sameModelFacts(old, facts) ||
+      old.exposedCapabilities.some((cap) => !caps.includes(cap)) ||
+      (!!old.thinkMode && !think)
+    );
+  });
+}
+
+// A bind never supplies selector-wide exposure or Think, even when staged last.
+function selectorWriter(group: SelectorGroup): RouteChange {
+  return (
+    group.changes.findLast((change) => !change.role) ?? group.changes[group.changes.length - 1]
+  );
+}
 
 interface SelectorGroup {
   changes: RouteChange[];
@@ -1936,8 +2084,10 @@ function selectorGroups(
   // every join and every override.
   const staged = stagedRoutes(changes);
   const groups = new Map<string, SelectorGroup>();
+  const users = roleUsers(base, changes);
   const currentOf = (change: RouteChange): ModelProjection | undefined => {
-    const role = roleOf.get(change.useCase);
+    if (change.role || change.newRole) return undefined;
+    const role = change.changeRole ?? roleOf.get(change.useCase);
     return role === undefined ? undefined : modelOf.get(role);
   };
   for (const change of changes) {
@@ -1951,6 +2101,9 @@ function selectorGroups(
     group.changes.push(change);
     group.affected.add(change.useCase);
     group.governed.add(change.useCase);
+    if (change.changeRole) {
+      for (const use of users.get(change.changeRole) ?? []) group.governed.add(use);
+    }
     // The current role feeds the confirmation set only.
     for (const useCase of currentOf(change)?.routedUseCases ?? []) group.affected.add(useCase);
   }
@@ -1964,10 +2117,15 @@ function selectorGroups(
     // from being staged at all); a join widens upstream's gate to the
     // selector's roles only when it asserts an explicit override
     // (`assertsOverride`), judged at its own place in stable-id order.
-    const authority = group.changes[group.changes.length - 1];
+    const authority = selectorWriter(group);
     const overrides = group.changes.some((change) => {
       const current = currentOf(change);
-      return current !== undefined && sameModelFacts(current, change.modelFacts);
+      return (
+        !change.role &&
+        !change.newRole &&
+        current !== undefined &&
+        sameModelFacts(current, change.modelFacts)
+      );
     });
     // The stable ids of the joins that widen the gate, each where it runs.
     const gatingJoins = group.changes
@@ -2048,6 +2206,7 @@ const listHoldersAt = (
     [...staged.values()]
       .filter(
         (change) =>
+          !change.role &&
           change.modelFacts.provider === selector.provider &&
           change.modelFacts.model === selector.model
       )
@@ -2056,7 +2215,8 @@ const listHoldersAt = (
     .filter((change) => compareString(changeStableID(change), before) < 0)
     .sort((a, b) => compareString(changeStableID(a), changeStableID(b)));
   for (const change of earlier) {
-    const role = roleOf.get(change.useCase);
+    if (change.role) continue;
+    const role = change.changeRole ?? roleOf.get(change.useCase);
     const current = role === undefined ? undefined : modelOf.get(role);
     const fromSelector = current !== undefined && onSelector(current);
     const toSelector =
@@ -2064,13 +2224,20 @@ const listHoldersAt = (
       change.modelFacts.model === selector.model;
     if (!fromSelector && !toSelector) continue;
     const forked =
-      current !== undefined &&
-      (current.routedUseCases.length > 1 || isFallbackTarget(base, current.role));
+      change.newRole !== undefined ||
+      (!change.changeRole &&
+        current !== undefined &&
+        (current.routedUseCases.length > 1 || isFallbackTarget(base, current.role)));
     if (fromSelector && !toSelector) {
       if (!forked && role !== undefined) holders.delete(role);
       continue;
     }
-    if (fromSelector && current !== undefined && sameModelFacts(current, change.modelFacts))
+    if (
+      !change.newRole &&
+      fromSelector &&
+      current !== undefined &&
+      sameModelFacts(current, change.modelFacts)
+    )
       continue;
     // [#459] As the backend writes them: a list only for the group's
     // assertion, or when a retarget in place re-sends the selector's only one.
@@ -2100,7 +2267,9 @@ const assertsOverride = (
   staged: ReadonlyMap<string, RouteChange>,
   change: RouteChange
 ): boolean => {
+  if (change.role) return false;
   if (change.assertCapabilities !== undefined) return true;
+  if (change.newRole) return false;
   const holders = listHoldersAt(
     base,
     staged,
@@ -2108,7 +2277,8 @@ const assertsOverride = (
     change.exposedCaps,
     changeStableID(change)
   );
-  const ownRole = base.routes.find((route) => route.useCase === change.useCase)?.role;
+  const ownRole =
+    change.changeRole ?? base.routes.find((route) => route.useCase === change.useCase)?.role;
   const current = ownRole === undefined ? undefined : base.models.find((m) => m.role === ownRole);
   const inPlace =
     current !== undefined &&
@@ -2403,6 +2573,8 @@ const selectorValuesOf = (
     const useCase = base.routes.find((route) => route.role === role.role)?.useCase;
     const change = useCase === undefined ? undefined : staged.get(useCase);
     return change !== undefined &&
+      !change.role &&
+      !change.newRole &&
       change.modelFacts.provider === selector.provider &&
       change.modelFacts.model === selector.model
       ? change.modelFacts.type
@@ -2467,7 +2639,7 @@ const stagedSelectors = (
     if (change.kind !== 'route') continue;
     const { provider, model } = change.modelFacts;
     out.set(selectorKey(provider, model), { provider, model });
-    const role = roleOf.get(change.useCase);
+    const role = change.changeRole ?? roleOf.get(change.useCase);
     const current = role === undefined ? undefined : modelOf.get(role);
     if (current !== undefined)
       out.set(selectorKey(current.provider, current.modelName), {
@@ -2521,10 +2693,18 @@ export function touchedUseCasesOf(
   const touched = new Set<string>();
   for (const change of changes) {
     if (change.kind !== 'route') continue;
-    const role = roleOf.get(change.useCase);
+    const role = change.changeRole ?? roleOf.get(change.useCase);
     const current = role === undefined ? undefined : modelOf.get(role);
-    if (current === undefined || !sameModelFacts(current, change.modelFacts))
+    if (
+      change.role ||
+      change.newRole ||
+      change.changeRole ||
+      current === undefined ||
+      !sameModelFacts(current, change.modelFacts)
+    )
       touched.add(change.useCase);
+    if (change.changeRole && current && !sameModelFacts(current, change.modelFacts))
+      for (const use of current.routedUseCases) touched.add(use);
   }
   const changed = changedRoles(base, changes);
   for (const model of base.models)
@@ -2585,6 +2765,25 @@ export function narrowingOf(
       out.set(useCase, { movesTo: change.modelFacts.model, loses: [], thinkCleared: false });
       continue;
     }
+    const shared = changes.find(
+      (entry): entry is RouteChange =>
+        entry.kind === 'route' &&
+        !!entry.changeRole &&
+        base.models.some(
+          (m) =>
+            m.role === entry.changeRole &&
+            m.routedUseCases.includes(useCase) &&
+            !sameModelFacts(m, entry.modelFacts)
+        )
+    );
+    if (shared || (change && roleChainNarrows(base, change))) {
+      out.set(useCase, {
+        movesTo: (shared ?? change!).modelFacts.model,
+        loses: [],
+        thinkCleared: false,
+      });
+      continue;
+    }
     const lost = new Set<CapabilityName>();
     let thinkCleared = false;
     for (const model of base.models) {
@@ -2620,22 +2819,35 @@ function confirmationSetsOf(
   const modelOf = new Map(base.models.map((model) => [model.role, model]));
   const sets = new Map<string, Set<string>>();
   const moved = new Map<string, string>();
+  const users = roleUsers(base, changes);
   const sources = new Map<string, string[]>();
   for (const change of changes) {
     if (change.kind !== 'route') continue;
     const key = selectorKey(change.modelFacts.provider, change.modelFacts.model);
     if (!sets.has(key)) sets.set(key, new Set());
-    const role = roleOf.get(change.useCase);
+    const role = change.changeRole ?? roleOf.get(change.useCase);
     const current = role === undefined ? undefined : modelOf.get(role);
-    if (current === undefined || !sameModelFacts(current, change.modelFacts))
+    if (
+      change.role ||
+      change.newRole ||
+      current === undefined ||
+      !sameModelFacts(current, change.modelFacts) ||
+      roleOf.get(change.useCase) !== role
+    )
       moved.set(change.useCase, key);
+    if (change.changeRole && current && !sameModelFacts(current, change.modelFacts)) {
+      for (const use of users.get(current.role) ?? [])
+        if (asked.has(use) && !USE_CASE_FLOORS.has(use)) sets.get(key)?.add(use);
+    }
     // A retarget, as planRouteChanges classifies it: a real model change on a
     // role nothing else reaches.
     if (
+      !change.role &&
+      !change.newRole &&
       current !== undefined &&
       !sameModelFacts(current, change.modelFacts) &&
-      current.routedUseCases.length <= 1 &&
-      !isFallbackTarget(base, current.role)
+      (change.changeRole ||
+        (current.routedUseCases.length <= 1 && !isFallbackTarget(base, current.role)))
     ) {
       const source = selectorKey(current.provider, current.modelName);
       sources.set(source, [...(sources.get(source) ?? []), key]);
@@ -2699,6 +2911,10 @@ const coalesceRouteChange = (
 ): RouteChange => ({
   kind: 'route',
   useCase: change.useCase,
+  ...(change.role && { role: change.role }),
+  ...(change.newRole && { newRole: change.newRole }),
+  ...(change.forkFrom && { forkFrom: change.forkFrom }),
+  ...(change.changeRole && { changeRole: change.changeRole }),
   modelFacts: change.modelFacts,
   // Selector-scoped (§3.3): byte-identical across the whole group.
   capabilityFacts: authority.capabilityFacts,
@@ -2762,16 +2978,15 @@ function reachGroupsOf(
   const roleOf = new Map(base.routes.map((route) => [route.useCase, route.role]));
   const modelOf = new Map(base.models.map((model) => [model.role, model]));
   const staged = stagedRoutes(changes);
-  // Only an UNASSIGN leaves every chain. A use case with a staged route elsewhere
-  // keeps its role's fallbacks (SetRoleModel preserves them, ForkRoleModel copies
-  // them), so it can be edited on T and still a fallback member of S.
+  // A staged bind follows the chosen role. Copies inherit their source chain.
   const unassigned = new Set(
     changes.flatMap((change) => (change.kind === 'route-unassign' ? [change.useCase] : []))
   );
   const final = effectiveRoutes(base, changes);
+  const users = roleUsers(base, changes);
   const out: ReachGroup[] = [];
   for (const [key, group] of groups) {
-    const authority = group.changes[group.changes.length - 1];
+    const authority = selectorWriter(group);
     const { provider, model } = authority.modelFacts;
     const onSelector = (candidate: ModelProjection | undefined): boolean =>
       candidate !== undefined && candidate.provider === provider && candidate.modelName === model;
@@ -2814,6 +3029,9 @@ function reachGroupsOf(
       const applied = modelOf.get(roleOf.get(change.useCase) ?? '');
       return {
         useCase: change.useCase,
+        ...((change.role || change.newRole || change.changeRole) && {
+          role: change.role ?? change.newRole ?? change.changeRole,
+        }),
         was:
           applied === undefined || onSelector(applied)
             ? null
@@ -2867,8 +3085,22 @@ function reachGroupsOf(
       // is unchanged (same exposure, Think already at the override's value). The
       // row's delta is those roles' alone — the group's union may carry roles
       // outside its chain (another routed role, a defined model nothing routes).
+      const retarget = group.changes.find(
+        (change) =>
+          change.changeRole &&
+          users.get(change.changeRole)?.includes(useCase) &&
+          !sameModelFacts(modelOf.get(change.changeRole)!, change.modelFacts)
+      );
+      if (retarget && !staged.has(useCase)) {
+        if (retarget.changeRole === route.role) sameModel.push(useCase);
+        else {
+          fallback.push(useCase);
+          // A different fallback model has no exposure-only delta.
+        }
+        continue;
+      }
       const contributing = changed.filter(
-        (candidate) => candidate.role !== route.role && candidate.routedUseCases.includes(useCase)
+        (candidate) => candidate.role !== route.role && users.get(candidate.role)?.includes(useCase)
       );
       if (contributing.length > 0) {
         fallback.push(useCase);
@@ -2897,7 +3129,7 @@ function reachGroupsOf(
       fallback: fallback.sort(compareString),
       fallbackDeltas,
       affectedRoles: changed
-        .filter((role) => role.routedUseCases.length === 0)
+        .filter((role) => users.get(role.role)?.length === 0)
         .map((role) => role.role)
         .sort(compareString),
       factsChanged: [...factsChanged].sort(compareString),
@@ -2930,9 +3162,27 @@ export function projectDraft(base: DraftBaseProjection, draft: Draft): Projected
     const affected = [...group.affected].sort(compareString);
     const governed = [...group.governed].sort(compareString);
     const unknownUseCases = [...(confirmations.get(key) ?? [])].sort(compareString);
-    const authority = group.changes[group.changes.length - 1];
+    const authority = selectorWriter(group);
+    const latest = group.changes[group.changes.length - 1];
     for (const change of group.changes) {
-      normalized.set(change.useCase, coalesceRouteChange(change, authority, unknownUseCases));
+      const target = change.role && base.models.find((m) => m.role === change.role);
+      const normalizedChange = coalesceRouteChange(
+        change,
+        change.role ? change : authority,
+        unknownUseCases
+      );
+      // Binds display the target's final selector values, but never write
+      // those values. A later assertion can change them after the bind.
+      if (target) {
+        const values = selectorValuesOf(base, draft.changes, change.modelFacts)(target);
+        normalizedChange.exposedCaps = [...values.exposed];
+        normalizedChange.thinkMode = values.think;
+        normalizedChange.capabilityFacts = requestFactsFrom(
+          answersAfter(base, draft.changes, target)
+        );
+      }
+      normalizedChange.confirmUnknown = acknowledges(latest, unknownUseCases);
+      normalized.set(change.useCase, normalizedChange);
       selectorUseCases.set(change.useCase, affected);
       governedUseCases.set(change.useCase, governed);
       confirmUseCases.set(change.useCase, unknownUseCases);
@@ -3024,6 +3274,16 @@ export function effectiveRoutes(
   const out = new Map<string, { provider: string; model: string } | null>();
   for (const route of base.routes) {
     const model = byRole.get(route.role);
+    const shared = changes.find(
+      (change): change is RouteChange => change.kind === 'route' && change.changeRole === route.role
+    );
+    if (shared) {
+      out.set(route.useCase, {
+        provider: shared.modelFacts.provider,
+        model: shared.modelFacts.model,
+      });
+      continue;
+    }
     out.set(
       route.useCase,
       model === undefined ? null : { provider: model.provider, model: model.modelName }
@@ -3047,13 +3307,8 @@ export function effectiveRoutes(
  * backend resolves fallback chains and reports the result per model as
  * `routedUseCases`. Passing `base` folds that fallback-inclusive truth in, so a
  * provider reached only through a fallback is not reported as `not routed`. A use
- * case whose route this draft STAGES is answered by the staged target alone — the
- * base model's claim on it is what the change is replacing.
- *
- * ponytail: the fold reuses the backend's applied `routedUseCases`; a STAGED
- * retarget's own fallback chain is not recomputed client-side, so a use case with
- * a staged route contributes only its direct target until Apply lands. Recompute
- * the chain here only if the row's `used by` line proves misleading in practice.
+ * case bound by identity follows the new chain. Legacy stages without an
+ * explicit role keep the older direct-target preview.
  */
 export function providerUsage(
   routes: ReadonlyMap<string, { provider: string; model: string } | null>,
@@ -3075,9 +3330,21 @@ export function providerUsage(
     add(target.provider, useCase);
   }
   const staged = stagedAwayUseCases(changes);
-  for (const model of base.models)
-    for (const useCase of model.routedUseCases)
-      if (!staged.has(useCase)) add(model.provider, useCase);
+  const users = roleUsers(base, changes);
+  for (const model of base.models) {
+    const shared = changes.find(
+      (change): change is RouteChange => change.kind === 'route' && change.changeRole === model.role
+    );
+    for (const useCase of users.get(model.role) ?? [])
+      if (
+        !staged.has(useCase) ||
+        changes.some(
+          (c) =>
+            c.kind === 'route' && c.useCase === useCase && (c.role || c.newRole || c.changeRole)
+        )
+      )
+        add(shared?.modelFacts.provider ?? model.provider, useCase);
+  }
   return new Map(
     [...out].map(([provider, seen]) => [provider, [...seen].sort(compareString)] as const)
   );
@@ -3307,6 +3574,7 @@ export const selectorAuthority = (
         .find(
           (change): change is RouteChange =>
             change.kind === 'route' &&
+            !change.role &&
             change.modelFacts.provider === model.provider &&
             change.modelFacts.model === model.modelName
         );
@@ -3526,7 +3794,18 @@ export function buildApplyRequest(
         ? { targetRevision: draft.targetRevision }
         : {}),
       source: draft.source,
-      changes: projectDraft(base, draft).changes,
+      changes: projectDraft(base, draft).changes.map((change) => {
+        if (change.kind !== 'route' || change.role === undefined) return change;
+        const { kind, useCase, role, confirmUnknownUseCases } = change;
+        return {
+          kind,
+          useCase,
+          role,
+          ...(confirmUnknownUseCases
+            ? { confirmUnknown: change.confirmUnknown, confirmUnknownUseCases }
+            : {}),
+        };
+      }),
       keys,
       ...(hasLiteralKey ? { keyDestination } : {}),
     },

@@ -58,7 +58,8 @@ const withoutDiscovery = (): Reload => {
   delete reload.projection.capabilityStore;
   return reload;
 };
-const pinnedRequest = () => readFixture<{ changes: unknown[] }>('hybrid-cc.use-glm.request.json');
+const pinnedRequest = () =>
+  readFixture<{ changes: Record<string, unknown>[] }>('hybrid-cc.use-glm.request.json');
 
 /** Roles hybrid-cc authors whose names are not also use-case names. */
 const ROLE_ONLY_NAMES = [
@@ -994,6 +995,7 @@ describe('Codex round 2: the picker and the agent route editor stay in step', ()
     let editor = await editAgent();
     await userEvent.click(within(editor).getByLabelText(/^thinking/));
     await userEvent.selectOptions(within(editor).getByLabelText('Think mode'), 'always');
+    await userEvent.click(within(editor).getByRole('radio', { name: /^Change / }));
     await tickApplyAnywayIfAsked(editor);
     await userEvent.click(within(editor).getByRole('button', { name: 'Done' }));
     expect(screen.getByText('1 staged change')).toBeInTheDocument();
@@ -1306,7 +1308,9 @@ describe('Shared configuration', () => {
     });
     await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
-    expect(lastApply().changes).toEqual(pinnedRequest().changes);
+    expect(lastApply().changes).toEqual([
+      { ...pinnedRequest().changes[0], forkFrom: 'fast', newRole: 'agent-m' },
+    ]);
   });
 });
 
