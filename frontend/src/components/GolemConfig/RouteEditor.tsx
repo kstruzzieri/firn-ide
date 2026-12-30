@@ -353,6 +353,28 @@ export interface GolemPicker {
   onNotListed: (name: string) => void;
 }
 
+/** What the draft gives a selection, each part changed for every route on the model at once. */
+interface DraftValues {
+  exposed: CapabilityName[];
+  think: ThinkMode;
+  /** What a hand-declared model declares; empty for a listed one, whose card answers. */
+  declared: CapabilityName[];
+}
+
+/** What a staged change declares by hand; a model cannot expose what it does not declare. */
+const declaredBy = (change: RouteChange): CapabilityName[] =>
+  canonicalCaps([...change.capabilityFacts.caps, ...change.exposedCaps]);
+
+/** `mine`, with every capability that still reads as in `from` taken from `to` instead. */
+const followCaps = (
+  mine: readonly CapabilityName[],
+  from: readonly CapabilityName[],
+  to: readonly CapabilityName[]
+): CapabilityName[] =>
+  CAPABILITY_NAMES.filter((cap) =>
+    (mine.includes(cap) === from.includes(cap) ? to : mine).includes(cap)
+  );
+
 /** The `factsKey` of a hand-declared model: its declared set, canonical. */
 const declarationKey = (caps: readonly CapabilityName[]): string => `manual\u0000${caps.join(',')}`;
 
@@ -553,13 +575,12 @@ export function RouteEditor({
     ...authored.map((m) => m.role),
     ...others.flatMap((c) => (c.kind === 'route' && c.newRole ? [c.newRole] : [])),
   ]);
-  const [chosen, setChosen] = useState(
-    preselect?.role ??
-      prior?.role ??
-      prior?.forkFrom ??
-      prior?.changeRole ??
-      (prior?.newRole ? null : role)
-  );
+  /** The role this route's staged change starts from, else the applied one. */
+  const openedRole =
+    prior?.role ?? prior?.forkFrom ?? prior?.changeRole ?? (prior?.newRole ? null : role);
+  const [chosen, setChosen] = useState(preselect?.role ?? openedRole);
+  /** Whether the role was chosen here, even the one the editor opened on. */
+  const [roleChosen, setRoleChosen] = useState(preselect !== undefined);
   const suggestedName = generateRoleName(useCase, taken);
   const [newName, setNewName] = useState(() => prior?.newRole ?? suggestedName);
   const [note, setNote] = useState(prior?.note ?? '');
@@ -633,9 +654,11 @@ export function RouteEditor({
     setProvider(original?.provider ?? '');
   }
   const [manual, setManual] = useState<ManualModel | null>(seed.manual);
-  const completedManualName = useRef(seed.manual?.model ?? null);
+  /** The declared name as last completed: one still being typed may be a prefix of a staged one. */
+  const [completedName, setCompletedName] = useState(seed.manual?.model ?? null);
   const [exposed, setExposed] = useState<CapabilityName[]>(seed.exposed);
-  const [think, setThink] = useState<ThinkMode>(seed.think);
+  /** The Think chosen here, while it is not the one the draft gives anyway. */
+  const [thinkEdit, setThinkEdit] = useState<ThinkMode>();
   const [ackUnknown, setAckUnknown] = useState(seed.ackUnknown);
   /**
    * [#350] What the acknowledgement was given for: the question on screen
@@ -699,16 +722,67 @@ export function RouteEditor({
     // it, as Think is restored from `authority`): a selector's staged
     // assertion where Apply writes it, else its own exposure as the draft
     // leaves it.
-    (defined === null
-      ? undefined
-      : canonicalCaps(exposureAfter(base, keptFor(defined), defined))) ??
-    (manual === null ? undefined : canonicalCaps(manual.caps)) ??
-    [];
+    defined === null ? [] : canonicalCaps(exposureAfter(base, keptFor(defined), defined));
+  /** The routes staged onto the name declared by hand, once it is complete. */
+  const declaredAuthority =
+    manual !== null && manual.model === completedName
+      ? selectorAuthority({ provider, modelName: manual.model }, draft.changes)
+      : undefined;
+  /**
+   * The route's staged change while the editor is still on its role and model:
+   * coalesced, so its exposure and Think are what the row shows. Choosing a
+   * role leaves it, for that role's own values. A binding states no values.
+   */
+  const ownStaging =
+    prior !== undefined &&
+    prior.role === undefined &&
+    !roleChosen &&
+    defined !== null &&
+    sameModelFacts(defined, prior.modelFacts)
+      ? prior
+      : undefined;
+  /** A role chosen for the route, as the rest of the draft leaves it. */
+  const chosenRole =
+    golem === undefined &&
+    defined !== null &&
+    chosen === defined.role &&
+    (roleChosen || chosen !== role)
+      ? heldSeed(undefined, defined, models, base, others)
+      : undefined;
+  /**
+   * The values the draft, as it stands, gives the selection; undefined for a
+   * declaration no route has staged, which is the user's own.
+   */
+  const staging = ownStaging ?? declaredAuthority;
+  const live: DraftValues | undefined =
+    staging !== undefined
+      ? {
+          exposed: canonicalCaps(staging.exposedCaps),
+          think: staging.thinkMode,
+          declared: manual === null ? [] : declaredBy(staging),
+        }
+      : manual !== null
+        ? undefined
+        : chosenRole !== undefined
+          ? {
+              exposed: canonicalCaps(chosenRole.exposed),
+              // Taken as it is, the role reads its own Think: binding to it
+              // writes none. Edited, it is written for every route on the
+              // model, and starts from the Think staged for them.
+              think: sameCaps(exposed, chosenRole.exposed)
+                ? chosenRole.think
+                : (selectorAuthority(defined, others)?.thinkMode ?? chosenRole.think),
+              declared: [],
+            }
+          : {
+              exposed: offeredCaps,
+              think: authority?.thinkMode ?? defined?.thinkMode ?? '',
+              declared: [],
+            };
 
-  // Choosing a different model re-seeds the checklist from ITS exposure. Manual
-  // joins adopt exact staged selectors in onManual; intermediate name edits do
-  // not change this declaration key or reset exposure. (Render-phase state
-  // adjustment: the React "derive state from props" pattern.)
+  // Choosing a different model re-seeds the checklist from ITS exposure. A
+  // declaration seeds itself in onManual. (Render-phase state adjustment: the
+  // React "derive state from props" pattern.)
   const factsKey =
     manual !== null
       ? declarationKey(manual.caps)
@@ -719,10 +793,9 @@ export function RouteEditor({
   /**
    * [#311] What the selected model ARRIVED with — the exposure the checklist
    * was seeded from, captured at each seeding (the mount seed, a change of
-   * model, a hand declaration adopting a staged selector) rather than re-read
-   * from `offeredCaps`, which for a hand-declared model is its declared set
-   * and moves with the authority when another editor stages onto the
-   * selector. It decides whether an
+   * model, a hand declaration adopting a staged selector, the draft moving
+   * under the editor) rather than re-read from `offeredCaps`, which for a
+   * hand-declared model is its declared set. It decides whether an
    * unticked capability is a removal, and whether an unticked `thinking`
    * takes a Think with it. The row's baseline cannot: picking the applied
    * model back over a staged change that exposed `thinking` on another model
@@ -732,65 +805,75 @@ export function RouteEditor({
     canonicalCaps(seed.exposed)
   );
   /**
-   * [#459] Whether the checklist and Think hold the user's own choice: edited
-   * since they were last seeded, or reopened on this route's staged change,
-   * which is an earlier choice kept as staged.
+   * [#459] The values last taken from the draft. A capability that differs from
+   * them is the user's own edit; the rest follows the draft (below). One the
+   * draft has come to hold as well is no edit any more: Pending does not name
+   * it, and it follows from there. The Think chosen here is kept apart
+   * (`thinkEdit`).
    */
-  const [checklistEdited, setChecklistEdited] = useState(
-    () => preselect === undefined && staged?.kind === 'route'
-  );
+  const [drawn, setDrawn] = useState<DraftValues>(() => ({
+    exposed: canonicalCaps(seed.exposed),
+    think: seed.think,
+    declared: canonicalCaps(seed.manual?.caps ?? []),
+  }));
+  const givenThink = live?.think ?? drawn.think;
+  const think = thinkEdit ?? givenThink;
   if (factsKey !== seenKey) {
     setSeenKey(factsKey);
-    setExposed(canonicalCaps(offeredCaps));
-    setArrivalExposed(canonicalCaps(offeredCaps));
-    setChecklistEdited(false);
-    // A manual join adopts staged values in onManual; ordinary declaration
-    // edits still seed from their own capabilities.
-    setThink(manual === null ? (authority?.thinkMode ?? defined?.thinkMode ?? '') : '');
+    setExposed(offeredCaps);
+    setArrivalExposed(offeredCaps);
+    setThinkEdit(undefined);
+    if (live !== undefined) setDrawn(live);
     setAckDrops(false);
     setAckUnknown(false);
-  }
-  // [#490] The picker edits no exposure and no Think: both follow the chosen
-  // card and the draft as it stands, never a value an earlier render adopted
-  // from a staging that has since moved (render-phase adjustment).
-  if (golem !== undefined && manual === null && factsKey === seenKey) {
-    const liveExposed = canonicalCaps(offeredCaps);
-    const liveThink = authority?.thinkMode ?? defined?.thinkMode ?? '';
-    if (liveExposed.join(',') !== exposed.join(',')) {
-      setExposed(liveExposed);
-      setArrivalExposed(liveExposed);
+  } else if (
+    live !== undefined &&
+    (!sameCaps(live.exposed, drawn.exposed) ||
+      live.think !== drawn.think ||
+      !sameCaps(live.declared, drawn.declared))
+  ) {
+    // [#459][#490] The draft moved under the editor: an owner left with its
+    // list, a sibling staged an override. Done stages the checklist and Think
+    // whole and last, for every route on the model, so each capability the
+    // user has not changed here takes the draft's value, as an unchosen Think
+    // does, and only the user's own edits stand. When the draft takes
+    // `thinking` away the Think has no control, so it is no edit then either;
+    // unticked here, it waits to be ticked again. (Render-phase adjustment.)
+    let followed = followCaps(exposed, drawn.exposed, live.exposed);
+    if (manual !== null) {
+      // What the user exposes here stays declared though the sibling declares
+      // it no more; what the user stopped declaring is not exposed again.
+      const caps = canonicalCaps([
+        ...followCaps(manual.caps, drawn.declared, live.declared),
+        ...followed.filter((cap) => !live.exposed.includes(cap)),
+      ]);
+      followed = followed.filter((cap) => caps.includes(cap));
+      setManual({ ...manual, caps });
+      setSeenKey(declarationKey(caps));
     }
-    if (liveThink !== think) setThink(liveThink);
+    setExposed(followed);
+    setArrivalExposed(live.exposed);
+    if (drawn.exposed.includes('thinking') && !live.exposed.includes('thinking'))
+      setThinkEdit(undefined);
+    setDrawn(live);
   }
   // [W4-3] The baseline is what the ROW holds: a preselected model is an edit
-  // waiting for Done, never a committed state, so it must read as unstaged.
-  const [heldBaseline, setBaseline] = useState(() =>
-    heldSeed(staged, current, models, base, others)
-  );
-  const baseline = {
-    ...heldBaseline,
-    defined: heldBaseline.defined ? liveModel(modelID(heldBaseline.defined)) : null,
+  // waiting for Done, never a committed state, so it must read as unstaged. Its
+  // values are read from the draft as it stands. Its model and acknowledgements
+  // stay as the editor opened on them, like the selection and the ticks they
+  // are compared with: only this route's own Done changes those.
+  const [openedOn] = useState(() => heldSeed(staged, current, models, base, others));
+  const holds = heldSeed(staged, current, models, base, others);
+  const baseline: Seed = {
+    ...openedOn,
+    defined: openedOn.defined ? liveModel(modelID(openedOn.defined)) : null,
+    manual: openedOn.manual && {
+      ...openedOn.manual,
+      caps: prior === undefined ? openedOn.manual.caps : declaredBy(prior),
+    },
+    exposed: holds.exposed,
+    think: holds.think,
   };
-  // [#459] An ordinary editor the user has not touched follows the draft as
-  // well, the checklist, Think and what the row holds together: a later
-  // staging elsewhere (an owner leaving with its list, a sibling's override)
-  // changes what the model holds, and an untouched Done must neither assert
-  // the set it held when the editor opened nor undo the sibling's Think.
-  if (golem === undefined && manual === null && factsKey === seenKey && !checklistEdited) {
-    const liveExposed = canonicalCaps(offeredCaps);
-    if (liveExposed.join(',') !== exposed.join(',')) {
-      setExposed(liveExposed);
-      setArrivalExposed(liveExposed);
-    }
-    const liveThink =
-      defined && chosen === defined.role && chosen !== role
-        ? heldSeed(undefined, defined, models, base, others).think
-        : (authority?.thinkMode ?? defined?.thinkMode ?? '');
-    if (liveThink !== think) setThink(liveThink);
-    const held = heldSeed(staged, current, models, base, others);
-    if (held.exposed.join(',') !== baseline.exposed.join(',') || held.think !== baseline.think)
-      setBaseline(held);
-  }
   const arrival: Seed = {
     provider,
     defined,
@@ -802,28 +885,32 @@ export function RouteEditor({
   };
 
   /**
-   * [#459] What the route asserts, the only thing that writes a list: a hand
-   * declaration's set when it states more or less than its declared type
-   * derives (ticks that equal the type add nothing a list would, and a list
-   * there would override every role on the model, #512); else the selector
-   * authority's own assertion, left as it was (coalescing makes this change
-   * the group's, so it carries it); else the checklist when the user moved it
-   * away from what the model holds after the rest of the draft. Left at that,
-   * it asserts nothing, so the model's evidence keeps deciding, and unticking
+   * [#459] What the route asserts, the only thing that writes a list: the list
+   * the selector's authority states, left as it was (coalescing makes this
+   * change the group's, so it carries it); else a hand declaration's set when
+   * it states more or less than its declared type derives (ticks that equal
+   * the type add nothing a list would, and a list there would override every
+   * role on the model, #512); else the checklist when the user moved it away
+   * from what the model holds after the rest of the draft. Left at that, it
+   * asserts nothing, so the model's evidence keeps deciding, and unticking
    * back withdraws an assertion.
    */
   const untouchedExposure =
     defined === null
       ? null
       : canonicalCaps(exposureAfter(base, withoutAssertions(others), defined));
+  // A declaration's own staged list is judged against its type again instead.
+  const stated =
+    declaredAuthority?.useCase === useCase
+      ? undefined
+      : (declaredAuthority ?? authority)?.assertCapabilities;
   const assertion: CapabilityName[] | undefined =
-    manual !== null
-      ? manual.type !== '' && sameCaps(exposed, TYPE_DERIVED_CAPABILITIES[manual.type])
-        ? undefined
-        : exposed
-      : authority?.assertCapabilities !== undefined &&
-          sameCaps(exposed, authority.assertCapabilities)
-        ? [...authority.assertCapabilities]
+    stated !== undefined && sameCaps(exposed, stated)
+      ? [...stated]
+      : manual !== null
+        ? manual.type !== '' && sameCaps(exposed, TYPE_DERIVED_CAPABILITIES[manual.type])
+          ? undefined
+          : exposed
         : untouchedExposure !== null && !sameCaps(exposed, untouchedExposure)
           ? exposed
           : undefined;
@@ -870,9 +957,19 @@ export function RouteEditor({
     arrival
   );
   const sourceSeed = heldSeed(undefined, source, models, base, others);
+  // A sibling can give the source role the values of a staged fork, or of a
+  // staged change to another role. Reading the same on both is then no decision
+  // to give the staged change up and run on that role as it is.
+  const keepsStagedRole =
+    ownStaging !== undefined &&
+    (ownStaging.newRole !== undefined ||
+      (ownStaging.changeRole !== undefined && ownStaging.changeRole !== role)) &&
+    sameCaps(ownStaging.exposedCaps, exposed) &&
+    ownStaging.thinkMode === desiredThink;
   const matches =
     source !== null &&
     facts !== null &&
+    !keepsStagedRole &&
     sameModelFacts(source, facts) &&
     sameCaps(sourceSeed.exposed, exposed) &&
     sourceSeed.think === desiredThink;
@@ -1623,12 +1720,12 @@ export function RouteEditor({
   const awaitingReview = staged?.kind === 'route' && draft.needsReview.includes(`route:${useCase}`);
   /**
    * Only the new role's name or note differs from this route's staged change.
-   * An editor reopened on that change holds the exposure and Think it opened
-   * with, which a sibling's later staging may have replaced for the model, so
-   * Done must not stage them again: once nothing refuses it, the staged change
-   * takes the name and note where it stands, as `keep` leaves it. Never for a
-   * change awaiting review, which Done stages again in full, nor when the
-   * selected card's facts are no longer the staged ones.
+   * The exposure and Think shown may be a sibling's, staged for the model
+   * since, and staging them again would make them this route's own. So once
+   * nothing refuses it, the staged change takes the name and note where it
+   * stands, as `keep` leaves it. Never for a change awaiting review, which
+   * Done stages again in full, nor when the selected card's facts are no
+   * longer the staged ones.
    */
   const relabelOnly =
     prior !== undefined &&
@@ -1831,7 +1928,7 @@ export function RouteEditor({
     if (golem !== undefined) setProvider(model.provider);
     setSelectedID(modelID(cardRole(model)));
     setManual(null);
-    completedManualName.current = null;
+    setCompletedName(null);
     clearRefusal();
   };
 
@@ -1858,9 +1955,9 @@ export function RouteEditor({
 
   // Done on a retained route that matches its row keeps it as staged. It must
   // not rebuild the change from this editor: a model the refreshed catalog no
-  // longer matches seeds without its parameters and context window, and an
-  // editor opened before a sibling's Done holds stale selector-wide values.
-  // The one value it does answer again is the drop confirmation (`retained`).
+  // longer matches seeds without its parameters and context window, and the
+  // selector-wide values it shows may be a sibling's. The one value it does
+  // answer again is the drop confirmation (`retained`).
   const keep = () => {
     if (stageBlocked !== '') {
       setRefusal(stageBlocked);
@@ -1906,6 +2003,7 @@ export function RouteEditor({
             useCase={useCase}
             onChoose={(model) => {
               setChosen(model?.role ?? null);
+              setRoleChosen(true);
               setRetargetScope('');
               setExpanded(false);
               setNewName(suggestedName);
@@ -1918,11 +2016,11 @@ export function RouteEditor({
               setProvider(model.provider);
               setSelectedID(model.role);
               setManual(null);
-              completedManualName.current = null;
+              setCompletedName(null);
               setExposed(held.exposed);
               setArrivalExposed(held.exposed);
-              setThink(held.think);
-              setChecklistEdited(false);
+              setThinkEdit(undefined);
+              setDrawn({ exposed: held.exposed, think: held.think, declared: [] });
             }}
           />
           {creating && nameField}
@@ -1972,7 +2070,6 @@ export function RouteEditor({
                 baseline={baseline.exposed}
                 mode={manual !== null ? 'declaration' : 'assertion'}
                 onToggle={(cap, on) => {
-                  setChecklistEdited(true);
                   setExposed((currentCaps) =>
                     canonicalCaps(
                       on ? [...currentCaps, cap] : currentCaps.filter((other) => other !== cap)
@@ -2009,8 +2106,8 @@ export function RouteEditor({
                     id={`${id}-think`}
                     value={think}
                     onChange={(event) => {
-                      setChecklistEdited(true);
-                      setThink(event.target.value as ThinkMode);
+                      const mode = event.target.value as ThinkMode;
+                      setThinkEdit(mode === givenThink ? undefined : mode);
                       clearRefusal();
                     }}
                   >
@@ -2034,7 +2131,7 @@ export function RouteEditor({
           setProvider(next);
           setSelectedID(undefined);
           setManual(null);
-          completedManualName.current = null;
+          setCompletedName(null);
           clearRefusal();
         }}
         strip={modelStrip}
@@ -2046,30 +2143,43 @@ export function RouteEditor({
           setChecked({ identity, epoch: discovery?.epoch });
         }}
         onManual={(next, commitName) => {
-          const stagedSelector =
-            next !== null && commitName && next.model !== completedManualName.current
+          // Leaving the name field hands back the declaration it had; declaring
+          // the name again starts a new one, from what is staged as the first did.
+          const named =
+            next !== null && !!commitName && (next.model !== completedName || next !== manual);
+          if (next === null || commitName) setCompletedName(next?.model ?? null);
+          if (next === null) setManual(null);
+          else {
+            // Match only a completed name: a staged selector may be a prefix
+            // of the one being typed.
+            const stagedSelector = named
               ? selectorAuthority({ provider, modelName: next.model }, draft.changes)
               : undefined;
-          if (next === null || commitName) completedManualName.current = next?.model ?? null;
-          if (next !== null && stagedSelector !== undefined) {
-            // Match only a completed name: a staged selector may be a prefix
-            // of the one being typed. Both sets are existing assertions; never
-            // add this route's floor on its behalf.
-            const caps = canonicalCaps([
-              ...stagedSelector.capabilityFacts.caps,
-              ...stagedSelector.exposedCaps,
-            ]);
+            // Never add this route's floor to what is staged on its behalf.
+            const caps = stagedSelector ? declaredBy(stagedSelector) : canonicalCaps(next.caps);
+            // The key moves with the declaration, so a later edit never re-seeds it.
             setManual({ ...next, caps });
-            setExposed(canonicalCaps(stagedSelector.exposedCaps));
-            setArrivalExposed(canonicalCaps(stagedSelector.exposedCaps));
-            setThink(stagedSelector.thinkMode);
-            setAckDrops(false);
-            setAckUnknown(false);
-            // Adopt atomically: initialization must not widen exposure or
-            // clear Think, and later field edits must not reapply this seed.
             setSeenKey(declarationKey(caps));
-          } else {
-            setManual(next);
+            if (stagedSelector !== undefined || (named && next !== manual)) {
+              const start: DraftValues = {
+                exposed: stagedSelector ? canonicalCaps(stagedSelector.exposedCaps) : caps,
+                think: stagedSelector?.thinkMode ?? '',
+                declared: caps,
+              };
+              setExposed(start.exposed);
+              setArrivalExposed(start.exposed);
+              setThinkEdit(undefined);
+              setDrawn(start);
+              setAckDrops(false);
+              setAckUnknown(false);
+            } else if (manual !== null && !sameCaps(manual.caps, caps)) {
+              // One box: what it declares is exposed, what it withdraws is not.
+              setExposed(followCaps(exposed, manual.caps, caps));
+              setArrivalExposed(followCaps(arrivalExposed, manual.caps, caps));
+              if (!caps.includes('thinking')) setThinkEdit('');
+              setAckDrops(false);
+              setAckUnknown(false);
+            }
           }
           if (next !== null) setSelectedID(undefined);
           clearRefusal();
