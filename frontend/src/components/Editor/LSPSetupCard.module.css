@@ -1,9 +1,13 @@
 .card {
   display: flex;
   gap: 8px;
-  padding: 6px 12px;
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* Changing an ancestor's display recreates the live region in WebKit. */
+.visible {
+  padding: 6px 12px;
   border-bottom: 1px solid var(--surface-border);
   background: var(--surface-elevated);
 }
@@ -41,10 +45,13 @@
 }
 
 .message {
+  display: block;
   color: var(--text-primary, #e6e6e6);
   font-weight: 500;
 }
 
 .hint {
+  display: block;
+  margin-top: 2px;
   color: var(--text-secondary, #9a9a9a);
 }

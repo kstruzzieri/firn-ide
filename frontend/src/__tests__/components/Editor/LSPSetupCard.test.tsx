@@ -40,6 +40,27 @@ function combobox() {
   return screen.getByRole<HTMLSelectElement>('combobox', { name: /select interpreter/i });
 }
 
+function expectNotice(region: HTMLElement, current: LSPServerStatus) {
+  const notice = describeSetup(current)!;
+  expect(screen.getByRole('status')).toBe(region);
+  expect(region).toHaveAttribute('aria-live', 'polite');
+  expect(region.textContent).toBe(notice.message + notice.hint);
+  expect(within(region).queryByRole('combobox')).toBeNull();
+  expect(within(region).queryByRole('button')).toBeNull();
+}
+
+async function expectSilentListUpdate(region: HTMLElement, update: () => Promise<void>) {
+  const changed = jest.fn();
+  const observer = new MutationObserver(changed);
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  try {
+    await act(update);
+    expect(changed).not.toHaveBeenCalled();
+  } finally {
+    observer.disconnect();
+  }
+}
+
 // Calls run in the layout phase of the commit that renders it: after every
 // layout cleanup of that commit, before any passive effect.
 function DuringCommit({ run }: { run?: () => void }) {
@@ -105,6 +126,31 @@ describe('describeSetup', () => {
 });
 
 describe('LSPSetupCard', () => {
+  it('announces only the fallback message and hint while the focused picker loads', async () => {
+    const user = userEvent.setup();
+    const doctor = deferred<{ candidates: string[] }>();
+    mockDoctor.mockReturnValueOnce(doctor.promise);
+    const { rerender } = render(<LSPSetupCard status={undefined} workspacePath="" />);
+    const region = screen.getByRole('status');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    expect(region).toBeEmptyDOMElement();
+
+    const fallback = status({ setupState: 'config_degraded', action: 'select_interpreter' });
+    rerender(<LSPSetupCard status={fallback} workspacePath="/proj" />);
+    expectNotice(region, fallback);
+    const select = combobox();
+    await user.tab();
+    expect(select).toHaveFocus();
+
+    await expectSilentListUpdate(region, async () => {
+      doctor.resolve({ candidates: ['/proj/python'] });
+      await doctor.promise;
+    });
+    expect(within(select).getByRole('option', { name: '/proj/python' })).toBeInTheDocument();
+    expect(select).toHaveFocus();
+    expectNotice(region, fallback);
+  });
+
   it('renders nothing but its empty status region when ready', () => {
     render(<LSPSetupCard status={status({ setupState: 'ready' })} workspacePath="/proj" />);
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
@@ -114,12 +160,17 @@ describe('LSPSetupCard', () => {
   // inserted together with its text, and VoiceOver says nothing; the packaged app
   // recorded that for "Using a fallback interpreter". jsdom has no accessibility tree, so this pins the
   // cause: the region is mounted before the text arrives and keeps its class.
+  // Its wrapper keeps its layout class too: a packaged build whose wrapper gained
+  // that class together with the text recorded AXLiveRegionCreated beside the change.
   it('keeps its status region mounted and unstyled while there is no notice', () => {
-    const { rerender } = render(
+    const { container, rerender } = render(
       <LSPSetupCard status={status({ setupState: 'ready' })} workspacePath="/proj" />
     );
     const region = screen.getByRole('status');
+    const card = container.firstElementChild;
     expect(region).toBeEmptyDOMElement();
+    expect(card).toHaveClass('card');
+    expect(card).not.toHaveClass('visible');
 
     rerender(
       <LSPSetupCard status={status({ setupState: 'missing_interpreter' })} workspacePath="/proj" />
@@ -127,17 +178,18 @@ describe('LSPSetupCard', () => {
     expect(screen.getByRole('status')).toBe(region);
     expect(region).toHaveTextContent(/no python interpreter/i);
     expect(region).not.toHaveAttribute('class');
+    expect(container.firstElementChild).toBe(card);
+    expect(card).toHaveClass('card', 'visible');
   });
 
-  // Colour was the only tone carrier before #697, so the icon that replaced the
-  // tone bar is named; it sits inside the region, so VoiceOver reads it first.
+  // Keep the named tone from #697 available separately from the live text.
   it.each([
     ['missing_server', 'Error'],
     ['missing_interpreter', 'Warning'],
   ] as const)('names the %s tone with an icon', (setupState, label) => {
     render(<LSPSetupCard status={status({ setupState })} workspacePath="/proj" />);
     const region = screen.getByRole('status');
-    expect(within(region).getByRole('img', { name: label })).toBeInTheDocument();
+    expect(region).not.toContainElement(screen.getByRole('img', { name: label }));
     expect(region).not.toHaveAttribute('class');
   });
 
@@ -171,16 +223,22 @@ describe('LSPSetupCard', () => {
     expect(mockRetry).toHaveBeenCalledWith('python', '/proj/services/api');
   });
 
-  it('Retry falls back to the workspace path when the status has no project root', async () => {
+  it('keeps Retry separate from a non-Python offline notice and clears the same region', async () => {
     const user = userEvent.setup();
-    render(
-      <LSPSetupCard
-        status={status({ setupState: 'offline', action: 'retry' })}
-        workspacePath="/proj"
-      />
-    );
-    await user.click(screen.getByRole('button', { name: /retry/i }));
-    expect(mockRetry).toHaveBeenCalledWith('python', '/proj');
+    const offline = status({ family: 'go', setupState: 'offline', action: 'retry' });
+    const { rerender } = render(<LSPSetupCard status={offline} workspacePath="/proj" />);
+    const region = screen.getByRole('status');
+    expectNotice(region, offline);
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(mockRetry).toHaveBeenCalledWith('go', '/proj');
+    expect(mockDoctor).not.toHaveBeenCalled();
+
+    rerender(<LSPSetupCard status={undefined} workspacePath="" />);
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region).toBeEmptyDOMElement();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('reports Retry failures', async () => {
@@ -231,18 +289,22 @@ describe('LSPSetupCard', () => {
 
   it('ready with an active override renders Reset to auto wired to clear', async () => {
     const user = userEvent.setup();
-    render(
-      <LSPSetupCard
-        status={status({
-          setupState: 'ready',
-          configSource: 'override',
-          interpreterPath: '/manual/python',
-        })}
-        workspacePath="/proj"
-      />
-    );
-    await user.click(screen.getByRole('button', { name: /reset to auto/i }));
+    const manual = status({
+      setupState: 'ready',
+      configSource: 'override',
+      interpreterPath: '/manual/python',
+    });
+    const { rerender } = render(<LSPSetupCard status={manual} workspacePath="/proj" />);
+    const region = screen.getByRole('status');
+    expectNotice(region, manual);
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Reset to auto' })).toHaveFocus();
+    await user.keyboard('{Enter}');
     expect(mockClearInterpreter).toHaveBeenCalledWith('/ws', '/proj');
+    rerender(<LSPSetupCard status={status({ setupState: 'ready' })} workspacePath="/proj" />);
+    expect(screen.getByRole('status')).toBe(region);
+    expect(region).toBeEmptyDOMElement();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('reports Reset-to-auto failures', async () => {
@@ -353,6 +415,7 @@ describe('LSPSetupCard', () => {
     expect(rejectSet).toBeDefined();
     rerender(view('/proj/b', () => rejectSet?.(new Error('write refused'))));
     expect(useIDEStore.getState().toast).toBeNull();
+    await screen.findByRole('option', { name: '/cand' });
   });
 
   it('a rejection after the opened folder changed is ignored', async () => {
@@ -399,6 +462,40 @@ describe('LSPSetupCard', () => {
     rerender(<LSPSetupCard status={picker('/proj/b')} workspacePath="/proj" />);
     expect(mockDoctor).toHaveBeenLastCalledWith('/proj/b');
     expect(screen.queryByRole('option', { name: '/a-py' })).toBeNull();
+  });
+
+  it('ignores a late list from the previous workspace without disturbing focus or status', async () => {
+    const user = userEvent.setup();
+    const oldList = deferred<{ candidates: string[] }>();
+    mockDoctor.mockReturnValueOnce(oldList.promise);
+    const { rerender } = render(<LSPSetupCard status={picker()} workspacePath="/proj" />);
+    const region = screen.getByRole('status');
+
+    const next = status({
+      workspace: '/other',
+      setupState: 'config_degraded',
+      action: 'select_interpreter',
+      interpreterPath: '/other/python',
+    });
+    rerender(<LSPSetupCard status={undefined} workspacePath="" />);
+    expect(region).toBeEmptyDOMElement();
+    act(() => useIDEStore.setState({ workspace: { name: 'other', path: '/other' } }));
+    rerender(<LSPSetupCard status={next} workspacePath="/other" />);
+    expect(mockDoctor.mock.calls).toEqual([['/proj'], ['/other']]);
+    await screen.findByRole('option', { name: '/cand' });
+    expectNotice(region, next);
+    await user.tab();
+    const select = combobox();
+    expect(select).toHaveFocus();
+
+    await expectSilentListUpdate(region, async () => {
+      oldList.resolve({ candidates: ['/proj/python'] });
+      await oldList.promise;
+    });
+    expect(screen.queryByRole('option', { name: '/proj/python' })).toBeNull();
+    expect(within(select).getByRole('option', { name: '/cand' })).toBeInTheDocument();
+    expect(select).toHaveFocus();
+    expectNotice(region, next);
   });
 
   it('a folder change with the same target refetches candidates', async () => {

@@ -76,88 +76,89 @@ export function LSPSetupCard({
 
   const showActions = action === 'retry' || wantsPicker || status?.configSource === 'override';
 
-  // The status region is always mounted and unstyled: a region inserted
-  // together with its text reaches VoiceOver as created, not changed, and is
-  // not spoken.
+  // WebKit needs the empty status region before its text arrives. Keep the
+  // controls outside it so loading interpreter options cannot update it.
   return (
-    <div role="status" aria-live="polite">
-      {notice && (
-        <div className={styles.card}>
-          {/* Named: colour alone carried the tone before #697. Info has no mark. */}
-          {notice.tone === 'error' && (
-            <AlertCircleIcon
-              className={`${styles.icon} ${styles.errorIcon}`}
-              role="img"
-              aria-label="Error"
-            />
+    <div className={notice ? `${styles.card} ${styles.visible}` : styles.card}>
+      {/* Named: colour alone carried the tone before #697. Info has no mark. */}
+      {notice?.tone === 'error' && (
+        <AlertCircleIcon
+          className={`${styles.icon} ${styles.errorIcon}`}
+          role="img"
+          aria-label="Error"
+        />
+      )}
+      {notice?.tone === 'warning' && (
+        <AlertTriangleIcon
+          className={`${styles.icon} ${styles.warningIcon}`}
+          role="img"
+          aria-label="Warning"
+        />
+      )}
+      <div className={styles.body}>
+        <div role="status" aria-live="polite">
+          {notice && (
+            <>
+              <span className={styles.message}>{notice.message}</span>
+              <span className={styles.hint}>{notice.hint}</span>
+            </>
           )}
-          {notice.tone === 'warning' && (
-            <AlertTriangleIcon
-              className={`${styles.icon} ${styles.warningIcon}`}
-              role="img"
-              aria-label="Warning"
-            />
-          )}
-          <div className={styles.body}>
-            <span className={styles.message}>{notice.message}</span>
-            <span className={styles.hint}>{notice.hint}</span>
-            {showActions && (
-              <div className={styles.actions}>
-                {action === 'retry' && status && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      LSPRetryProvision(status.family, targetRoot).catch((error) =>
-                        showActionError('retry LSP provisioning', error)
-                      )
-                    }
-                  >
-                    Retry
-                  </button>
-                )}
-                {wantsPicker && (
-                  <select
-                    ref={selectRef}
-                    aria-label="Select interpreter"
-                    defaultValue=""
-                    onChange={(e) => {
-                      if (!e.target.value) return;
-                      const epoch = ++epochRef.current;
-                      LSPSetInterpreter(openedFolder, targetRoot, e.target.value).catch((error) => {
-                        if (epoch !== epochRef.current) return;
-                        showActionError('set the Python interpreter', error);
-                        // Reset in place: a remount would drop keyboard focus.
-                        if (selectRef.current) selectRef.current.value = '';
-                      });
-                    }}
-                  >
-                    <option value="" disabled>
-                      Select interpreter...
-                    </option>
-                    {candidates.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {status?.configSource === 'override' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      LSPClearInterpreter(openedFolder, targetRoot).catch((error) =>
-                        showActionError('reset the Python interpreter', error)
-                      )
-                    }
-                  >
-                    Reset to auto
-                  </button>
-                )}
-              </div>
+        </div>
+        {notice && showActions && (
+          <div className={styles.actions}>
+            {action === 'retry' && status && (
+              <button
+                type="button"
+                onClick={() =>
+                  LSPRetryProvision(status.family, targetRoot).catch((error) =>
+                    showActionError('retry LSP provisioning', error)
+                  )
+                }
+              >
+                Retry
+              </button>
+            )}
+            {wantsPicker && (
+              <select
+                ref={selectRef}
+                aria-label="Select interpreter"
+                defaultValue=""
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  const epoch = ++epochRef.current;
+                  LSPSetInterpreter(openedFolder, targetRoot, e.target.value).catch((error) => {
+                    if (epoch !== epochRef.current) return;
+                    showActionError('set the Python interpreter', error);
+                    // Reset in place: a remount would drop keyboard focus.
+                    if (selectRef.current) selectRef.current.value = '';
+                  });
+                }}
+              >
+                <option value="" disabled>
+                  Select interpreter...
+                </option>
+                {candidates.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            )}
+            {status?.configSource === 'override' && (
+              <button
+                type="button"
+                onClick={() =>
+                  LSPClearInterpreter(openedFolder, targetRoot).catch((error) =>
+                    showActionError('reset the Python interpreter', error)
+                  )
+                }
+              >
+                Reset to auto
+              </button>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
