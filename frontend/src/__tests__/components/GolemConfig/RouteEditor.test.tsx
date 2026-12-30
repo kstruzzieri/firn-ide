@@ -5277,6 +5277,81 @@ describe('GolemConfigWorkspace route editing', () => {
       await done('chat');
       expect(rowThink('chat', 'always')).not.toBeInTheDocument();
     });
+
+    it("follows a sibling's staged Think after declaring a non-thinking capability first", async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(declares('analysis', 'insert'));
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+
+      expect(editor('analysis').getByLabelText('Think mode')).toHaveValue('always');
+      await done('analysis');
+      expect(rowThink('chat', 'always')).toBeInTheDocument();
+      expect(rowThink('analysis', 'always')).toBeInTheDocument();
+    });
+
+    it("follows a sibling's staged Think after withdrawing an unconfigured thinking declaration", async () => {
+      await open();
+      await declareBoth();
+      await userEvent.click(declares('analysis', 'thinking'));
+      await userEvent.click(declares('analysis', 'thinking'));
+      await userEvent.click(cap('chat', 'thinking'));
+      await stageThink('chat', 'always');
+
+      expect(cap('analysis', 'thinking')).toBeChecked();
+      expect(editor('analysis').getByLabelText('Think mode')).toHaveValue('always');
+    });
+
+    it("reads a role chosen after switching away from a narrowed fork by the role's own capabilities", async () => {
+      await open();
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await userEvent.click(cap('chat', 'tool_call'));
+      await stage();
+      await openRoute('chat');
+      await chooseRole('chat', 'fast');
+      await chooseRole('chat', other.role);
+
+      expect(cap('chat', 'tool_call')).toBeChecked();
+      expect(editor('chat').getByTestId('editor-changes')).toHaveTextContent(
+        `chat will use ${other.role} with gpt-5 from hosted.`
+      );
+    });
+
+    it("keeps a sibling's stated list when a reopened second declaration stages an edit", async () => {
+      const derived: CapabilityName[] = ['chat', 'generate', 'stream'];
+      const chatDeclared: RouteChange = {
+        kind: 'route',
+        useCase: 'chat',
+        modelFacts: { provider: 'hosted', model: 'handmade', type: 'dense' },
+        capabilityFacts: { caps: derived, knownCaps: [...CAPABILITY_NAMES] },
+        exposedCaps: derived,
+        assertCapabilities: derived,
+        thinkMode: '',
+        confirmUnknown: false,
+      };
+      const analysisDeclared: RouteChange = {
+        ...chatDeclared,
+        useCase: 'analysis',
+      };
+      const { onStage } = renderRouting({
+        routes: [
+          { useCase: 'analysis', role: other.role },
+          { useCase: 'chat', role: 'chat-role' },
+        ],
+        models: [model(), model({ ...other, routedUseCases: ['analysis'] })],
+        draft: draftWith(chatDeclared, analysisDeclared),
+      });
+      await openRoute('analysis');
+      await userEvent.type(editor('analysis').getByLabelText('Context window'), '32768');
+      await done('analysis');
+
+      expect(onStage.mock.calls[0][0][0]).toMatchObject({
+        useCase: 'analysis',
+        assertCapabilities: derived,
+      });
+    });
   });
 
   it('keeps a route diagnostic on its row and the rest on the page', async () => {

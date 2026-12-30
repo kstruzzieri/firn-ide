@@ -819,9 +819,10 @@ export function RouteEditor({
   const givenThink = live?.think ?? drawn.think;
   const think = thinkEdit ?? givenThink;
   if (factsKey !== seenKey) {
+    const nextExposed = live?.exposed ?? offeredCaps;
     setSeenKey(factsKey);
-    setExposed(offeredCaps);
-    setArrivalExposed(offeredCaps);
+    setExposed(nextExposed);
+    setArrivalExposed(nextExposed);
     setThinkEdit(undefined);
     if (live !== undefined) setDrawn(live);
     setAckDrops(false);
@@ -899,11 +900,13 @@ export function RouteEditor({
     defined === null
       ? null
       : canonicalCaps(exposureAfter(base, withoutAssertions(others), defined));
-  // A declaration's own staged list is judged against its type again instead.
-  const stated =
-    declaredAuthority?.useCase === useCase
-      ? undefined
-      : (declaredAuthority ?? authority)?.assertCapabilities;
+  // A declaration's own staged list is judged against its type again instead,
+  // while a list another route states for the model is still carried.
+  const siblingDeclared =
+    declaredAuthority?.useCase === useCase && manual !== null
+      ? selectorAuthority({ provider, modelName: manual.model }, others)
+      : declaredAuthority;
+  const stated = (siblingDeclared ?? authority)?.assertCapabilities;
   const assertion: CapabilityName[] | undefined =
     stated !== undefined && sameCaps(exposed, stated)
       ? [...stated]
@@ -1736,15 +1739,6 @@ export function RouteEditor({
     (legacy
       ? automaticFork && copy && chosen === role
       : !!prior.newRole && action.forkFrom === prior.forkFrom);
-  // The reach is measured from this editor's own exposure and Think. Done will
-  // not stage them when only the name or note changed, so once a sibling has
-  // replaced them the reach would warn of a change Done no longer makes.
-  const reachShown =
-    relabelOnly &&
-    candidate !== null &&
-    (candidate.thinkMode !== prior.thinkMode || !sameCaps(candidate.exposedCaps, prior.exposedCaps))
-      ? undefined
-      : reach;
   const copyConflict =
     copy && (thinkConflicts.length > 0 || capsConflict !== null || windowConflicts.length > 0);
   const foldOpen = expanded || !!roleError || !!noteError || copyConflict;
@@ -2176,7 +2170,8 @@ export function RouteEditor({
               // One box: what it declares is exposed, what it withdraws is not.
               setExposed(followCaps(exposed, manual.caps, caps));
               setArrivalExposed(followCaps(arrivalExposed, manual.caps, caps));
-              if (!caps.includes('thinking')) setThinkEdit('');
+              if (manual.caps.includes('thinking') && !caps.includes('thinking'))
+                setThinkEdit(givenThink === '' ? undefined : '');
               setAckDrops(false);
               setAckUnknown(false);
             }
@@ -2198,7 +2193,7 @@ export function RouteEditor({
         assignedSiblings.length > 0 &&
         !changeShared &&
         !creating) ||
-        reachShown !== undefined) ? (
+        reach !== undefined) ? (
         <div className={styles.disclosure} data-tone="caution">
           {source === current &&
             current !== null &&
@@ -2212,9 +2207,9 @@ export function RouteEditor({
                 {current.modelName}.
               </p>
             )}
-          {reachShown !== undefined && (
+          {reach !== undefined && (
             <p className={styles.disclosureText}>
-              {reachClauses(reachShown)}.{' '}
+              {reachClauses(reach)}.{' '}
               {thinkEveryReach ? (
                 <>
                   The abilities and Think mode above belong to the model, so the change reaches them
