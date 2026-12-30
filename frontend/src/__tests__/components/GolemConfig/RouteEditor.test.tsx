@@ -12,6 +12,7 @@ import { openSharedConfiguration } from '../../helpers/sharedConfiguration';
 import {
   buildApplyRequest,
   cleanDraft,
+  probeRouteChange,
   projectDraft,
   stageChange,
   KeyVault,
@@ -5901,8 +5902,9 @@ describe('role selection in Shared configuration', () => {
     routedUseCases: ['analysis', 'chat', 'agent'],
     fallbacks: ['first', 'last'],
   });
-  const setup = () =>
+  const setup = (...changes: Change[]) =>
     renderRouting({
+      draft: draftWith(...changes),
       models: [
         fast,
         other,
@@ -5939,7 +5941,7 @@ describe('role selection in Shared configuration', () => {
       /chat alone will use chat-m with gpt-5 from hosted/
     );
     expect(pending).toHaveTextContent(
-      /copy of fast with its note, sampling options and fallbacks first .*last /
+      /Copying fast preserves any note and sampling options\. It keeps the fallback chain first .*last /
     );
     expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
     expect(pending.closest('[aria-live]')).toBeNull();
@@ -5961,6 +5963,54 @@ describe('role selection in Shared configuration', () => {
     expect(screen.getByRole('button', { name: 'Edit route chat' })).toHaveFocus();
     expect(screen.getByText('chat role staged: mine')).toBeInTheDocument();
   });
+  it('names each copied fallback even when it shares the new primary model', async () => {
+    setup();
+    await openRoute('chat');
+    await pickModel('first-m');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent(
+      'It keeps the fallback chain first (first-m, hosted), last (last-m, hosted).'
+    );
+    expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
+  });
+
+  it('previews the model a sibling edit stages for a copied fallback', async () => {
+    setup({ ...probeRouteChange('analysis', other), changeRole: 'first' });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    expect(screen.getByTestId('editor-changes')).toHaveTextContent('first (gpt-5, hosted)');
+  });
+
+  it('lets a staged copy be renamed without changing the model or dirtying it on open', async () => {
+    const { onStage, onUnstagedChange } = setup({
+      ...probeRouteChange('chat', other),
+      forkFrom: 'fast',
+      newRole: 'mine',
+    });
+    await openRoute('chat');
+    expect(screen.getByTestId('editor-changes')).toHaveTextContent('Staged');
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('chat'), false);
+    const name = screen.getByLabelText('New role name');
+    expect(name).toHaveValue('mine');
+    await userEvent.type(name, '-edited');
+    expect(screen.getByTestId('editor-changes')).toHaveTextContent('Pending');
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('chat'), true);
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', newRole: 'mine-edited' });
+  });
+
+  it('lets a staged shared change be switched back to a private copy', async () => {
+    const { onStage } = setup({ ...probeRouteChange('chat', other), changeRole: 'fast' });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    expect(screen.getByRole('radio', { name: /Change fast/ })).toBeChecked();
+    await userEvent.click(screen.getByRole('radio', { name: /Copy as/ }));
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', newRole: 'chat-m' });
+  });
+
   it('names direct and fallback routes before an explicit shared change', async () => {
     const { onStage } = setup();
     await openRoute('chat');

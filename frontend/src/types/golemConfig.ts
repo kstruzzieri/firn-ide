@@ -2482,6 +2482,12 @@ export const stagedAnswersOf = (
   changes: readonly Change[],
   change: RouteChange
 ): CapabilityAnswers => {
+  // A bind never carries an assertion of its own. Follow the chosen role's
+  // current answers even if a sibling has since added or withdrawn a list.
+  if (change.role) {
+    const target = base.models.find((model) => model.role === change.role);
+    if (target) return answersAfter(base, changes, target);
+  }
   if (change.assertCapabilities !== undefined) return answersOf(change);
   const onto = base.models.find(
     (model) =>

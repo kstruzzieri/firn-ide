@@ -164,3 +164,32 @@ func TestRolePickerBindRequiresExactUnknownAcknowledgement(t *testing.T) {
 		t.Fatalf("ApplySettings(confirmed bind) = %+v, %v, want applied", result, err)
 	}
 }
+
+func TestRolePickerRebindWithOverrideRequiresExactAcknowledgement(t *testing.T) {
+	body := strings.Replace(pickerProfile, `"defaults":{`, `"defaults":{"custom":"fast",`, 1)
+	h := newApplyHarness(t, body)
+	change := routeChange("custom", "local", "same", "chat", "stream")
+	change.ChangeRole = "owner"
+	change.CapabilityFacts.Caps = canonicalCaps("chat", "stream", "tool_call")
+	change.AssertCapabilities = change.ExposedCaps
+	for _, unconfirmed := range []Change{change, confirmUnknown(change, "different")} {
+		result, err := h.svc.ApplySettings(h.request(t, unconfirmed))
+		if err != nil || result.Status != "diagnostics" || string(h.targetBytes(t)) != body {
+			t.Fatalf("ApplySettings(%v) = %+v, %v, want refusal without write", unconfirmed.ConfirmUnknownUseCases, result, err)
+		}
+	}
+	result, err := h.svc.ApplySettings(h.request(t, confirmUnknown(change, "custom")))
+	if err != nil || result.Status != "applied" {
+		t.Fatalf("confirmed rebind with override = %+v, %v, want applied", result, err)
+	}
+	cfg, err := config.Load(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults["custom"] != "owner" || cfg.Defaults["agent"] != "fast" || cfg.Defaults["chat"] != "fast" {
+		t.Fatalf("unexpected defaults after rebind: %v", cfg.Defaults)
+	}
+	if caps, ok := writtenCapabilities(t, writtenModels(t, h)["owner"]); !ok || !reflect.DeepEqual(caps, change.ExposedCaps) {
+		t.Errorf("owner capabilities = %v, want %v", caps, change.ExposedCaps)
+	}
+}

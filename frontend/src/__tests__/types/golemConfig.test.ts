@@ -538,6 +538,26 @@ const emptyBase: DraftBaseProjection = { routes: [], models: [] };
 const stage = (changes: readonly Change[], vault: KeyVault = vaultOf()): Draft =>
   changes.reduce((draft, change) => stageChange(draft, change, vault), cleanDraft(REVISION_A));
 
+it.each(['before', 'after'])(
+  'uses a sibling assertion staged %s a role bind for the agent floor',
+  (order) => {
+    const owner = modelRow({ capabilityOverride: ['chat', 'stream'] });
+    const judge = modelRow({ role: 'judge', routedUseCases: [] });
+    const base = { models: [owner, judge], routes: [{ useCase: 'chat', role: owner.role }] };
+    const wide: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const override = routeChange({ exposedCaps: wide, assertCapabilities: wide });
+    const bind = { ...probeRouteChange('agent', judge), role: judge.role };
+    const draft = stage(order === 'before' ? [override, bind] : [bind, override]);
+    const { changes } = projectDraft(base, draft);
+    const agent = stagedRoutes(changes).get('agent')!;
+    expect(agent.assertCapabilities).toBeUndefined();
+    expect(agent.capabilityFacts.caps).toEqual(wide);
+    expect(stagedAnswersOf(base, changes, agent).caps).toEqual(wide);
+    // Withdrawing the sibling must also withdraw its assertion.
+    expect(stagedAnswersOf(base, [agent], agent).caps).toEqual(['chat', 'stream']);
+  }
+);
+
 const selectorFields = (change: ReturnType<typeof buildApplyRequest>['changes'][number]) => {
   if (change.kind !== 'route' || !('modelFacts' in change))
     throw new Error('expected a route change');

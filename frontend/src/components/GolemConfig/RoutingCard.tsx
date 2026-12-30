@@ -63,7 +63,7 @@ import { Cell, HeadRow, Staged, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
 import { RouteEditor } from './RouteEditor';
 import { GOLEM_USE_CASE, missingSource } from './golemModel';
-import { roleChain, routeRowKey, routeUseCases } from './routingRows';
+import { projectedRoleModels, roleChain, routeRowKey, routeUseCases } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
 import { useRemeasuredRows } from './useRemeasuredRows';
 
@@ -473,12 +473,7 @@ export function RoutingCard({
   const sharedChanges = changes.filter(
     (change): change is RouteChange => change.kind === 'route' && !!change.changeRole
   );
-  const projectedModels = models.map((m) => {
-    const shared = sharedChanges.find((change) => change.changeRole === m.role);
-    return shared
-      ? { ...m, provider: shared.modelFacts.provider, modelName: shared.modelFacts.model }
-      : m;
-  });
+  const projectedModels = projectedRoleModels(models, sharedChanges);
   const unrouted = orderModelsForDisplay(
     models.filter(
       (model) =>

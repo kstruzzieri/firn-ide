@@ -108,7 +108,7 @@ import { AccessLine, CapabilityDetails } from './CapabilityDetails';
 import { golemSummary } from './golemModel';
 import styles from './GolemConfig.module.css';
 import { RolePicker } from './RolePicker';
-import { roleChain } from './routingRows';
+import { projectedRoleModels } from './routingRows';
 import { ModelBand } from './ModelBand';
 import { canonicalCaps, selectorKey } from './modelRows';
 import { useModelDiscovery } from './modelDiscovery';
@@ -120,7 +120,7 @@ import {
   editReachOf,
   pendingOf,
   generateRoleName,
-  fallbackError,
+  fallbackPreview,
   roleReason,
   usedByOf,
   WINDOW_IN_FILE,
@@ -899,7 +899,10 @@ export function RouteEditor({
       : taken.has(newName)
         ? 'That role name is already taken.'
         : '';
-  const chainError = source && facts && !golem ? fallbackError(source, authored, facts.type) : '';
+  const { chain, error: chainError } =
+    source && facts && !golem
+      ? fallbackPreview(source, projectedRoleModels(authored, others), facts.type)
+      : { chain: [], error: '' };
   const copyError =
     copy &&
     source &&
@@ -1573,7 +1576,9 @@ export function RouteEditor({
     (facts !== null || !!prior || newName !== suggestedName);
   const unstaged =
     pending.length > 0 || roleDirty || (creating && newName !== (prior?.newRole ?? suggestedName));
-  const chain = source && facts ? roleChain(source.role, authored, facts) : [];
+  // Reopening a staged decision must leave the scope editable without
+  // holding Apply or offering Done until something actually changes.
+  const stagedScope = sharedEdit && !!(prior?.forkFrom || prior?.changeRole);
   const copyConflict =
     copy && (thinkConflicts.length > 0 || capsConflict !== null || windowConflicts.length > 0);
   const foldOpen = expanded || !!roleError || copyConflict;
@@ -2212,14 +2217,14 @@ export function RouteEditor({
         </div>
       )}
 
-      {golem === undefined && unstaged && (
+      {golem === undefined && (unstaged || stagedScope) && (
         <div
           className={styles.editorChanges}
           data-testid="editor-changes"
           data-tone={changeShared ? 'caution' : undefined}
         >
           <div id={id + '-changes'}>
-            <b>Pending</b>
+            <b>{unstaged ? 'Pending' : 'Staged'}</b>
             <ul role="list" className={styles.impactList}>
               {facts && (
                 <li>
@@ -2247,32 +2252,25 @@ export function RouteEditor({
                   {clause}.
                 </li>
               ))}
-              {facts && (
+              {facts && !chainError && (
                 <li>
                   {copy && (
                     <>
-                      It is a copy of <code>{source?.role}</code> with its note, sampling options
-                      and{' '}
+                      Copying <code>{source?.role}</code> preserves any note and sampling
+                      options.{' '}
                     </>
                   )}
                   {chain.length === 0 ? (
-                    copy ? (
-                      'no fallbacks'
-                    ) : (
-                      'No fallbacks'
-                    )
+                    'No fallbacks'
                   ) : (
                     <>
-                      {copy ? 'fallbacks' : 'Falls back to'}{' '}
-                      {chain.map((name, i) => {
-                        const model = authored.find((m) => m.role === name);
-                        return (
-                          <Fragment key={name}>
-                            {i ? ', ' : ''}
-                            <code>{name}</code> ({model?.modelName}, {model?.provider})
-                          </Fragment>
-                        );
-                      })}
+                      {copy ? 'It keeps the fallback chain' : 'Falls back to'}{' '}
+                      {chain.map((model, i) => (
+                        <Fragment key={model.role}>
+                          {i ? ', ' : ''}
+                          <code>{model.role}</code> ({model.modelName}, {model.provider})
+                        </Fragment>
+                      ))}
                     </>
                   )}
                   .

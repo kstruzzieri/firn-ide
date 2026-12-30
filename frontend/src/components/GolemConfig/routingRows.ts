@@ -4,7 +4,7 @@ import {
   type RouteProjection,
   type SettingsDiagnostic,
 } from '../../types/golem';
-import { USE_CASE_FLOORS } from '../../types/golemConfig';
+import { type Change, type ModelFacts, USE_CASE_FLOORS } from '../../types/golemConfig';
 
 /**
  * Editor gate keys. NUL is a Cc rune, so no identifier reaching this surface
@@ -29,6 +29,25 @@ export const routingOwnsDiagnostic = (
   diagnostic: SettingsDiagnostic
 ): boolean =>
   diagnostic.subjectKind === 'use_case' && routeUseCases(routes).includes(diagnostic.subjectName);
+
+/** Shared retargets change the model every reference to a role will reach. */
+export function projectedRoleModels(
+  models: readonly ModelProjection[],
+  changes: readonly Change[]
+) {
+  const targets = new Map<string, ModelFacts>();
+  for (const change of changes) {
+    if (change.kind === 'route' && change.changeRole)
+      targets.set(change.changeRole, change.modelFacts);
+  }
+  if (!targets.size) return models;
+  return models.map((model) => {
+    const target = targets.get(model.role);
+    return target
+      ? { ...model, provider: target.provider, modelName: target.model, type: target.type }
+      : model;
+  });
+}
 
 /**
  * [#490] A role's effective fallback chain, as go-llm v0.8.0's `RoleChain`

@@ -3,7 +3,7 @@ import {
   assertedOf,
   declaredWindow,
   generateRoleName,
-  fallbackError,
+  fallbackPreview,
   editReachOf,
   noteOf,
   pendingOf,
@@ -476,7 +476,7 @@ it('deduplicates without splitting a UTF-8 character', () => {
 it('distinguishes cycles, missing roles, and incompatible fallback kinds', () => {
   const first = model({ role: 'a', fallbacks: ['b'] });
   const last = model({ role: 'b', fallbacks: ['a'] });
-  expect(fallbackError(first, [first, last], 'dense')).toMatch(/cycle/);
-  expect(fallbackError(first, [first], 'dense')).toMatch(/Unknown/);
-  expect(fallbackError(first, [first, last], 'embedding')).toMatch(/Incompatible/);
+  expect(fallbackPreview(first, [first, last], 'dense').error).toMatch(/cycle/);
+  expect(fallbackPreview(first, [first], 'dense').error).toMatch(/Unknown/);
+  expect(fallbackPreview(first, [first, last], 'embedding').error).toMatch(/Incompatible/);
 });

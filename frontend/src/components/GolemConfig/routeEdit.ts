@@ -412,13 +412,15 @@ export function roleReason(
   return short.map((s) => (s.unverified ? 'unverified ' + s.cap : 'lacks ' + s.cap)).join(', ');
 }
 
-// Validate every edge, including repeated selectors, before describing a copy.
-export function fallbackError(
+// A copy retains every fallback role, even when the resolver would skip a
+// repeated provider/model. Validate and describe those roles in one traversal.
+export function fallbackPreview(
   source: ModelProjection,
   models: readonly ModelProjection[],
   type: ModelType
-): string {
+): { chain: ModelProjection[]; error: string } {
   const byRole = new Map(models.map((m) => [m.role, m]));
+  const chain: ModelProjection[] = [];
   const seen = new Set<string>();
   const path = new Set<string>();
   function visit(name: string): string {
@@ -428,6 +430,7 @@ export function fallbackError(
     if (!model) return 'Unknown fallback role ' + name + '.';
     if (name !== source.role && (type === 'embedding') !== (model.type === 'embedding'))
       return 'Incompatible fallback type for ' + name + '.';
+    if (name !== source.role) chain.push(model);
     path.add(name);
     for (const child of model.fallbacks ?? []) {
       const error = visit(child);
@@ -437,5 +440,6 @@ export function fallbackError(
     seen.add(name);
     return '';
   }
-  return visit(source.role);
+  const error = visit(source.role);
+  return { chain: error ? [] : chain, error };
 }
