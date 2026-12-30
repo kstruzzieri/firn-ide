@@ -23,8 +23,7 @@
      so there is no corner state dot (#697). */
   justify-content: center;
 }
-/* Failed and stopped both show Restart: the failed one is red, and its name
-   says "failed" (#697; the corner dot used to tell them apart). 4.74:1. */
+/* The cross inside the arrow remains visible without the error colour. */
 .action[data-state='failed'] {
   color: var(--status-error);
 }
@@ -34,7 +33,8 @@
   font-weight: 600;
   max-width: 180px;
 }
-.action:disabled {
+.action:disabled,
+.action[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -151,7 +151,8 @@
   cursor: pointer;
   border-radius: 4px;
 }
-.rowRun:disabled {
+.rowRun:disabled,
+.rowRun[aria-disabled='true'] {
   opacity: 0.4;
   cursor: default;
 }
@@ -171,4 +172,12 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+@media (forced-colors: active) {
+  .action[aria-disabled='true'],
+  .rowRun[aria-disabled='true'] {
+    color: GrayText;
+    opacity: 1;
+  }
 }

@@ -36,3 +36,10 @@
 .quiet[data-state='success'] {
   color: var(--text-muted);
 }
+
+@media (forced-colors: active) {
+  .runState[data-state] {
+    color: inherit;
+    stroke-width: 2.5;
+  }
+}

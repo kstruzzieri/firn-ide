@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { RunProfileSelector } from '../../components/Header/RunProfileSelector';
 import { useIDEStore } from '../../stores/ideStore';
 
@@ -81,26 +81,34 @@ test('inline action stops a running row', () => {
   expect(mockStop).toHaveBeenCalledWith('p2');
 });
 
-test('inline action restarts a failed row', () => {
-  useIDEStore.setState({
-    runOutputs: {
-      r1: {
-        runInstanceId: 'r1',
-        profileId: 'p2',
-        state: 'failed',
-        exitCode: 1,
-        entries: [],
+test.each(['failed', 'stopped'] as const)(
+  'inline action names and restarts a %s row',
+  async (state) => {
+    useIDEStore.setState({
+      runOutputs: {
+        r1: {
+          runInstanceId: 'r1',
+          profileId: 'p2',
+          state,
+          exitCode: 1,
+          entries: [],
+        },
       },
-    },
-    runInstanceIdsByProfile: { p2: ['r1'] },
-    latestRunInstanceIdByProfile: { p2: 'r1' },
-  });
-  open();
-  fireEvent.click(
-    within(screen.getByRole('dialog')).getByRole('button', { name: /Restart test/i })
-  );
-  expect(mockRestart).toHaveBeenCalledWith('p2');
-});
+      runInstanceIdsByProfile: { p2: ['r1'] },
+      latestRunInstanceIdByProfile: { p2: 'r1' },
+    });
+    open();
+    const action = within(screen.getByRole('dialog')).getByRole('button', {
+      name: `Restart ${state} profile: test`,
+    });
+    action.focus();
+    await act(async () => {
+      fireEvent.click(action);
+    });
+    expect(action).toHaveFocus();
+    expect(mockRestart).toHaveBeenCalledWith('p2');
+  }
+);
 
 test('Escape closes the popover', () => {
   open();

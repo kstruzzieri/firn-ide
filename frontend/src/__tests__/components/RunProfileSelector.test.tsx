@@ -18,7 +18,7 @@ const setRunIdentityState = (patch: Partial<ReturnType<typeof useIDEStore.getSta
 
 const ordinaryOutput = (
   runInstanceId: string,
-  state: 'idle' | 'running' | 'failed' | 'success',
+  state: 'idle' | 'running' | 'failed' | 'success' | 'stopped',
   launchSeq: number
 ) => ({
   runInstanceId,
@@ -202,7 +202,7 @@ test('derives a compound header action through its aggregate run instance', () =
   expect(screen.getByRole('button', { name: /Stop selected profile: CI/i })).toBeEnabled();
 });
 
-test('names a failed last run on the action, now the corner dot is gone (#697)', () => {
+test('names a failed last run on the action, now the corner dot is gone (#697)', async () => {
   setRunIdentityState({
     runOutputs: { done: ordinaryOutput('done', 'failed', 5) },
     runInstanceIdsByProfile: { p1: ['done'] },
@@ -212,9 +212,46 @@ test('names a failed last run on the action, now the corner dot is gone (#697)',
 
   render(<RunProfileSelector />);
 
-  // Failed and stopped both offer Restart; only the failed one says so.
   const action = screen.getByRole('button', { name: 'Restart failed profile: dev' });
   expect(action).toHaveAttribute('data-state', 'failed');
-  fireEvent.click(action);
+  await act(async () => {
+    fireEvent.click(action);
+  });
   expect(mockRestart).toHaveBeenCalledWith('p1');
+});
+
+test('keeps focus and marks only failed Restart with a cross (#700)', () => {
+  setRunIdentityState({
+    runOutputs: { run: ordinaryOutput('run', 'running', 1) },
+    runInstanceIdsByProfile: { p1: ['run'] },
+    latestRunInstanceIdByProfile: { p1: 'run' },
+  });
+  render(<RunProfileSelector />);
+  const action = screen.getByRole('button', { name: 'Stop selected profile: dev' });
+  action.focus();
+  act(() => setRunIdentityState({ stoppingRunInstanceIds: ['run'] }));
+  expect(action).toHaveAccessibleName('Stopping dev');
+  expect(action).toHaveAttribute('aria-disabled', 'true');
+  // Native disabled would drop keyboard focus while the stop is in flight.
+  expect(action).not.toHaveAttribute('disabled');
+  expect(action).toHaveFocus();
+  fireEvent.click(action);
+  expect(mockStop).not.toHaveBeenCalled();
+
+  act(() =>
+    setRunIdentityState({
+      stoppingRunInstanceIds: [],
+      runOutputs: { run: ordinaryOutput('run', 'stopped', 1) },
+    })
+  );
+  expect(action).toHaveAccessibleName('Restart stopped profile: dev');
+  expect(action).toHaveFocus();
+  expect(action.querySelector('polyline')).toBeInTheDocument();
+  expect(action.querySelector('path[d="M9 9l6 6m0-6-6 6"]')).toBeNull();
+
+  act(() => setRunIdentityState({ runOutputs: { run: ordinaryOutput('run', 'failed', 1) } }));
+  expect(action).toHaveAccessibleName('Restart failed profile: dev');
+  expect(action).toHaveFocus();
+  expect(action.querySelector('polyline')).toBeInTheDocument();
+  expect(action.querySelector('path[d="M9 9l6 6m0-6-6 6"]')).toBeInTheDocument();
 });

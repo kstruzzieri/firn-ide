@@ -396,6 +396,35 @@ describe('Terminal component', () => {
     expect(screen.queryByTitle('All Profiles Timeline')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['idle', 'Idle', 'polygon'],
+    ['stopped', 'Stopped', 'rect'],
+  ])('shows a distinct %s mark and saved name in both tab rows (#700)', (state, name, shape) => {
+    const historyId = '018f0000-0000-7000-8000-000000000001';
+    useIDEStore.setState({
+      activeTerminalTab: 'output',
+      runHistorySummaries: {
+        [historyId]: {
+          historyId,
+          kind: runhistory.RecordKind.RecordKindOrdinary,
+          profileId: 'build',
+          profileName: 'Build',
+          state,
+          exitCode: 0,
+          startedAt: 1,
+          completedAt: 2,
+          outputAvailable: true,
+        },
+      },
+    });
+    render(<Terminal />);
+    const tabs = screen.getAllByRole('button', { name: `${name} Build (saved)` });
+    expect(tabs).toHaveLength(2);
+    for (const tab of tabs) {
+      expect(within(tab).getByRole('img').querySelector(shape)).toBeInTheDocument();
+    }
+  });
+
   it('keeps archive-only output navigable from the outer Output tab row', async () => {
     const historyId = '018f0000-0000-7000-8000-000000000001';
     const archived = {
@@ -609,6 +638,9 @@ describe('Terminal component', () => {
       .find((tab) => tab.classList.contains('sessionTab'));
     // Still, named glyphs in place of the pulsing dots (#697).
     expect(within(firstOuterTab as HTMLElement).getByRole('img')).toHaveAccessibleName('Stopping');
+    expect(
+      firstOuterTab?.querySelector('svg path[d="M5 3h14v3L5 18v3h14v-3L5 6Z"]')
+    ).toBeInTheDocument();
     expect(within(secondOuterTab as HTMLElement).getByRole('img')).toHaveAccessibleName('Running');
   });
 

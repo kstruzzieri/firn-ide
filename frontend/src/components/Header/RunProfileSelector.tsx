@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { PlayIcon, StopIcon, RestartIcon, LoaderIcon, ChevronDownIcon } from '../icons';
+import { PlayIcon, ChevronDownIcon } from '../icons';
+import { runActionLabel } from '../RunProfiles/runActionLabel';
+import { RunActionIcon } from '../RunOutput/RunStateGlyph';
 import {
   isLiveRunState,
   representativeRunInstanceId,
@@ -119,16 +121,6 @@ export function RunProfileSelector() {
       restartingRunIds
     );
     const variants = (p.envVariants ?? []).filter((v) => v.name);
-    const rowActionLabel =
-      rvs === 'running'
-        ? `Stop ${p.name}`
-        : rvs === 'stopping'
-          ? `Stopping ${p.name}`
-          : rvs === 'failed' || rvs === 'stopped'
-            ? `Restart ${p.name}`
-            : `Run ${p.name}`;
-    const RowActionIcon =
-      rvs === 'running' ? StopIcon : rvs === 'failed' || rvs === 'stopped' ? RestartIcon : PlayIcon;
     return (
       <div key={p.id} className={`${styles.row} ${p.id === effectiveId ? styles.rowSel : ''}`}>
         <button
@@ -162,10 +154,11 @@ export function RunProfileSelector() {
           type="button"
           className={styles.rowRun}
           onClick={() => actOnRow(p, rvs)}
-          disabled={runControlsDisabled || rvs === 'stopping'}
-          aria-label={rowActionLabel}
+          disabled={runControlsDisabled}
+          aria-disabled={rvs === 'stopping' || undefined}
+          aria-label={runActionLabel(p.name, rvs)}
         >
-          <RowActionIcon aria-hidden="true" />
+          <RunActionIcon state={rvs} />
         </button>
       </div>
     );
@@ -217,28 +210,7 @@ export function RunProfileSelector() {
     else startProfile(target.id, target.name);
   };
 
-  const actionIcon =
-    vs === 'stopping' ? (
-      <LoaderIcon aria-hidden="true" />
-    ) : vs === 'running' ? (
-      <StopIcon aria-hidden="true" />
-    ) : vs === 'failed' || vs === 'stopped' ? (
-      <RestartIcon aria-hidden="true" />
-    ) : (
-      <PlayIcon aria-hidden="true" />
-    );
-
-  const actionLabel = !target
-    ? 'No run profile selected'
-    : vs === 'running'
-      ? `Stop selected profile: ${target.name}`
-      : vs === 'stopping'
-        ? `Stopping ${target.name}`
-        : vs === 'failed'
-          ? `Restart failed profile: ${target.name}`
-          : vs === 'stopped'
-            ? `Restart selected profile: ${target.name}`
-            : `Run selected profile: ${target.name}`;
+  const actionLabel = target ? runActionLabel(target.name, vs, true) : 'No run profile selected';
 
   return (
     <div className={styles.wrap}>
@@ -246,11 +218,12 @@ export function RunProfileSelector() {
         type="button"
         className={styles.action}
         onClick={onAction}
-        disabled={runControlsDisabled || !target || vs === 'stopping'}
+        disabled={runControlsDisabled || !target}
+        aria-disabled={vs === 'stopping' || undefined}
         aria-label={actionLabel}
         data-state={vs}
       >
-        {actionIcon}
+        <RunActionIcon state={vs} />
       </button>
       {canRunAnother && (
         <button
