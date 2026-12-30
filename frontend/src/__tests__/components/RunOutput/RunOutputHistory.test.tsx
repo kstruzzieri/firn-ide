@@ -165,6 +165,20 @@ it('labels two live executions by stable launch order and keeps selection keyed 
 
   fireEvent.click(firstRunTab);
   expect(useIDEStore.getState().activeRunOutputId).toBe('first');
+  firstRunTab.focus();
+  act(() =>
+    setRunIdentityState({
+      stoppingRunInstanceIds: [],
+      stoppingProfileIds: [],
+      runOutputs: {
+        ...useIDEStore.getState().runOutputs,
+        first: output('first', 'p1', 'first', 'old-dir', 'stopped', 21),
+      },
+    })
+  );
+  expect(firstRunTab).toHaveFocus();
+  expect(firstRunTab).toHaveAccessibleName('Stopped Build (previous)');
+  expect(secondRunTab).toHaveAccessibleName('Running Build');
 });
 
 it('disables run controls while workspace event admission is paused', () => {
@@ -245,16 +259,24 @@ it('marks each run state with a still, named glyph instead of a dot (#697)', () 
 
   render(<RunOutputTabs />);
 
-  for (const name of ['Running pa', 'Passed pb', 'Failed pc', 'Stopped pd', 'Stopping pe']) {
+  for (const [name, shape] of [
+    ['Running pa', 'path[d^="M21 12a9"]'],
+    ['Passed pb', 'polyline'],
+    ['Failed pc', 'circle'],
+    ['Stopped pd', 'rect'],
+    ['Stopping pe', 'path[d="M5 3h14v3L5 18v3h14v-3L5 6Z"]'],
+  ]) {
     const glyph = within(screen.getByRole('button', { name })).getByRole('img');
-    expect(glyph.tagName.toLowerCase()).toBe('svg');
+    expect(glyph.querySelector(shape)).toBeInTheDocument();
+    expect(glyph).toHaveAttribute('stroke', 'currentColor');
   }
-  // A running arc stays still: the tabs' stylesheet carries no motion at all.
-  const css = readFileSync(
-    resolve(__dirname, '../../../components/RunOutput/RunOutputTabs.module.css'),
-    'utf8'
-  );
-  expect(css).not.toMatch(/animation|@keyframes/);
+  for (const file of ['RunOutputTabs', 'RunStateGlyph']) {
+    const css = readFileSync(
+      resolve(__dirname, `../../../components/RunOutput/${file}.module.css`),
+      'utf8'
+    );
+    expect(css).not.toMatch(/animation|@keyframes/);
+  }
 });
 
 it('does not show All for two retained runs of one profile', () => {
@@ -495,4 +517,5 @@ it('draws an unknown saved-run state as idle, never as nothing (#697)', () => {
   // A saved run's state is a free-form backend string.
   render(<RunStateGlyph state="interrupted" />);
   expect(screen.getByRole('img')).toHaveAccessibleName('Idle');
+  expect(screen.getByRole('img').querySelector('polygon')).toBeInTheDocument();
 });

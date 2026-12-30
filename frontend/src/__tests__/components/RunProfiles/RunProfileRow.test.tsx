@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { RunProfileRow } from '../../../components/RunProfiles/RunProfileRow';
 import type { RunProfile } from '../../../types/runProfile';
 
@@ -43,6 +43,44 @@ describe('RunProfileRow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
+
+  it.each([
+    ['success', 'Run wails dev, last run passed', mockStart],
+    ['stopped', 'Restart stopped profile: wails dev', mockRestart],
+    ['failed', 'Restart failed profile: wails dev', mockRestart],
+  ] as const)(
+    'names %s on the focused row and its action once each (#700)',
+    async (state, label, invoke) => {
+      const props = {
+        profile: baseProfile,
+        runOutput: undefined,
+        compoundRun: undefined,
+        runHistory: [],
+        isDormant: false,
+        isDuplicate: false,
+        isSelectedTarget: true,
+        onSelect: jest.fn(),
+        onInspect: jest.fn(),
+      };
+      const { rerender } = render(<RunProfileRow {...props} visualState="running" />);
+      const row = screen.getByRole('option', { name: 'Stop wails dev' });
+      row.focus();
+      if (state === 'stopped') {
+        rerender(<RunProfileRow {...props} visualState="stopping" />);
+        expect(row).toHaveAccessibleName('Stopping wails dev');
+        expect(row).toHaveFocus();
+      }
+      rerender(<RunProfileRow {...props} visualState={state} />);
+      expect(row).toHaveFocus();
+      expect(row).toHaveAccessibleName(label);
+      expect(screen.queryByRole('img')).toBeNull();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: label }));
+      });
+      expect(invoke).toHaveBeenCalledWith('p-dev');
+      expect(props.onSelect).not.toHaveBeenCalled();
+    }
+  );
 
   it('surfaces a clickable loopback URL while running and opens it via BrowserOpenURL', () => {
     render(

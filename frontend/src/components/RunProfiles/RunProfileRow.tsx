@@ -1,13 +1,6 @@
 import { useRef, useState, type ChangeEvent, type MouseEvent, type Ref } from 'react';
-import { RunStateGlyph } from '../RunOutput/RunStateGlyph';
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  ExternalLinkIcon,
-  PlayIcon,
-  RestartIcon,
-  StopIcon,
-} from '../icons';
+import { RunActionIcon, RunStateGlyph } from '../RunOutput/RunStateGlyph';
+import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon } from '../icons';
 import { SetActiveVariant } from '../../wails/bindings';
 import { BrowserOpenURL } from '../../wails/runtime';
 import { useIDEStore } from '../../stores/ideStore';
@@ -19,6 +12,7 @@ import { navigateToEditorLocation } from '../../utils/editorNavigation';
 import type { RunProfile } from '../../types/runProfile';
 import type { CompoundRun, RunHistoryEntry, RunOutput, VisualState } from '../../types/runOutput';
 import { getStopProgressPercent, STOP_GRACE_PERIOD_MS, useElapsedTimer } from './useElapsedTimer';
+import { runActionLabel } from './runActionLabel';
 import styles from './RunProfileRow.module.css';
 
 export interface RunProfileRowProps {
@@ -35,21 +29,6 @@ export interface RunProfileRowProps {
   workspacePath?: string;
   onSelect: (profileId: string | null) => void;
   onInspect: (profileId: string) => void;
-}
-
-function primaryActionLabel(profile: RunProfile, visualState: VisualState): string {
-  switch (visualState) {
-    case 'running':
-      return `Stop ${profile.name}`;
-    case 'stopping':
-      return `Stopping ${profile.name}`;
-    case 'failed':
-      return `Restart failed profile: ${profile.name}`;
-    case 'stopped':
-      return `Restart ${profile.name}`;
-    default:
-      return `Run ${profile.name}`;
-  }
 }
 
 function compoundSummaryText(profile: RunProfile, compoundRun: CompoundRun | undefined): string {
@@ -149,14 +128,10 @@ export function RunProfileRow({
     metricText = formatDuration(lastHistory.duration);
   }
 
-  const hoverIcon =
-    visualState === 'running' ? (
-      <StopIcon aria-hidden="true" />
-    ) : visualState === 'failed' || visualState === 'stopped' ? (
-      <RestartIcon aria-hidden="true" />
-    ) : (
-      <PlayIcon aria-hidden="true" />
-    );
+  const actionLabel = runActionLabel(profile.name, visualState);
+  // WebKit exposes the option as a single item, even on its nested action.
+  // Enter invokes that action on the row itself.
+  const rowLabel = visualState === 'idle' ? profile.name : actionLabel;
 
   const envVariants = profile.envVariants ?? [];
   const hasEnvVariants = envVariants.length > 0;
@@ -265,7 +240,7 @@ export function RunProfileRow({
       tabIndex={isSelectedTarget ? 0 : -1}
       role="option"
       aria-selected={isSelectedTarget}
-      aria-label={profile.name}
+      aria-label={rowLabel}
       onClick={(e) => {
         e.currentTarget.focus({ preventScroll: true });
         // A double-click delivers two clicks before the inspect gesture.
@@ -287,13 +262,15 @@ export function RunProfileRow({
           className={`${styles.lead} ${visualState === 'running' ? styles.leadRunning : ''}`}
           onClick={handlePrimary}
           aria-disabled={visualState === 'stopping' ? true : undefined}
-          aria-label={primaryActionLabel(profile, visualState)}
-          title={primaryActionLabel(profile, visualState)}
+          aria-label={actionLabel}
+          title={actionLabel}
         >
-          <span className={styles.restIcon}>
-            <RunStateGlyph state={visualState} tone="quiet" idleAsPlay={isDormant} />
+          <span className={styles.restIcon} aria-hidden="true">
+            <RunStateGlyph state={visualState} tone="quiet" />
           </span>
-          <span className={styles.hoverIcon}>{hoverIcon}</span>
+          <span className={styles.hoverIcon}>
+            <RunActionIcon state={visualState} />
+          </span>
         </button>
 
         <span className={styles.name}>{profile.name}</span>
