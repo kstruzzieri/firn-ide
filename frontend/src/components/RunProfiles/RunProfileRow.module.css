@@ -345,3 +345,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+@media (forced-colors: active) {
+  .lead[aria-disabled='true'],
+  .row:hover .lead[aria-disabled='true'],
+  .lead[aria-disabled='true']:focus-visible {
+    color: GrayText;
+    opacity: 1;
+  }
+}
