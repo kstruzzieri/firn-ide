@@ -14,6 +14,7 @@
 import {
   CAPABILITY_NAMES,
   compareString,
+  utf8Length,
   isOptionalModelNumber,
   type CapabilityName,
   type ModelProjection,
@@ -21,7 +22,16 @@ import {
   type RouteProjection,
   type ThinkMode,
 } from '../../types/golem';
-import { modelFactsOf, type EditReachGroup } from '../../types/golemConfig';
+import {
+  answersAfter,
+  retargetOf,
+  stagedRoutes,
+  floorShortfalls,
+  type Change,
+  type DraftBaseProjection,
+  modelFactsOf,
+  type EditReachGroup,
+} from '../../types/golemConfig';
 import { formatContextWindow } from '../../utils/formatContextWindow';
 
 /** A hand-declared model: authoritative facts, not detected ones (§4.4). */
@@ -375,3 +385,61 @@ export const pendingOf = (now: Seed, was: Seed, arrival: Seed = was): string[] =
     pending.push(a.ackDrops ? 'Removal: acknowledged' : 'Removal: not acknowledged');
   return pending;
 };
+
+// Match generateRoleName's UTF-8 boundary and suffixes, including names
+// reserved by other drafts in this Apply.
+export function generateRoleName(useCase: string, taken: ReadonlySet<string>): string {
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? '-m' : '-m-' + n;
+    const chars = Array.from(useCase);
+    while (utf8Length(chars.join('') + suffix) > 256) chars.pop();
+    const name = chars.join('') + suffix;
+    if (!taken.has(name)) return name;
+  }
+}
+
+export function roleReason(
+  base: DraftBaseProjection,
+  changes: readonly Change[],
+  model: ModelProjection,
+  useCase: string
+): string {
+  if (changes.some((c) => c.kind === 'role-remove' && c.role === model.role))
+    return 'Marked for removal';
+  if (retargetOf(base, stagedRoutes(changes), model))
+    return 'Model change pending. Apply or undo it first.';
+  const short = floorShortfalls(answersAfter(base, changes, model), [useCase]);
+  return short.map((s) => (s.unverified ? 'unverified ' + s.cap : 'lacks ' + s.cap)).join(', ');
+}
+
+// A copy retains every fallback role, even when the resolver would skip a
+// repeated provider/model. Validate and describe those roles in one traversal.
+export function fallbackPreview(
+  source: ModelProjection,
+  models: readonly ModelProjection[],
+  type: ModelType
+): { chain: ModelProjection[]; error: string } {
+  const byRole = new Map(models.map((m) => [m.role, m]));
+  const chain: ModelProjection[] = [];
+  const seen = new Set<string>();
+  const path = new Set<string>();
+  function visit(name: string): string {
+    if (path.has(name)) return 'Fallback cycle through ' + name + '.';
+    if (seen.has(name)) return '';
+    const model = byRole.get(name);
+    if (!model) return 'Unknown fallback role ' + name + '.';
+    if (name !== source.role && (type === 'embedding') !== (model.type === 'embedding'))
+      return 'Incompatible fallback type for ' + name + '.';
+    if (name !== source.role) chain.push(model);
+    path.add(name);
+    for (const child of model.fallbacks ?? []) {
+      const error = visit(child);
+      if (error) return error;
+    }
+    path.delete(name);
+    seen.add(name);
+    return '';
+  }
+  const error = visit(source.role);
+  return { chain: error ? [] : chain, error };
+}

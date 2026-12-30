@@ -319,6 +319,9 @@ export class Change {
     "kind": string;
     "useCase"?: string;
     "role"?: string;
+    "newRole"?: string;
+    "forkFrom"?: string;
+    "changeRole"?: string;
     "name"?: string;
     "endpoint"?: string | null;
     "apiFormat"?: string | null;
@@ -353,30 +356,30 @@ export class Change {
      * Creates a new Change instance from a string or object.
      */
     static createFrom($$source: any = {}): Change {
-        const $$createField8_0 = $$createType13;
-        const $$createField9_0 = $$createType15;
-        const $$createField10_0 = $$createType3;
-        const $$createField11_0 = $$createType3;
+        const $$createField11_0 = $$createType13;
+        const $$createField12_0 = $$createType15;
+        const $$createField13_0 = $$createType3;
         const $$createField14_0 = $$createType3;
-        const $$createField15_0 = $$createType3;
+        const $$createField17_0 = $$createType3;
+        const $$createField18_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("modelFacts" in $$parsedSource) {
-            $$parsedSource["modelFacts"] = $$createField8_0($$parsedSource["modelFacts"]);
+            $$parsedSource["modelFacts"] = $$createField11_0($$parsedSource["modelFacts"]);
         }
         if ("capabilityFacts" in $$parsedSource) {
-            $$parsedSource["capabilityFacts"] = $$createField9_0($$parsedSource["capabilityFacts"]);
+            $$parsedSource["capabilityFacts"] = $$createField12_0($$parsedSource["capabilityFacts"]);
         }
         if ("exposedCaps" in $$parsedSource) {
-            $$parsedSource["exposedCaps"] = $$createField10_0($$parsedSource["exposedCaps"]);
+            $$parsedSource["exposedCaps"] = $$createField13_0($$parsedSource["exposedCaps"]);
         }
         if ("assertCapabilities" in $$parsedSource) {
-            $$parsedSource["assertCapabilities"] = $$createField11_0($$parsedSource["assertCapabilities"]);
+            $$parsedSource["assertCapabilities"] = $$createField14_0($$parsedSource["assertCapabilities"]);
         }
         if ("confirmUnknownUseCases" in $$parsedSource) {
-            $$parsedSource["confirmUnknownUseCases"] = $$createField14_0($$parsedSource["confirmUnknownUseCases"]);
+            $$parsedSource["confirmUnknownUseCases"] = $$createField17_0($$parsedSource["confirmUnknownUseCases"]);
         }
         if ("confirmDrops" in $$parsedSource) {
-            $$parsedSource["confirmDrops"] = $$createField15_0($$parsedSource["confirmDrops"]);
+            $$parsedSource["confirmDrops"] = $$createField18_0($$parsedSource["confirmDrops"]);
         }
         return new Change($$parsedSource as Partial<Change>);
     }

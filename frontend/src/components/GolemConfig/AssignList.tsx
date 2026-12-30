@@ -21,11 +21,7 @@ export interface AssignOption {
 export interface AssignListProps {
   /** DOM id of the listbox; the trigger's `aria-controls` while open. */
   id: string;
-  /**
-   * The MODEL being routed — the list's accessible name says so. The staged
-   * change carries the model's facts and the backend retargets or forks the
-   * use case's own role; the defined role itself is never bound.
-   */
+  /** Display label of the role selected for binding. */
   modelName: string;
   options: readonly AssignOption[];
   onChoose: (useCase: string) => void;

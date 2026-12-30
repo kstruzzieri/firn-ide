@@ -1315,9 +1315,7 @@ describe('Defined models — Assign (wave 4d)', () => {
     onStage: jest.fn(),
     onUnstagedChange: jest.fn(),
   });
-  // The list routes the MODEL: the staged change carries spare-m's facts, and
-  // the backend retargets or forks the use case's own role — role `spare` is
-  // never bound. The row's eyebrow still says which role defines it.
+  // Assign opens the route editor preselected by role identity.
   const assign = () => screen.getByRole('button', { name: 'Assign… model spare-m, role spare' });
   const list = () => screen.getByRole('listbox', { name: 'Assign spare-m to' });
   let reveal: jest.SpyInstance | undefined;
@@ -1568,10 +1566,10 @@ describe('Defined models — Assign (wave 4d)', () => {
   // would leave the description outside the band, silently.
   it('renders the Defined models description as the heading’s next sibling', () => {
     render(<RoutingCard {...props()} />);
-    const heading = screen.getByRole('heading', { name: 'Defined models' });
+    const heading = screen.getByRole('heading', { name: 'Unused roles' });
     expect(heading).toHaveClass('subgroup');
     expect(heading.nextElementSibling).toHaveClass('empty');
-    expect(heading.nextElementSibling?.textContent).toMatch(/^Defined in the file but not routed/);
+    expect(heading.nextElementSibling?.textContent).toMatch(/^A role names a model/);
   });
 
   it('labels the role cell in the record form, so a role and a use case never read alike', () => {
@@ -1631,8 +1629,47 @@ describe('Defined models — Assign (wave 4d)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Done' }));
     expect(p.onStage).toHaveBeenCalledTimes(1);
+    expect(p.onStage.mock.calls[0][0][0].role).toBe('spare');
     expect(p.onStage.mock.calls[0][0][0].modelFacts.model).toBe('spare-m');
     expect(p.onStage.mock.calls[0][0][0].useCase).toBe('chat');
+  });
+
+  it('rejoins the staged role, its chain and the displaced unused role', () => {
+    const p = props();
+    const mine = { ...spare, description: 'spare note', fallbacks: ['secondary'] };
+    const secondary = { ...model, role: 'secondary', modelName: 'second', routedUseCases: [] };
+    const draft = stageChange(
+      p.draft,
+      {
+        kind: 'route',
+        useCase: 'chat',
+        role: 'spare',
+        modelFacts: { provider: mine.provider, model: mine.modelName, type: mine.type },
+        capabilityFacts: mine.capabilityFacts,
+        exposedCaps: mine.exposedCapabilities,
+        thinkMode: mine.thinkMode,
+        confirmUnknown: false,
+      },
+      new KeyVault(new Map())
+    );
+    const models = [model, mine, secondary];
+    const projected = projectDraft({ ...p, models }, draft);
+    render(
+      <RoutingCard
+        {...p}
+        models={models}
+        draft={draft}
+        changes={projected.changes}
+        rows={projected.routeRows}
+        routeReach={projected.routeReach}
+      />
+    );
+    const row = within(screen.getByTestId('route-row-chat'));
+    expect(row.getByTestId('route-role')).toHaveTextContent(/role spare.*was chat-role/);
+    expect(row.getByTestId('route-chain')).toHaveTextContent('Falls back to secondary');
+    expect(screen.getByTestId('defined-model-row-chat-role')).toBeInTheDocument();
+    expect(screen.queryByTestId('defined-model-row-spare')).toBeNull();
+    expect(screen.queryByTestId('defined-model-row-secondary')).toBeNull();
   });
 
   it('walks the list with the arrows, closes on Escape and returns focus to Assign', async () => {

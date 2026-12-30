@@ -113,7 +113,9 @@ export function GolemModelCard({
   const role = routes.find((route) => route.useCase === GOLEM_USE_CASE)?.role ?? null;
   const applied = role === null ? null : (models.find((model) => model.role === role) ?? null);
   const staged = changes.find((change) => changeStableID(change) === `route:${GOLEM_USE_CASE}`);
-  const stagedModel = staged?.kind === 'route' ? staged.modelFacts : null;
+  const affected =
+    staged ?? changes.find((change) => change.kind === 'route' && change.changeRole === role);
+  const stagedModel = affected?.kind === 'route' ? affected.modelFacts : null;
   /** The agent route's raw staged change, as one string: the editor's identity. */
   const stagedKey = JSON.stringify(
     draft.changes.find((change) => changeStableID(change) === `route:${GOLEM_USE_CASE}`) ?? null
@@ -149,8 +151,8 @@ export function GolemModelCard({
             model.provider === stagedModel.provider && model.modelName === stagedModel.model
         );
   const answers =
-    staged?.kind === 'route'
-      ? stagedAnswersOf(base, changes, staged)
+    affected?.kind === 'route'
+      ? stagedAnswersOf(base, changes, affected)
       : applied && answersAfter(base, changes, applied);
   const short = answers && floorShortfalls(answers, [GOLEM_USE_CASE]);
   const target =

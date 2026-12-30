@@ -362,7 +362,9 @@ func confirmationSets(before, after *config.Config, plans []routePlan, asked map
 		if sets[plan.selector] == nil {
 			sets[plan.selector] = map[string]bool{}
 		}
-		if plan.action != routeOverride {
+		// An explicit override can also bind the use case to a different
+		// role. Its old chain cannot attribute that move to the new selector.
+		if plan.action != routeOverride || before.Defaults[plan.change.UseCase] != plan.role {
 			moved[plan.change.UseCase] = plan.selector
 		}
 		if plan.action == routeRetarget {

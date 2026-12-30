@@ -32,18 +32,16 @@ import {
   changeStableID,
   exposureAfter,
   answersAfter,
-  answersOf,
+  roleUsers,
   stagedAnswersOf,
   type CapabilityAnswers,
   type FloorShortfall,
   floorShortfalls,
-  governedUseCasesOf,
   leavingRoutes,
   losesCapabilityList,
   meetsUseCaseFloor,
   USE_CASE_FLOORS,
   overridesSelector,
-  draftProbe,
   sameModelFacts,
   shortfallLine,
   withReach,
@@ -55,7 +53,6 @@ import {
   type ReachGroup,
   type RouteReachEntry,
   type RowMarkers,
-  routedOnto,
 } from '../../types/golemConfig';
 import { orderModelsForDisplay } from '../../utils/golemModelOrder';
 import { listUseCases } from '../../utils/listUseCases';
@@ -66,7 +63,7 @@ import { Cell, HeadRow, Staged, Was, type Column } from './Cell';
 import styles from './GolemConfig.module.css';
 import { RouteEditor } from './RouteEditor';
 import { GOLEM_USE_CASE, missingSource } from './golemModel';
-import { roleChain, routeRowKey, routeUseCases } from './routingRows';
+import { projectedRoleModels, roleChain, routeRowKey, routeUseCases } from './routingRows';
 import { StatusText, type StatusTone } from './StatusText';
 import { useRemeasuredRows } from './useRemeasuredRows';
 
@@ -250,7 +247,7 @@ function reachSentence(
         caps === '' ? '' : `it will ${caps}`,
         thinkClause(delta.think, 'its ') ?? '',
       ].filter((part) => part !== '');
-      return `${lead}${parts.join(', and ')}.`;
+      return parts.length ? `${lead}${parts.join(', and ')}.` : `${lead}its model changes.`;
     }
   }
 }
@@ -472,8 +469,17 @@ export function RoutingCard({
   const byUseCase = new Map(routes.map((route) => [route.useCase, route.role]));
   // Grouped by provider in the providers card's own order, then role-alpha —
   // the one reading order every model list on this surface shares.
+  const users = roleUsers({ routes, models }, changes);
+  const sharedChanges = changes.filter(
+    (change): change is RouteChange => change.kind === 'route' && !!change.changeRole
+  );
+  const projectedModels = projectedRoleModels(models, sharedChanges);
   const unrouted = orderModelsForDisplay(
-    models.filter((model) => model.routedUseCases.length === 0),
+    models.filter(
+      (model) =>
+        users.get(model.role)?.length === 0 &&
+        !models.some((other) => other.fallbacks?.includes(model.role))
+    ),
     providers
   );
   const sourceReplaced = draft.source.kind !== 'applied';
@@ -512,6 +518,7 @@ export function RoutingCard({
       const change = stagedFor(stagedUseCase);
       if (
         change?.kind === 'route' &&
+        !change.role &&
         change.modelFacts.provider === applied.provider &&
         change.modelFacts.model === applied.modelName
       )
@@ -537,14 +544,10 @@ export function RoutingCard({
   const assignOptions = (model: ModelProjection): AssignOption[] =>
     routeUseCases(routes).map((useCase) => {
       if (open.has(useCase)) return { useCase, reason: 'editor open' };
-      const probe = draftProbe(base, draft.changes, useCase, model);
-      const short = withReach(
-        floorShortfalls(answersOf(probe), governedUseCasesOf(base, draft, probe)),
-        base,
-        probe.modelFacts,
-        [useCase, ...routedOnto(draft.changes, probe.modelFacts)]
-      );
-      return { useCase, reason: shortfallLine(short) };
+      return {
+        useCase,
+        reason: shortfallLine(floorShortfalls(answersAfter(base, draft.changes, model), [useCase])),
+      };
     });
 
   /** Choosing a use case opens ITS editor on this model — the Edit path, seeded. */
@@ -607,7 +610,8 @@ export function RoutingCard({
   const renderRoute = (useCase: string, index: number) => {
     const role = byUseCase.get(useCase) ?? null;
     const applied = role === null ? null : (byRole.get(role) ?? null);
-    const staged = stagedFor(useCase);
+    const own = stagedFor(useCase);
+    const staged = own ?? sharedChanges.find((change) => change.changeRole === role);
     const governing = staged === undefined ? governingChange(useCase, applied) : undefined;
     const view: RouteView | null =
       staged?.kind === 'route'
@@ -658,14 +662,20 @@ export function RoutingCard({
         staged.modelFacts.provider !== applied.provider ||
         staged.modelFacts.model !== applied.modelName);
     const leaving = applied === null ? undefined : leavingRoutes(base, stagedByUseCase, applied);
-    const shared = paintsAnotherModel
-      ? []
-      : (applied?.routedUseCases ?? []).filter(
-          (other) =>
-            other !== useCase &&
-            leaving?.has(other) !== true &&
-            stagedFor(other)?.kind !== 'route-unassign'
-        );
+    const shownUsers =
+      staged?.kind === 'route'
+        ? (staged.role ?? staged.changeRole ?? (staged.newRole ? null : role))
+        : role;
+    const shared =
+      !shownUsers ||
+      (paintsAnotherModel && staged?.kind === 'route' && !staged.role && !staged.changeRole)
+        ? []
+        : (users.get(shownUsers) ?? []).filter(
+            (other) =>
+              other !== useCase &&
+              (shownUsers !== role || leaving?.has(other) !== true) &&
+              stagedFor(other)?.kind !== 'route-unassign'
+          );
     /**
      * [W6] The coupling fact stays wherever the reach sentence does not
      * already name it: an edited row's sentence names the same-model and
@@ -725,33 +735,22 @@ export function RoutingCard({
     /**
      * #344: the role this row runs through, beneath its use case, so a
      * role that shares a use case's name no longer reads as a
-     * contradiction with Defined models. Only while Apply keeps it: a
-     * staged route change that is not an override (the backend's full
-     * `sameModelFacts` tuple, not just provider and model) is a retarget
-     * that keeps the name or a fork that mints `<useCase>-m`, and the
-     * projection carries no fallback references to tell the two apart. A
-     * row with no model already names its role in the model cell.
-     * ponytail: the applied name only — #353 makes the role a staged
-     * value of its own.
+     * contradiction with Unused roles. Explicit plans know the destination
+     * role before Apply. A legacy automatic fork can still mint a name.
      */
-    const keepsRole =
-      staged?.kind !== 'route' || (applied !== null && sameModelFacts(applied, staged.modelFacts));
-    const shownRole = view !== null && keepsRole ? role : null;
-    // [#490] The chain the route will run: a staged retarget or fork keeps the
-    // applied role's fallbacks under its new model, even before the role
-    // it lands on has a name.
+    const action = staged?.kind === 'route' ? staged : undefined;
+    const targetRole = action?.role ?? action?.newRole ?? action?.changeRole;
+    const keepsRole = !action || (applied !== null && sameModelFacts(applied, action.modelFacts));
+    const shownRole = view === null ? null : (targetRole ?? (keepsRole ? role : null));
+    const chainRole = action?.forkFrom ?? (action?.newRole ? null : (targetRole ?? role));
     const chain =
-      view === null || role === null
+      view === null
         ? null
-        : roleChain(
-            role,
-            models,
-            staged?.kind === 'route'
-              ? { provider: staged.modelFacts.provider, model: staged.modelFacts.model }
-              : undefined
-          );
-    // A retarget can remove the evidence that verified a primary or fallback
-    // without changing any of its ticks. Apply refuses only new shortfalls.
+        : chainRole === null
+          ? action?.newRole
+            ? []
+            : null
+          : roleChain(chainRole, projectedModels, action?.modelFacts);
     const lostList = (): LostListShortfall | undefined => {
       if (!view || !applied || stagedByUseCase.size === 0 || !USE_CASE_FLOORS.has(useCase)) return;
       let unknown: LostListShortfall | undefined;
@@ -773,7 +772,8 @@ export function RoutingCard({
     };
     const target =
       staged?.kind === 'route'
-        ? models.find((model) => sameModelFacts(model, staged.modelFacts))
+        ? (byRole.get(staged.role ?? '') ??
+          models.find((model) => sameModelFacts(model, staged.modelFacts)))
         : (applied ?? undefined);
     const asserted =
       (staged?.kind === 'route' ? staged : governing?.change)?.assertCapabilities !== undefined;
@@ -813,7 +813,15 @@ export function RoutingCard({
           {expanded && <span className={styles.editingTag}>editing</span>}
           {shownRole !== null && (
             <small className={styles.roleLine} data-testid="route-role">
-              <b>role</b> {shownRole}
+              <b>role</b>{' '}
+              {shownRole !== role ? (
+                <>
+                  <Staged value={shownRole} />
+                  {role && <Was value={role} />}
+                </>
+              ) : (
+                shownRole
+              )}
             </small>
           )}
           {/* [#490] The effective chain, read-only, each role once. */}
@@ -974,7 +982,7 @@ export function RoutingCard({
                 models={models}
                 base={base}
                 draft={draft}
-                staged={staged}
+                staged={own}
                 preselect={preselect.get(useCase)}
                 queryRequest={queries.get(useCase)}
                 stageBlocked={useCase === GOLEM_USE_CASE ? agentStageBlocked : ''}
@@ -1088,10 +1096,11 @@ export function RoutingCard({
         {unrouted.length > 0 && (
           <>
             <h4 id="golem-config-defined-models" className={styles.subgroup}>
-              Defined models
+              Unused roles
             </h4>
             <p className={styles.empty}>
-              Defined in the file but not routed to any use case — directly or through a fallback.
+              A role names a model, its capabilities and fallbacks. These roles have no routes or
+              fallback references.
             </p>
             <div
               ref={definedTableRef}
@@ -1137,6 +1146,9 @@ export function RoutingCard({
                         form says which this is, the way TYPE / THINK label their cells. */}
                     <Cell label="Role" className={styles.identifier}>
                       {model.role}
+                      {model.description && (
+                        <small className={styles.roleLine}>{model.description}</small>
+                      )}
                     </Cell>
                     <Cell className={styles.providerCell}>{model.provider}</Cell>
                     <Cell className={styles.modelCell}>{model.modelName}</Cell>

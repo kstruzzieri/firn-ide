@@ -765,7 +765,7 @@ describe('GolemConfigWorkspace', () => {
     expect(within(row).queryByText('Incompatible')).not.toBeInTheDocument();
   });
 
-  it('lists defined models that no use case routes to', async () => {
+  it('lists unused roles that no use case routes to', async () => {
     resolve({
       ...readyProjection,
       models: [
@@ -783,7 +783,7 @@ describe('GolemConfigWorkspace', () => {
 
     const row = await screen.findByTestId('defined-model-row-spare');
     expect(within(row).getByText('nomic-embed')).toBeInTheDocument();
-    expect(screen.getByText('Defined models')).toBeInTheDocument();
+    expect(screen.getByText('Unused roles')).toBeInTheDocument();
     expect(screen.queryByTestId('defined-model-row-agent-m')).not.toBeInTheDocument();
   });
 

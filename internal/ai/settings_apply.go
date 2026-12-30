@@ -424,6 +424,9 @@ type Change struct {
 	Kind            string           `json:"kind"`
 	UseCase         string           `json:"useCase,omitempty"`
 	Role            string           `json:"role,omitempty"`
+	NewRole         string           `json:"newRole,omitempty"`
+	ForkFrom        string           `json:"forkFrom,omitempty"`
+	ChangeRole      string           `json:"changeRole,omitempty"`
 	Name            string           `json:"name,omitempty"`
 	Endpoint        *string          `json:"endpoint,omitempty"`
 	APIFormat       *string          `json:"apiFormat,omitempty"`
@@ -445,13 +448,32 @@ type Change struct {
 
 func (c *Change) UnmarshalJSON(data []byte) error {
 	var probe struct {
-		Kind string `json:"kind"`
+		Role json.RawMessage `json:"role"`
+		Kind string          `json:"kind"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return err
 	}
 	switch probe.Kind {
 	case changeKindRoute:
+		if probe.Role != nil {
+			var bind struct {
+				Kind                   string              `json:"kind"`
+				UseCase                string              `json:"useCase"`
+				Role                   string              `json:"role"`
+				ConfirmUnknown         optionalTrue        `json:"confirmUnknown"`
+				ConfirmUnknownUseCases optionalStringSlice `json:"confirmUnknownUseCases"`
+			}
+			if err := strictUnmarshal(data, &bind); err != nil {
+				return err
+			}
+			if !validRequestIdentifier(bind.Role) {
+				return errApplyInvalidField
+			}
+			*c = Change{Kind: bind.Kind, UseCase: bind.UseCase, Role: bind.Role,
+				ConfirmUnknown: bind.ConfirmUnknown.Value, ConfirmUnknownUseCases: bind.ConfirmUnknownUseCases.slice()}
+			return nil
+		}
 		return c.unmarshalRoute(data)
 	case changeKindRouteUnassign:
 		var wire struct {
@@ -528,6 +550,9 @@ func (c *Change) unmarshalRoute(data []byte) error {
 	var wire struct {
 		Kind                   string              `json:"kind"`
 		UseCase                string              `json:"useCase"`
+		NewRole                optionalString      `json:"newRole"`
+		ForkFrom               optionalString      `json:"forkFrom"`
+		ChangeRole             optionalString      `json:"changeRole"`
 		ModelFacts             *ModelFacts         `json:"modelFacts"`
 		CapabilityFacts        *CapabilityFacts    `json:"capabilityFacts"`
 		ExposedCaps            []string            `json:"exposedCaps"`
@@ -540,6 +565,11 @@ func (c *Change) unmarshalRoute(data []byte) error {
 	if err := strictUnmarshal(data, &wire); err != nil {
 		return err
 	}
+	for _, name := range []optionalString{wire.NewRole, wire.ForkFrom, wire.ChangeRole} {
+		if name.Set && !validRequestIdentifier(name.Value) {
+			return errApplyInvalidField
+		}
+	}
 	// Every member above without a `?` in §5.6 is required. A nil here is
 	// either an absent key or an explicit null; both are contract breaks.
 	if wire.ModelFacts == nil || wire.CapabilityFacts == nil || wire.ExposedCaps == nil ||
@@ -548,6 +578,7 @@ func (c *Change) unmarshalRoute(data []byte) error {
 	}
 	*c = Change{
 		Kind: wire.Kind, UseCase: wire.UseCase,
+		NewRole: wire.NewRole.Value, ForkFrom: wire.ForkFrom.Value, ChangeRole: wire.ChangeRole.Value,
 		ModelFacts: wire.ModelFacts, CapabilityFacts: wire.CapabilityFacts,
 		ExposedCaps: wire.ExposedCaps, AssertCapabilities: wire.AssertCapabilities.slice(),
 		ThinkMode:              *wire.ThinkMode,
@@ -1006,6 +1037,7 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	}
 
 	identities := map[string]bool{}
+	newRoles := map[string]bool{}
 	keySets := map[string]bool{}
 	removedProviders := map[string]bool{}
 	keyedProviders := map[string]bool{}
@@ -1014,6 +1046,12 @@ func validateSettingsApplyRequest(req SettingsApplyRequest, mode applyMode) erro
 	for _, change := range req.Changes {
 		if err := validateChange(change); err != nil {
 			return err
+		}
+		if change.NewRole != "" {
+			if newRoles[change.NewRole] {
+				return errApplyInvalidField
+			}
+			newRoles[change.NewRole] = true
 		}
 		id := changeStableID(change)
 		if identities[id] {
@@ -1164,6 +1202,23 @@ func validateChange(change Change) error {
 }
 
 func validateRouteChange(change Change) error {
+	for _, name := range []string{change.Role, change.NewRole, change.ForkFrom, change.ChangeRole} {
+		if name != "" && (!validRequestIdentifier(name) || strings.TrimSpace(name) == "") {
+			return errApplyInvalidField
+		}
+	}
+	if change.Role != "" {
+		if !validRequestIdentifier(change.UseCase) || change.NewRole != "" || change.ForkFrom != "" || change.ChangeRole != "" ||
+			change.ModelFacts != nil || change.CapabilityFacts != nil || change.ExposedCaps != nil || change.AssertCapabilities != nil ||
+			change.ThinkMode != "" || change.ConfirmDrops != nil || change.ConfirmUnknown != (change.ConfirmUnknownUseCases != nil) ||
+			(change.ConfirmUnknown && !sortedUniqueIdentifiers(change.ConfirmUnknownUseCases)) {
+			return errApplyInvalidField
+		}
+		return nil
+	}
+	if (change.ForkFrom != "" && change.NewRole == "") || (change.ChangeRole != "" && change.NewRole != "") {
+		return errApplyInvalidField
+	}
 	if !validRequestIdentifier(change.UseCase) || !applyThinkModes[change.ThinkMode] {
 		return errApplyInvalidField
 	}
@@ -1646,7 +1701,7 @@ func blankSourceDocument(req SettingsApplyRequest) (*config.Document, map[string
 			break
 		}
 	}
-	if agentRoute == nil {
+	if agentRoute == nil || agentRoute.ModelFacts == nil || agentRoute.ForkFrom != "" || agentRoute.ChangeRole != "" {
 		return nil, nil, blockingDiagnostics(Diagnostic{Code: codeAgentRoleMissing})
 	}
 	facts := *agentRoute.ModelFacts
@@ -1662,6 +1717,9 @@ func blankSourceDocument(req SettingsApplyRequest) (*config.Document, map[string
 		})
 	}
 	role, ok := generateRoleName(useCaseAgent, nil)
+	if agentRoute.NewRole != "" {
+		role = agentRoute.NewRole
+	}
 	if !ok {
 		return nil, nil, blockingDiagnostics(Diagnostic{Code: codeInvalidArgument})
 	}
@@ -1701,20 +1759,22 @@ const (
 	// routeFork: the current role also serves someone else, so the complete
 	// authored role is forked and only this use case moves.
 	routeFork
-	// routeRetarget: the current role serves this use case alone.
+	// routeRetarget: private by default, or explicitly chosen for all users.
 	routeRetarget
 	// routeOverride: same model — a selector-wide capability/think edit that
 	// must NOT go through SetRoleModel (whose replace semantics would clear
 	// the omitted ThinkTags and Slots).
 	routeOverride
+	// routeBind changes only the default. The role remains authored as-is.
+	routeBind
 )
 
 type routePlan struct {
 	change   Change
 	selector modelSelector
 	action   routeAction
-	role     string // the role the use case resolves to today ("" when unbound)
-	newRole  string // the generated role for create/fork
+	role     string // existing bind target, fork source or role being changed
+	newRole  string // chosen or generated name for create/fork
 	drops    []string
 }
 
@@ -1735,14 +1795,40 @@ func planRouteChanges(base *config.Config, changes []Change, consumed map[string
 	plans := make([]routePlan, 0, len(routes))
 	var drops []ChangeDropSet
 	for _, change := range routes {
+		if change.Role != "" {
+			target, exists := base.Models[change.Role]
+			if !exists {
+				return nil, blockingDiagnostics(Diagnostic{Code: codeRoleNotFound, SubjectKind: "role", SubjectName: change.Role})
+			}
+			plans = append(plans, routePlan{change: change, action: routeBind, role: change.Role,
+				selector: modelSelector{provider: target.Provider, model: target.Name}})
+			continue
+		}
 		facts := *change.ModelFacts
 		plan := routePlan{
 			change:   change,
 			selector: modelSelector{provider: facts.Provider, model: facts.Model},
 		}
 		role, bound := base.Defaults[change.UseCase]
+		if change.ForkFrom != "" {
+			role = change.ForkFrom
+		}
+		if change.ChangeRole != "" {
+			role = change.ChangeRole
+		}
 		current, exists := base.Models[role]
 		switch {
+		case !exists && (change.ForkFrom != "" || change.ChangeRole != ""):
+			return nil, blockingDiagnostics(Diagnostic{Code: codeRoleNotFound, SubjectKind: "role", SubjectName: role})
+		case change.ForkFrom != "":
+			plan.action, plan.role = routeFork, role
+		case change.NewRole != "":
+			plan.action = routeCreate
+		case change.ChangeRole != "":
+			plan.action, plan.role = routeRetarget, role
+			if sameModelFacts(current, facts) {
+				plan.action = routeOverride
+			}
 		case !bound || !exists:
 			plan.action = routeCreate
 		case sameModelFacts(current, facts):
@@ -1756,8 +1842,11 @@ func planRouteChanges(base *config.Config, changes []Change, consumed map[string
 			plan.drops = roleDropSet(current)
 		}
 		if plan.action == routeCreate || plan.action == routeFork {
-			name, ok := generateRoleName(change.UseCase, taken)
-			if !ok {
+			name := change.NewRole
+			if name == "" {
+				name, _ = generateRoleName(change.UseCase, taken)
+			}
+			if name == "" || taken[name] {
 				return nil, blockingDiagnostics(Diagnostic{
 					Code: codeInvalidArgument, SubjectKind: "use_case", SubjectName: change.UseCase,
 				})
@@ -1777,6 +1866,18 @@ func planRouteChanges(base *config.Config, changes []Change, consumed map[string
 			})
 		}
 		plans = append(plans, plan)
+	}
+	// A bind must see the exact model it previewed. Two edits cannot
+	// independently replace the same role or copy a moving source.
+	for i, plan := range plans {
+		if plan.action != routeRetarget {
+			continue
+		}
+		for j, other := range plans {
+			if i != j && other.role == plan.role {
+				return nil, blockingDiagnostics(Diagnostic{Code: codeSelectorConflict, SubjectKind: "role", SubjectName: plan.role})
+			}
+		}
 	}
 	if len(drops) > 0 {
 		return nil, &SettingsApplyResult{Status: "drop_confirmation_required", Drops: drops}
@@ -1825,6 +1926,9 @@ func verifyRouteConfirmations(gates *applyGates, plans []routePlan) *SettingsApp
 func verifySelectorGroups(plans []routePlan) *SettingsApplyResult {
 	first := map[modelSelector]Change{}
 	for _, plan := range plans {
+		if plan.action == routeBind {
+			continue
+		}
 		other, seen := first[plan.selector]
 		if !seen {
 			first[plan.selector] = plan.change
@@ -2207,6 +2311,14 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 	overrides := make([]routePlan, 0, len(plans))
 	overridden := map[modelSelector]bool{}
 	for _, plan := range plans {
+		if plan.action == routeBind || (plan.change.ChangeRole != "" && doc.Config().Defaults[plan.change.UseCase] != plan.role) {
+			if err := doc.BindUseCase(plan.change.UseCase, plan.role); err != nil {
+				return actionDiagnostics(err)
+			}
+			if plan.action == routeBind {
+				continue
+			}
+		}
 		facts := roleFacts(plan.change)
 		cfg := doc.Config()
 		opts, err := roleOptions(cfg, plan, gates)

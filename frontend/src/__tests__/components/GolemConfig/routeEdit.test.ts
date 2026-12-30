@@ -2,6 +2,8 @@ import {
   abilitiesLine,
   assertedOf,
   declaredWindow,
+  generateRoleName,
+  fallbackPreview,
   editReachOf,
   noteOf,
   pendingOf,
@@ -465,4 +467,16 @@ describe('card helpers', () => {
     ).toBe('G');
     expect(noteOf([])).toBeUndefined();
   });
+});
+
+it('deduplicates without splitting a UTF-8 character', () => {
+  const use = 'é'.repeat(127) + 'a';
+  expect(generateRoleName(use, new Set(['é'.repeat(127) + '-m']))).toBe('é'.repeat(126) + '-m-2');
+});
+it('distinguishes cycles, missing roles, and incompatible fallback kinds', () => {
+  const first = model({ role: 'a', fallbacks: ['b'] });
+  const last = model({ role: 'b', fallbacks: ['a'] });
+  expect(fallbackPreview(first, [first, last], 'dense').error).toMatch(/cycle/);
+  expect(fallbackPreview(first, [first], 'dense').error).toMatch(/Unknown/);
+  expect(fallbackPreview(first, [first, last], 'embedding').error).toMatch(/Incompatible/);
 });

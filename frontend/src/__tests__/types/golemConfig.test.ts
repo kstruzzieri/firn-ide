@@ -538,8 +538,29 @@ const emptyBase: DraftBaseProjection = { routes: [], models: [] };
 const stage = (changes: readonly Change[], vault: KeyVault = vaultOf()): Draft =>
   changes.reduce((draft, change) => stageChange(draft, change, vault), cleanDraft(REVISION_A));
 
-const selectorFields = (change: Change) => {
-  if (change.kind !== 'route') throw new Error('expected a route change');
+it.each(['before', 'after'])(
+  'uses a sibling assertion staged %s a role bind for the agent floor',
+  (order) => {
+    const owner = modelRow({ capabilityOverride: ['chat', 'stream'] });
+    const judge = modelRow({ role: 'judge', routedUseCases: [] });
+    const base = { models: [owner, judge], routes: [{ useCase: 'chat', role: owner.role }] };
+    const wide: CapabilityName[] = ['chat', 'stream', 'tool_call'];
+    const override = routeChange({ exposedCaps: wide, assertCapabilities: wide });
+    const bind = { ...probeRouteChange('agent', judge), role: judge.role };
+    const draft = stage(order === 'before' ? [override, bind] : [bind, override]);
+    const { changes } = projectDraft(base, draft);
+    const agent = stagedRoutes(changes).get('agent')!;
+    expect(agent.assertCapabilities).toBeUndefined();
+    expect(agent.capabilityFacts.caps).toEqual(wide);
+    expect(stagedAnswersOf(base, changes, agent).caps).toEqual(wide);
+    // Withdrawing the sibling must also withdraw its assertion.
+    expect(stagedAnswersOf(base, [agent], agent).caps).toEqual(['chat', 'stream']);
+  }
+);
+
+const selectorFields = (change: ReturnType<typeof buildApplyRequest>['changes'][number]) => {
+  if (change.kind !== 'route' || !('modelFacts' in change))
+    throw new Error('expected a route change');
   return {
     exposedCaps: change.exposedCaps,
     capabilityFacts: change.capabilityFacts,
@@ -4038,4 +4059,34 @@ describe('model listing wire contract', () => {
     ])
       expect(() => page(bad)).toThrow(GolemContractError);
   });
+});
+
+it('projects shared retargets onto direct and fallback users and asks about floorless routes', () => {
+  const base = {
+    routes: [
+      { useCase: 'chat', role: 'fast' },
+      { useCase: 'agent', role: 'fast' },
+      { useCase: 'completion', role: 'parent' },
+    ],
+    models: [
+      modelRow({ role: 'fast', routedUseCases: ['agent', 'chat', 'completion'] }),
+      modelRow({
+        role: 'parent',
+        modelName: 'parent',
+        fallbacks: ['fast'],
+        routedUseCases: ['completion'],
+      }),
+    ],
+  };
+  const change = routeChange({
+    changeRole: 'fast',
+    modelFacts: { provider: 'hosted', model: 'new', type: 'dense' },
+    confirmUnknown: true,
+  });
+  const projection = projectDraft(base, stage([change]));
+  expect(projection.routeReach.get('agent')?.reach).toBe('same-model');
+  expect(projection.routeReach.get('completion')?.reach).toBe('fallback');
+  expect(projection.confirmUseCases.get('chat')).toEqual(['completion']);
+  expect(projection.governedUseCases.get('chat')).toContain('agent');
+  expect(effectiveRoutes(base, [change]).get('agent')?.model).toBe('new');
 });

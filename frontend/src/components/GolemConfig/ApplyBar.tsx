@@ -44,7 +44,7 @@ export interface EditorFocusRequest {
  * applied document to diff against, so it names the row honestly; a provider
  * update names every field it carries.
  */
-export function changeChipLabel(change: Change): string {
+function changeChipLabel(change: Change): string {
   switch (change.kind) {
     case 'route':
       return `${change.useCase} · route`;
@@ -125,7 +125,10 @@ function reachDeltaLine(group: ReachGroup): ReactNode {
   const capsLine = () => `capabilities ${group.staged.exposedCaps.join(', ')}`;
   const thinkLine = () =>
     group.staged.thinkMode === '' ? '' : ` · Think ${group.staged.thinkMode}`;
-  if (!group.selectorHadRoles)
+  const bindings = group.edited.flatMap((edit) =>
+    edit.role ? [`${edit.useCase} → ${edit.role}`] : []
+  );
+  if (!group.selectorHadRoles && !bindings.length)
     return `routes ${listUseCases(group.joins)} · ${capsLine()}${thinkLine()}`;
   const thinkPart = (mode: string) => (
     <>
@@ -142,6 +145,7 @@ function reachDeltaLine(group: ReachGroup): ReactNode {
     ...group.removedCaps.map((cap) => pill('−', cap)),
   ];
   const parts = [
+    ...bindings,
     // One pill per changed capability, as the row prints them; `·` means "next part" only.
     pills.length > 0 ? (
       <>
