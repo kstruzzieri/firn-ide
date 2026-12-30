@@ -83,7 +83,10 @@ func TestRolePickerWrites(t *testing.T) {
 				t.Errorf("reopen(%s) changed fast", kind)
 			}
 			if kind == "automatic" || kind == "fork" {
-				if target["description"] != nil || target["options"] != nil || !reflect.DeepEqual(target["fallbacks"], []any{"small"}) {
+				// Absent, not null: a JSON null reads back as nil too.
+				_, hasDescription := target["description"]
+				_, hasOptions := target["options"]
+				if hasDescription || hasOptions || !reflect.DeepEqual(target["fallbacks"], []any{"small"}) {
 					t.Errorf("reopen(%s) = %v, want only the source fallbacks", kind, target)
 				}
 			} else if kind == "create" {

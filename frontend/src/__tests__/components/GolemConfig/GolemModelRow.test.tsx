@@ -1293,7 +1293,7 @@ describe('Shared configuration', () => {
   });
 
   it.each(['', 'Tool routing'])(
-    "writes the picker's document with Note %j through the route editor and Apply",
+    "sends the picker's fork with Note %j through the route editor to Apply",
     async (note) => {
       const reload = hybrid();
       await mount(reload);

@@ -2382,7 +2382,8 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 				return actionDiagnostics(err)
 			}
 		case routeFork:
-			// Only fallbacks inherit. An empty description clears the source note.
+			// The fork keeps the source's fallbacks and replaces its note and
+			// sampling options. An empty description clears the source note.
 			opts.Description = &plan.change.Note
 			opts.Options = plan.forkOptions
 			if err := doc.ForkRoleModel(plan.role, plan.newRole, facts, config.ForkRoleModelOpts{

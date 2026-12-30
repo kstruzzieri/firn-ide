@@ -85,6 +85,7 @@ import {
   overridesSelector,
   probeRouteChange,
   editReachFor,
+  effectiveRoutes,
   retargetOf,
   sameCaps,
   sameModelFacts,
@@ -517,6 +518,13 @@ export function RouteEditor({
   /** Siblings the backend forks away from, rather than changing under them. */
   const sharedRole = (current?.routedUseCases ?? []).filter((other) => other !== useCase);
   /**
+   * The draft minus this route's own staging: Done replaces that identity
+   * (`stageChange`), so nothing below may read it as a sibling.
+   */
+  const others = draft.changes.filter(
+    (change) => !(change.kind === 'route' && change.useCase === useCase)
+  );
+  /**
    * The routes ASSIGNED to this model beside the edited one, read from the
    * applied routes like "used by". The fork notice's "run on" and "keep" are
    * claims about assignment, so it never reads the fallback-inclusive
@@ -524,20 +532,22 @@ export function RouteEditor({
    * backend's fork test for the Think pre-check): a route that only falls
    * back to the model keeps its chain either way — nothing on its row
    * changes; a change landing on its chain is what the reach sentence
-   * reports. Staged departures and unassigns are not filtered out here, as
-   * the row marker does (a follow-up candidate).
+   * reports. Only a sibling the rest of the draft leaves on the model keeps
+   * it (`effectiveRoutes`): not one it routes elsewhere or unassigns, nor any
+   * of them once it changes the shared role itself.
    */
+  const routesAfter = effectiveRoutes(base, others);
   const assignedSiblings =
     current === null
       ? []
-      : usedByOf(base.routes, [current.role]).filter((other) => other !== useCase);
-  /**
-   * The draft minus this route's own staging: Done replaces that identity
-   * (`stageChange`), so nothing below may read it as a sibling.
-   */
-  const others = draft.changes.filter(
-    (change) => !(change.kind === 'route' && change.useCase === useCase)
-  );
+      : usedByOf(base.routes, [current.role]).filter((other) => {
+          const after = routesAfter.get(other);
+          return (
+            other !== useCase &&
+            after?.provider === current.provider &&
+            after?.model === current.modelName
+          );
+        });
   const prior = staged?.kind === 'route' ? staged : undefined;
   const taken = new Set([
     ...authored.map((m) => m.role),
@@ -1593,9 +1603,51 @@ export function RouteEditor({
     roleDirty ||
     (copy && forkNote !== priorNote) ||
     (creating && newName !== (prior?.newRole ?? suggestedName));
+  // A staged change that names no role (the Golem picker's) is a fork exactly
+  // when Apply makes it one (`planRouteChanges`): another model for a role the
+  // applied document shares or lists as a fallback. Apply names the new role
+  // as `generateRoleName` does here.
+  const automaticFork =
+    prior !== undefined &&
+    !!legacy &&
+    current !== null &&
+    !sameModelFacts(current, prior.modelFacts) &&
+    (sharedRole.length > 0 || isFallbackTarget(base, current.role));
   // Reopening a staged decision must leave the scope editable without
   // holding Apply or offering Done until something actually changes.
-  const stagedScope = sharedEdit && !!(prior?.forkFrom || prior?.changeRole);
+  const stagedScope = sharedEdit && !!(prior?.forkFrom || prior?.changeRole || automaticFork);
+  // A conflict or transport rejection marks every retained change Needs review,
+  // and Apply stays refused until each is kept, re-staged or discarded. A
+  // reopened editor seeds from that very change, so nothing differs: Done must
+  // still be offered, to keep it (see `keep`).
+  const awaitingReview = staged?.kind === 'route' && draft.needsReview.includes(`route:${useCase}`);
+  /**
+   * Only the new role's name or note differs from this route's staged change.
+   * An editor reopened on that change holds the exposure and Think it opened
+   * with, which a sibling's later staging may have replaced for the model, so
+   * Done must not stage them again: once nothing refuses it, the staged change
+   * takes the name and note where it stands, as `keep` leaves it. Never for a
+   * change awaiting review, which Done stages again in full, nor when the
+   * selected card's facts are no longer the staged ones.
+   */
+  const relabelOnly =
+    prior !== undefined &&
+    !awaitingReview &&
+    naming &&
+    pending.length === 0 &&
+    (defined === null || sameModelFacts(defined, prior.modelFacts)) &&
+    (legacy
+      ? automaticFork && copy && chosen === role
+      : !!prior.newRole && action.forkFrom === prior.forkFrom);
+  // The reach is measured from this editor's own exposure and Think. Done will
+  // not stage them when only the name or note changed, so once a sibling has
+  // replaced them the reach would warn of a change Done no longer makes.
+  const reachShown =
+    relabelOnly &&
+    candidate !== null &&
+    (candidate.thinkMode !== prior.thinkMode || !sameCaps(candidate.exposedCaps, prior.exposedCaps))
+      ? undefined
+      : reach;
   const copyConflict =
     copy && (thinkConflicts.length > 0 || capsConflict !== null || windowConflicts.length > 0);
   const foldOpen = expanded || !!roleError || !!noteError || copyConflict;
@@ -1620,11 +1672,6 @@ export function RouteEditor({
       {roleError}
     </p>
   );
-  // A conflict or transport rejection marks every retained change Needs review,
-  // and Apply stays refused until each is kept, re-staged or discarded. A
-  // reopened editor seeds from that very change, so nothing differs: Done must
-  // still be offered, to keep it (see `keep`).
-  const awaitingReview = staged?.kind === 'route' && draft.needsReview.includes(`route:${useCase}`);
 
   useEffect(() => {
     onUnstagedChange(rowKey, unstaged);
@@ -1634,6 +1681,19 @@ export function RouteEditor({
   useEffect(() => () => onUnstagedChange(rowKey, false), [onUnstagedChange, rowKey]);
 
   const clearRefusal = () => setRefusal('');
+
+  /**
+   * This route's staged change as the draft holds it. The one value answered
+   * again is the drop confirmation: Apply refuses a confirmation when nothing
+   * is dropped any more, and with no drops this editor asks no question that
+   * could correct it.
+   */
+  const retained = (): RouteChange | undefined => {
+    const change = draft.changes.find((c) => changeStableID(c) === `route:${useCase}`);
+    if (change?.kind !== 'route') return undefined;
+    const { confirmDrops, ...answered } = change;
+    return confirmDrops !== undefined && drops.length === 0 ? answered : change;
+  };
 
   const submit = () => {
     if (stageBlocked !== '') {
@@ -1723,6 +1783,23 @@ export function RouteEditor({
       return;
     }
 
+    // Only the new role's name or note changed (`relabelOnly`). Every refusal
+    // above still applies; what differs is what is staged: the change the
+    // draft holds, where it stands, with the new name and note.
+    const kept = relabelOnly ? retained() : undefined;
+    if (kept) {
+      const relabeled: RouteChange = { ...kept, newRole: newName };
+      if (copy && source) relabeled.forkFrom = source.role;
+      if (forkNote) relabeled.note = forkNote;
+      else delete relabeled.note;
+      // The removal just confirmed above, not one confirmed for other fields.
+      if (drops.length > 0) relabeled.confirmDrops = drops;
+      onStage([], [], [relabeled]);
+      setRefusal('');
+      onStaged(`${useCase} role staged: ${newName}`);
+      return;
+    }
+
     onStage(
       [
         {
@@ -1783,19 +1860,14 @@ export function RouteEditor({
   // not rebuild the change from this editor: a model the refreshed catalog no
   // longer matches seeds without its parameters and context window, and an
   // editor opened before a sibling's Done holds stale selector-wide values.
-  // The one value it does answer again is the drop confirmation: Apply refuses
-  // a confirmation when nothing is dropped any more, and with no drops this
-  // editor asks no question that could correct it.
+  // The one value it does answer again is the drop confirmation (`retained`).
   const keep = () => {
     if (stageBlocked !== '') {
       setRefusal(stageBlocked);
       return;
     }
-    const retained = draft.changes.find((change) => changeStableID(change) === `route:${useCase}`);
-    if (retained?.kind === 'route') {
-      const { confirmDrops, ...answered } = retained;
-      onStage([], [], [confirmDrops !== undefined && drops.length === 0 ? answered : retained]);
-    }
+    const change = retained();
+    if (change) onStage([], [], [change]);
     onClose('staged');
   };
 
@@ -2016,7 +2088,7 @@ export function RouteEditor({
         assignedSiblings.length > 0 &&
         !changeShared &&
         !creating) ||
-        reach !== undefined) ? (
+        reachShown !== undefined) ? (
         <div className={styles.disclosure} data-tone="caution">
           {source === current &&
             current !== null &&
@@ -2030,9 +2102,9 @@ export function RouteEditor({
                 {current.modelName}.
               </p>
             )}
-          {reach !== undefined && (
+          {reachShown !== undefined && (
             <p className={styles.disclosureText}>
-              {reachClauses(reach)}.{' '}
+              {reachClauses(reachShown)}.{' '}
               {thinkEveryReach ? (
                 <>
                   The abilities and Think mode above belong to the model, so the change reaches them
