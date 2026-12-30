@@ -644,10 +644,9 @@ export function RoutingCard({
      * The routes this row's APPLIED model also serves after Apply, from
      * the fallback-inclusive `routedUseCases` — "also serves" is true of a
      * fallback route, where RouteEditor's fork notice ("run on") names
-     * the assigned routes only (`usedByOf`). That notice does not drop
-     * staged departures and unassigns as this marker does below (a
-     * follow-up candidate); for any ONE row the two are never on screen
-     * together, since this marker hides while that row is expanded.
+     * the assigned routes only (`usedByOf`). For any ONE row the two are
+     * never on screen together, since this marker hides while that row
+     * is expanded.
      * While a RETARGET is staged the row paints another model and this
      * coupling belongs to the one being replaced, so the marker is
      * suppressed; an override paints the applied model, whose coupling

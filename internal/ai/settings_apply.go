@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -425,6 +426,7 @@ type Change struct {
 	UseCase         string           `json:"useCase,omitempty"`
 	Role            string           `json:"role,omitempty"`
 	NewRole         string           `json:"newRole,omitempty"`
+	Note            string           `json:"note,omitempty"`
 	ForkFrom        string           `json:"forkFrom,omitempty"`
 	ChangeRole      string           `json:"changeRole,omitempty"`
 	Name            string           `json:"name,omitempty"`
@@ -551,6 +553,7 @@ func (c *Change) unmarshalRoute(data []byte) error {
 		Kind                   string              `json:"kind"`
 		UseCase                string              `json:"useCase"`
 		NewRole                optionalString      `json:"newRole"`
+		Note                   optionalString      `json:"note"`
 		ForkFrom               optionalString      `json:"forkFrom"`
 		ChangeRole             optionalString      `json:"changeRole"`
 		ModelFacts             *ModelFacts         `json:"modelFacts"`
@@ -564,6 +567,9 @@ func (c *Change) unmarshalRoute(data []byte) error {
 	}
 	if err := strictUnmarshal(data, &wire); err != nil {
 		return err
+	}
+	if wire.Note.Set && wire.Note.Value == "" {
+		return errApplyInvalidField
 	}
 	for _, name := range []optionalString{wire.NewRole, wire.ForkFrom, wire.ChangeRole} {
 		if name.Set && !validRequestIdentifier(name.Value) {
@@ -579,6 +585,7 @@ func (c *Change) unmarshalRoute(data []byte) error {
 	*c = Change{
 		Kind: wire.Kind, UseCase: wire.UseCase,
 		NewRole: wire.NewRole.Value, ForkFrom: wire.ForkFrom.Value, ChangeRole: wire.ChangeRole.Value,
+		Note:       wire.Note.Value,
 		ModelFacts: wire.ModelFacts, CapabilityFacts: wire.CapabilityFacts,
 		ExposedCaps: wire.ExposedCaps, AssertCapabilities: wire.AssertCapabilities.slice(),
 		ThinkMode:              *wire.ThinkMode,
@@ -1202,6 +1209,9 @@ func validateChange(change Change) error {
 }
 
 func validateRouteChange(change Change) error {
+	if change.Note != "" && (change.ForkFrom == "" || len(change.Note) > maxModelDescriptionLen || sanitizeNote(change.Note) != change.Note) {
+		return errApplyInvalidField
+	}
 	for _, name := range []string{change.Role, change.NewRole, change.ForkFrom, change.ChangeRole} {
 		if name != "" && (!validRequestIdentifier(name) || strings.TrimSpace(name) == "") {
 			return errApplyInvalidField
@@ -1756,8 +1766,8 @@ type routeAction int
 const (
 	// routeCreate: nothing is bound, so a new role is born and then bound.
 	routeCreate routeAction = iota
-	// routeFork: the current role also serves someone else, so the complete
-	// authored role is forked and only this use case moves.
+	// routeFork: only this use case moves. The new role keeps the source
+	// fallbacks and starts with the destination model’s sampling defaults.
 	routeFork
 	// routeRetarget: private by default, or explicitly chosen for all users.
 	routeRetarget
@@ -1770,12 +1780,33 @@ const (
 )
 
 type routePlan struct {
-	change   Change
-	selector modelSelector
-	action   routeAction
-	role     string // existing bind target, fork source or role being changed
-	newRole  string // chosen or generated name for create/fork
-	drops    []string
+	change      Change
+	selector    modelSelector
+	action      routeAction
+	role        string // existing bind target, fork source or role being changed
+	newRole     string // chosen or generated name for create/fork
+	drops       []string
+	forkOptions *config.SamplingOptions
+}
+
+// forkSampling reads the revision the user reviewed, before another staged
+// edit can move a card. Nil would inherit the source, so explicitly clear
+// sampling when no card on the destination supplies defaults.
+func forkSampling(base *config.Config, selector modelSelector) (*config.SamplingOptions, bool) {
+	var options *config.SamplingOptions
+	for _, m := range base.Models {
+		if m.Provider != selector.provider || m.Name != selector.model || m.Options == nil {
+			continue
+		}
+		if options != nil && !reflect.DeepEqual(options, m.Options) {
+			return nil, false
+		}
+		options = m.Options
+	}
+	if options == nil {
+		options = &config.SamplingOptions{}
+	}
+	return options, true
 }
 
 // planRouteChanges classifies every route change against the pre-mutation
@@ -1837,6 +1868,13 @@ func planRouteChanges(base *config.Config, changes []Change, consumed map[string
 			plan.action, plan.role = routeFork, role
 		default:
 			plan.action, plan.role = routeRetarget, role
+		}
+		if plan.action == routeFork {
+			options, consistent := forkSampling(base, plan.selector)
+			if !consistent {
+				return nil, blockingDiagnostics(Diagnostic{Code: codeSelectorConflict, SubjectKind: "model", SubjectName: plan.selector.model})
+			}
+			plan.forkOptions = options
 		}
 		if plan.action == routeFork || plan.action == routeRetarget {
 			plan.drops = roleDropSet(current)
@@ -2344,6 +2382,10 @@ func applyRoutePlans(doc *config.Document, plans []routePlan, gates *applyGates)
 				return actionDiagnostics(err)
 			}
 		case routeFork:
+			// The fork keeps the source's fallbacks and replaces its note and
+			// sampling options. An empty description clears the source note.
+			opts.Description = &plan.change.Note
+			opts.Options = plan.forkOptions
 			if err := doc.ForkRoleModel(plan.role, plan.newRole, facts, config.ForkRoleModelOpts{
 				SetRoleModelOpts: opts, ConfirmDrops: plan.change.ConfirmDrops,
 			}); err != nil {

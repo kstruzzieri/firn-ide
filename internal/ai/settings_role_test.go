@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -81,12 +82,19 @@ func TestRolePickerWrites(t *testing.T) {
 			if kind != "shared" && doc.Models["fast"]["name"] != "alpha" {
 				t.Errorf("reopen(%s) changed fast", kind)
 			}
-			if kind == "create" {
+			if kind == "automatic" || kind == "fork" {
+				// Absent, not null: a JSON null reads back as nil too.
+				_, hasDescription := target["description"]
+				_, hasOptions := target["options"]
+				if hasDescription || hasOptions || !reflect.DeepEqual(target["fallbacks"], []any{"small"}) {
+					t.Errorf("reopen(%s) = %v, want only the source fallbacks", kind, target)
+				}
+			} else if kind == "create" {
 				if target["fallbacks"] != nil || target["description"] != nil {
 					t.Error("new role inherited old fields")
 				}
 			} else if target["description"] != "Original" || !reflect.DeepEqual(target["options"], map[string]any{"temperature": 0.4}) || !reflect.DeepEqual(target["fallbacks"], []any{"small"}) {
-				t.Errorf("reopen(%s) lost copied fields: %v", kind, target)
+				t.Errorf("reopen(%s) lost original fields: %v", kind, target)
 			}
 		})
 	}
@@ -191,5 +199,91 @@ func TestRolePickerRebindWithOverrideRequiresExactAcknowledgement(t *testing.T) 
 	}
 	if caps, ok := writtenCapabilities(t, writtenModels(t, h)["owner"]); !ok || !reflect.DeepEqual(caps, change.ExposedCaps) {
 		t.Errorf("owner capabilities = %v, want %v", caps, change.ExposedCaps)
+	}
+}
+
+func TestRolePickerUnsharedRetargetPreservesIntent(t *testing.T) {
+	body := strings.Replace(pickerProfile, `"chat":"fast"`, `"chat":"small"`, 1)
+	body = strings.Replace(body, `"fallbacks":["fast"]`, `"fallbacks":["small"]`, 1)
+	h := newApplyHarness(t, body)
+	c := routeChange("agent", "local", "new", "chat", "stream", "tool_call")
+	c.ConfirmDrops = []string{"slots"}
+	res, err := h.svc.ApplySettings(h.request(t, c))
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("ApplySettings(retarget) = %+v, %v, want applied", res, err)
+	}
+	cfg, err := config.Load(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cfg.Models["fast"]
+	if cfg.Defaults["agent"] != "fast" || m.Name != "new" || m.Description != "Original" ||
+		m.Options == nil || m.Options.Temperature == nil || *m.Options.Temperature != 0.4 || !reflect.DeepEqual(m.Fallbacks, []string{"small"}) {
+		t.Errorf("reopen(retarget) = %+v, want fast with original note, temperature and fallbacks", m)
+	}
+}
+
+func TestRolePickerRejectsStaleFork(t *testing.T) {
+	h := newApplyHarness(t, pickerProfile)
+	c := routeChange("agent", "local", "same", "chat", "stream", "tool_call")
+	c.ForkFrom, c.NewRole, c.Note = "fast", "mine", "New purpose"
+	c.ConfirmDrops = []string{"slots"}
+	req := h.request(t, c)
+	updated := strings.Replace(pickerProfile, `"description":"Judge"`, `"options":{"temperature":0.9}`, 1)
+	if err := os.WriteFile(h.path, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.svc.ApplySettings(req)
+	if err != nil || result.Status != "conflict" || result.Conflict != "target" || string(h.targetBytes(t)) != updated {
+		t.Fatalf("ApplySettings(stale fork) = %+v, %v, want target conflict without writing", result, err)
+	}
+}
+
+// The fork takes the sampling defaults of the revision the user reviewed. An
+// earlier change in the same request moves the only card that carries them
+// off the destination model before the fork is written.
+func TestRolePickerForkReadsReviewedSamplingDefaults(t *testing.T) {
+	body := strings.Replace(pickerProfile, `"name":"gamma","type":"dense","provider":"local"`,
+		`"name":"gamma","type":"dense","provider":"local","options":{"temperature":0.9}`, 1)
+	if body == pickerProfile {
+		t.Fatal("fixture has no gamma card to tune")
+	}
+	h := newApplyHarness(t, body)
+	retarget := routeChange("analysis", "local", "new", "chat", "stream", "tool_call")
+	fork := routeChange("chat", "local", "gamma", "chat", "stream", "tool_call")
+	fork.ConfirmDrops = []string{"slots"}
+	res, err := h.svc.ApplySettings(h.request(t, retarget, fork))
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("ApplySettings(retarget, fork) = %+v, %v, want applied", res, err)
+	}
+	cfg, err := config.Load(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved := cfg.Models["other"]; moved.Name != "new" {
+		t.Fatalf("other = %+v, want it moved off gamma before the fork", moved)
+	}
+	forked := cfg.Models[cfg.Defaults["chat"]]
+	if forked.Name != "gamma" || forked.Options == nil || forked.Options.Temperature == nil || *forked.Options.Temperature != 0.9 {
+		t.Errorf("fork = %+v, want gamma with the reviewed temperature 0.9", forked)
+	}
+}
+
+func TestRolePickerRejectsConflictingForkDefaults(t *testing.T) {
+	// An inconsistent projection must never choose a winner by map order.
+	var base config.Config
+	if err := json.Unmarshal([]byte(pickerProfile), &base); err != nil {
+		t.Fatal(err)
+	}
+	for role, temp := range map[string]float64{"owner": 0.1, "judge": 0.9} {
+		card := base.Models[role]
+		card.Options = &config.SamplingOptions{Temperature: &temp}
+		base.Models[role] = card
+	}
+	change := routeChange("agent", "local", "same", "chat", "stream", "tool_call")
+	change.ConfirmDrops = []string{"slots"}
+	plans, result := planRouteChanges(&base, []Change{change}, nil, &applyGates{})
+	if len(plans) != 0 || result == nil || len(result.Diagnostics) != 1 || result.Diagnostics[0].Code != codeSelectorConflict {
+		t.Fatalf("planRouteChanges(conflicting sampling) = %v, %+v, want selector conflict without a plan", plans, result)
 	}
 }

@@ -18,6 +18,8 @@ import {
   MAX_DIAGNOSTICS,
   MAX_LISTING_MODELS,
   FORBIDDEN_IDENTIFIER_RUNES,
+  FORBIDDEN_PROSE_RUNES,
+  MAX_MODEL_DESCRIPTION_BYTES,
   MAX_ENDPOINT_BYTES,
   MAX_PROFILE_DESCRIPTION_BYTES,
   MAX_PROJECTION_ENTRIES,
@@ -134,6 +136,7 @@ export interface RouteChange {
   role?: string;
   newRole?: string;
   forkFrom?: string;
+  note?: string;
   changeRole?: string;
   kind: 'route';
   useCase: string;
@@ -500,6 +503,13 @@ function readRequestCapabilityFacts(value: unknown): CapabilityFacts | null {
   return { caps, knownCaps };
 }
 
+export const isRoleNote = (value: unknown): value is string =>
+  isBoundedString(value, MAX_MODEL_DESCRIPTION_BYTES) &&
+  value !== '' &&
+  value.trim() === value &&
+  !FORBIDDEN_PROSE_RUNES.test(value) &&
+  !/[\u2028\u2029]/u.test(value);
+
 function readRouteChange(value: Record<string, unknown>): Change | RoleBinding | null {
   if (hasPresentKey(value, 'role')) {
     if (
@@ -535,6 +545,8 @@ function readRouteChange(value: Record<string, unknown>): Change | RoleBinding |
     if (!isIdentifier(name) || !name.trim()) return null;
     names[key] = name;
   }
+  const note = readOptional(value, 'note', (raw) => (isRoleNote(raw) ? raw : null));
+  if (note === null || (note.present && !names.forkFrom)) return null;
   if ((names.forkFrom && !names.newRole) || (names.changeRole && names.newRole)) return null;
   if (
     !hasOnlyKeys(value, [
@@ -542,6 +554,7 @@ function readRouteChange(value: Record<string, unknown>): Change | RoleBinding |
       'useCase',
       'newRole',
       'forkFrom',
+      'note',
       'changeRole',
       'modelFacts',
       'capabilityFacts',
@@ -591,6 +604,7 @@ function readRouteChange(value: Record<string, unknown>): Change | RoleBinding |
     kind: 'route',
     useCase,
     ...names,
+    ...(note.present ? { note: note.value } : {}),
     modelFacts,
     capabilityFacts,
     exposedCaps,
@@ -2920,6 +2934,7 @@ const coalesceRouteChange = (
   ...(change.role && { role: change.role }),
   ...(change.newRole && { newRole: change.newRole }),
   ...(change.forkFrom && { forkFrom: change.forkFrom }),
+  ...(change.note && { note: change.note }),
   ...(change.changeRole && { changeRole: change.changeRole }),
   modelFacts: change.modelFacts,
   // Selector-scoped (§3.3): byte-identical across the whole group.

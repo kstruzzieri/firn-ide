@@ -331,14 +331,20 @@ const setDelta = (
  * acknowledged` for a tick. In the order Provider, Model (or, for the same
  * model with the same facts, Declares; for two declarations of one model,
  * Context window then Declares), Type, Capabilities, Think mode, then the
- * acknowledgements. Empty
- * exactly when `snapshotOf(now, 'stage')` equals `snapshotOf(was, 'row')`.
+ * acknowledgements. The complete list is empty exactly when the two snapshots
+ * match. For display only, identityShown omits the provider and model already
+ * named by the fork clauses.
  */
-export const pendingOf = (now: Seed, was: Seed, arrival: Seed = was): string[] => {
+export const pendingOf = (
+  now: Seed,
+  was: Seed,
+  arrival: Seed = was,
+  identityShown = false
+): string[] => {
   const a = facetsOf(now, 'stage', arrival);
   const b = facetsOf(was, 'row');
   const pending: string[] = [];
-  if (a.provider !== b.provider)
+  if (!identityShown && a.provider !== b.provider)
     pending.push(`Provider: ${shown(a.provider)} (was ${shown(b.provider)})`);
   // One model on both sides means the same provider AND name: only then can
   // its facts, declaration or type differ on their own. Another provider's
@@ -347,7 +353,7 @@ export const pendingOf = (now: Seed, was: Seed, arrival: Seed = was): string[] =
   // [#506] Two declarations of one model differ in facts only by the window,
   // which is a field of its own: named for it, beside what else they declare.
   const bothDeclared = now.manual !== null && was.manual !== null;
-  if (a.model !== b.model) {
+  if (!identityShown && a.model !== b.model) {
     pending.push(`Model: ${shown(a.model)} (was ${shown(b.model)})`);
   } else if (sameModel && a.facts !== b.facts && !bothDeclared) {
     // The same name, other facts: two list models the picker tells apart, or
@@ -412,7 +418,7 @@ export function roleReason(
   return short.map((s) => (s.unverified ? 'unverified ' + s.cap : 'lacks ' + s.cap)).join(', ');
 }
 
-// A copy retains every fallback role, even when the resolver would skip a
+// A fork retains every fallback role, even when the resolver would skip a
 // repeated provider/model. Validate and describe those roles in one traversal.
 export function fallbackPreview(
   source: ModelProjection,

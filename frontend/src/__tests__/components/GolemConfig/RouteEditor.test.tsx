@@ -4457,6 +4457,72 @@ describe('GolemConfigWorkspace route editing', () => {
     expect(screen.getByText('2 staged changes')).toBeInTheDocument();
   });
 
+  // An editor reopened on its staged change keeps the values it opened with.
+  // A Done that only renames or annotates the new role must not stage them
+  // again, last, over what a sibling staged for the same model since.
+  it.each(['Note', 'New role name'])(
+    "keeps a sibling's staged Think when only a staged fork's %s changes",
+    async (field) => {
+      (ReloadGolemSettings as jest.Mock).mockResolvedValue({
+        busy: false,
+        projection: {
+          ...readyProjection,
+          routes: [
+            { useCase: 'analysis', role: other.role },
+            { useCase: 'chat', role: 'fast' },
+            { useCase: 'summarize', role: 'fast' },
+          ],
+          models: [
+            model({ role: 'fast', routedUseCases: ['chat', 'summarize'] }),
+            model({ ...other, routedUseCases: ['analysis'], removable: false }),
+          ],
+        },
+      });
+      render(<GolemConfigWorkspace onClose={() => {}} />);
+      await openSharedConfiguration();
+      await screen.findByTestId('route-row-chat');
+
+      await openRoute('chat');
+      await pickModel('gpt-5');
+      await stage();
+      await openRoute('chat');
+      await openRoute('analysis');
+      const analysis = screen.getByRole('group', { name: 'Route analysis' });
+      await userEvent.selectOptions(within(analysis).getByLabelText('Think mode'), 'always');
+      await userEvent.click(within(analysis).getByRole('button', { name: 'Done' }));
+      expect(
+        within(screen.getByTestId('route-row-analysis')).getByText('always')
+      ).toBeInTheDocument();
+
+      const chat = screen.getByRole('group', { name: 'Route chat' });
+      await userEvent.click(within(chat).getByRole('button', { name: 'Change…' }));
+      await userEvent.type(within(chat).getByLabelText(field), 'x');
+      // Done will not stage this editor's Think, so it must not warn that it will.
+      expect(chat).not.toHaveTextContent('reaches them too');
+      await userEvent.click(within(chat).getByRole('button', { name: 'Done' }));
+
+      expect(within(screen.getByTestId('route-row-chat')).getByText('always')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('route-row-analysis')).getByText('always')
+      ).toBeInTheDocument();
+      expect(screen.getByText('2 staged changes')).toBeInTheDocument();
+      // The edit itself was staged.
+      await openRoute('chat');
+      await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+      expect(screen.getByLabelText(field)).toHaveValue(field === 'Note' ? 'x' : 'chat-mx');
+      // And it kept its own Think: with the sibling gone, chat is back on Default.
+      await openRoute('analysis');
+      await userEvent.click(
+        within(screen.getByRole('group', { name: 'Route analysis' })).getByRole('button', {
+          name: 'Unassign',
+        })
+      );
+      expect(
+        within(screen.getByTestId('route-row-chat')).queryByText('always')
+      ).not.toBeInTheDocument();
+    }
+  );
+
   it('keeps a route diagnostic on its row and the rest on the page', async () => {
     (ReloadGolemSettings as jest.Mock).mockResolvedValue({
       busy: false,
@@ -5900,11 +5966,13 @@ describe('role selection in Shared configuration', () => {
   const fast = model({
     role: 'fast',
     routedUseCases: ['analysis', 'chat', 'agent'],
+    description: 'Old model',
     fallbacks: ['first', 'last'],
   });
-  const setup = (...changes: Change[]) =>
+  const setup = (...changes: Change[]) => setupDraft(draftWith(...changes));
+  const setupDraft = (draft: RoutingCardProps['draft']) =>
     renderRouting({
-      draft: draftWith(...changes),
+      draft,
       models: [
         fast,
         other,
@@ -5928,7 +5996,7 @@ describe('role selection in Shared configuration', () => {
         { useCase: 'analysis', role: 'deep' },
       ],
     });
-  it('keeps the safe copy folded, describes it once, and restores focus after Done', async () => {
+  it('keeps the new role folded, describes it once, and restores focus after Done', async () => {
     const { onStage } = setup();
     await openRoute('chat');
     await pickModel('gpt-5');
@@ -5938,17 +6006,16 @@ describe('role selection in Shared configuration', () => {
     expect(change).toHaveAttribute('aria-expanded', 'false');
     const pending = screen.getByTestId('editor-changes');
     expect(within(pending).getByRole('list')).toHaveTextContent(
-      /chat alone will use chat-m with gpt-5 from hosted/
+      'fast is shared, so chat gets its own role, chat-m.'
     );
-    expect(pending).toHaveTextContent(
-      /Copying fast preserves any note and sampling options\. It keeps the fallback chain first .*last /
-    );
+    expect(pending).toHaveTextContent('chat-m will run gpt-5 from hosted.');
+    expect(pending.textContent?.match(/gets its own role/g)).toHaveLength(1);
     expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
     expect(pending.closest('[aria-live]')).toBeNull();
     await userEvent.click(change);
     expect(change).toHaveFocus();
     expect(fieldset).toBeVisible();
-    expect(screen.getByRole('radio', { name: /Copy as/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /New role for/ })).toBeChecked();
     const name = screen.getByLabelText('New role name');
     expect(name).toHaveValue('chat-m');
     await userEvent.clear(name);
@@ -5963,13 +6030,259 @@ describe('role selection in Shared configuration', () => {
     expect(screen.getByRole('button', { name: 'Edit route chat' })).toHaveFocus();
     expect(screen.getByText('chat role staged: mine')).toBeInTheDocument();
   });
+  it('keeps the optional Note across keyboard collapse and scope changes, and stages it with a fork', async () => {
+    const { onStage } = setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const toggle = screen.getByRole('button', { name: 'Change…' });
+    act(() => toggle.focus());
+    await userEvent.keyboard('{Enter}');
+    expect(toggle).toHaveFocus();
+    await userEvent.tab();
+    await userEvent.tab();
+    await userEvent.tab();
+    const note = screen.getByRole('textbox', { name: 'Note' });
+    expect(note).toHaveFocus();
+    expect(note).toHaveValue('');
+    expect(note).toHaveAttribute('placeholder', 'What this role is for');
+    expect(note).toHaveAccessibleDescription(
+      "fast's note describes gpt-5-mini, so it is not copied."
+    );
+    await userEvent.type(note, 'New purpose');
+    await userEvent.click(toggle);
+    expect(note).not.toBeVisible();
+    await userEvent.keyboard('{Enter}');
+    expect(note).toHaveValue('New purpose');
+    await userEvent.click(screen.getByRole('radio', { name: /Change fast/ }));
+    expect(screen.queryByLabelText('Note')).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /New role for/ }));
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', note: 'New purpose' });
+  });
+
+  it('allows a note-only change on reopening a staged fork and rejects an oversized note', async () => {
+    const held = { ...probeRouteChange('chat', other), forkFrom: 'fast', newRole: 'mine' };
+    const { onStage } = setup({ ...held, note: 'Original' });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    const note = screen.getByLabelText('Note');
+    expect(note).toHaveValue('Original');
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.change(note, { target: { value: 'é'.repeat(513) } });
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(note).toHaveAttribute('aria-invalid', 'true');
+    await userEvent.clear(note);
+    await stage();
+    // Only the note changed, so the staged change is replaced where it stands:
+    // nothing staged, nothing dropped, the same change without its note.
+    expect(onStage.mock.calls).toEqual([[[], [], [held]]]);
+    expect(onStage.mock.calls[0][2][0]).not.toHaveProperty('note');
+  });
+
+  it('names the field in a note error, keeps the fold open while it is fixed and sends no note with a shared change', async () => {
+    const { onStage } = setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const toggle = screen.getByRole('button', { name: 'Change…' });
+    await userEvent.click(toggle);
+    const note = screen.getByLabelText('Note');
+    fireEvent.change(note, { target: { value: 'é'.repeat(513) } });
+    // The error now holds the fold open, whatever the toggle says.
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    // A note that failed validation is not repeated in the summary.
+    expect(screen.getByTestId('editor-changes')).not.toHaveTextContent('Note:');
+    expect(note).toHaveAccessibleDescription(
+      "Enter a note of up to 1024 bytes on one line, without control or format characters. fast's note describes gpt-5-mini, so it is not copied."
+    );
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Enter a note of up to 1024 bytes/);
+    // Correcting the note must not close the fold behind the field.
+    await userEvent.clear(note);
+    await userEvent.type(note, 'For the new role');
+    expect(note).toBeVisible();
+    expect(note).toHaveFocus();
+    await userEvent.click(screen.getByRole('radio', { name: /Change fast/ }));
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ changeRole: 'fast' });
+    expect(onStage.mock.calls[0][0][0]).not.toHaveProperty('note');
+  });
+
+  it('names the note in the summary with what a staged note was, and stages the replacement', async () => {
+    const held = {
+      ...probeRouteChange('chat', other),
+      forkFrom: 'fast',
+      newRole: 'mine',
+      note: 'Original',
+    };
+    const { onStage, onUnstagedChange } = setup(held);
+    await openRoute('chat');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent('Note: “Original”.');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    const note = screen.getByLabelText('Note');
+    await userEvent.clear(note);
+    expect(pending).toHaveTextContent('Note: none (was “Original”).');
+    await userEvent.type(note, 'Changed');
+    expect(pending).toHaveTextContent('Note: “Changed” (was “Original”).');
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('chat'), true);
+    await stage();
+    expect(onStage.mock.calls).toEqual([[[], [], [{ ...held, note: 'Changed' }]]]);
+    expect(held.note).toBe('Original');
+    expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('chat'), false);
+  });
+
+  it('clears the note when another role is chosen', async () => {
+    setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('Note'), 'For the first choice');
+    // Straight to another shared role: New role… is not the only choice that clears it.
+    await userEvent.click(screen.getByRole('button', { name: /Role fast/ }));
+    await userEvent.click(
+      within(screen.getByRole('listbox', { name: 'Role' })).getByRole('option', { name: /^first/ })
+    );
+    await pickModel('gpt-5');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    expect(screen.getByLabelText('Note')).toHaveValue('');
+  });
+
+  it('shows a fork the Golem picker staged as staged, and keeps its note field while a note is corrected', async () => {
+    // The Golem picker stages a route change that names no role.
+    const held = probeRouteChange('chat', other);
+    const { onStage } = setup(held);
+    await openRoute('chat');
+    const staged = screen.getByTestId('editor-changes');
+    expect(staged).toHaveTextContent('Staged');
+    expect(staged).toHaveTextContent('fast is shared, so chat gets its own role, chat-m.');
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    // Another model, a note that is too long, then back to the staged model:
+    // the note is the only difference left, and clearing it removes that too.
+    await pickModel('first-m');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    const note = screen.getByLabelText('Note');
+    fireEvent.change(note, { target: { value: 'é'.repeat(513) } });
+    await pickModel('gpt-5');
+    expect(note).toHaveAttribute('aria-invalid', 'true');
+    await userEvent.clear(note);
+    expect(note).toBeVisible();
+    expect(note).toHaveFocus();
+    expect(screen.getByTestId('editor-changes')).toHaveTextContent('Staged');
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    // A note alone names the role the picker left for Apply to name.
+    await userEvent.type(note, 'Tool routing');
+    await stage();
+    expect(onStage.mock.calls).toEqual([
+      [[], [], [{ ...held, forkFrom: 'fast', newRole: 'chat-m', note: 'Tool routing' }]],
+    ]);
+  });
+
+  it('shows no fork for a change that names no role and keeps the shared model', async () => {
+    // As the Golem picker stages it after adopting a sibling's Think. Apply
+    // overrides the shared role for every route on it; it does not fork it.
+    const thinker = model({
+      role: 'fast',
+      routedUseCases: ['agent', 'chat'],
+      effectiveCapabilities: ['chat', 'stream', 'thinking'],
+      capabilityFacts: listedFacts(['chat', 'stream', 'thinking']),
+      exposedCapabilities: ['chat', 'stream', 'thinking'],
+    });
+    renderRouting({
+      models: [thinker, other],
+      routes: [
+        { useCase: 'chat', role: 'fast' },
+        { useCase: 'agent', role: 'fast' },
+      ],
+      draft: draftWith({ ...probeRouteChange('chat', thinker), thinkMode: 'always' }),
+    });
+    await openRoute('chat');
+    expect(screen.queryByTestId('editor-changes')).toBeNull();
+  });
+
+  it('leaves a route with a staged change of its own out of the routes a fork keeps', async () => {
+    // The Golem picker stages a route change that names no role.
+    setup(probeRouteChange('agent', other));
+    await openRoute('chat');
+    // Nor does the notice above the summary say the departing route keeps the model.
+    const editor = screen.getByRole('group', { name: 'Route chat' });
+    expect(editor).not.toHaveTextContent(/agent\s*(and analysis )?keeps?/);
+    await pickModel('gpt-5');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent('analysis keeps its route.');
+    expect(editor).not.toHaveTextContent(/agent\s*(and analysis )?keeps?/);
+  });
+
+  it('names only the routes that stay on the model in the notice above the summary', async () => {
+    renderRouting({
+      models: [model({ routedUseCases: ['analysis', 'chat', 'summarize'] }), other],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'chat-role' },
+        { useCase: 'analysis', role: 'chat-role' },
+      ],
+      // summarize leaves. analysis has a staged change too, one that keeps the model.
+      draft: draftWith(
+        { kind: 'route-unassign', useCase: 'summarize' },
+        { ...probeRouteChange('analysis', model()), exposedCaps: ['chat'] }
+      ),
+    });
+    await openRoute('chat');
+    expect(screen.getByRole('group', { name: 'Route chat' })).toHaveTextContent(
+      'chat and analysis run on gpt-5-mini. Picking a different model here changes chat only; analysis keeps gpt-5-mini.'
+    );
+  });
+
+  it('names no route as keeping the model once the draft changes the shared role itself', async () => {
+    renderRouting({
+      models: [model({ routedUseCases: ['analysis', 'chat', 'summarize'] }), other],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'summarize', role: 'chat-role' },
+        { useCase: 'analysis', role: 'chat-role' },
+      ],
+      // summarize changes chat-role for every route on it, analysis included.
+      draft: draftWith({ ...probeRouteChange('summarize', other), changeRole: 'chat-role' }),
+    });
+    await openRoute('chat');
+    expect(screen.getByRole('group', { name: 'Route chat' })).not.toHaveTextContent(
+      /keeps? gpt-5-mini/
+    );
+  });
+
+  it.each([
+    [[], 'No fallbacks.'],
+    [['small'], 'It falls back only to small (tiny, local).'],
+  ] as const)('describes a fork with fallbacks %j', async (fallbacks, expected) => {
+    renderRouting({
+      models: [
+        model({ routedUseCases: ['agent', 'chat'], fallbacks: [...fallbacks] }),
+        model({ role: 'small', modelName: 'tiny', provider: 'loopback' }),
+        other,
+      ],
+      providers: [providerRow(), providerRow({ name: 'loopback', classification: 'local' })],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'agent', role: 'chat-role' },
+      ],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent(expected);
+    expect(pending).toHaveTextContent('agent keeps its route.');
+    expect(pending).not.toHaveTextContent(/sampling options|note describes/);
+  });
+
   it('names each copied fallback even when it shares the new primary model', async () => {
     setup();
     await openRoute('chat');
     await pickModel('first-m');
     const pending = screen.getByTestId('editor-changes');
     expect(pending).toHaveTextContent(
-      'It keeps the fallback chain first (first-m, hosted), last (last-m, hosted).'
+      'It falls back to first (first-m, hosted), then last (last-m, hosted).'
     );
     expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
   });
@@ -5982,11 +6295,13 @@ describe('role selection in Shared configuration', () => {
   });
 
   it('lets a staged copy be renamed without changing the model or dirtying it on open', async () => {
-    const { onStage, onUnstagedChange } = setup({
+    const held = {
       ...probeRouteChange('chat', other),
       forkFrom: 'fast',
       newRole: 'mine',
-    });
+      note: 'Kept',
+    };
+    const { onStage, onUnstagedChange } = setup(held);
     await openRoute('chat');
     expect(screen.getByTestId('editor-changes')).toHaveTextContent('Staged');
     expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
@@ -5998,7 +6313,170 @@ describe('role selection in Shared configuration', () => {
     expect(screen.getByTestId('editor-changes')).toHaveTextContent('Pending');
     expect(onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('chat'), true);
     await stage();
-    expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', newRole: 'mine-edited' });
+    // Only the name changed, so the staged change is replaced where it stands.
+    expect(onStage.mock.calls).toEqual([[[], [], [{ ...held, newRole: 'mine-edited' }]]]);
+    // The draft's own change is replaced, never edited.
+    expect(held.newRole).toBe('mine');
+  });
+
+  it('renames a staged new role in place', async () => {
+    const held = { ...probeRouteChange('chat', other), newRole: 'fresh' };
+    const { onStage } = setup(held);
+    await openRoute('chat');
+    await userEvent.type(screen.getByLabelText('New role name'), '-x');
+    await stage();
+    expect(onStage.mock.calls).toEqual([[[], [], [{ ...held, newRole: 'fresh-x' }]]]);
+    expect(held.newRole).toBe('fresh');
+  });
+
+  it('carries the removal confirmed now, not the one staged, when renaming a staged fork', async () => {
+    // Confirmed when the shared role had think tags; it has slots instead now.
+    const held = {
+      ...probeRouteChange('chat', other),
+      forkFrom: 'chat-role',
+      newRole: 'mine',
+      confirmDrops: ['think_tags' as const],
+    };
+    const { onStage } = renderRouting({
+      models: [model({ routedUseCases: ['agent', 'chat'], hasSlots: true }), other],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'agent', role: 'chat-role' },
+      ],
+      draft: draftWith(held),
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('New role name'), '-edited');
+    await stage();
+    expect(onStage.mock.calls).toEqual([
+      [[], [], [{ ...held, newRole: 'mine-edited', confirmDrops: ['slots'] }]],
+    ]);
+  });
+
+  it('asks for a removal the source role now needs confirmed before renaming a staged fork', async () => {
+    // Staged when the shared role had no slots; it has them now.
+    const { onStage } = renderRouting({
+      models: [model({ routedUseCases: ['agent', 'chat'], hasSlots: true }), other],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'agent', role: 'chat-role' },
+      ],
+      draft: draftWith({
+        ...probeRouteChange('chat', other),
+        forkFrom: 'chat-role',
+        newRole: 'mine',
+      }),
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('New role name'), '-edited');
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Confirm what this change removes/);
+    await userEvent.click(screen.getByLabelText('Remove them and continue'));
+    await stage();
+    expect(onStage.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ newRole: 'mine-edited', confirmDrops: ['slots'] }),
+    ]);
+  });
+
+  it('stages a staged fork again when its exposure changes with its name', async () => {
+    const { onStage } = setup({
+      ...probeRouteChange('chat', other),
+      forkFrom: 'fast',
+      newRole: 'mine',
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByLabelText('thinking'));
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('New role name'), '-edited');
+    await stage();
+    expect(onStage.mock.calls[0][0]).toEqual([
+      expect.objectContaining({
+        forkFrom: 'fast',
+        newRole: 'mine-edited',
+        exposedCaps: ['chat', 'stream', 'tool_call'],
+      }),
+    ]);
+    expect(onStage.mock.calls[0][2]).toBeUndefined();
+  });
+
+  it('shows no fork for a change that names no role on a role only the draft shares', async () => {
+    // Apply reads sharing from the applied document, where chat-role has one route.
+    renderRouting({
+      models: [
+        model(),
+        other,
+        model({ role: 'deep', modelName: 'deep-m', routedUseCases: ['analysis'] }),
+      ],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'analysis', role: 'deep' },
+      ],
+      draft: draftWith(probeRouteChange('chat', other), {
+        ...probeRouteChange('analysis', model()),
+        role: 'chat-role',
+      }),
+    });
+    await openRoute('chat');
+    expect(screen.getByRole('group', { name: 'Route chat' })).not.toHaveTextContent(
+      'gets its own role'
+    );
+  });
+
+  it('stages a renamed fork again in full while it awaits review', async () => {
+    const held = { ...probeRouteChange('chat', other), forkFrom: 'fast', newRole: 'mine' };
+    // A rejected Apply left the change for review: Done asks every question afresh.
+    const { onStage } = setupDraft({ ...draftWith(held), needsReview: ['route:chat'] });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('New role name'), '-edited');
+    await stage();
+    expect(onStage.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ forkFrom: 'fast', newRole: 'mine-edited' }),
+    ]);
+    expect(onStage.mock.calls[0][2]).toBeUndefined();
+  });
+
+  it('stages a renamed fork again in full when the chosen card no longer has the staged facts', async () => {
+    const picked = probeRouteChange('chat', other);
+    const { onStage } = setup({
+      ...picked,
+      modelFacts: { ...picked.modelFacts, parameters: '7B' },
+      forkFrom: 'fast',
+      newRole: 'mine',
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('New role name'), '-edited');
+    await stage();
+    expect(onStage.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ forkFrom: 'fast', newRole: 'mine-edited' }),
+    ]);
+    expect(onStage.mock.calls[0][0][0].modelFacts).not.toHaveProperty('parameters');
+  });
+
+  it('stages a staged fork again when its model changes with its name', async () => {
+    const { onStage } = setup({
+      ...probeRouteChange('chat', other),
+      forkFrom: 'fast',
+      newRole: 'mine',
+    });
+    await openRoute('chat');
+    await pickModel('first-m');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('New role name'), '-edited');
+    await stage();
+    expect(onStage.mock.calls[0][0]).toEqual([
+      expect.objectContaining({
+        forkFrom: 'fast',
+        newRole: 'mine-edited',
+        modelFacts: expect.objectContaining({ model: 'first-m' }),
+      }),
+    ]);
+    expect(onStage.mock.calls[0][2]).toBeUndefined();
   });
 
   it('lets a staged shared change be switched back to a private copy', async () => {
@@ -6006,7 +6484,7 @@ describe('role selection in Shared configuration', () => {
     await openRoute('chat');
     await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
     expect(screen.getByRole('radio', { name: /Change fast/ })).toBeChecked();
-    await userEvent.click(screen.getByRole('radio', { name: /Copy as/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /New role for/ }));
     await stage();
     expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', newRole: 'chat-m' });
   });

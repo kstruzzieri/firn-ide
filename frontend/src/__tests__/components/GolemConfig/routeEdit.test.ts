@@ -480,3 +480,23 @@ it('distinguishes cycles, missing roles, and incompatible fallback kinds', () =>
   expect(fallbackPreview(first, [first], 'dense').error).toMatch(/Unknown/);
   expect(fallbackPreview(first, [first, last], 'embedding').error).toMatch(/Incompatible/);
 });
+
+it('keeps independent exposure changes when the fork summary already names the destination', () => {
+  const next = seed({
+    provider: 'remote',
+    defined: model({ provider: 'remote', modelName: 'another' }),
+    exposed: ['chat', 'stream', 'tool_call'],
+  });
+  expect(pendingOf(next, base, base, true)).toEqual(['Capabilities: + tool_call']);
+});
+
+it('previews each fallback role once in depth-first order, including shared selectors', () => {
+  const source = model({ fallbacks: ['first', 'second', 'deep'] });
+  const first = model({ role: 'first', fallbacks: ['deep'] });
+  const second = model({ role: 'second' });
+  const deep = model({ role: 'deep' });
+  expect(fallbackPreview(source, [source, first, second, deep], 'dense')).toEqual({
+    chain: [first, deep, second],
+    error: '',
+  });
+});

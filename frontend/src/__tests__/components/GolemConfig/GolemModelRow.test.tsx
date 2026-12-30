@@ -610,6 +610,7 @@ describe('the picker', () => {
     ]);
     // Not a live region.
     expect(message.closest('[aria-live]')).toBeNull();
+    expect(within(fold).queryByLabelText('Note')).toBeNull();
     for (const name of [...ROLE_ONLY_NAMES, 'agent-m'])
       expect(message.textContent).not.toMatch(new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`));
   });
@@ -1291,27 +1292,50 @@ describe('Shared configuration', () => {
     );
   });
 
-  it("writes the picker's document through today's route editor and Apply", async () => {
-    const reload = hybrid();
-    await mount(reload);
-    await userEvent.click(sharedToggle());
-    await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
-    const editor = screen.getByRole('group', { name: 'Route agent' });
-    await userEvent.selectOptions(within(editor).getByLabelText('Provider'), 'commandcode');
-    await userEvent.click(optionNamed(within(editor).getByRole('listbox'), 'zai-org/GLM-5.2'));
-    await tickApplyAnywayIfAsked(editor);
-    await userEvent.click(within(editor).getByRole('button', { name: 'Done' }));
-    (ApplyGolemSettings as jest.Mock).mockResolvedValue({
-      status: 'diagnostics',
-      diagnostics: [],
-      consentOutcome: 'unchanged',
-    });
-    await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
-    await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
-    expect(lastApply().changes).toEqual([
-      { ...pinnedRequest().changes[0], forkFrom: 'fast', newRole: 'agent-m' },
-    ]);
-  });
+  it.each(['', 'Tool routing'])(
+    "sends the picker's fork with Note %j through the route editor to Apply",
+    async (note) => {
+      const reload = hybrid();
+      await mount(reload);
+      await userEvent.click(sharedToggle());
+      await userEvent.click(screen.getByRole('button', { name: 'Edit route agent' }));
+      const editor = screen.getByRole('group', { name: 'Route agent' });
+      await userEvent.selectOptions(within(editor).getByLabelText('Provider'), 'commandcode');
+      await userEvent.click(optionNamed(within(editor).getByRole('listbox'), 'zai-org/GLM-5.2'));
+      const pending = within(editor).getByTestId('editor-changes');
+      expect(
+        within(pending)
+          .getAllByRole('listitem')
+          .map((item) => item.textContent)
+      ).toEqual([
+        'fast is shared, so agent gets its own role, agent-m.',
+        'agent-m will run zai-org/GLM-5.2 from commandcode.',
+        'It falls back to lightweight (qwen3.5:9b-mtp, local), then cc-coder (moonshotai/Kimi-K2.7-Code, commandcode), then cc-pro (deepseek/deepseek-v4-pro, commandcode), then cc-flash (deepseek/deepseek-v4-flash, commandcode), then cc-mimo (xiaomi/mimo-v2.5-pro, commandcode).',
+        'chat and completion keep their routes.',
+      ]);
+      if (note) {
+        await userEvent.click(within(editor).getByRole('button', { name: 'Change…' }));
+        await userEvent.type(within(editor).getByLabelText('Note'), note);
+      }
+      await tickApplyAnywayIfAsked(editor);
+      await userEvent.click(within(editor).getByRole('button', { name: 'Done' }));
+      (ApplyGolemSettings as jest.Mock).mockResolvedValue({
+        status: 'diagnostics',
+        diagnostics: [],
+        consentOutcome: 'unchanged',
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
+      await waitFor(() => expect(ApplyGolemSettings).toHaveBeenCalledTimes(1));
+      expect(lastApply().changes).toEqual([
+        {
+          ...pinnedRequest().changes[0],
+          forkFrom: 'fast',
+          newRole: 'agent-m',
+          ...(note && { note }),
+        },
+      ]);
+    }
+  );
 });
 
 describe('a read-only configuration', () => {
