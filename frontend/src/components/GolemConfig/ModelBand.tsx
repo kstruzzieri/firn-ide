@@ -153,6 +153,8 @@ export interface ModelBandProps {
   models: readonly ModelProjection[];
   provider: string;
   providers: readonly ProviderProjection[];
+  /** The applied model stays marked while the editor previews or selects another. */
+  current: ModelProjection | null;
   /** The chosen model, or null. The MODEL, not its name: two rows can share one. */
   selected: ModelProjection | null;
   /** Non-null while the declare fieldset is open. */
@@ -200,8 +202,6 @@ export interface ModelBandProps {
  */
 export interface GolemBand {
   request?: ModelPickerRequest;
-  /** The model Golem runs now, marked `current`. */
-  current: ModelProjection | null;
   /** A typed name nothing lists: open the agent route editor on it. */
   onNotListed: (name: string) => void;
 }
@@ -215,6 +215,7 @@ export function ModelBand({
   models,
   provider,
   providers,
+  current,
   selected,
   manual,
   exposure,
@@ -242,6 +243,10 @@ export function ModelBand({
   const optionKey = (model: ModelProjection) => (model.role ? groupKey(model) : selectorKey(model));
   const same = (a: ModelProjection | null, b: ModelProjection): boolean =>
     a !== null && groupKey(a) === groupKey(b);
+  const modelMark = (model: ModelProjection) => {
+    if (same(current, model)) return golem ? 'current' : 'assigned';
+    return same(selected, model) ? 'selected' : null;
+  };
   /**
    * #314: the count region mounts with the band, and a live region speaks only
    * text that arrives after it is in the accessibility tree. An effect after the
@@ -332,8 +337,8 @@ export function ModelBand({
     groupKey
   )
     .map((row) =>
-      golem !== undefined && golem.current !== null && same(golem.current, row.model)
-        ? { ...row, model: golem.current }
+      golem !== undefined && current !== null && same(current, row.model)
+        ? { ...row, model: current }
         : row
     )
     .map((row) => {
@@ -744,9 +749,8 @@ export function ModelBand({
    * can describe a card the user is only walking past; the selection is what
    * the exposure editor stays bound to.
    */
-  // Walking onto the assigned card previews the SELECTION, not the list row:
-  // a reopened route's selection carries the staged declaration, which the
-  // list row does not (RouteEditor's `seedFrom`), and the head says "assigned".
+  // Walking onto the selected card reads the selection itself: a reopened
+  // route's selection carries the staged declaration (RouteEditor's `seedFrom`).
   // The ROW, not just its model: the strip reads its roles and their notes.
   const previewEntry = inspection
     ? judged.find((row) => optionKey(row.model) === inspection.key)
@@ -1039,7 +1043,7 @@ export function ModelBand({
                 {(group !== 'cannot' || showHidden) &&
                   entries.map((row, position) => {
                     const index = position + offset;
-                    const chosen = same(selected, row.model);
+                    const mark = modelMark(row.model);
                     const key = cardKey(row);
                     const facts = factsLine(row.model);
                     const abilities = abilitiesLine(row.model.capabilityFacts.caps);
@@ -1049,13 +1053,13 @@ export function ModelBand({
                         key={key}
                         id={`${id}-card-${index}`}
                         role="option"
-                        aria-selected={chosen}
+                        aria-selected={same(selected, row.model)}
                         aria-disabled={busy || group === 'cannot' || undefined}
                         aria-describedby={popup?.key === key ? `${id}-card-pop` : undefined}
                         tabIndex={index === activeIndex ? 0 : -1}
                         data-active={index === activeIndex || undefined}
                         data-provenance={row.provenance}
-                        className={`${styles.modelCard} ${chosen ? styles.modelCardChosen : ''} ${group === 'cannot' ? styles.modelCardBlocked : ''}`}
+                        className={`${styles.modelCard} ${group === 'cannot' ? styles.modelCardBlocked : ''}`}
                         onClick={() => {
                           setActive(index);
                           chooseAt(index);
@@ -1140,11 +1144,15 @@ export function ModelBand({
                           <span className={styles.modelName} data-model-name>
                             {row.model.modelName}
                           </span>
-                          {golem === undefined
-                            ? chosen && <span className={styles.modelCardMark}>assigned</span>
-                            : same(golem.current, row.model) && (
-                                <span className={styles.modelCardMark}>current</span>
-                              )}
+                          {/* aria-selected already conveys the pending choice. */}
+                          {mark && (
+                            <span
+                              className={styles.modelCardMark}
+                              aria-hidden={mark === 'selected'}
+                            >
+                              {mark}
+                            </span>
+                          )}
                         </span>
                         {/* #490: the picker lists every provider, so each card names its own. */}
                         {golem !== undefined && (
@@ -1413,15 +1421,12 @@ export function ModelBand({
             <div className={styles.detailHead}>
               <span className={styles.detailName}>{detail.modelName}</span>
               <span className={styles.factTag}>{detail.type}</span>
-              {/* ASSIGNED is the route's actual model; a preview says so instead. */}
               {previewingOther ? (
                 <span className={styles.detailHint}>
                   {previewed.verdict.eligible ? 'press Enter to choose' : 'preview'}
                 </span>
-              ) : golem === undefined ? (
-                <span className={styles.modelCardMark}>assigned</span>
               ) : (
-                same(golem.current, detail) && <span className={styles.modelCardMark}>current</span>
+                <span className={styles.modelCardMark}>{modelMark(detail)}</span>
               )}
               {detailFacts !== '' && <span className={styles.detailFacts}>{detailFacts}</span>}
               {/* Who already routes to this card — a PREVIEW's reading. An

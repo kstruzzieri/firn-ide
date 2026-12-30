@@ -1235,11 +1235,11 @@ select.input {
   line-height: 1;
 }
 
-/* ON: filled, ticked. */
+/* A tick means on. Reserve the fill and squared corners for a locked
+   requirement, even in a preview where every input is disabled. */
 .abilityChipInput:checked + .abilityChipFace {
-  border-color: var(--accent);
-  background-color: var(--accent);
-  color: var(--text-on-accent);
+  border-color: var(--palette-cyan);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
@@ -1247,24 +1247,11 @@ select.input {
   display: inline;
 }
 
-/* LOCKED ON by the floor: one step back from the live accent, as the locked
-   box was; its own ink token (tokens.test.ts guards every accent). */
-.abilityChipInput:checked:disabled + .abilityChipFace {
-  border-color: var(--accent-dark);
+.abilityChip[data-locked] .abilityChipFace {
+  border-color: var(--text-muted);
+  border-radius: 4px;
   background-color: var(--accent-dark);
   color: var(--text-on-accent-dark);
-}
-
-/* A preview is inert, not locked: every chip is disabled, so a checked one
-   keeps the live accent and the whole row sits back. */
-.abilityChips[data-readonly] .abilityChipInput:checked + .abilityChipFace {
-  border-color: var(--accent);
-  background-color: var(--accent);
-  color: var(--text-on-accent);
-}
-
-.abilityChips[data-readonly] .abilityChip {
-  opacity: 0.72;
 }
 
 .abilityChipInput:focus-visible + .abilityChipFace {
@@ -1327,7 +1314,7 @@ select.input {
   margin: 14px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-secondary);
+  color: var(--text-reading);
   overflow-wrap: anywhere;
 }
 .editorChanges b {
@@ -1456,7 +1443,7 @@ select.input {
 .modelGroup {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--golem-card-width), 1fr));
   gap: var(--golem-grid-gap);
 }
 
@@ -1497,6 +1484,10 @@ select.input {
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--text-secondary);
+}
+
+.answers > li:nth-child(even) {
+  background-color: var(--surface-elevated);
 }
 
 .evidenceNote {
@@ -1615,12 +1606,22 @@ select.input {
 
 .notice[data-tone='caution'],
 .editorChanges[data-tone='caution'],
-.disclosure[data-tone='caution'],
 .panel[data-tone='caution'],
 .rowDiagnostic[data-tone='caution'],
 .diagnostic[data-tone='caution'] {
   border-color: var(--status-warning);
   background-color: color-mix(in srgb, var(--status-warning) 10%, var(--surface-panel));
+}
+
+.disclosure[data-tone='caution'] {
+  border-color: var(--status-warning);
+  background-color: color-mix(in srgb, var(--status-warning) 16%, var(--surface-panel));
+}
+
+/* General and Docker accents fall below 3:1 on the amber tint. */
+.disclosure[data-tone='caution'] .checkboxInput:checked + .checkboxBox {
+  border-color: var(--status-warning);
+  background-color: var(--status-warning);
 }
 
 .notice[data-tone='blocking'],
@@ -1661,7 +1662,8 @@ select.input {
   background-color: var(--surface-panel);
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text-secondary);
+  color: var(--text-reading);
+  overflow-wrap: anywhere;
 }
 
 .disclosureText {
@@ -1675,6 +1677,12 @@ select.input {
  * class of bug the portaled popup had. Cards stay uniformly compact; the
  * master-detail strip below the grid owns every fact beyond name and type.
  */
+/* Let the route fieldset shrink with its pane instead of taking the
+   intrinsic width of the grid and scrolling the entire editor sideways. */
+.editor:has(> .band) {
+  min-width: 0;
+}
+
 .band {
   display: flex;
   flex-direction: column;
@@ -1734,9 +1742,10 @@ select.input {
  */
 .modelGrid {
   --golem-card-height: 80px;
+  --golem-card-width: min(100%, max(190px, 14em));
   --golem-grid-gap: 8px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--golem-card-width), 1fr));
   gap: var(--golem-grid-gap);
   max-height: calc(3 * var(--golem-card-height) + 2 * var(--golem-grid-gap) + 20px);
   overflow-y: auto;
@@ -1753,29 +1762,49 @@ select.input {
   gap: 5px;
   min-height: var(--golem-card-height, 52px);
   padding: 9px 11px;
-  border: 1px solid var(--surface-border-subtle);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   background-color: var(--surface-base);
   cursor: pointer;
 }
 
-.modelCard:hover {
+/* Compensate for the thicker selection edge so choosing a card never
+   shifts its content. The roving tab stop alone is not a selection. */
+.modelCard[aria-selected='true'] {
+  padding: 8px 10px;
+  border-width: 2px;
+  border-color: var(--palette-cyan);
+  background-color: color-mix(in srgb, var(--palette-cyan) 10%, var(--surface-elevated));
+}
+
+.modelCard:hover:not([aria-disabled='true']) {
+  border-color: var(--text-primary);
   background-color: var(--surface-hover);
 }
 
-/* The roving tabindex lands here, so the focus ring is the card itself. */
-.modelCard[data-active] {
-  border-color: var(--accent);
+.modelCard[aria-disabled='true'] {
+  border-style: dashed;
+  cursor: default;
 }
 
+/* Inside the scrollport, with a gap from the selected border on all sides. */
 .modelCard:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+  outline-offset: -6px;
 }
 
-.modelCardChosen {
-  border-color: var(--palette-cyan);
-  background-color: color-mix(in srgb, var(--palette-cyan) 10%, transparent);
+@media (forced-colors: active) {
+  .modelCard:focus-visible,
+  .abilityChipInput:focus-visible + .abilityChipFace,
+  .disclosure .checkboxInput:focus-visible + .checkboxBox {
+    outline-color: Highlight;
+  }
+
+  .abilityChip[data-locked] .abilityChipFace {
+    border-style: double;
+    border-width: 3px;
+    padding: 1px 8px 1px 7px;
+  }
 }
 
 .modelCardTop {
@@ -1790,7 +1819,7 @@ select.input {
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
-  color: var(--palette-cyan);
+  color: var(--accent-project);
 }
 
 /*
@@ -1887,21 +1916,11 @@ select.input {
 
 .modelCardDeclare {
   border-style: dashed;
-  border-color: var(--surface-border);
 }
 
 .modelCardDeclare .modelName {
-  color: var(--accent);
+  color: var(--accent-project);
   font-weight: 400;
-}
-
-/* Shown for its REASON, never chosen. */
-.modelCardBlocked {
-  cursor: default;
-}
-
-.modelCardBlocked:hover {
-  background-color: var(--surface-base);
 }
 
 .modelCardBlocked .modelName {
@@ -1939,13 +1958,14 @@ select.input {
  */
 .detail {
   padding: 10px 14px 12px;
-  border: 1px solid var(--surface-border);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   background-color: var(--surface-frame);
 }
 
-.detail:focus {
-  outline: none;
+.detail:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .detailEmpty {
@@ -1964,7 +1984,7 @@ select.input {
   gap: 10px;
   margin-bottom: 10px;
   padding-bottom: 8px;
-  border-bottom: 1px solid var(--surface-border-subtle);
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .detailName {
@@ -1978,7 +1998,7 @@ select.input {
 
 /* Names the owner explicitly, so the strip is never read as free-floating. */
 .detailOwner {
-  flex: none;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 10px;
@@ -1986,8 +2006,7 @@ select.input {
 
 /* Previewing, not assigned: says how to commit instead of claiming a state. */
 .detailHint {
-  flex: none;
-  color: var(--accent);
+  color: var(--accent-project);
   font-family: var(--font-mono);
   font-size: 10px;
 }
@@ -2038,7 +2057,7 @@ select.input {
 .detailDeclaredExposure {
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid var(--surface-border-subtle);
+  border-top: 1px solid var(--border-strong);
 }
 
 /* The one-way note under the declaration's exposure chips. */
@@ -2062,6 +2081,14 @@ select.input {
   display: block;
   padding: 0;
   border: 0;
+}
+
+/* Divide the answers from the controls within the existing 12px gap. */
+.detailBody > .capabilities {
+  margin-top: 5px;
+  border-top: 1px solid var(--border-strong);
+  border-radius: 0;
+  padding-top: 6px;
 }
 
 /* The declaration's exposure editor is plain block flow, its blocks spaced by

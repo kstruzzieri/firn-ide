@@ -4257,6 +4257,24 @@ describe('RouteEditor price and quality ceiling notice', () => {
     expect(notice()).not.toHaveTextContent(/remove/i);
   });
 
+  it('keeps the assigned badge on the applied model while a different model is pending', async () => {
+    const { onStage } = renderRouting({ models: [priced, other] });
+    await openRoute('chat');
+    const grid = within(screen.getByRole('listbox', { name: 'Models for chat' }));
+    const applied = grid.getByRole('option', { selected: true });
+    expect(within(applied).getByText('assigned')).toBeVisible();
+
+    await pickModel('gpt-5');
+    const pending = grid.getByRole('option', { selected: true });
+    expect(applied).toHaveAttribute('aria-selected', 'false');
+    expect(within(applied).getByText('assigned')).toBeVisible();
+    expect(within(pending).getByText('selected')).toBeVisible();
+    expect(pending).toHaveAccessibleName(/^gpt-5 dense/);
+    expect(within(screen.getByTestId('model-detail')).getByText('selected')).toBeVisible();
+    expect(screen.getByTestId('editor-changes')).toHaveTextContent('Pending');
+    expect(onStage).not.toHaveBeenCalled();
+  });
+
   it('says nothing for an edit that keeps the provider and model', async () => {
     // A new context window on the same model is a real retarget, and go-llm
     // keeps the price and ceiling through it.

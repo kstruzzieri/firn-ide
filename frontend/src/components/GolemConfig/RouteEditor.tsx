@@ -2033,13 +2033,14 @@ export function RouteEditor({
         models={models}
         provider={golem === undefined ? provider : listProvider}
         providers={providers}
+        current={current}
         selected={defined}
         manual={manual}
         queryRequest={queryRequest}
         golem={
           golem === undefined
             ? undefined
-            : { current, onNotListed: golem.onNotListed, request: golem.request }
+            : { onNotListed: golem.onNotListed, request: golem.request }
         }
         exposure={
           golem !== undefined || (defined === null && manual === null) ? undefined : (

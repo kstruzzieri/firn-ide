@@ -66,6 +66,7 @@ function renderBand(over: Partial<ModelBandProps> = {}) {
         keyMigratable: false,
       },
     ],
+    current: null,
     selected: null,
     manual: null,
     routes: [],
@@ -715,6 +716,17 @@ describe('ModelBand stylesheet coverage', () => {
     expect(detail).not.toMatch(/position: sticky/);
   });
 
+  it('distinguishes selection from the tab stop and keeps keyboard focus inside the scroller', () => {
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../../../components/GolemConfig/GolemConfig.module.css'),
+      'utf8'
+    );
+    expect(css).not.toContain('.modelCard[data-active]');
+    expect(css).toMatch(/\.modelCard\[aria-selected='true'\] \{[^}]*border-width: 2px/);
+    expect(css).toMatch(/\.modelCard:focus-visible \{[^}]*outline-offset: -\d+px/);
+    expect(css).toMatch(/\.modelCard\[aria-disabled='true'\] \{[^}]*border-style: dashed/);
+  });
+
   // rev 7 retires the strip's facts half with the checkbox grid that lived in
   // it: the capabilities are chips in a wrapping row of block groups, the facts
   // are one line in the strip head, and the card's own readout is a sentence.
@@ -728,11 +740,7 @@ describe('ModelBand stylesheet coverage', () => {
     const face = css.match(/^\.abilityChipFace \{[^}]*\}/ms)?.[0] ?? '';
     const on = css.match(/^\.abilityChipInput:checked \+ \.abilityChipFace \{[^}]*\}/ms)?.[0] ?? '';
     const locked =
-      css.match(/^\.abilityChipInput:checked:disabled \+ \.abilityChipFace \{[^}]*\}/ms)?.[0] ?? '';
-    const readonly =
-      css.match(
-        /^\.abilityChips\[data-readonly\] \.abilityChipInput:checked \+ \.abilityChipFace \{[^}]*\}/ms
-      )?.[0] ?? '';
+      css.match(/^\.abilityChip\[data-locked\] \.abilityChipFace \{[^}]*\}/ms)?.[0] ?? '';
     const pop = css.match(/^\.cardPop \{[^}]*\}/ms)?.[0] ?? '';
 
     expect(columns).toMatch(/display: flex;\s*flex-wrap: wrap/);
@@ -742,11 +750,11 @@ describe('ModelBand stylesheet coverage', () => {
     expect(css.match(/^\.abilityChipName \{[^}]*\}/ms)?.[0] ?? '').toMatch(
       /min-width: 0;\s*overflow: hidden;\s*text-overflow: ellipsis/
     );
-    expect(on).toMatch(/background-color: var\(--accent\);\s*color: var\(--text-on-accent\)/);
+    expect(on).toContain('border-color:');
+    expect(on).not.toContain('background-color:');
     expect(locked).toMatch(
       /background-color: var\(--accent-dark\);\s*color: var\(--text-on-accent-dark\)/
     );
-    expect(readonly).toMatch(/background-color: var\(--accent\)/);
     expect(css).toMatch(
       /\.abilityChip\[data-asserted\] \.abilityChipFace::after \{\s*content: '\*'/
     );
@@ -852,7 +860,7 @@ describe('ModelBand detail strip', () => {
   });
 
   it('names the selection and its provider, and marks it assigned', () => {
-    renderBand({ selected: agentModel });
+    renderBand({ current: agentModel, selected: agentModel });
     expect(strip()).toHaveAttribute('data-state', 'assigned');
     expect(within(strip()).getByText('gpt-5')).toBeVisible();
     expect(within(strip()).getByText(/from hosted/)).toBeVisible();
@@ -870,7 +878,7 @@ describe('ModelBand detail strip', () => {
   });
 
   it('previews the focused card without changing the assignment', async () => {
-    const { onSelect } = renderBand({ selected: agentModel });
+    const { onSelect } = renderBand({ current: agentModel, selected: agentModel });
     act(() => cards()[0].focus());
     await userEvent.keyboard('{ArrowRight}');
 
