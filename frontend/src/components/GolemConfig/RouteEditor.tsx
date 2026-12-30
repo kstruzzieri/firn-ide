@@ -49,6 +49,7 @@ import {
   CAPABILITY_NAMES,
   compareString,
   isIdentifier,
+  MAX_MODEL_DESCRIPTION_BYTES,
   THINK_MODES,
   type CapabilityFacts,
   type CapabilityName,
@@ -885,7 +886,7 @@ export function RouteEditor({
   const forkNote = copy ? note.trim() : '';
   const noteError =
     forkNote && !isRoleNote(forkNote)
-      ? 'Enter a single line of up to 1024 bytes without control or formatting characters.'
+      ? `Enter a note of up to ${MAX_MODEL_DESCRIPTION_BYTES} bytes on one line, without control or format characters.`
       : '';
   const action: Pick<RouteChange, 'role' | 'newRole' | 'forkFrom' | 'changeRole'> = golem
     ? {}
@@ -1569,7 +1570,11 @@ export function RouteEditor({
   // Fork clauses already name the provider and model. Keep independent edits
   // (exposure, Think, acknowledgements and same-name fact changes) visible.
   const details = copy ? pendingOf(now, was, arrival, true) : pending;
-  const keepRoutes = affectedRoutes.slice(1);
+  // A route with a staged change of its own is that change's to describe.
+  const keepRoutes = affectedRoutes
+    .slice(1)
+    .filter((route) => !others.some((c) => c.kind === 'route' && c.useCase === route));
+  const priorNote = prior?.note ?? '';
   const legacy = prior && !prior.role && !prior.newRole && !prior.changeRole;
   // A sibling may already supply this staged override's selector values.
   // Matching them on reopen is not a decision to discard the retained edit.
@@ -1586,7 +1591,7 @@ export function RouteEditor({
   const unstaged =
     pending.length > 0 ||
     roleDirty ||
-    (copy && forkNote !== (prior?.note ?? '')) ||
+    (copy && forkNote !== priorNote) ||
     (creating && newName !== (prior?.newRole ?? suggestedName));
   // Reopening a staged decision must leave the scope editable without
   // holding Apply or offering Done until something actually changes.
@@ -2305,6 +2310,26 @@ export function RouteEditor({
                   {agrees(keepRoutes, 'keeps its route', 'keep their routes')}.
                 </li>
               )}
+              {/* Only a note that passed validation is repeated here. */}
+              {copy && !noteError && (forkNote || priorNote) && (
+                <li>
+                  Note:{' '}
+                  {forkNote ? (
+                    <>
+                      “<bdi>{forkNote}</bdi>”
+                    </>
+                  ) : (
+                    'none'
+                  )}
+                  {priorNote && forkNote !== priorNote && (
+                    <>
+                      {' '}
+                      (was “<bdi>{priorNote}</bdi>”)
+                    </>
+                  )}
+                  .
+                </li>
+              )}
             </ul>
           </div>
           {sharedEdit && (
@@ -2318,7 +2343,9 @@ export function RouteEditor({
               >
                 Change…
               </button>
-              <fieldset id={id + '-scope'} hidden={!foldOpen}>
+              {/* An error can hold the fold open on its own. Focus inside
+                  keeps it open, so correcting the field does not hide it. */}
+              <fieldset id={id + '-scope'} hidden={!foldOpen} onFocus={() => setExpanded(true)}>
                 <legend>Change the shared role?</legend>
                 <label>
                   <input
@@ -2345,11 +2372,12 @@ export function RouteEditor({
                         placeholder="What this role is for"
                         aria-invalid={!!noteError}
                         aria-describedby={
-                          noteError
-                            ? id + '-note-error'
-                            : source?.description
-                              ? id + '-note-hint'
-                              : undefined
+                          [
+                            noteError && id + '-note-error',
+                            source?.description && id + '-note-hint',
+                          ]
+                            .filter(Boolean)
+                            .join(' ') || undefined
                         }
                         onChange={(e) => {
                           setNote(e.target.value);

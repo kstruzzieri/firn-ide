@@ -236,6 +236,36 @@ func TestRolePickerRejectsStaleFork(t *testing.T) {
 	}
 }
 
+// The fork takes the sampling defaults of the revision the user reviewed. An
+// earlier change in the same request moves the only card that carries them
+// off the destination model before the fork is written.
+func TestRolePickerForkReadsReviewedSamplingDefaults(t *testing.T) {
+	body := strings.Replace(pickerProfile, `"name":"gamma","type":"dense","provider":"local"`,
+		`"name":"gamma","type":"dense","provider":"local","options":{"temperature":0.9}`, 1)
+	if body == pickerProfile {
+		t.Fatal("fixture has no gamma card to tune")
+	}
+	h := newApplyHarness(t, body)
+	retarget := routeChange("analysis", "local", "new", "chat", "stream", "tool_call")
+	fork := routeChange("chat", "local", "gamma", "chat", "stream", "tool_call")
+	fork.ConfirmDrops = []string{"slots"}
+	res, err := h.svc.ApplySettings(h.request(t, retarget, fork))
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("ApplySettings(retarget, fork) = %+v, %v, want applied", res, err)
+	}
+	cfg, err := config.Load(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved := cfg.Models["other"]; moved.Name != "new" {
+		t.Fatalf("other = %+v, want it moved off gamma before the fork", moved)
+	}
+	forked := cfg.Models[cfg.Defaults["chat"]]
+	if forked.Name != "gamma" || forked.Options == nil || forked.Options.Temperature == nil || *forked.Options.Temperature != 0.9 {
+		t.Errorf("fork = %+v, want gamma with the reviewed temperature 0.9", forked)
+	}
+}
+
 func TestRolePickerRejectsConflictingForkDefaults(t *testing.T) {
 	// An inconsistent projection must never choose a winner by map order.
 	var base config.Config

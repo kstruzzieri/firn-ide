@@ -201,6 +201,24 @@ func TestGolemModelRowHybridForkDefaults(t *testing.T) {
 	}
 }
 
+// The note is part of what the user approves: confirming with another note is
+// a different request.
+func TestGolemModelRowForkNoteIsPartOfTheApproval(t *testing.T) {
+	h := newApplyHarness(t, string(readGolemModelRowFixture(t, "hybrid-cc.models.json")))
+	change := hybridPick(t)
+	change.ForkFrom, change.NewRole, change.Note = "fast", "agent-m", "Approved note"
+	token := h.challenge(t, h.request(t, change))
+	before := h.targetBytes(t)
+	change.Note = "Another note"
+	res := h.confirm(t, token, h.request(t, change))
+	if res.Status != "conflict" || res.Conflict != "challenge" {
+		t.Fatalf("ConfirmSettingsApply(another note) = %+v, want conflict:challenge", res)
+	}
+	if !bytes.Equal(before, h.targetBytes(t)) {
+		t.Fatal("a confirm with another note wrote to the target")
+	}
+}
+
 func TestGolemModelRowRoutePreservesExplicitProviderTimeout(t *testing.T) {
 	h := newApplyHarness(t, applyTargetConfigJSON)
 	change := routeChange("agent", "ollama", "tool-model", "chat", "stream", "tool_call")

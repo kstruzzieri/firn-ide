@@ -6013,6 +6013,81 @@ describe('role selection in Shared configuration', () => {
     expect(onStage.mock.calls[0][0][0]).not.toHaveProperty('note');
   });
 
+  it('names the field in a note error, keeps the fold open while it is fixed and sends no note with a shared change', async () => {
+    const { onStage } = setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const toggle = screen.getByRole('button', { name: 'Change…' });
+    await userEvent.click(toggle);
+    const note = screen.getByLabelText('Note');
+    fireEvent.change(note, { target: { value: 'é'.repeat(513) } });
+    // The error now holds the fold open, whatever the toggle says.
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    // A note that failed validation is not repeated in the summary.
+    expect(screen.getByTestId('editor-changes')).not.toHaveTextContent('Note:');
+    expect(note).toHaveAccessibleDescription(
+      "Enter a note of up to 1024 bytes on one line, without control or format characters. fast's note describes gpt-5-mini, so it is not copied."
+    );
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Enter a note of up to 1024 bytes/);
+    // Correcting the note must not close the fold behind the field.
+    await userEvent.clear(note);
+    await userEvent.type(note, 'For the new role');
+    expect(note).toBeVisible();
+    expect(note).toHaveFocus();
+    await userEvent.click(screen.getByRole('radio', { name: /Change fast/ }));
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ changeRole: 'fast' });
+    expect(onStage.mock.calls[0][0][0]).not.toHaveProperty('note');
+  });
+
+  it('names the note in the summary, with what a staged note was', async () => {
+    setup({
+      ...probeRouteChange('chat', other),
+      forkFrom: 'fast',
+      newRole: 'mine',
+      note: 'Original',
+    });
+    await openRoute('chat');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent('Note: “Original”.');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    const note = screen.getByLabelText('Note');
+    await userEvent.clear(note);
+    expect(pending).toHaveTextContent('Note: none (was “Original”).');
+    await userEvent.type(note, 'Changed');
+    expect(pending).toHaveTextContent('Note: “Changed” (was “Original”).');
+  });
+
+  it('clears the note when another role is chosen', async () => {
+    setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    await userEvent.type(screen.getByLabelText('Note'), 'For the first choice');
+    await userEvent.click(screen.getByRole('button', { name: /Role fast/ }));
+    await userEvent.keyboard('{End}{Enter}');
+    await userEvent.click(screen.getByRole('button', { name: /^Role/ }));
+    await userEvent.click(
+      within(screen.getByRole('listbox', { name: 'Role' })).getByRole('option', { name: /^fast/ })
+    );
+    await pickModel('gpt-5');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    expect(screen.getByLabelText('Note')).toHaveValue('');
+  });
+
+  it('leaves a route with a staged change of its own out of the routes a fork keeps', async () => {
+    // The Golem picker stages a route change that names no role.
+    setup(probeRouteChange('agent', other));
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent('analysis keeps its route.');
+    expect(pending).not.toHaveTextContent(/agent\s*(and analysis )?keeps?/);
+  });
+
   it.each([
     [[], 'No fallbacks.'],
     [['small'], 'It falls back only to small (tiny, local).'],
