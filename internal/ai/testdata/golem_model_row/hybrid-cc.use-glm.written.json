@@ -26,7 +26,6 @@
       "type": "dense"
     },
     "agent-m": {
-      "description": "Qwen 3.6 MoE - 73.4% SWE-bench, 3B active for fast inference, tool use.",
       "fallbacks": [
         "lightweight",
         "cc-coder"

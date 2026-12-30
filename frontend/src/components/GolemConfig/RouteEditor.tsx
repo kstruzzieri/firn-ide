@@ -77,6 +77,7 @@ import {
   routeFactsOf,
   governedUseCasesOf,
   isFallbackTarget,
+  isRoleNote,
   routedOnto,
   leavingRoutes,
   modelFactsOf,
@@ -159,18 +160,15 @@ const DROP_ORDER: readonly DropField[] = ['slots', 'think_tags'];
 const agrees = (useCases: readonly string[], singular: string, plural: string): string =>
   useCases.length === 1 ? singular : plural;
 
-/**
- * The same list with the names carrying the weight —
- * `<strong>a</strong>, <strong>b</strong> and <strong>c</strong>` — so a
- * notice reads as a sentence about THOSE routes, not a wall of equal words.
- */
-const boldList = (names: readonly string[]): ReactNode =>
+const routeNames = (names: readonly string[], Tag: 'code' | 'strong' = 'code'): ReactNode =>
   names.map((name, index) => (
     <Fragment key={name}>
       {index === 0 ? '' : index === names.length - 1 ? ' and ' : ', '}
-      <strong>{name}</strong>
+      <Tag>{name}</Tag>
     </Fragment>
   ));
+
+const boldList = (names: readonly string[]): ReactNode => routeNames(names, 'strong');
 
 /**
  * [#350][#337] What the change takes from each route the acknowledgement
@@ -553,6 +551,7 @@ export function RouteEditor({
   );
   const suggestedName = generateRoleName(useCase, taken);
   const [newName, setNewName] = useState(() => prior?.newRole ?? suggestedName);
+  const [note, setNote] = useState(prior?.note ?? '');
   const [retargetScope, setRetargetScope] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const source = golem ? current : (authored.find((m) => m.role === chosen) ?? null);
@@ -883,6 +882,11 @@ export function RouteEditor({
   const creating = !golem && !source;
   const naming = creating || copy;
   const changeShared = sharedEdit && retarget;
+  const forkNote = copy ? note.trim() : '';
+  const noteError =
+    forkNote && !isRoleNote(forkNote)
+      ? 'Enter a single line of up to 1024 bytes without control or formatting characters.'
+      : '';
   const action: Pick<RouteChange, 'role' | 'newRole' | 'forkFrom' | 'changeRole'> = golem
     ? {}
     : bind
@@ -939,6 +943,7 @@ export function RouteEditor({
           kind: 'route',
           useCase,
           ...action,
+          ...(forkNote && { note: forkNote }),
           modelFacts: facts,
           capabilityFacts:
             bind && source ? requestFactsFrom(answersAfter(base, others, source)) : capabilityFacts,
@@ -1561,6 +1566,10 @@ export function RouteEditor({
    * hand looked no different from a pending one.
    */
   const pending = pendingOf(now, was, arrival);
+  // Fork clauses already name the provider and model. Keep independent edits
+  // (exposure, Think, acknowledgements and same-name fact changes) visible.
+  const details = copy ? pendingOf(now, was, arrival, true) : pending;
+  const keepRoutes = affectedRoutes.slice(1);
   const legacy = prior && !prior.role && !prior.newRole && !prior.changeRole;
   // A sibling may already supply this staged override's selector values.
   // Matching them on reopen is not a decision to discard the retained edit.
@@ -1575,13 +1584,16 @@ export function RouteEditor({
       action.changeRole !== prior?.changeRole) &&
     (facts !== null || !!prior || newName !== suggestedName);
   const unstaged =
-    pending.length > 0 || roleDirty || (creating && newName !== (prior?.newRole ?? suggestedName));
+    pending.length > 0 ||
+    roleDirty ||
+    (copy && forkNote !== (prior?.note ?? '')) ||
+    (creating && newName !== (prior?.newRole ?? suggestedName));
   // Reopening a staged decision must leave the scope editable without
   // holding Apply or offering Done until something actually changes.
   const stagedScope = sharedEdit && !!(prior?.forkFrom || prior?.changeRole);
   const copyConflict =
     copy && (thinkConflicts.length > 0 || capsConflict !== null || windowConflicts.length > 0);
-  const foldOpen = expanded || !!roleError || copyConflict;
+  const foldOpen = expanded || !!roleError || !!noteError || copyConflict;
   const nameField = (
     <label className={styles.field}>
       <span className={styles.fieldLabel}>New role name</span>
@@ -1662,8 +1674,8 @@ export function RouteEditor({
     // a join alike (roleOptions → applyRoleOverridesFromOpts: len == 0
     // clears); never the empty set the checklist shows (§4.4). After the
     // floor clause, which names what a floored route is missing.
-    if (roleError) {
-      setRefusal(roleError);
+    if (roleError || noteError) {
+      setRefusal(roleError || noteError);
       return;
     }
     if (exposed.length === 0) {
@@ -1820,6 +1832,7 @@ export function RouteEditor({
               setRetargetScope('');
               setExpanded(false);
               setNewName(suggestedName);
+              setNote('');
               setAckDrops(false);
               setAckUnknown(false);
               clearRefusal();
@@ -2226,54 +2239,70 @@ export function RouteEditor({
           <div id={id + '-changes'}>
             <b>{unstaged ? 'Pending' : 'Staged'}</b>
             <ul role="list" className={styles.impactList}>
-              {facts && (
-                <li>
-                  {changeShared ? (
-                    <>
-                      Change <code>{source?.role}</code> for{' '}
-                      {scopeRoutes.map((u, i) => (
-                        <Fragment key={u}>
-                          {i > 0 ? (i === scopeRoutes.length - 1 ? ' and ' : ', ') : ''}
-                          <code>{u}</code>
-                        </Fragment>
-                      ))}
-                    </>
-                  ) : (
-                    <>
-                      <code>{useCase}</code>
-                      {copy ? ' alone' : ''} will use <code>{naming ? newName : source?.role}</code>
-                    </>
-                  )}{' '}
-                  with <strong>{facts.model}</strong> from {facts.provider}.
-                </li>
-              )}
-              {pending.map((clause) => (
+              {facts &&
+                (copy ? (
+                  <>
+                    <li>
+                      <code>{source?.role}</code> is shared, so <code>{useCase}</code> gets its own
+                      role, <code>{newName}</code>.
+                    </li>
+                    <li>
+                      <code>{newName}</code> will run <strong>{facts.model}</strong> from{' '}
+                      {facts.provider}.
+                    </li>
+                  </>
+                ) : (
+                  <li>
+                    {changeShared ? (
+                      <>
+                        Change <code>{source?.role}</code> for {routeNames(scopeRoutes)}
+                      </>
+                    ) : (
+                      <>
+                        <code>{useCase}</code> will use{' '}
+                        <code>{naming ? newName : source?.role}</code>
+                      </>
+                    )}{' '}
+                    with <strong>{facts.model}</strong> from {facts.provider}.
+                  </li>
+                ))}
+              {details.map((clause) => (
                 <li key={clause} data-facet="true">
                   {clause}.
                 </li>
               ))}
               {facts && !chainError && (
                 <li>
-                  {copy && (
-                    <>
-                      Copying <code>{source?.role}</code> preserves any note and sampling
-                      options.{' '}
-                    </>
-                  )}
                   {chain.length === 0 ? (
                     'No fallbacks'
                   ) : (
                     <>
-                      {copy ? 'It keeps the fallback chain' : 'Falls back to'}{' '}
+                      {copy
+                        ? chain.length === 1
+                          ? 'It falls back only to'
+                          : 'It falls back to'
+                        : 'Falls back to'}{' '}
                       {chain.map((model, i) => (
                         <Fragment key={model.role}>
-                          {i ? ', ' : ''}
-                          <code>{model.role}</code> ({model.modelName}, {model.provider})
+                          {i ? (copy ? ', then ' : ', ') : ''}
+                          <code>{model.role}</code> ({model.modelName},{' '}
+                          {copy &&
+                          providers.find((p) => p.name === model.provider)?.classification ===
+                            'local'
+                            ? 'local'
+                            : model.provider}
+                          )
                         </Fragment>
                       ))}
                     </>
                   )}
                   .
+                </li>
+              )}
+              {copy && keepRoutes.length > 0 && (
+                <li>
+                  {routeNames(keepRoutes)}{' '}
+                  {agrees(keepRoutes, 'keeps its route', 'keep their routes')}.
                 </li>
               )}
             </ul>
@@ -2302,14 +2331,48 @@ export function RouteEditor({
                       clearRefusal();
                     }}
                   />
-                  Copy as a new role for {useCase} only
+                  New role for {useCase} only
                 </label>
                 {nameField}
                 {errorLine}
+                {copy && (
+                  <>
+                    <label className={styles.field}>
+                      <span className={styles.fieldLabel}>Note</span>
+                      <input
+                        className={styles.input}
+                        value={note}
+                        placeholder="What this role is for"
+                        aria-invalid={!!noteError}
+                        aria-describedby={
+                          noteError
+                            ? id + '-note-error'
+                            : source?.description
+                              ? id + '-note-hint'
+                              : undefined
+                        }
+                        onChange={(e) => {
+                          setNote(e.target.value);
+                          clearRefusal();
+                        }}
+                      />
+                    </label>
+                    {source?.description && (
+                      <p className={styles.fieldHint} id={id + '-note-hint'}>
+                        {source.role}'s note describes {source.modelName}, so it is not copied.
+                      </p>
+                    )}
+                    {noteError && (
+                      <p className={styles.fieldError} id={id + '-note-error'}>
+                        {noteError}
+                      </p>
+                    )}
+                  </>
+                )}
                 {copyConflict && !roleError && (
                   <p className={styles.fieldError}>
-                    A copy cannot use conflicting settings on this model. Resolve the conflict above
-                    or choose another model.
+                    A new role cannot use conflicting settings on this model. Resolve the conflict
+                    above or choose another model.
                   </p>
                 )}
                 <label>

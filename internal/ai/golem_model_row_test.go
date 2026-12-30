@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -76,13 +77,8 @@ func TestGolemModelRowHybridCCProjection(t *testing.T) {
 	}
 }
 
-// The picker's Use model sends the request the frontend test pins in
-// hybrid-cc.use-glm.request.json — the same request the agent route editor and
-// the page's Apply send for that pick. Through the existing planner and
-// revision check and destination approval it writes exactly
-// hybrid-cc.use-glm.written.json.
-func TestGolemModelRowUseModelWritesTheRouteEditorDocument(t *testing.T) {
-	h := newApplyHarness(t, string(readGolemModelRowFixture(t, "hybrid-cc.models.json")))
+func hybridPick(t *testing.T) Change {
+	t.Helper()
 	var pinned struct {
 		Changes []Change `json:"changes"`
 	}
@@ -92,8 +88,18 @@ func TestGolemModelRowUseModelWritesTheRouteEditorDocument(t *testing.T) {
 	if len(pinned.Changes) != 1 || pinned.Changes[0].UseCase != "agent" {
 		t.Fatalf("request fixture carries %+v; want the picker's one agent route change", pinned.Changes)
 	}
+	return pinned.Changes[0]
+}
+
+// The picker's Use model sends the request the frontend test pins in
+// hybrid-cc.use-glm.request.json — the route editor also names the fork.
+// After revision and destination approval checks, it writes exactly
+// hybrid-cc.use-glm.written.json.
+func TestGolemModelRowUseModelWritesTheRouteEditorDocument(t *testing.T) {
+	h := newApplyHarness(t, string(readGolemModelRowFixture(t, "hybrid-cc.models.json")))
+	change := hybridPick(t)
 	// #491: only the primary destination counts; a remote fallback grants nothing.
-	request := h.request(t, pinned.Changes...)
+	request := h.request(t, change)
 	before := h.targetBytes(t)
 	res, err := h.svc.ApplySettings(request)
 	if err != nil {
@@ -103,8 +109,8 @@ func TestGolemModelRowUseModelWritesTheRouteEditorDocument(t *testing.T) {
 		t.Fatalf("ApplySettings = %+v, want approval for the one new primary destination", res)
 	}
 	destination := res.Challenge.Destinations[0]
-	if destination.Provider != pinned.Changes[0].ModelFacts.Provider || destination.Model != pinned.Changes[0].ModelFacts.Model {
-		t.Fatalf("ApplySettings destination = %+v, want the picked model %+v", destination, pinned.Changes[0].ModelFacts)
+	if destination.Provider != change.ModelFacts.Provider || destination.Model != change.ModelFacts.Model {
+		t.Fatalf("ApplySettings destination = %+v, want the picked model %+v", destination, change.ModelFacts)
 	}
 	if !bytes.Equal(h.targetBytes(t), before) {
 		t.Fatal("ApplySettings wrote the configuration before destination approval")
@@ -122,6 +128,76 @@ func TestGolemModelRowUseModelWritesTheRouteEditorDocument(t *testing.T) {
 	want := indentJSON(t, readGolemModelRowFixture(t, "hybrid-cc.use-glm.written.json"))
 	if !bytes.Equal(got, want) {
 		t.Errorf("written document differs from hybrid-cc.use-glm.written.json:\n%s", got)
+	}
+}
+
+func TestGolemModelRowHybridForkDefaults(t *testing.T) {
+	temperature, zero, topP := 0.4, 0.0, 0.9
+	tuned := &config.SamplingOptions{Temperature: &zero, TopP: &topP}
+	for _, tc := range []struct {
+		name    string
+		shared  bool
+		options *config.SamplingOptions
+		note    string
+	}{
+		{"picker", false, nil, ""},
+		{"shared", true, nil, ""},
+		{"picker tuned", false, tuned, ""},
+		{"shared tuned", true, tuned, "Tool routing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seed config.Config
+			if err := json.Unmarshal(readGolemModelRowFixture(t, "hybrid-cc.models.json"), &seed); err != nil {
+				t.Fatal(err)
+			}
+			fast := seed.Models["fast"]
+			fast.Options = &config.SamplingOptions{Temperature: &temperature}
+			seed.Models["fast"] = fast
+			// One selector can have several cards. A card with no options
+			// must not mask another's explicit zero or supply a role note.
+			glm := seed.Models["cc-agent"]
+			glm.Options = tc.options
+			seed.Models["tuned"] = glm
+			// The same model id under a different provider is a separate selector.
+			seed.Models["other-glm"] = config.ModelConfig{
+				Provider: fast.Provider, Name: glm.Name, Type: glm.Type, Options: fast.Options,
+			}
+			body, err := json.Marshal(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := newApplyHarness(t, string(body))
+			change := hybridPick(t)
+			if tc.shared {
+				change.ForkFrom, change.NewRole, change.Note = "fast", "agent-m", tc.note
+			}
+			req := h.request(t, change)
+			res := h.confirm(t, h.challenge(t, req), req)
+			if res.Status != "applied" {
+				t.Fatalf("ConfirmSettingsApply(%s) = %+v, want applied", tc.name, res)
+			}
+			got, err := config.Load(h.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fork := got.Models["agent-m"]
+			if fork.Provider != glm.Provider || fork.Name != glm.Name || fork.Description != tc.note ||
+				!reflect.DeepEqual(fork.Options, tc.options) || !reflect.DeepEqual(fork.Fallbacks, fast.Fallbacks) {
+				t.Errorf("reopen(%s) = %+v, want GLM with note %q, sampling %+v and fallbacks %v", tc.name, fork, tc.note, tc.options, fast.Fallbacks)
+			}
+			delete(got.Models, "agent-m")
+			seed.Defaults["agent"] = "agent-m"
+			if !reflect.DeepEqual(got.Defaults, seed.Defaults) || !reflect.DeepEqual(got.Models, seed.Models) {
+				t.Errorf("reopen(%s) changed another role or binding", tc.name)
+			}
+			reload, err := h.svc.ReloadSettings()
+			if err != nil || reload.Projection.State != "ready" || reload.Projection.Revision != res.Projection.Revision {
+				t.Fatalf("ReloadSettings(%s) = %+v, %v, want applied revision", tc.name, reload, err)
+			}
+			if projected := projectedModel(t, reload.Projection, "agent-m"); projected.Description != tc.note || !reflect.DeepEqual(projected.Fallbacks, fast.Fallbacks) {
+				t.Errorf("ReloadSettings(%s) = %+v, want note %q and fallbacks %v", tc.name, projected, tc.note, fast.Fallbacks)
+			}
+		})
 	}
 }
 

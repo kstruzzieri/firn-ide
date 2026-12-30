@@ -5900,6 +5900,7 @@ describe('role selection in Shared configuration', () => {
   const fast = model({
     role: 'fast',
     routedUseCases: ['analysis', 'chat', 'agent'],
+    description: 'Old model',
     fallbacks: ['first', 'last'],
   });
   const setup = (...changes: Change[]) =>
@@ -5928,7 +5929,7 @@ describe('role selection in Shared configuration', () => {
         { useCase: 'analysis', role: 'deep' },
       ],
     });
-  it('keeps the safe copy folded, describes it once, and restores focus after Done', async () => {
+  it('keeps the new role folded, describes it once, and restores focus after Done', async () => {
     const { onStage } = setup();
     await openRoute('chat');
     await pickModel('gpt-5');
@@ -5938,17 +5939,15 @@ describe('role selection in Shared configuration', () => {
     expect(change).toHaveAttribute('aria-expanded', 'false');
     const pending = screen.getByTestId('editor-changes');
     expect(within(pending).getByRole('list')).toHaveTextContent(
-      /chat alone will use chat-m with gpt-5 from hosted/
+      'fast is shared, so chat gets its own role, chat-m.'
     );
-    expect(pending).toHaveTextContent(
-      /Copying fast preserves any note and sampling options\. It keeps the fallback chain first .*last /
-    );
+    expect(pending).toHaveTextContent('chat-m will run gpt-5 from hosted.');
     expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
     expect(pending.closest('[aria-live]')).toBeNull();
     await userEvent.click(change);
     expect(change).toHaveFocus();
     expect(fieldset).toBeVisible();
-    expect(screen.getByRole('radio', { name: /Copy as/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /New role for/ })).toBeChecked();
     const name = screen.getByLabelText('New role name');
     expect(name).toHaveValue('chat-m');
     await userEvent.clear(name);
@@ -5963,13 +5962,88 @@ describe('role selection in Shared configuration', () => {
     expect(screen.getByRole('button', { name: 'Edit route chat' })).toHaveFocus();
     expect(screen.getByText('chat role staged: mine')).toBeInTheDocument();
   });
+  it('keeps the optional Note across keyboard collapse and stages it only for a fork', async () => {
+    const { onStage } = setup();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const toggle = screen.getByRole('button', { name: 'Change…' });
+    act(() => toggle.focus());
+    await userEvent.keyboard('{Enter}');
+    expect(toggle).toHaveFocus();
+    await userEvent.tab();
+    await userEvent.tab();
+    await userEvent.tab();
+    const note = screen.getByRole('textbox', { name: 'Note' });
+    expect(note).toHaveFocus();
+    expect(note).toHaveValue('');
+    expect(note).toHaveAttribute('placeholder', 'What this role is for');
+    expect(note).toHaveAccessibleDescription(
+      "fast's note describes gpt-5-mini, so it is not copied."
+    );
+    await userEvent.type(note, 'New purpose');
+    await userEvent.click(toggle);
+    expect(note).not.toBeVisible();
+    await userEvent.keyboard('{Enter}');
+    expect(note).toHaveValue('New purpose');
+    await userEvent.click(screen.getByRole('radio', { name: /Change fast/ }));
+    expect(screen.queryByLabelText('Note')).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /New role for/ }));
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', note: 'New purpose' });
+  });
+
+  it('allows a note-only change on reopening a staged fork and rejects an oversized note', async () => {
+    const { onStage } = setup({
+      ...probeRouteChange('chat', other),
+      forkFrom: 'fast',
+      newRole: 'mine',
+      note: 'Original',
+    });
+    await openRoute('chat');
+    await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
+    const note = screen.getByLabelText('Note');
+    expect(note).toHaveValue('Original');
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
+    fireEvent.change(note, { target: { value: 'é'.repeat(513) } });
+    await stage();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(note).toHaveAttribute('aria-invalid', 'true');
+    await userEvent.clear(note);
+    await stage();
+    expect(onStage.mock.calls[0][0][0]).not.toHaveProperty('note');
+  });
+
+  it.each([
+    [[], 'No fallbacks.'],
+    [['small'], 'It falls back only to small (tiny, local).'],
+  ] as const)('describes a fork with fallbacks %j', async (fallbacks, expected) => {
+    renderRouting({
+      models: [
+        model({ routedUseCases: ['agent', 'chat'], fallbacks: [...fallbacks] }),
+        model({ role: 'small', modelName: 'tiny', provider: 'loopback' }),
+        other,
+      ],
+      providers: [providerRow(), providerRow({ name: 'loopback', classification: 'local' })],
+      routes: [
+        { useCase: 'chat', role: 'chat-role' },
+        { useCase: 'agent', role: 'chat-role' },
+      ],
+    });
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    const pending = screen.getByTestId('editor-changes');
+    expect(pending).toHaveTextContent(expected);
+    expect(pending).toHaveTextContent('agent keeps its route.');
+    expect(pending).not.toHaveTextContent(/sampling options|note describes/);
+  });
+
   it('names each copied fallback even when it shares the new primary model', async () => {
     setup();
     await openRoute('chat');
     await pickModel('first-m');
     const pending = screen.getByTestId('editor-changes');
     expect(pending).toHaveTextContent(
-      'It keeps the fallback chain first (first-m, hosted), last (last-m, hosted).'
+      'It falls back to first (first-m, hosted), then last (last-m, hosted).'
     );
     expect(pending.textContent?.match(/last-m/g)).toHaveLength(1);
   });
@@ -6006,7 +6080,7 @@ describe('role selection in Shared configuration', () => {
     await openRoute('chat');
     await userEvent.click(screen.getByRole('button', { name: 'Change…' }));
     expect(screen.getByRole('radio', { name: /Change fast/ })).toBeChecked();
-    await userEvent.click(screen.getByRole('radio', { name: /Copy as/ }));
+    await userEvent.click(screen.getByRole('radio', { name: /New role for/ }));
     await stage();
     expect(onStage.mock.calls[0][0][0]).toMatchObject({ forkFrom: 'fast', newRole: 'chat-m' });
   });
