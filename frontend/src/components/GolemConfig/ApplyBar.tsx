@@ -44,7 +44,7 @@ export interface EditorFocusRequest {
  * applied document to diff against, so it names the row honestly; a provider
  * update names every field it carries.
  */
-export function changeChipLabel(change: Change): string {
+function changeChipLabel(change: Change): string {
   switch (change.kind) {
     case 'route':
       return `${change.useCase} · route`;

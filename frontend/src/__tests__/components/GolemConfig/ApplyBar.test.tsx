@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ApplyBar, changeChipLabel } from '../../../components/GolemConfig/ApplyBar';
+import { ApplyBar } from '../../../components/GolemConfig/ApplyBar';
 import { CAPABILITY_NAMES, type CapabilityName, type ModelProjection } from '../../../types/golem';
 import {
   KeyVault,
@@ -437,19 +437,16 @@ describe('Apply bar staged emphasis (#345)', () => {
   });
 });
 
-describe('changeChipLabel for provider key changes', () => {
-  it('says a removal also deletes the stored key when Apply will send that', () => {
-    expect(changeChipLabel({ kind: 'provider-remove', name: 'hosted' })).toBe('hosted · removed');
-    expect(
-      changeChipLabel({ kind: 'provider-remove', name: 'hosted', deleteStoredKey: true })
-    ).toBe('hosted · removed, stored key deleted');
-  });
-
-  it('names a move of the API key', () => {
-    expect(changeChipLabel({ kind: 'provider-key-migrate', name: 'hosted' })).toBe(
-      'hosted · move API key'
-    );
-  });
+it.each<[Change, string]>([
+  [{ kind: 'provider-remove', name: 'hosted' }, 'hosted · removed'],
+  [
+    { kind: 'provider-remove', name: 'hosted', deleteStoredKey: true },
+    'hosted · removed, stored key deleted',
+  ],
+  [{ kind: 'provider-key-migrate', name: 'hosted' }, 'hosted · move API key'],
+])('labels the provider chip for %j as %s', (change, name) => {
+  renderBar(change);
+  expect(screen.getByRole('button', { name })).toBeVisible();
 });
 
 it('keeps opted-in providers visible and names the wait when Apply requests lists', () => {
