@@ -4323,6 +4323,115 @@ describe('RouteEditor price and quality ceiling notice', () => {
 });
 
 // ---------------------------------------------------------------------------
+// [#293] "assigned" stays on the model the route runs until Apply. The pick
+// made in the editor reads "selected".
+// ---------------------------------------------------------------------------
+
+describe('RouteEditor assigned and selected marks (#293)', () => {
+  const grid = () => within(screen.getByRole('listbox', { name: 'Models for chat' }));
+  const card = (name: string) => {
+    const found = grid()
+      .getAllByRole('option')
+      .find((option) => within(option).queryByText(name) !== null);
+    if (found === undefined) throw new Error(`no model card named ${name}`);
+    return found;
+  };
+  const strip = () => screen.getByTestId('model-detail');
+  const staged: RouteChange = {
+    kind: 'route',
+    useCase: 'chat',
+    modelFacts: { provider: 'hosted', model: 'gpt-5', type: 'dense' },
+    capabilityFacts: {
+      caps: ['chat', 'stream', 'tool_call', 'thinking'],
+      knownCaps: [...CAPABILITY_NAMES],
+    },
+    exposedCaps: ['chat', 'stream', 'tool_call', 'thinking'],
+    thinkMode: '',
+    confirmUnknown: false,
+  };
+
+  it('keeps the assigned badge on the applied model while a different model is pending', async () => {
+    const { onStage } = renderRouting();
+    await openRoute('chat');
+    const applied = grid().getByRole('option', { selected: true });
+    expect(within(applied).getByText('assigned')).toBeVisible();
+    expect(strip()).toHaveAttribute('data-state', 'assigned');
+
+    await pickModel('gpt-5');
+    const pending = grid().getByRole('option', { selected: true });
+    expect(applied).toHaveAttribute('aria-selected', 'false');
+    expect(within(applied).getByText('assigned')).toBeVisible();
+    // Only the pending badge is hidden from the name: aria-selected says it.
+    expect(within(applied).getByText('assigned')).not.toHaveAttribute('aria-hidden');
+    expect(within(pending).getByText('selected')).toBeVisible();
+    expect(within(pending).getByText('selected')).toHaveAttribute('aria-hidden', 'true');
+    expect(pending).toHaveAccessibleName(/^gpt-5 dense/);
+    expect(within(strip()).getByText('selected')).toBeVisible();
+    expect(strip()).toHaveAttribute('data-state', 'selected');
+    expect(screen.getByTestId('editor-changes')).toHaveTextContent('Pending');
+    expect(onStage).not.toHaveBeenCalled();
+  });
+
+  it('reopens a staged route with assigned on the applied model and selected on the staged one', async () => {
+    renderRouting({ draft: draftWith(staged) });
+    await openRoute('chat');
+
+    expect(within(card('gpt-5-mini')).getByText('assigned')).toBeVisible();
+    expect(card('gpt-5-mini')).toHaveAttribute('aria-selected', 'false');
+    expect(card('gpt-5')).toHaveAttribute('aria-selected', 'true');
+    expect(within(card('gpt-5')).getByText('selected')).toBeVisible();
+    // The strip reads the staged pick, not the model the route still runs.
+    expect(within(strip()).getByText('gpt-5')).toBeVisible();
+    expect(within(strip()).getByText('selected')).toBeVisible();
+    expect(within(strip()).queryByText('assigned')).not.toBeInTheDocument();
+  });
+
+  it('says no model is selected, not that none is assigned, once the provider list is changed', async () => {
+    renderRouting({
+      models: [
+        model(),
+        other,
+        model({
+          role: 'far-role',
+          modelName: 'far-model',
+          provider: 'second',
+          routedUseCases: [],
+          removable: true,
+        }),
+      ],
+      providers: [providerRow(), providerRow({ name: 'second' })],
+    });
+    await openRoute('chat');
+    const provider = screen.getByLabelText('Provider');
+
+    await userEvent.selectOptions(provider, 'second');
+    expect(strip()).toHaveTextContent(/^No model selected\./);
+
+    await userEvent.selectOptions(provider, 'hosted');
+    // The route still runs its applied model, and its card still says so.
+    expect(within(card('gpt-5-mini')).getByText('assigned')).toBeVisible();
+    expect(card('gpt-5-mini')).toHaveAttribute('aria-selected', 'false');
+    expect(strip()).toHaveAttribute('data-state', 'empty');
+    expect(strip()).toHaveTextContent(/^No model selected\./);
+    expect(strip()).not.toHaveTextContent(/No model assigned/);
+  });
+
+  it('marks the applied model in the strip while it is only previewed', async () => {
+    renderRouting();
+    await openRoute('chat');
+    await pickModel('gpt-5');
+    act(() => card('gpt-5').focus());
+    await userEvent.keyboard('{Home}');
+
+    expect(card('gpt-5-mini')).toHaveFocus();
+    expect(strip()).toHaveAttribute('data-state', 'previewing');
+    expect(within(strip()).getByText('assigned')).toBeVisible();
+    expect(within(strip()).getByText('press Enter to choose')).toBeVisible();
+    expect(card('gpt-5')).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The workspace wiring.
 // ---------------------------------------------------------------------------
 
@@ -6755,6 +6864,17 @@ describe('#496 shared model band', () => {
     }
   );
 
+  it('does not give available cards the cannot-serve edge while a check runs', () => {
+    const { update } = editor(false);
+    update({ checking: true });
+    const options = within(screen.getByRole('listbox', { name: /Models/ })).getAllByRole('option');
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of options) {
+      expect(option).toHaveAttribute('aria-disabled', 'true');
+      // [#293] Dashed belongs to a card that cannot serve the route.
+      expect(option).not.toHaveClass('modelCardBlocked');
+    }
+  });
   it('folds case for search but permits an exact name with different case', async () => {
     const { addName } = editor(true);
     await userEvent.selectOptions(screen.getByLabelText('Provider'), 'hosted');

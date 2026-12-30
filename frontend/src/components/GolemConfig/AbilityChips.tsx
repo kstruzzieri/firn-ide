@@ -38,8 +38,8 @@ export interface AbilityChipsProps {
   /** The row's values: a chip that differs carries the staged-value mark. Ignored when `readOnly`. */
   baseline?: readonly CapabilityName[];
   /**
-   * An inert preview: every chip disabled, the accent fill kept (nothing reads
-   * locked), no marks, no footnote, no `aria-describedby`, no titles.
+   * An inert preview: every chip disabled, no change marks, footnote,
+   * `aria-describedby` or titles.
    */
   readOnly?: boolean;
   /** `assertion` (default): footnote a selected chip outside `declared`. `declaration`: the chips ARE the card — no asterisk, no footnote. */
@@ -92,6 +92,7 @@ export function AbilityChips({
       <label
         key={cap}
         className={styles.abilityChip}
+        data-locked={locked || undefined}
         data-oncard={declared.includes(cap) || undefined}
         data-asserted={isAsserted || undefined}
         data-changed={changed || undefined}
@@ -119,9 +120,7 @@ export function AbilityChips({
   const group = (name: ReactNode, caps: readonly CapabilityName[], hiddenLegend = false) => (
     <fieldset className={styles.abilityGroup}>
       <legend className={hiddenLegend ? styles.srOnly : undefined}>{name}</legend>
-      <div className={styles.abilityChips} data-readonly={readOnly || undefined}>
-        {caps.map(chip)}
-      </div>
+      <div className={styles.abilityChips}>{caps.map(chip)}</div>
     </fieldset>
   );
 

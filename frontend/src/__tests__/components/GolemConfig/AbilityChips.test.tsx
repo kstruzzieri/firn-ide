@@ -142,7 +142,12 @@ describe('AbilityChips', () => {
 
   it('is inert as a preview: disabled, unmarked, no footnote, nothing described', () => {
     render(
-      <AbilityChips {...base} selected={['chat', 'stream', 'tool_call']} baseline={[]} readOnly />
+      <AbilityChips
+        {...base}
+        selected={['chat', 'stream', 'tool_call', 'generate']}
+        baseline={[]}
+        readOnly
+      />
     );
     for (const box of screen.getAllByRole('checkbox')) {
       expect(box).toBeDisabled();
@@ -151,6 +156,13 @@ describe('AbilityChips', () => {
     expect(document.querySelector('[data-asserted], [data-changed], [title]')).toBeNull();
     expect(document.getElementById('x-footnote')).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'tool_call, required' })).toBeChecked();
+    // Both are checked and inert. Only the requirement gets the locked face.
+    expect(
+      screen.getByRole('checkbox', { name: 'tool_call, required' }).closest('label')
+    ).toHaveAttribute('data-locked');
+    expect(screen.getByRole('checkbox', { name: 'generate' }).closest('label')).not.toHaveAttribute(
+      'data-locked'
+    );
     // data-oncard is not a "live" mark like data-asserted/data-changed: it stays
     // under readOnly, only the marks/titles/describedby/footnote are suppressed.
     expect(

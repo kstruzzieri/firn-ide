@@ -1621,8 +1621,15 @@ describe('Defined models — Assign (wave 4d)', () => {
     expect(assign()).toHaveAttribute('aria-expanded', 'false');
     const editor = screen.getByRole('group', { name: 'Route chat' });
     await waitFor(() => expect(editor).toHaveFocus());
-    expect(screen.getByTestId('model-detail')).toHaveAttribute('data-state', 'assigned');
+    expect(screen.getByTestId('model-detail')).toHaveAttribute('data-state', 'selected');
     expect(screen.getByTestId('model-detail')).toHaveTextContent('spare-m');
+    // [#293] The route still runs its applied model until Apply, and says so.
+    const grid = within(within(editor).getByRole('listbox', { name: 'Models for chat' }));
+    expect(grid.getByRole('option', { selected: true })).toHaveTextContent('spare-m');
+    expect(grid.getByText('assigned').closest('[role="option"]')).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
     // …as an edit waiting for Done, not a committed state.
     expect(screen.getByRole('button', { name: 'Done' })).toHaveAttribute('data-unstaged', 'true');
     expect(p.onUnstagedChange).toHaveBeenLastCalledWith(routeRowKey('chat'), true);
