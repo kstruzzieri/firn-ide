@@ -248,3 +248,40 @@ test('a visibility round trip in one render cannot publish the first walk', asyn
   expect(input).toHaveAttribute('autocorrect', 'off');
   expect(input).toHaveAttribute('spellcheck', 'false');
 });
+
+test('assigns distinct whitespace-free option ids as filtering changes the top match', async () => {
+  mockList.mockResolvedValue(['apple.txt', 'src/my greet.ts']);
+  const input = launch();
+  await screen.findByText('apple.txt');
+  const firstId = input.getAttribute('aria-activedescendant');
+  expect(firstId).toBeTruthy();
+
+  fireEvent.change(input, { target: { value: 'greet' } });
+  const secondId = input.getAttribute('aria-activedescendant');
+  expect(secondId).toBeTruthy();
+  expect(secondId).not.toBe(firstId);
+  expect(secondId).not.toMatch(/\s/);
+  expect(document.getElementById(secondId!)).toHaveTextContent('src/my greet.ts');
+});
+
+test('retains the currently active file in recent when focusing its workspace', async () => {
+  const defs = ['front', 'back'].map((id) => ({
+    id,
+    relDir: id,
+    type: 'go' as workspace.WorkspaceType,
+    accent: 'go',
+    name: id,
+  }));
+  act(() => {
+    useIDEStore.setState({
+      workspaces: defs,
+      activeWorkspaceId: 'project',
+      activeFileId: '/app/front/z.ts',
+    });
+  });
+  mockList.mockResolvedValue(['a.ts', 'z.ts']);
+  act(() => useIDEStore.getState().setActiveWorkspace('front'));
+  launch();
+  await screen.findByText('z.ts');
+  expect(screen.getAllByRole('option')[0]).toHaveTextContent('z.ts');
+});

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useIDEStore } from '../stores/ideStore';
 import type { FileEvent } from '../types/watcher';
 import { pathUnderRoot, relativePathFromRoot } from '../utils/workspaceRegions';
@@ -56,7 +56,14 @@ export function useWorkspaceFiles(open: boolean) {
           setSource(next);
           cache.current = null;
           setListing(null);
-          if (switched) setRecent([]);
+          if (switched) {
+            const active =
+              state.activeFileId && next.folder
+                ? relativePathFromRoot(state.activeFileId, next.folder)
+                : null;
+            setRecent(active ? [active] : []);
+            return;
+          }
         }
       }
       if (state.activeFileId !== prev.activeFileId) remember(state.activeFileId);
@@ -116,12 +123,18 @@ export function useWorkspaceFiles(open: boolean) {
     };
   }, [source, open]);
 
+  const isCurrent = useCallback(
+    () => latest.current === source && cache.current === listing,
+    [source, listing]
+  );
+  // Once selected, an unrelated watcher event must not abort a normal file read.
+  const sameSession = useCallback(() => latest.current === source, [source]);
+
   return {
     folder: source.folder,
     listing,
     recent,
-    isCurrent: () => latest.current === source && cache.current === listing,
-    // Once selected, an unrelated watcher event must not abort a normal file read.
-    sameSession: () => latest.current === source,
+    isCurrent,
+    sameSession,
   };
 }

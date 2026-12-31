@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { matchCommands, type Command } from '../../utils/commands';
-import { formatShortcut } from '../../utils/platform';
+import { formatShortcut, isMac } from '../../utils/platform';
 import styles from './CommandPalette.module.css';
 
 export function CommandPalette({
@@ -12,6 +12,14 @@ export function CommandPalette({
   commands: readonly Command[];
   onClose: () => void;
 }) {
+  const results = useCallback(
+    (query: string) => {
+      const matches = matchCommands(commands, query);
+      return { matches, status: matches.length ? '' : 'No commands found' };
+    },
+    [commands]
+  );
+
   return (
     <Picker
       open={open}
@@ -20,10 +28,7 @@ export function CommandPalette({
       listLabel="Commands"
       placeholder="Type a command"
       id="command-palette"
-      results={(query) => {
-        const matches = matchCommands(commands, query);
-        return { matches, status: matches.length ? '' : 'No commands found' };
-      }}
+      results={results}
     />
   );
 }
@@ -54,9 +59,13 @@ export function Picker({
   const activeOptionRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const restorePendingRef = useRef(false);
-  const { matches, status } = useMemo(() => results(query), [query, results]);
+  const { matches, status } = useMemo(
+    () => (open ? results(query) : { matches: [], status: '' }),
+    [open, query, results]
+  );
   const currentIndex = matches.length ? Math.min(activeIndex, matches.length - 1) : -1;
   const activeCommand = currentIndex >= 0 ? matches[currentIndex] : undefined;
+  const activeCommandId = activeCommand?.id;
 
   if (open !== previousOpen) {
     setPreviousOpen(open);
@@ -105,7 +114,7 @@ export function Picker({
 
   useEffect(() => {
     if (open) activeOptionRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [activeCommand, open]);
+  }, [activeCommandId, open]);
 
   const closePalette = useCallback(() => {
     const dialog = dialogRef.current;
@@ -142,6 +151,17 @@ export function Picker({
       }}
       onKeyDown={(event) => {
         event.stopPropagation();
+
+        // Keep the webview's default Print shortcut from firing when the user
+        // presses Cmd/Ctrl+P while a picker dialog already owns focus.
+        const mac = isMac();
+        const exactPaletteModifier = mac
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey;
+        if (exactPaletteModifier && !event.altKey && (event.key === 'p' || event.key === 'P')) {
+          event.preventDefault();
+          return;
+        }
 
         switch (event.key) {
           case 'ArrowDown':

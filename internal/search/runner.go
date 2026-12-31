@@ -408,12 +408,14 @@ func (r *ripgrepRun) pass(args []string) runOutcome {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return runOutcome{Truncated: truncated, Err: errCanceled}
 	}
-
-	if r.listing != nil && parseErr != nil {
-		return runOutcome{Err: parseErr}
-	}
 	if r.canceledAfterCap {
 		return runOutcome{Truncated: true}
+	}
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return runOutcome{Truncated: truncated, Err: fmt.Errorf("ripgrep timed out after %s", cfg.Timeout)}
+	}
+	if r.listing != nil && parseErr != nil {
+		return runOutcome{Err: parseErr}
 	}
 
 	if waitErr == nil {

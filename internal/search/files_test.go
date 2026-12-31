@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"firn/internal/filesystem"
 )
@@ -134,5 +135,26 @@ func TestListFilesFocusedWorkspace(t *testing.T) {
 		if err != nil || !slices.Equal(got, []string{want}) {
 			t.Fatalf("scope %s: %v, %v, want %s", scope, got, err, want)
 		}
+	}
+}
+
+func TestListFilesMidRecordTimeoutReportsTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub")
+	}
+	root := t.TempDir()
+	wrapper := filepath.Join(t.TempDir(), "fake-rg")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nprintf './partial'\nexec sleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevLookup := rgLookup
+	t.Cleanup(func() { rgLookup = prevLookup })
+	rgLookup = func(string) (string, error) { return wrapper, nil }
+
+	m := NewManager()
+	m.cfg.Timeout = 100 * time.Millisecond
+	_, err := m.ListFiles(t.Context(), "picker", root, "", false)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("ListFiles timeout error = %v, want timeout message", err)
 	}
 }
