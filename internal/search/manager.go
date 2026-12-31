@@ -92,37 +92,6 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		MatchCap:  m.cfg.MatchCap,
 	}
 
-	if status, msg := validateRequest(req, m.statRoot); status != StatusSuccess {
-		resp.Status = status
-		resp.Message = msg
-		resp.DurationMs = time.Since(start).Milliseconds()
-		return resp
-	}
-
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	token := m.register(req.RequestID, cancel)
-	defer m.unregister(req.RequestID, token)
-
-	// Listed after registering: a workspace's first listing can wait on git,
-	// and a request superseded meanwhile must be cancellable.
-	var include []string
-	var err error
-	if m.includes != nil && runCtx.Err() == nil {
-		include, err = m.includes(runCtx, req.Root, req.Options.IncludeHidden)
-	}
-	if runCtx.Err() != nil || err != nil {
-		if runCtx.Err() != nil {
-			resp.Status = StatusCanceled
-			resp.Message = "search canceled"
-		} else {
-			resp.Status = StatusFailed
-			resp.Message = err.Error()
-		}
-		resp.DurationMs = time.Since(start).Milliseconds()
-		return resp
-	}
-
 	// Group matches by file path as we receive them. We preserve ripgrep's
 	// emission order for both files and lines so the UI shows results in the
 	// natural directory-walk order.
@@ -147,7 +116,7 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 		return true
 	}
 
-	outcome := runRipgrep(runCtx, m.cfg, req, include, m.globalExcludes, collector)
+	outcome := m.run(ctx, req, collector)
 
 	switch {
 	case errors.Is(outcome.Err, errCanceled):
@@ -190,6 +159,31 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 	}
 	resp.DurationMs = time.Since(start).Milliseconds()
 	return resp
+}
+
+// run owns both kinds of search, including the cancellable Git listing
+// before ripgrep starts (#833). No file list is retained by the manager.
+func (m *Manager) run(ctx context.Context, req SearchRequest, collector func(string, LineMatch) bool) runOutcome {
+	if status, msg := validateRequest(req, m.statRoot); status != StatusSuccess {
+		return runOutcome{Err: errors.New(msg)}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	token := m.register(req.RequestID, cancel)
+	defer m.unregister(req.RequestID, token)
+
+	var include []string
+	var err error
+	if m.includes != nil && runCtx.Err() == nil {
+		include, err = m.includes(runCtx, req.Root, req.Options.IncludeHidden)
+	}
+	if runCtx.Err() != nil {
+		return runOutcome{Err: errCanceled}
+	}
+	if err != nil {
+		return runOutcome{Err: err}
+	}
+	return runRipgrep(runCtx, m.cfg, req, include, m.globalExcludes, collector)
 }
 
 // Cancel aborts the in-flight request with the given RequestID. It is a

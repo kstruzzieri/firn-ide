@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { matchCommands, type Command } from '../../utils/commands';
 import { formatShortcut } from '../../utils/platform';
 import styles from './CommandPalette.module.css';
-
-const LISTBOX_ID = 'command-palette-listbox';
 
 export function CommandPalette({
   open,
@@ -14,6 +12,40 @@ export function CommandPalette({
   commands: readonly Command[];
   onClose: () => void;
 }) {
+  return (
+    <Picker
+      open={open}
+      onClose={onClose}
+      label="Command palette"
+      listLabel="Commands"
+      placeholder="Type a command"
+      id="command-palette"
+      results={(query) => {
+        const matches = matchCommands(commands, query);
+        return { matches, status: matches.length ? '' : 'No commands found' };
+      }}
+    />
+  );
+}
+
+export function Picker({
+  open,
+  onClose,
+  label,
+  listLabel,
+  placeholder,
+  id,
+  results,
+}: {
+  open: boolean;
+  onClose: () => void;
+  label: string;
+  listLabel: string;
+  placeholder: string;
+  id: string;
+  results: (query: string) => { matches: Command[]; status: string };
+}) {
+  const listboxId = `${id}-listbox`;
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [previousOpen, setPreviousOpen] = useState(open);
@@ -22,7 +54,7 @@ export function CommandPalette({
   const activeOptionRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const restorePendingRef = useRef(false);
-  const matches = matchCommands(commands, query);
+  const { matches, status } = useMemo(() => results(query), [query, results]);
   const currentIndex = matches.length ? Math.min(activeIndex, matches.length - 1) : -1;
   const activeCommand = currentIndex >= 0 ? matches[currentIndex] : undefined;
 
@@ -97,7 +129,7 @@ export function CommandPalette({
     <dialog
       ref={dialogRef}
       className={styles.dialog}
-      aria-label="Command palette"
+      aria-label={label}
       aria-modal="true"
       onCancel={(event) => {
         // Native close requests (e.g. platform Escape handling) must route
@@ -149,14 +181,16 @@ export function CommandPalette({
         ref={inputRef}
         className={styles.search}
         role="combobox"
-        aria-label="Command palette"
+        aria-label={label}
         aria-autocomplete="list"
-        aria-controls={LISTBOX_ID}
+        aria-controls={listboxId}
         aria-expanded={open}
-        aria-activedescendant={
-          activeCommand ? `command-palette-option-${activeCommand.id}` : undefined
-        }
-        placeholder="Type a command"
+        aria-activedescendant={activeCommand ? `${id}-option-${activeCommand.id}` : undefined}
+        spellCheck={false}
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        placeholder={placeholder}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
@@ -164,14 +198,14 @@ export function CommandPalette({
         }}
       />
       <div className={styles.results}>
-        <ul id={LISTBOX_ID} role="listbox" aria-label="Commands" className={styles.list}>
+        <ul id={listboxId} role="listbox" aria-label={listLabel} className={styles.list}>
           {matches.map((command, index) => {
             const selected = index === currentIndex;
             return (
               <li key={command.id}>
                 <button
                   ref={selected ? activeOptionRef : undefined}
-                  id={`command-palette-option-${command.id}`}
+                  id={`${id}-option-${command.id}`}
                   type="button"
                   role="option"
                   aria-selected={selected}
@@ -189,12 +223,19 @@ export function CommandPalette({
             );
           })}
         </ul>
-        {/* Mounted and unstyled while there are matches: a region inserted
-            together with its text reaches VoiceOver as created, not changed,
-            and is not spoken. */}
-        <div role="status">
-          {!matches.length && <p className={styles.empty}>No commands found</p>}
-        </div>
+      </div>
+      {/* Keep the region mounted before its first update so WebKit reports
+          the changed result count and selection. */}
+      <div role="status" aria-live="polite" aria-atomic="true">
+        {status &&
+          (activeCommand ? (
+            <div className={styles.count}>
+              {status}
+              <span className={styles.srOnly}>{` · ${activeCommand.title}`}</span>
+            </div>
+          ) : (
+            <p className={styles.empty}>{status}</p>
+          ))}
       </div>
     </dialog>
   );

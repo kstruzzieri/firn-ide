@@ -37,7 +37,7 @@ jest.mock('../../utils/editorNavigation', () => ({
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
 
 const renderShortcutsWith = (openFolder: () => void, openCommandPalette: () => void) =>
-  renderHook(() => useKeyboardShortcuts(openFolder, openCommandPalette, false));
+  renderHook(() => useKeyboardShortcuts(openFolder, openCommandPalette, jest.fn(), false));
 const renderShortcuts = () => renderShortcutsWith(mockOpenFolder, mockOpenCommandPalette);
 
 const isMac = getPlatform() === 'mac';
@@ -326,6 +326,24 @@ describe('useKeyboardShortcuts', () => {
       expect(event.defaultPrevented).toBe(true);
     });
 
+    it('reserves plain platform modifier+P for Go to File', () => {
+      const commands = jest.fn();
+      const files = jest.fn();
+      renderHook(() => useKeyboardShortcuts(jest.fn(), commands, files, false));
+      const event = new KeyboardEvent('keydown', {
+        key: 'p',
+        metaKey: mac,
+        ctrlKey: !mac,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(event);
+      });
+      expect(files).toHaveBeenCalledTimes(1);
+      expect(commands).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(true);
+    });
+
     it('ignores incomplete, wrong-platform, extra-modifier, and already-prevented events', () => {
       const openCommandPalette = jest.fn();
       renderShortcutsWith(jest.fn(), openCommandPalette);
@@ -333,6 +351,7 @@ describe('useKeyboardShortcuts', () => {
         new KeyboardEvent('keydown', { key: 'P', bubbles: true, cancelable: true }),
         new KeyboardEvent('keydown', {
           key: 'P',
+          altKey: true,
           metaKey: mac,
           ctrlKey: !mac,
           bubbles: true,

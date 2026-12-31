@@ -67,6 +67,9 @@ type SearchRequest struct {
 	Root      string        `json:"root"`
 	Query     string        `json:"query"`
 	Options   SearchOptions `json:"options"`
+
+	// Only ListFiles selects --files. An empty text query is still invalid.
+	listing *fileListing
 }
 
 // SearchOptions toggles ripgrep behavior. They map directly to ripgrep flags

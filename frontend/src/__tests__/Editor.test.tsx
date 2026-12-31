@@ -13,6 +13,7 @@ import { ensureEditorFileOpen } from '../utils/editorNavigation';
 import { beginEditorIntent } from '../utils/editorIntent';
 import { registerConfigCloseHandler } from '../components/GolemConfig/configCloseGuard';
 import {
+  ListWorkspaceFiles,
   GitConflictState,
   GitFileAtRev,
   GitFileHunks,
@@ -22,6 +23,7 @@ import {
 
 jest.mock('../wails/bindings', () => ({
   ReadFile: jest.fn(),
+  ListWorkspaceFiles: jest.fn(),
   LSPDoctor: jest.fn(() => Promise.resolve({ candidates: ['/repo/a/.venv/bin/python'] })),
   GitConflictState: jest.fn(),
   GitFileAtRev: jest.fn(),
@@ -97,6 +99,7 @@ jest.mock('../components/GolemConfig/GolemConfigWorkspace', () => {
 });
 
 import { Editor } from '../components/Editor';
+import { FilePicker } from '../components/CommandPalette';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { useWorkspacePersistence } from '../hooks/useWorkspacePersistence';
 import * as platform from '../utils/platform';
@@ -313,7 +316,7 @@ describe('Editor Welcome Screen', () => {
     const openCommandPalette = jest.fn();
     useIDEStore.setState({ activeSidebarView: 'explorer' });
     const { container } = render(<Editor />);
-    renderHook(() => useKeyboardShortcuts(openFolder, openCommandPalette, false));
+    renderHook(() => useKeyboardShortcuts(openFolder, openCommandPalette, jest.fn(), false));
 
     const effects: Record<string, () => void> = {
       'Open Folder': () => expect(openFolder).toHaveBeenCalledTimes(1),
@@ -1031,6 +1034,37 @@ describe('Editor tab strip overflow (#406)', () => {
       // The tab's whole box (it holds the close button) ends at 458; the clear
       // area ends at 300 - 28.
       expect(tabBox('file2.ts')).toContainElement(closeButton('file2.ts'));
+      expect(stripScrolledTo()).toBe(458 - (300 - CONTROL));
+    });
+
+    it('Go to File reveals a clipped, dirty tab without rereading or duplicating it', async () => {
+      HTMLDialogElement.prototype.showModal = function () {
+        this.open = true;
+      };
+      HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+      };
+      const files = [0, 1, 2].map((i) => openFile(`/repo/src/file${i}.ts`, `file${i}.ts`));
+      files[2].isModified = true;
+      files[2].content = 'draft';
+      useIDEStore.setState({
+        workspace: { name: 'repo', path: '/repo' },
+        openFiles: files,
+        activeFileId: files[0].id,
+      });
+      (ListWorkspaceFiles as jest.Mock).mockResolvedValueOnce(['src/file2.ts']);
+      render(
+        <>
+          <Editor />
+          <FilePicker open onClose={jest.fn()} />
+        </>
+      );
+      layOutTabs();
+      await screen.findByRole('option', { name: 'src/file2.ts' });
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' });
+      await waitFor(() => expect(useIDEStore.getState().activeFileId).toBe(files[2].id));
+      expect(ReadFile).not.toHaveBeenCalled();
+      expect(useIDEStore.getState().openFiles).toEqual(files);
       expect(stripScrolledTo()).toBe(458 - (300 - CONTROL));
     });
 

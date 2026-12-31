@@ -74,7 +74,7 @@ func isMissingTool(err error) bool {
 //     link, read without a limit and wait on a named pipe, and the files come
 //     from the repository (#741). Firn reads them (filesystem.ReadSearchRules)
 //     and passes the rules in ignoreFiles, later ones winning.
-//  3. --json, --line-number, --column, --color=never: stable parsing contract.
+//  3. JSON matches for text search, NUL-delimited paths for Go to File.
 //  4. Hidden folders (#450): --glob exclusions for .git, .hg and .svn, then
 //     --hidden when IncludeHidden, otherwise --glob '!.*/'.
 //  5. Mode flags: --fixed-strings, --case-sensitive/--ignore-case, --word-regexp.
@@ -91,10 +91,13 @@ func buildArgs(req SearchRequest, ignoreFiles []string, paths ...string) []strin
 		// ~/.ripgreprc could change case behavior, ignore rules, etc.
 		"--no-config",
 		"--no-ignore",
-		"--json",
-		"--line-number",
-		"--column",
-		"--color", "never",
+	)
+	if req.listing != nil {
+		args = append(args, "--files", "--null")
+	} else {
+		args = append(args, "--json", "--line-number", "--column", "--color", "never")
+	}
+	args = append(args,
 		// Version-control metadata is never searched (#450). ripgrep skips
 		// it only as a hidden folder, so --hidden or an ignore file that
 		// whitelists it would let it in. internal/filesystem's vcsDirs names
@@ -119,6 +122,9 @@ func buildArgs(req SearchRequest, ignoreFiles []string, paths ...string) []strin
 		args = append(args, "--glob", "!.*/")
 	}
 
+	if req.listing != nil {
+		return append(append(args, "--"), paths...)
+	}
 	if !req.Options.Regex {
 		args = append(args, "--fixed-strings")
 	}
@@ -283,6 +289,7 @@ func runRipgrep(ctx context.Context, cfg runnerConfig, req SearchRequest, includ
 		root:     req.Root,
 		rules:    rules,
 		onMatch:  onMatch,
+		listing:  req.listing,
 		lastLine: make(map[string]int),
 	}
 	batches := includeBatches(include, includeBudget(bin, req, ignoreFiles, rules.Path))
@@ -317,6 +324,7 @@ type ripgrepRun struct {
 	root        string
 	rules       filesystem.SearchRules
 	onMatch     func(filePath string, m LineMatch) bool
+	listing     *fileListing
 
 	collected        int
 	truncated        bool
@@ -364,32 +372,20 @@ func (r *ripgrepRun) pass(args []string) runOutcome {
 	// the bytes for diagnostics in the failure path.
 	stderrCh := make(chan []byte, 1)
 	go func() {
-		buf, _ := io.ReadAll(stderrPipe)
+		buf, _ := io.ReadAll(io.LimitReader(stderrPipe, 64<<10))
+		_, _ = io.Copy(io.Discard, stderrPipe)
 		stderrCh <- buf
 	}()
 
-	cancelAfterCap := func() {
-		r.truncated = true
-		r.canceledAfterCap = true
-		r.cancel()
+	var parseErr error
+	if r.listing != nil {
+		parseErr = r.listing.read(stdout, r)
+		if parseErr != nil {
+			r.cancel()
+		}
+	} else {
+		parseErr = r.readMatches(stdout)
 	}
-	parseErr := parseEvents(stdout, func(filePath string, m LineMatch) bool {
-		filePath = r.absolute(filePath)
-		if last, seen := r.lastLine[filePath]; seen && m.Line <= last {
-			return true
-		}
-		r.lastLine[filePath] = m.Line
-		if r.collected >= cfg.MatchCap {
-			cancelAfterCap()
-			return false
-		}
-		r.collected++
-		if !r.onMatch(filePath, m) {
-			cancelAfterCap()
-			return false
-		}
-		return true
-	})
 	truncated := r.truncated
 
 	// Always read remaining stdout so rg can exit cleanly even after we stop
@@ -413,6 +409,9 @@ func (r *ripgrepRun) pass(args []string) runOutcome {
 		return runOutcome{Truncated: truncated, Err: errCanceled}
 	}
 
+	if r.listing != nil && parseErr != nil {
+		return runOutcome{Err: parseErr}
+	}
 	if r.canceledAfterCap {
 		return runOutcome{Truncated: true}
 	}
@@ -458,6 +457,31 @@ func (r *ripgrepRun) pass(args []string) runOutcome {
 	return runOutcome{Truncated: truncated, Err: fmt.Errorf("ripgrep wait failed: %w (%s)", waitErr, classifyStderr(stderrBytes))}
 }
 
+func (r *ripgrepRun) readMatches(stdout io.Reader) error {
+	cancelAfterCap := func() {
+		r.truncated = true
+		r.canceledAfterCap = true
+		r.cancel()
+	}
+	return parseEvents(stdout, func(filePath string, m LineMatch) bool {
+		filePath = r.absolute(filePath)
+		if last, seen := r.lastLine[filePath]; seen && m.Line <= last {
+			return true
+		}
+		r.lastLine[filePath] = m.Line
+		if r.collected >= r.cfg.MatchCap {
+			cancelAfterCap()
+			return false
+		}
+		r.collected++
+		if !r.onMatch(filePath, m) {
+			cancelAfterCap()
+			return false
+		}
+		return true
+	})
+}
+
 // classifyStderr returns a single-line, trimmed version of stderr suitable
 // for surfacing in error messages. Multi-line stderr is collapsed to its
 // first non-empty line so the user sees the headline cause.
@@ -499,7 +523,7 @@ func validateRequest(req SearchRequest, statRoot func(string) (isDir bool, err e
 	if strings.TrimSpace(req.RequestID) == "" {
 		return StatusFailed, "requestId is required"
 	}
-	if req.Query == "" {
+	if req.listing == nil && req.Query == "" {
 		return StatusFailed, "query is required"
 	}
 	if strings.TrimSpace(req.Root) == "" {

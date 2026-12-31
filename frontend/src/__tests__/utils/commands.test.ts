@@ -99,7 +99,7 @@ const windowPhase = (phase: GolemWindowState['phase'], over: Partial<GolemWindow
 };
 
 const commandById = (id: string) => {
-  const command = createCommands(jest.fn()).find((item) => item.id === id);
+  const command = createCommands(jest.fn(), jest.fn()).find((item) => item.id === id);
   if (!command) throw new Error(`Missing command: ${id}`);
   return command;
 };
@@ -122,10 +122,11 @@ const setProfileOutputState = (state: 'idle' | 'running' | 'success' | 'failed' 
 
 test('creates the approved command registry with stable metadata', () => {
   const openFolder = jest.fn();
-  const commands = createCommands(openFolder);
+  const commands = createCommands(openFolder, jest.fn());
 
   expect(commands.map((item) => item.id)).toEqual([
     'open-folder',
+    'go-to-file',
     'show-explorer',
     'toggle-hidden-folders',
     'show-search',
@@ -152,6 +153,12 @@ test('creates the approved command registry with stable metadata', () => {
     commands.map(({ id, title, keywords, shortcut }) => ({ id, title, keywords, shortcut }))
   ).toEqual([
     { id: 'open-folder', title: 'Open Folder', keywords: ['folder', 'workspace'], shortcut: '⌘O' },
+    {
+      id: 'go-to-file',
+      title: 'Go to File…',
+      keywords: ['open file', 'quick open'],
+      shortcut: '⌘P',
+    },
     { id: 'show-explorer', title: 'Show Explorer', keywords: undefined, shortcut: undefined },
     {
       id: 'toggle-hidden-folders',
@@ -350,7 +357,7 @@ describe('showGolem', () => {
 
 it('golem-configuration opens and focuses the app-global configuration tab', () => {
   useIDEStore.setState({ isRightPanelCollapsed: true });
-  const command = createCommands(jest.fn()).find((c) => c.id === 'golem-configuration');
+  const command = createCommands(jest.fn(), jest.fn()).find((c) => c.id === 'golem-configuration');
   expect(command).toBeDefined();
   command!.run();
   const golem = useGolemStore.getState();
@@ -428,7 +435,7 @@ test('resolves run targets at invocation time and ignores stopping or restarting
 });
 
 test('re-evaluates mutually exclusive run and restart availability from late-bound state', () => {
-  const commands = createCommands(jest.fn());
+  const commands = createCommands(jest.fn(), jest.fn());
   const availableActions = () =>
     matchCommands(commands, '')
       .map((item) => item.id)
@@ -459,7 +466,7 @@ test('re-evaluates mutually exclusive run and restart availability from late-bou
 });
 
 test('hides and blocks run commands while workspace event admission is paused', () => {
-  const commands = createCommands(jest.fn());
+  const commands = createCommands(jest.fn(), jest.fn());
   useIDEStore.setState({
     runProfiles: [{ id: 'p1', name: 'test', type: 'single', source: 'user', workspaceId: 'ws' }],
     activeWorkspaceId: 'ws',
@@ -699,7 +706,8 @@ describe('showGolem across windows', () => {
 // #450: the command palette reaches the file explorer's Show hidden folders
 // toggle.
 describe('toggle-hidden-folders', () => {
-  const command = () => createCommands(jest.fn()).find((c) => c.id === 'toggle-hidden-folders')!;
+  const command = () =>
+    createCommands(jest.fn(), jest.fn()).find((c) => c.id === 'toggle-hidden-folders')!;
 
   afterEach(() => useIDEStore.getState().setShowHiddenFolders(true));
 
@@ -713,7 +721,7 @@ describe('toggle-hidden-folders', () => {
   });
 
   it('is found by its keywords', () => {
-    expect(matchCommands(createCommands(jest.fn()), 'dot').map((c) => c.id)).toContain(
+    expect(matchCommands(createCommands(jest.fn(), jest.fn()), 'dot').map((c) => c.id)).toContain(
       'toggle-hidden-folders'
     );
   });
@@ -747,9 +755,9 @@ describe('toggle-word-wrap', () => {
   });
 
   it('is found by its keywords', () => {
-    expect(matchCommands(createCommands(jest.fn()), 'long lines').map((c) => c.id)).toContain(
-      'toggle-word-wrap'
-    );
+    expect(
+      matchCommands(createCommands(jest.fn(), jest.fn()), 'long lines').map((c) => c.id)
+    ).toContain('toggle-word-wrap');
   });
 });
 

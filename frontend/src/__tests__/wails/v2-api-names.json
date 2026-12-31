@@ -79,6 +79,7 @@
   "ListGolemProfiles",
   "ListRecentWorkspaces",
   "ListTerminals",
+  "ListWorkspaceFiles",
   "LoadGolemProfile",
   "LoadRunProfiles",
   "LoadWorkspaceState",

@@ -592,6 +592,10 @@ func TestIgnoredDotFolder_TreeAndSearchListOnlyTrackedFiles(t *testing.T) {
 		if includeHidden {
 			want = []string{".cache/tracked.md"}
 		}
+		files, err := app.ListWorkspaceFiles("461", dir, "", includeHidden)
+		if err != nil || slices.Contains(files, ".cache/tracked.md") != includeHidden || slices.Contains(files, ".cache/scratch.md") {
+			t.Fatalf("includeHidden=%t: Go to File = %v, %v", includeHidden, files, err)
+		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("includeHidden=%t: search files = %v (status %s %s), want %v", includeHidden, got, resp.Status, resp.Message, want)
 		}
@@ -820,6 +824,32 @@ func TestRefreshTrackedIgnored_OlderStatusCannotReplaceFirstRead(t *testing.T) {
 	}
 }
 
+func TestListWorkspaceFilesCancelTrackedListing(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp()
+	started := make(chan struct{})
+	app.listTrackedIgnored = func(ctx context.Context, _ string) ([]string, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := app.ListWorkspaceFiles("picker", root, "", false)
+		done <- err
+	}()
+	<-started
+	app.CancelSearch("picker")
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "canceled") {
+			t.Fatalf("listing error = %v, want cancellation", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Go to File left the Git lookup running")
+	}
+}
+
 func TestSearchWorkspace_CancelTrackedListing(t *testing.T) {
 	for _, mode := range []string{"cancel", "replace", "shutdown", "parent"} {
 		t.Run(mode, func(t *testing.T) {
@@ -998,11 +1028,24 @@ func TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles(t *tes
 	} else if response.Status != search.StatusSuccess || response.TotalFiles != 1 || response.Files[0].RelativePath != "a.txt" {
 		t.Fatalf("search after listing failure = %+v, want one match in a.txt", response)
 	}
+	_, rgErr := exec.LookPath("rg")
+	if rgErr == nil {
+		files, err := app.ListWorkspaceFiles("461", root, "", false)
+		if err != nil || !slices.Equal(files, []string{"a.txt"}) {
+			t.Fatalf("listing before status refresh = %v, %v", files, err)
+		}
+	}
 	if calls != 1 {
 		t.Fatalf("failed initial listing calls = %d, want one across tree reads and search", calls)
 	}
 	app.listTrackedIgnored = func(context.Context, string) ([]string, error) { return []string{"kept.md"}, nil }
 	app.refreshTrackedIgnored(t.Context(), root)
+	if rgErr == nil {
+		files, err := app.ListWorkspaceFiles("461", root, "", false)
+		if err != nil || !slices.Equal(files, []string{"a.txt", "kept.md"}) {
+			t.Fatalf("listing after status refresh = %v, %v", files, err)
+		}
+	}
 	entries, err = app.ReadDirectoryShallow(root, root)
 	if err != nil || !slices.Equal(names(entries), []string{".gitignore", "a.txt", "kept.md"}) {
 		t.Fatalf("read after the listing recovers = %v, %v; want kept.md back", names(entries), err)

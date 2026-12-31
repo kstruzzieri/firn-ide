@@ -24,12 +24,13 @@ import { toggleTerminalWindow } from '../terminalWindow/mainPage';
 export function useKeyboardShortcuts(
   openFolder: () => void,
   openCommandPalette: () => void,
-  isCommandPaletteOpen: boolean
+  openFilePicker: () => void,
+  isPickerOpen: boolean
 ) {
-  const commandPaletteOpenRef = useRef(isCommandPaletteOpen);
+  const pickerOpenRef = useRef(isPickerOpen);
   useLayoutEffect(() => {
-    commandPaletteOpenRef.current = isCommandPaletteOpen;
-  }, [isCommandPaletteOpen]);
+    pickerOpenRef.current = isPickerOpen;
+  }, [isPickerOpen]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -46,9 +47,10 @@ export function useKeyboardShortcuts(
       }
 
       const exactPaletteModifier = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (exactPaletteModifier && e.shiftKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
+      if (exactPaletteModifier && !e.altKey && (e.key === 'p' || e.key === 'P')) {
         e.preventDefault();
-        openCommandPalette();
+        if (e.shiftKey) openCommandPalette();
+        else openFilePicker();
         return;
       }
 
@@ -123,10 +125,10 @@ export function useKeyboardShortcuts(
     // Native menu events from Wails (needed on macOS where WKWebView
     // may intercept Cmd+[ / Cmd+] for browser navigation).
     const cancelBack = EventsOn('navigate:back', () => {
-      if (!commandPaletteOpenRef.current) navigateBack();
+      if (!pickerOpenRef.current) navigateBack();
     });
     const cancelForward = EventsOn('navigate:forward', () => {
-      if (!commandPaletteOpenRef.current) navigateForward();
+      if (!pickerOpenRef.current) navigateForward();
     });
 
     window.addEventListener('keydown', handleKeyDown);
@@ -135,5 +137,5 @@ export function useKeyboardShortcuts(
       cancelBack();
       cancelForward();
     };
-  }, [openFolder, openCommandPalette]);
+  }, [openFolder, openCommandPalette, openFilePicker]);
 }
