@@ -1,10 +1,12 @@
 package filesystem
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1414,6 +1416,33 @@ func TestSetTrackedLister_TimeoutAndCancellation(t *testing.T) {
 				t.Fatalf("next read error = %v, calls = %d, want nil and %d", err, calls, test.wantCalls)
 			}
 		})
+	}
+}
+
+func TestSetTrackedLister_CanceledErrorDoesNotLogOrLatchFallback(t *testing.T) {
+	reader := NewDirectoryReader(&Mock{})
+	calls := 0
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
+		calls++
+		if calls == 1 {
+			return nil, context.Canceled
+		}
+		return nil, nil
+	}, nil)
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	root := t.TempDir()
+	if _, err := reader.ReadDirectory(t.Context(), root); err != nil {
+		t.Fatalf("first read error = %v, want nil", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("unexpected log for canceled listing: %q", buf.String())
+	}
+	if _, err := reader.ReadDirectory(t.Context(), root); err != nil || calls != 2 {
+		t.Fatalf("second read error = %v, calls = %d, want nil and retry (2)", err, calls)
 	}
 }
 

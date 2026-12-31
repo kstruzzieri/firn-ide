@@ -405,7 +405,7 @@ func (d *DirectoryReader) scopeFor(ctx context.Context, root string) listScope {
 		d.store(root, trackedIgnored{})
 	}
 	d.trackedMu.Unlock()
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 		if tracked.rev == 0 {
 			log.Printf("firn: reading %s without tracked files; listing failed: %v", root, err)
 		} else {
