@@ -3275,7 +3275,7 @@ describe('configuration routing', () => {
 
 function PaletteAndPanelHarness() {
   const [open, setOpen] = useState(false);
-  const commands = useMemo(() => createCommands(jest.fn()), []);
+  const commands = useMemo(() => createCommands(jest.fn(), jest.fn()), []);
   const configTabOpen = useGolemStore((state) => state.configTabOpen);
   return (
     <>

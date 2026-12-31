@@ -5,15 +5,20 @@ import { isMac } from '../../utils/platform';
 
 const mockEventsOn = jest.fn().mockReturnValue(jest.fn());
 const mockNavigateToEditorLocation = jest.fn();
+const mockListFiles = jest.fn();
+const mockOpenFile = jest.fn();
 
 jest.mock('../../wails/bindings', () => ({
   ToggleMaximize: jest.fn(),
+  ListWorkspaceFiles: (...args: unknown[]) => mockListFiles(...args),
+  CancelSearch: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../../wails/runtime', () => ({
   EventsOn: (...args: unknown[]) => mockEventsOn(...args),
   WindowSetTitle: jest.fn(),
 }));
 jest.mock('../../utils/editorNavigation', () => ({
+  ensureEditorFileOpen: (...args: unknown[]) => mockOpenFile(...args),
   navigateToEditorLocation: (...args: unknown[]) => mockNavigateToEditorLocation(...args),
 }));
 
@@ -111,6 +116,28 @@ it('opens and focuses the real command palette from the platform shortcut', asyn
     expect(screen.getByRole('combobox', { name: 'Command palette' })).toHaveFocus()
   );
 });
+
+it.each([false, true])(
+  'opens a never-expanded file via Go to File (palette=%s)',
+  async (palette) => {
+    useIDEStore.setState({ workspace: { name: 'demo', path: '/demo' }, directoryTree: [] });
+    mockListFiles.mockReset().mockResolvedValue(['a.txt', 'src/greet.ts']);
+    mockOpenFile.mockClear();
+    render(createShell());
+    expect(mockListFiles).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'p', metaKey: isMac(), ctrlKey: !isMac(), shiftKey: palette });
+    if (palette) fireEvent.click(screen.getByRole('option', { name: /Go to File…/ }));
+    const input = screen.getByRole('combobox', { name: 'Go to File' });
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: 'grts' } });
+    const file = await screen.findByRole('option', { name: 'src/greet.ts' });
+    expect(input).toHaveAttribute('aria-activedescendant', file.id);
+    expect(mockListFiles).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(mockOpenFile.mock.calls[0][0]).toBe('/demo/src/greet.ts');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+);
 
 it('does not resubscribe global shortcuts when IDEShell rerenders', () => {
   mockEventsOn.mockClear();

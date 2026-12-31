@@ -20,7 +20,7 @@ import {
   useIsGolemPanelCollapsed,
 } from '../../stores/ideStore';
 import type { WorkspaceAccent } from '../../stores/ideStore';
-import { CommandPalette } from '../CommandPalette';
+import { CommandPalette, FilePicker } from '../CommandPalette';
 import { FilesCommandBar } from './FilesCommandBar';
 import { SaveConflictNotices } from '../Editor/SaveConflictNotice';
 import { GolemUndockedRail } from './GolemUndockedRail';
@@ -114,14 +114,17 @@ export function IDEShell({
   // it is several phases later — the announcer latches it (spec §7).
   const golemRestorePending = useGolemStore((s) => s.windowState.restorePending);
   const workspacePath = useIDEStore((s) => s.workspace?.path ?? null);
-  const [isCommandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const openCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
-  const closeCommandPalette = useCallback(() => setCommandPaletteOpen(false), []);
+  const [picker, setPicker] = useState<'commands' | 'files' | null>(null);
+  const openCommandPalette = useCallback(() => setPicker('commands'), []);
+  const openFilePicker = useCallback(() => setPicker('files'), []);
+  const closePicker = useCallback(() => setPicker(null), []);
   const { openFolder } = useOpenFolder();
-  const commands = useMemo(() => createCommands(openFolder), [openFolder]);
+  const commands = useMemo(
+    () => createCommands(openFolder, openFilePicker),
+    [openFolder, openFilePicker]
+  );
 
-  // Global keyboard shortcuts (Cmd+O, etc.) — registered once here
-  useKeyboardShortcuts(openFolder, openCommandPalette, isCommandPaletteOpen);
+  useKeyboardShortcuts(openFolder, openCommandPalette, openFilePicker, picker !== null);
 
   // Track viewport dimensions for dynamic max constraints
   const [viewport, setViewport] = useState(viewportSize);
@@ -769,11 +772,8 @@ export function IDEShell({
         aria-atomic="true"
         aria-label="Layout changes"
       />
-      <CommandPalette
-        open={isCommandPaletteOpen}
-        commands={commands}
-        onClose={closeCommandPalette}
-      />
+      <CommandPalette open={picker === 'commands'} commands={commands} onClose={closePicker} />
+      <FilePicker open={picker === 'files'} onClose={closePicker} />
     </div>
   );
 }

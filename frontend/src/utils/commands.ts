@@ -279,13 +279,20 @@ const canRunSelectedProfile = (): boolean => selectedProfileAction()?.action ===
 
 const canRestartSelectedProfile = (): boolean => selectedProfileAction()?.action === 'restart';
 
-export const createCommands = (openFolder: () => void): Command[] => [
+export const createCommands = (openFolder: () => void, openFilePicker: () => void): Command[] => [
   {
     id: 'open-folder',
     title: 'Open Folder',
     keywords: ['folder', 'workspace'],
     shortcut: '⌘O',
     run: openFolder,
+  },
+  {
+    id: 'go-to-file',
+    title: 'Go to File…',
+    keywords: ['open file', 'quick open'],
+    shortcut: '⌘P',
+    run: openFilePicker,
   },
   { id: 'show-explorer', title: 'Show Explorer', run: () => showSidebarView('explorer') },
   {

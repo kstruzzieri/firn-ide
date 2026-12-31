@@ -418,7 +418,7 @@ it('the Open Folder shortcut over a discard prompt gets the reminder, not the pi
   fireEvent.click(screen.getByRole('button', { name: 'Take Current' }));
   fireEvent.click(screen.getByRole('button', { name: 'Close merge resolution' }));
   const reminder = within(screen.getByRole('alertdialog')).getByRole('status');
-  renderHook(() => useKeyboardShortcuts(useOpenFolder().openFolder, jest.fn(), false));
+  renderHook(() => useKeyboardShortcuts(useOpenFolder().openFolder, jest.fn(), jest.fn(), false));
 
   const shortcut = new KeyboardEvent('keydown', {
     key: 'o',

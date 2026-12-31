@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { CommandPalette } from '../../components/CommandPalette';
 import type { Command } from '../../utils/commands';
-import { formatShortcut } from '../../utils/platform';
+import { formatShortcut, isMac } from '../../utils/platform';
 
 jest.mock('../../wails/bindings', () => ({}));
 
@@ -284,6 +284,15 @@ test('stops every dialog keydown before window and prevents default only for han
 
   expect(fireEvent.keyDown(combobox, { key: 'x', cancelable: true })).toBe(true);
   expect(fireEvent.keyDown(combobox, { key: 'ArrowDown', cancelable: true })).toBe(false);
+  const mac = isMac();
+  expect(
+    fireEvent.keyDown(combobox, {
+      key: 'p',
+      metaKey: mac,
+      ctrlKey: !mac,
+      cancelable: true,
+    })
+  ).toBe(false);
   expect(onWindowKeyDown).not.toHaveBeenCalled();
 
   window.removeEventListener('keydown', onWindowKeyDown);

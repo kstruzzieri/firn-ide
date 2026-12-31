@@ -866,6 +866,16 @@ export function ListTerminals(): $CancellablePromise<$models.TerminalInfo[]> {
 }
 
 /**
+ * ListWorkspaceFiles lists relative paths for Go to File. CancelSearch also
+ * cancels these requests, including the first tracked-file lookup.
+ */
+export function ListWorkspaceFiles(requestID: string, root: string, scope: string, includeHidden: boolean): $CancellablePromise<string[]> {
+    return $Call.ByID(802913437, requestID, root, scope, includeHidden).then(($result: any) => {
+        return $$createType24($result);
+    });
+}
+
+/**
  * LoadGolemProfile returns one profile's credential-free draft preview plus the
  * provenance a profile-origin Apply must send back. The loader clears every
  * provider key before anything reads the document, so no profile secret can

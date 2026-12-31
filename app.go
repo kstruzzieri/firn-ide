@@ -2087,6 +2087,15 @@ func (a *App) LSPRetryProvision(family, projectRoot string) error {
 
 // --- Search bindings ---
 
+// ListWorkspaceFiles lists relative paths for Go to File. CancelSearch also
+// cancels these requests, including the first tracked-file lookup.
+func (a *App) ListWorkspaceFiles(requestID, root, scope string, includeHidden bool) ([]string, error) {
+	if a.searchManager == nil {
+		return nil, errors.New("search service not initialized")
+	}
+	return a.searchManager.ListFiles(a.appContext(), requestID, root, scope, includeHidden)
+}
+
 // SearchWorkspace runs a workspace text search via ripgrep and returns a
 // typed response. Status discriminates between success, no-matches,
 // missing-tool, invalid-regex, canceled, and failed states; the frontend
