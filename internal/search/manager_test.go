@@ -49,7 +49,7 @@ func withWorkspace(t *testing.T, files map[string]string) string {
 // names tracked, ignored files (#536).
 func includingManager(paths ...string) *Manager {
 	mgr := NewManager()
-	mgr.SetIncludes(func(string, bool) ([]string, error) { return paths, nil })
+	mgr.SetIncludes(func(context.Context, string, bool) ([]string, error) { return paths, nil })
 	return mgr
 }
 
@@ -313,7 +313,7 @@ func TestManager_IncludesFollowIncludeHidden(t *testing.T) {
 	for _, includeHidden := range []bool{false, true} {
 		mgr := NewManager()
 		var asked []bool
-		mgr.SetIncludes(func(_ string, hidden bool) ([]string, error) {
+		mgr.SetIncludes(func(_ context.Context, _ string, hidden bool) ([]string, error) {
 			asked = append(asked, hidden)
 			return nil, errors.New("stop")
 		})
@@ -438,13 +438,21 @@ func TestManager_ManyIncludedPathsStillSearch(t *testing.T) {
 // works meanwhile, so a request superseded during that wait must already be
 // cancellable and must not start ripgrep once the listing returns.
 func TestManager_CancelWhileListingIncludesSkipsTheSearch(t *testing.T) {
-	requireRipgrep(t)
+	lookup := rgLookup
+	t.Cleanup(func() { rgLookup = lookup })
+	rgLookup = func(string) (string, error) {
+		t.Error("looked up ripgrep after cancellation")
+		return "", exec.ErrNotFound
+	}
 	root := withWorkspace(t, map[string]string{"a.txt": "needle\n"})
 	mgr := NewManager()
 	entered, release := make(chan struct{}), make(chan struct{})
-	mgr.SetIncludes(func(string, bool) ([]string, error) {
+	mgr.SetIncludes(func(ctx context.Context, _ string, _ bool) ([]string, error) {
 		close(entered)
 		<-release
+		if ctx.Err() == nil {
+			t.Error("include listing did not receive cancellation")
+		}
 		return nil, nil
 	})
 
@@ -467,7 +475,7 @@ func TestManager_IncludeListingFailure(t *testing.T) {
 			mgr := NewManager()
 			root := t.TempDir()
 			failure := errors.New("include listing failed")
-			mgr.SetIncludes(func(string, bool) ([]string, error) {
+			mgr.SetIncludes(func(context.Context, string, bool) ([]string, error) {
 				if canceled {
 					mgr.Cancel("listing-failure")
 				}

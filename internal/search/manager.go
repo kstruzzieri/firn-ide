@@ -35,7 +35,7 @@ type Manager struct {
 	// includes, when set, names files a search of root must cover although
 	// an ignore rule matches them: the tracked, ignored files of #536, left
 	// out of hidden folders as the request's IncludeHidden says (#450).
-	includes func(root string, includeHidden bool) ([]string, error)
+	includes func(ctx context.Context, root string, includeHidden bool) ([]string, error)
 
 	// globalExcludes, when set, names the user's global excludes file for a
 	// search root, or "".
@@ -45,7 +45,7 @@ type Manager struct {
 // SetIncludes installs the function that names, for a search root, the files
 // ripgrep must search although an ignore rule matches them. Call it before
 // the first Search.
-func (m *Manager) SetIncludes(includes func(root string, includeHidden bool) ([]string, error)) {
+func (m *Manager) SetIncludes(includes func(ctx context.Context, root string, includeHidden bool) ([]string, error)) {
 	m.includes = includes
 }
 
@@ -100,26 +100,27 @@ func (m *Manager) Search(ctx context.Context, req SearchRequest) SearchResponse 
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	token := m.register(req.RequestID, cancel)
 	defer m.unregister(req.RequestID, token)
 
 	// Listed after registering: a workspace's first listing can wait on git,
-	// and a request superseded meanwhile must be cancellable. runRipgrep
-	// checks the cancellation before starting ripgrep.
+	// and a request superseded meanwhile must be cancellable.
 	var include []string
-	if m.includes != nil {
-		var err error
-		include, err = m.includes(req.Root, req.Options.IncludeHidden)
-		if err != nil {
+	var err error
+	if m.includes != nil && runCtx.Err() == nil {
+		include, err = m.includes(runCtx, req.Root, req.Options.IncludeHidden)
+	}
+	if runCtx.Err() != nil || err != nil {
+		if runCtx.Err() != nil {
+			resp.Status = StatusCanceled
+			resp.Message = "search canceled"
+		} else {
 			resp.Status = StatusFailed
 			resp.Message = err.Error()
-			if runCtx.Err() != nil {
-				resp.Status = StatusCanceled
-				resp.Message = "search canceled"
-			}
-			resp.DurationMs = time.Since(start).Milliseconds()
-			return resp
 		}
+		resp.DurationMs = time.Since(start).Milliseconds()
+		return resp
 	}
 
 	// Group matches by file path as we receive them. We preserve ripgrep's

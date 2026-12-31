@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"firn/internal/filesystem"
 	"firn/internal/git"
@@ -737,7 +738,7 @@ func TestRefreshTrackedIgnored_LaterListingWins(t *testing.T) {
 	close(release)
 	<-firstDone
 
-	if got, err := app.dirReader.TrackedIgnoredFiles(root, true); err != nil || !slices.Equal(got, []string{filepath.Join(root, "new.md")}) {
+	if got, err := app.dirReader.TrackedIgnoredFiles(t.Context(), root, true); err != nil || !slices.Equal(got, []string{filepath.Join(root, "new.md")}) {
 		t.Fatalf("tracked-ignored set = %v, %v; want the later listing new.md", got, err)
 	}
 }
@@ -800,7 +801,7 @@ func TestRefreshTrackedIgnored_OlderStatusCannotReplaceFirstRead(t *testing.T) {
 	<-started
 	// The initial tree listing is newer than the status snapshot held open.
 	_, readErr := app.ReadDirectoryShallow(root, root)
-	before, beforeErr := app.dirReader.TrackedIgnoredFiles(root, true)
+	before, beforeErr := app.dirReader.TrackedIgnoredFiles(t.Context(), root, true)
 	close(release)
 	<-done
 	if readErr != nil {
@@ -810,8 +811,77 @@ func TestRefreshTrackedIgnored_OlderStatusCannotReplaceFirstRead(t *testing.T) {
 	if beforeErr != nil || !slices.Equal(before, want) {
 		t.Fatalf("first read set = %v, %v; want %v", before, beforeErr, want)
 	}
-	if got, err := app.dirReader.TrackedIgnoredFiles(root, true); err != nil || !slices.Equal(got, want) {
+	if got, err := app.dirReader.TrackedIgnoredFiles(t.Context(), root, true); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("set after older status = %v, %v; want %v", got, err, want)
+	}
+}
+
+func TestSearchWorkspace_CancelTrackedListing(t *testing.T) {
+	for _, mode := range []string{"cancel", "replace", "shutdown", "parent"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range map[string]string{".gitignore": "*.md\n", "new.md": "needle\n"} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app := NewApp()
+			parent, stop := context.WithCancel(t.Context())
+			defer stop()
+			app.ctx = parent
+			var calls, stale atomic.Int32
+			app.emitFn = func(event string, _ any) {
+				if event == "filetree:stale" {
+					stale.Add(1)
+				}
+			}
+			started, release := make(chan context.Context, 1), make(chan struct{})
+			app.listTrackedIgnored = func(ctx context.Context, _ string) ([]string, error) {
+				if calls.Add(1) == 1 {
+					started <- ctx
+					<-release
+					return []string{"old.md"}, nil // Git returned just as cancellation arrived.
+				}
+				return []string{"new.md"}, nil
+			}
+			req := search.SearchRequest{RequestID: "same", Root: root, Query: "needle"}
+			done := make(chan search.SearchResponse, 1)
+			go func() { done <- app.SearchWorkspace(req) }()
+			listing := <-started
+			if deadline, ok := listing.Deadline(); !ok || time.Until(deadline) > gitLocalTimeout {
+				t.Errorf("listing deadline = %v, want Git timeout cap", deadline)
+			}
+			var next search.SearchResponse
+			switch mode {
+			case "cancel":
+				app.CancelSearch(req.RequestID)
+			case "replace":
+				next = app.SearchWorkspace(req)
+			case "shutdown":
+				app.searchManager.CancelAll()
+			case "parent":
+				stop()
+			}
+			if !errors.Is(listing.Err(), context.Canceled) {
+				t.Errorf("Git listing still running after %s", mode)
+			}
+			close(release)
+			if got := <-done; got.Status != search.StatusCanceled || len(got.Files) != 0 {
+				t.Fatalf("first search = %+v, want canceled with no results", got)
+			}
+			if mode == "parent" {
+				return
+			}
+			if mode != "replace" {
+				next = app.SearchWorkspace(req)
+			}
+			if calls.Load() != 2 || stale.Load() != 0 {
+				t.Fatalf("listings = %d, stale events = %d, want a fresh listing and no stale publication", calls.Load(), stale.Load())
+			}
+			if _, err := exec.LookPath("rg"); err == nil && (next.Status != search.StatusSuccess || len(next.Files) != 1 || next.Files[0].RelativePath != "new.md") {
+				t.Fatalf("next search = %+v, want new.md", next)
+			}
+		})
 	}
 }
 

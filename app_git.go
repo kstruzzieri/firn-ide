@@ -19,11 +19,7 @@ const (
 // gitCtx derives a bounded context from the Wails app context so operations
 // die with the window and never hang a binding forever.
 func (a *App) gitCtx(timeout time.Duration) (context.Context, context.CancelFunc) {
-	parent := a.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	return context.WithTimeout(parent, timeout)
+	return context.WithTimeout(a.appContext(), timeout)
 }
 
 // GitStatus returns the repository snapshot for the repo containing root.
@@ -52,7 +48,7 @@ func (a *App) refreshTrackedIgnored(ctx context.Context, root string) {
 	if ctx.Err() != nil {
 		return
 	}
-	dirs, _, err := a.dirReader.RefreshTrackedIgnored(root, func() ([]string, error) {
+	dirs, _, err := a.dirReader.RefreshTrackedIgnored(ctx, root, func() ([]string, error) {
 		return a.trackedIgnoredLister()(ctx, root)
 	})
 	if err != nil {
@@ -72,10 +68,14 @@ func (a *App) refreshTrackedIgnored(ctx context.Context, root string) {
 // errors keep a prior set, or with no prior set the read goes ahead without
 // tracked files and the next read lists again (#669), so a restore during a
 // failed listing can still prune such a folder.
-func (a *App) firstTrackedIgnored(root string) ([]string, error) {
-	ctx, cancel := a.gitCtx(gitLocalTimeout)
+func (a *App) firstTrackedIgnored(parent context.Context, root string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(parent, gitLocalTimeout)
 	defer cancel()
-	return a.trackedIgnoredLister()(ctx, root)
+	paths, err := a.trackedIgnoredLister()(ctx, root)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return paths, err
 }
 
 // trackedIgnoredLister is git's tracked-ignored listing, or the test seam.

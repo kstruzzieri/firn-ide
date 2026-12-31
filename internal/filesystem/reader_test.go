@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -85,7 +86,7 @@ func TestReadDirectory_ReturnsEntries(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory("/test")
+	entries, err := reader.ReadDirectory(t.Context(), "/test")
 
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -123,7 +124,7 @@ func TestReadDirectory_IncludesMetadata(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory("/test")
+	entries, err := reader.ReadDirectory(t.Context(), "/test")
 
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -164,7 +165,7 @@ func TestReadDirectory_StatFailureKeepsEntryUnreadable(t *testing.T) {
 		},
 	}
 
-	entries, err := NewDirectoryReader(mockFS).ReadDirectory("/test")
+	entries, err := NewDirectoryReader(mockFS).ReadDirectory(t.Context(), "/test")
 	if err != nil {
 		t.Fatalf("ReadDirectory(/test): %v", err)
 	}
@@ -207,7 +208,7 @@ func TestReadDirectory_StatFailureDoesNotDescend(t *testing.T) {
 		},
 	}
 
-	entries, err := NewDirectoryReader(mockFS).ReadDirectory("/test")
+	entries, err := NewDirectoryReader(mockFS).ReadDirectory(t.Context(), "/test")
 	if err != nil {
 		t.Fatalf("ReadDirectory(/test): %v", err)
 	}
@@ -267,7 +268,7 @@ func TestReadDirectory_NestedStructure(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory(root)
+	entries, err := reader.ReadDirectory(t.Context(), root)
 
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -317,7 +318,7 @@ func TestReadDirectory_RespectsGitignore(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory(root)
+	entries, err := reader.ReadDirectory(t.Context(), root)
 
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -370,7 +371,7 @@ func TestReadDirectory_ListsDotFoldersButNotVCSMetadata(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory("/test")
+	entries, err := reader.ReadDirectory(t.Context(), "/test")
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -433,7 +434,7 @@ func TestReadDirectory_HandlesPermissionError(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory(root)
+	entries, err := reader.ReadDirectory(t.Context(), root)
 
 	// Should not return error for permission denied on subdirectory
 	if err != nil {
@@ -485,7 +486,7 @@ func TestReadDirectory_PermissionSmoke(t *testing.T) {
 		t.Skip("mode 000 does not deny directory reads for this platform or account")
 	}
 
-	entries, err := NewDirectoryReader(&OS{}).ReadDirectory(root)
+	entries, err := NewDirectoryReader(&OS{}).ReadDirectory(t.Context(), root)
 	if err != nil {
 		t.Fatalf("ReadDirectory(root): %v", err)
 	}
@@ -514,7 +515,7 @@ func TestReadDirectory_InvalidPath(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	_, err := reader.ReadDirectory("/nonexistent")
+	_, err := reader.ReadDirectory(t.Context(), "/nonexistent")
 
 	if err == nil {
 		t.Error("Expected error for invalid path")
@@ -529,7 +530,7 @@ func TestReadDirectory_EmptyDirectory(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectory("/empty")
+	entries, err := reader.ReadDirectory(t.Context(), "/empty")
 
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
@@ -569,7 +570,7 @@ func TestReadDirectoryShallow_ImmediateChildrenOnly(t *testing.T) {
 	}
 
 	reader := NewDirectoryReader(mockFS)
-	entries, err := reader.ReadDirectoryShallow(root, root)
+	entries, err := reader.ReadDirectoryShallow(t.Context(), root, root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -592,7 +593,7 @@ func TestReadDirectoryShallow_EmptyDir(t *testing.T) {
 		ReadDirFunc: func(path string) ([]fs.DirEntry, error) { return []fs.DirEntry{}, nil },
 		StatFunc:    func(path string) (fs.FileInfo, error) { return &mockFileInfo{}, nil },
 	}
-	entries, err := NewDirectoryReader(mockFS).ReadDirectoryShallow("/empty", "/empty")
+	entries, err := NewDirectoryReader(mockFS).ReadDirectoryShallow(t.Context(), "/empty", "/empty")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -609,7 +610,7 @@ func TestReadDirectoryShallow_RootFailureReturnsError(t *testing.T) {
 		},
 	}
 
-	_, err := NewDirectoryReader(mockFS).ReadDirectoryShallow("/test", "/test")
+	_, err := NewDirectoryReader(mockFS).ReadDirectoryShallow(t.Context(), "/test", "/test")
 	if !errors.Is(err, permissionErr) {
 		t.Fatalf("root failure must remain actionable, got %v", err)
 	}
@@ -641,7 +642,7 @@ func TestReadDirectoryShallow_RespectsGitignoreAndDotDirs(t *testing.T) {
 			return &mockFileInfo{size: 100, modTime: modTime}, nil
 		},
 	}
-	entries, err := NewDirectoryReader(mockFS).ReadDirectoryShallow(root, root)
+	entries, err := NewDirectoryReader(mockFS).ReadDirectoryShallow(t.Context(), root, root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -683,7 +684,7 @@ func TestReadDirectoryShallow_UsesParentGitignore(t *testing.T) {
 			return &mockFileInfo{size: 100, modTime: modTime}, nil
 		},
 	}
-	entries, err := NewDirectoryReader(mockFS).ReadDirectoryShallow(src, root)
+	entries, err := NewDirectoryReader(mockFS).ReadDirectoryShallow(t.Context(), src, root)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -695,7 +696,7 @@ func TestReadDirectoryShallow_UsesParentGitignore(t *testing.T) {
 func TestReadDirectory_NestedGitignoreRules(t *testing.T) {
 	root := nestedGitignoreFixture(t)
 
-	entries, err := NewDirectoryReader(&OS{}).ReadDirectory(root)
+	entries, err := NewDirectoryReader(&OS{}).ReadDirectory(t.Context(), root)
 	if err != nil {
 		t.Fatalf("ReadDirectory() error = %v", err)
 	}
@@ -756,7 +757,7 @@ func TestReadDirectoryShallow_NestedGitignoreRules(t *testing.T) {
 
 	reader := NewDirectoryReader(&OS{})
 	for _, test := range tests {
-		entries, err := reader.ReadDirectoryShallow(test.path, root)
+		entries, err := reader.ReadDirectoryShallow(t.Context(), test.path, root)
 		if err != nil {
 			t.Fatalf("ReadDirectoryShallow(%q) error = %v", test.path, err)
 		}
@@ -792,7 +793,7 @@ func TestReadDirectory_MalformedAndEmptyPatternsAreSkipped(t *testing.T) {
 		"logs/b.txt":      "",
 	})
 
-	entries, err := NewDirectoryReader(&OS{}).ReadDirectory(root)
+	entries, err := NewDirectoryReader(&OS{}).ReadDirectory(t.Context(), root)
 	if err != nil {
 		t.Fatalf("ReadDirectory() error = %v", err)
 	}
@@ -897,7 +898,7 @@ func trackedIgnoredFixture(t *testing.T) (*DirectoryReader, string) {
 func TestReadDirectory_ListsTrackedFilesIgnoreRulesMatch(t *testing.T) {
 	reader, root := trackedIgnoredFixture(t)
 
-	entries, err := reader.ReadDirectory(root)
+	entries, err := reader.ReadDirectory(t.Context(), root)
 	if err != nil {
 		t.Fatalf("ReadDirectory() error = %v", err)
 	}
@@ -938,7 +939,7 @@ func TestReadDirectoryShallow_ListsTrackedFilesIgnoreRulesMatch(t *testing.T) {
 		{filepath.Join(root, "cache"), nil},
 	}
 	for _, test := range tests {
-		entries, err := reader.ReadDirectoryShallow(test.path, root)
+		entries, err := reader.ReadDirectoryShallow(t.Context(), test.path, root)
 		if err != nil {
 			t.Fatalf("ReadDirectoryShallow(%q) error = %v", test.path, err)
 		}
@@ -967,7 +968,7 @@ func TestReadDirectory_IgnoredDotFoldersFollowTheTrackedSet(t *testing.T) {
 	reader := NewDirectoryReader(&OS{})
 	reader.SetTrackedIgnored(root, []string{".cache/tracked.md"})
 
-	entries, err := reader.ReadDirectory(root)
+	entries, err := reader.ReadDirectory(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -990,7 +991,7 @@ func TestReadDirectory_IgnoredDotFoldersFollowTheTrackedSet(t *testing.T) {
 		}
 	}
 
-	shallow, err := reader.ReadDirectoryShallow(filepath.Join(root, ".cache"), root)
+	shallow, err := reader.ReadDirectoryShallow(t.Context(), filepath.Join(root, ".cache"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1007,14 +1008,14 @@ func TestReadDirectory_ReopenedRootIsListedAgain(t *testing.T) {
 	_, root := trackedIgnoredFixture(t)
 	reader := NewDirectoryReader(&OS{})
 	listed := map[string]int{}
-	reader.SetTrackedLister(func(root string) ([]string, error) {
+	reader.SetTrackedLister(func(_ context.Context, root string) ([]string, error) {
 		listed[root]++
 		return []string{"CLAUDE.md"}, nil
 	}, nil)
 	other := filepath.Join(root, "data")
 
 	for _, read := range []string{root, other, root} {
-		if _, err := reader.ReadDirectoryShallow(read, read); err != nil {
+		if _, err := reader.ReadDirectoryShallow(t.Context(), read, read); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1081,7 +1082,7 @@ func TestTrackedIgnoredFiles_FollowsShowHiddenFolders(t *testing.T) {
 		if includeHidden {
 			want = []string{visible[0], filepath.Join(root, ".github", "ci.yml"), visible[1], visible[2]}
 		}
-		got, err := reader.TrackedIgnoredFiles(root, includeHidden)
+		got, err := reader.TrackedIgnoredFiles(t.Context(), root, includeHidden)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1089,7 +1090,7 @@ func TestTrackedIgnoredFiles_FollowsShowHiddenFolders(t *testing.T) {
 			t.Fatalf("TrackedIgnoredFiles(includeHidden=%t) = %v, want %v", includeHidden, got, want)
 		}
 	}
-	if other, err := reader.TrackedIgnoredFiles(filepath.Join(root, "data"), true); err != nil || len(other) != 0 {
+	if other, err := reader.TrackedIgnoredFiles(t.Context(), filepath.Join(root, "data"), true); err != nil || len(other) != 0 {
 		t.Fatalf("a root with no set has no files, got %v, %v", other, err)
 	}
 }
@@ -1107,8 +1108,25 @@ func TestTrackedIgnoredFiles_SkipsSymlinksAndTheirDescendants(t *testing.T) {
 	}
 	reader := NewDirectoryReader(&OS{})
 	reader.SetTrackedIgnored(root, []string{"link.txt", "dir/a.txt"})
-	if files, err := reader.TrackedIgnoredFiles(root, true); err != nil || len(files) != 0 {
+	if files, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil || len(files) != 0 {
 		t.Fatalf("tracked symlinks and descendants = %v, %v; want no explicit search paths", files, err)
+	}
+}
+
+func TestTrackedIgnoredFiles_CancelBetweenPathComponents(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	reader := NewDirectoryReader(&Mock{StatFunc: func(string) (fs.FileInfo, error) {
+		calls++
+		cancel()
+		return &mockFileInfo{isDir: true}, nil
+	}})
+	root := t.TempDir()
+	reader.SetTrackedIgnored(root, []string{"data/sub/a.txt"})
+	files, err := reader.TrackedIgnoredFiles(ctx, root, true)
+	if !errors.Is(err, context.Canceled) || len(files) != 0 || calls != 1 {
+		t.Fatalf("files = %v, err = %v, metadata reads = %d, want cancellation after one read", files, err, calls)
 	}
 }
 
@@ -1118,7 +1136,7 @@ func TestTrackedIgnoredFiles_ReportsMetadataErrors(t *testing.T) {
 		return nil, fs.ErrPermission
 	}})
 	reader.SetTrackedIgnored(root, []string{"data/a.txt"})
-	if files, err := reader.TrackedIgnoredFiles(root, true); !errors.Is(err, fs.ErrPermission) {
+	if files, err := reader.TrackedIgnoredFiles(t.Context(), root, true); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("tracked files with inaccessible metadata = %v, %v; want permission error", files, err)
 	}
 }
@@ -1127,13 +1145,13 @@ func TestSetTrackedLister_ListsAnUnknownRootOnce(t *testing.T) {
 	_, root := trackedIgnoredFixture(t)
 	reader := NewDirectoryReader(&OS{})
 	var listed []string
-	reader.SetTrackedLister(func(root string) ([]string, error) {
+	reader.SetTrackedLister(func(_ context.Context, root string) ([]string, error) {
 		listed = append(listed, root)
 		return []string{"CLAUDE.md"}, nil
 	}, nil)
 
 	for range 2 {
-		entries, err := reader.ReadDirectoryShallow(root, root)
+		entries, err := reader.ReadDirectoryShallow(t.Context(), root, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1148,7 +1166,7 @@ func TestSetTrackedLister_ListsAnUnknownRootOnce(t *testing.T) {
 	// Switching read roots relists even when a late status already covered it.
 	other := filepath.Join(root, "data")
 	reader.SetTrackedIgnored(other, nil)
-	if _, err := reader.ReadDirectoryShallow(other, other); err != nil {
+	if _, err := reader.ReadDirectoryShallow(t.Context(), other, other); err != nil {
 		t.Fatal(err)
 	}
 	if len(listed) != 2 || listed[1] != other {
@@ -1178,7 +1196,7 @@ func TestSetTrackedLister_StatusDuringARelistWins(t *testing.T) {
 	root, other := filepath.FromSlash("/ws/a"), filepath.FromSlash("/ws/b")
 	reader := NewDirectoryReader(&Mock{})
 	started, release := make(chan struct{}), make(chan struct{})
-	reader.SetTrackedLister(func(string) ([]string, error) {
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
 		close(started)
 		<-release
 		return []string{"old.md"}, nil
@@ -1188,7 +1206,7 @@ func TestSetTrackedLister_StatusDuringARelistWins(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = reader.TrackedIgnoredFiles(root, true) // Only publication ordering matters here.
+		_, _ = reader.TrackedIgnoredFiles(t.Context(), root, true) // Only publication ordering matters here.
 	}()
 	<-started
 	reader.SetTrackedIgnored(root, []string{"new.md"})
@@ -1209,13 +1227,13 @@ func TestSetTrackedLister_RelistReportsFoldersWhoseListingsChange(t *testing.T) 
 	root, other := filepath.FromSlash("/ws/a"), filepath.FromSlash("/ws/b")
 	reader := NewDirectoryReader(&Mock{})
 	var reported [][]string
-	reader.SetTrackedLister(func(string) ([]string, error) {
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
 		return []string{"data/a.csv"}, nil
 	}, func(dirs []string) {
 		reported = append(reported, dirs)
 	})
 
-	if _, err := reader.TrackedIgnoredFiles(root, true); err != nil {
+	if _, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(reported) != 0 {
@@ -1223,7 +1241,7 @@ func TestSetTrackedLister_RelistReportsFoldersWhoseListingsChange(t *testing.T) 
 	}
 	reader.SetTrackedIgnored(root, []string{"CLAUDE.md"})
 	reader.SetTrackedIgnored(other, nil)
-	if _, err := reader.TrackedIgnoredFiles(root, true); err != nil {
+	if _, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{root, filepath.Join(root, "data")}
@@ -1244,7 +1262,7 @@ func TestSetTrackedLister_OverlappingFirstReadsReportReplacement(t *testing.T) {
 	firstRelease, secondRelease := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	var reported [][]string
-	reader.SetTrackedLister(func(string) ([]string, error) {
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
 		if calls.Add(1) == 1 {
 			close(firstStarted)
 			<-firstRelease
@@ -1255,9 +1273,9 @@ func TestSetTrackedLister_OverlappingFirstReadsReportReplacement(t *testing.T) {
 		return []string{"new.md"}, nil
 	}, func(dirs []string) { reported = append(reported, dirs) })
 	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
-	go func() { _, err := reader.ReadDirectoryShallow(root, root); firstDone <- err }()
+	go func() { _, err := reader.ReadDirectoryShallow(t.Context(), root, root); firstDone <- err }()
 	<-firstStarted
-	go func() { _, err := reader.ReadDirectoryShallow(root, root); secondDone <- err }()
+	go func() { _, err := reader.ReadDirectoryShallow(t.Context(), root, root); secondDone <- err }()
 	<-secondStarted
 	close(firstRelease)
 	firstErr := <-firstDone
@@ -1288,7 +1306,7 @@ func TestSetTrackedLister_ReadSwitchAlwaysRelistsReopenedRoot(t *testing.T) {
 			}
 			reader := NewDirectoryReader(&OS{})
 			listed := "old.md"
-			reader.SetTrackedLister(func(path string) ([]string, error) {
+			reader.SetTrackedLister(func(_ context.Context, path string) ([]string, error) {
 				if path == root {
 					return []string{listed}, nil
 				}
@@ -1297,18 +1315,18 @@ func TestSetTrackedLister_ReadSwitchAlwaysRelistsReopenedRoot(t *testing.T) {
 				}
 				return nil, nil
 			}, nil)
-			if _, err := reader.TrackedIgnoredFiles(root, true); err != nil {
+			if _, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil {
 				t.Fatal(err)
 			}
 			// A failed listing reads on without tracked files (#669).
-			if otherFiles, otherErr := reader.TrackedIgnoredFiles(other, true); otherErr != nil || len(otherFiles) != 0 {
+			if otherFiles, otherErr := reader.TrackedIgnoredFiles(t.Context(), other, true); otherErr != nil || len(otherFiles) != 0 {
 				t.Fatalf("other root = %v, %v; want no files and no error", otherFiles, otherErr)
 			}
 			if !test.otherFails {
 				reader.SetTrackedIgnored(root, []string{"old.md"}) // A late status while other is open.
 			}
 			listed = "new.md"
-			files, err := reader.TrackedIgnoredFiles(root, true)
+			files, err := reader.TrackedIgnoredFiles(t.Context(), root, true)
 			if err != nil || strings.Join(files, "|") != filepath.Join(root, "new.md") {
 				t.Fatalf("reopened root = %v, %v; want fresh new.md", files, err)
 			}
@@ -1324,15 +1342,15 @@ func TestSetTrackedLister_ReadSwitchAlwaysRelistsReopenedRoot(t *testing.T) {
 func TestRefreshTrackedIgnored_FirstSetAfterReadWithoutReportsReplaced(t *testing.T) {
 	root, other := filepath.FromSlash("/ws/a"), filepath.FromSlash("/ws/b")
 	reader := NewDirectoryReader(&Mock{})
-	reader.SetTrackedLister(func(string) ([]string, error) { return nil, errors.New("listing unavailable") }, nil)
-	if _, err := reader.TrackedIgnoredFiles(root, true); err != nil {
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) { return nil, errors.New("listing unavailable") }, nil)
+	if _, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil {
 		t.Fatal(err)
 	}
-	dirs, replaced, err := reader.RefreshTrackedIgnored(root, func() ([]string, error) { return []string{"a.md"}, nil })
+	dirs, replaced, err := reader.RefreshTrackedIgnored(t.Context(), root, func() ([]string, error) { return []string{"a.md"}, nil })
 	if err != nil || !replaced || len(dirs) != 1 || dirs[0] != root {
 		t.Fatalf("first set after a read without = %v, %t, %v; want replaced naming %s", dirs, replaced, err, root)
 	}
-	if _, replaced, err := reader.RefreshTrackedIgnored(other, func() ([]string, error) { return []string{"b.md"}, nil }); err != nil || replaced {
+	if _, replaced, err := reader.RefreshTrackedIgnored(t.Context(), other, func() ([]string, error) { return []string{"b.md"}, nil }); err != nil || replaced {
 		t.Fatalf("first set of a root read normally = %t, %v; want not replaced", replaced, err)
 	}
 }
@@ -1341,7 +1359,7 @@ func TestSetTrackedLister_FailedReopenRemainsRetryable(t *testing.T) {
 	root, other := filepath.FromSlash("/ws/a"), filepath.FromSlash("/ws/b")
 	reader := NewDirectoryReader(&Mock{})
 	calls := 0
-	reader.SetTrackedLister(func(path string) ([]string, error) {
+	reader.SetTrackedLister(func(_ context.Context, path string) ([]string, error) {
 		if path == other {
 			return nil, errors.New("other root unavailable")
 		}
@@ -1352,7 +1370,7 @@ func TestSetTrackedLister_FailedReopenRemainsRetryable(t *testing.T) {
 		return []string{"a.md"}, nil
 	}, nil)
 	for _, path := range []string{root, other, root, root} {
-		files, err := reader.TrackedIgnoredFiles(path, true)
+		files, err := reader.TrackedIgnoredFiles(t.Context(), path, true)
 		if err != nil {
 			t.Fatalf("TrackedIgnoredFiles(%s) error = %v; a failed listing must not fail the read (#669)", path, err)
 		}
@@ -1369,8 +1387,8 @@ func TestRefreshTrackedIgnored_FailedNewerListingDoesNotSupersedeSuccess(t *test
 	reader := NewDirectoryReader(&Mock{})
 	root := filepath.FromSlash("/ws")
 	failure := errors.New("temporary failure")
-	dirs, replaced, err := reader.RefreshTrackedIgnored(root, func() ([]string, error) {
-		_, _, newerErr := reader.RefreshTrackedIgnored(root, func() ([]string, error) { return nil, failure })
+	dirs, replaced, err := reader.RefreshTrackedIgnored(t.Context(), root, func() ([]string, error) {
+		_, _, newerErr := reader.RefreshTrackedIgnored(t.Context(), root, func() ([]string, error) { return nil, failure })
 		if !errors.Is(newerErr, failure) {
 			t.Fatalf("newer listing error = %v, want %v", newerErr, failure)
 		}
