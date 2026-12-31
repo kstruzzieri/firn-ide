@@ -14,7 +14,7 @@ func listedNames(t *testing.T, fsys FileSystem, root, dir string) (names, logged
 	var buf bytes.Buffer
 	defer log.SetOutput(log.Writer())
 	log.SetOutput(&buf)
-	entries, err := NewDirectoryReader(fsys).ReadDirectoryShallow(dir, root)
+	entries, err := NewDirectoryReader(fsys).ReadDirectoryShallow(t.Context(), dir, root)
 	if err != nil {
 		t.Fatal(err)
 	}

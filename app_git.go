@@ -19,11 +19,7 @@ const (
 // gitCtx derives a bounded context from the Wails app context so operations
 // die with the window and never hang a binding forever.
 func (a *App) gitCtx(timeout time.Duration) (context.Context, context.CancelFunc) {
-	parent := a.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
-	return context.WithTimeout(parent, timeout)
+	return context.WithTimeout(a.appContext(), timeout)
 }
 
 // GitStatus returns the repository snapshot for the repo containing root.
@@ -52,8 +48,10 @@ func (a *App) refreshTrackedIgnored(ctx context.Context, root string) {
 	if ctx.Err() != nil {
 		return
 	}
-	dirs, _, err := a.dirReader.RefreshTrackedIgnored(root, func() ([]string, error) {
-		return a.trackedIgnoredLister()(ctx, root)
+	// The Git deadline bounds the command. Only app shutdown should cancel
+	// publication of its outcome, including a timeout on the first status.
+	dirs, _, err := a.dirReader.RefreshTrackedIgnored(a.appContext(), root, func() ([]string, error) {
+		return a.trackedIgnored(ctx, root)
 	})
 	if err != nil {
 		log.Printf("firn: listing tracked files .gitignore matches under %s: %v", root, err)
@@ -70,20 +68,23 @@ func (a *App) refreshTrackedIgnored(ctx context.Context, root string) {
 // Without it that read would miss the tracked files, and the restore would
 // prune a saved expanded folder that holds them. Outside git lists empty;
 // errors keep a prior set, or with no prior set the read goes ahead without
-// tracked files and the next read lists again (#669), so a restore during a
-// failed listing can still prune such a folder.
-func (a *App) firstTrackedIgnored(root string) ([]string, error) {
-	ctx, cancel := a.gitCtx(gitLocalTimeout)
+// tracked files (#669) until a Git status refresh retries the listing (#683).
+func (a *App) firstTrackedIgnored(parent context.Context, root string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(parent, gitLocalTimeout)
 	defer cancel()
-	return a.trackedIgnoredLister()(ctx, root)
+	return a.trackedIgnored(ctx, root)
 }
 
-// trackedIgnoredLister is git's tracked-ignored listing, or the test seam.
-func (a *App) trackedIgnoredLister() func(context.Context, string) ([]string, error) {
-	if a.listTrackedIgnored != nil {
-		return a.listTrackedIgnored
+func (a *App) trackedIgnored(ctx context.Context, root string) ([]string, error) {
+	list := a.listTrackedIgnored
+	if list == nil {
+		list = a.gitService.TrackedIgnored
 	}
-	return a.gitService.TrackedIgnored
+	paths, err := list(ctx, root)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return paths, err
 }
 
 // GitStage adds repo-root-relative paths to the index.

@@ -986,14 +986,14 @@ func (a *App) SaveGolemProfileAs(req ai.SaveGolemProfileAsRequest) (ai.GolemProf
 // ReadDirectory reads a directory and returns its contents as a tree structure.
 // This is exposed to the frontend via Wails bindings.
 func (a *App) ReadDirectory(path string) ([]filesystem.FileEntry, error) {
-	return a.dirReader.ReadDirectory(path)
+	return a.dirReader.ReadDirectory(a.appContext(), path)
 }
 
 // ReadDirectoryShallow reads a single directory level (immediate children only).
 // Used for lazy tree loading — child directories are returned without their
 // own children populated.
 func (a *App) ReadDirectoryShallow(path string, rootPath string) ([]filesystem.FileEntry, error) {
-	return a.dirReader.ReadDirectoryShallow(path, rootPath)
+	return a.dirReader.ReadDirectoryShallow(a.appContext(), path, rootPath)
 }
 
 // ReadFile reads a file and returns its contents with metadata.
@@ -2102,11 +2102,14 @@ func (a *App) SearchWorkspace(request search.SearchRequest) search.SearchRespons
 			Files:     []search.FileResult{},
 		}
 	}
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
+	return a.searchManager.Search(a.appContext(), request)
+}
+
+func (a *App) appContext() context.Context {
+	if a.ctx == nil {
+		return context.Background()
 	}
-	return a.searchManager.Search(ctx, request)
+	return a.ctx
 }
 
 // CancelSearch aborts an in-flight search by RequestID. It is a no-op when

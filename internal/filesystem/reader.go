@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -29,7 +30,7 @@ type FileEntry struct {
 type DirectoryReader struct {
 	fs FileSystem
 
-	trackedMu sync.RWMutex
+	trackedMu sync.Mutex
 	// tracked holds, per workspace root, the files git tracks that .gitignore
 	// rules match (#536). Git applies .gitignore only to untracked files, so
 	// the tree lists these anyway. A workspace outside any git repository
@@ -37,50 +38,57 @@ type DirectoryReader struct {
 	// SetTrackedIgnored diffs against, even when a late git status for
 	// another workspace lands after a switch.
 	tracked map[string]trackedIgnored
-	// freshRoot is the root stored last, invalidated when a read needs a relist.
-	// A closed workspace's .gitignore and index may change before it reopens.
-	freshRoot string
-	// Status publication cannot hide a read's switch away from and back to a root.
-	lastReadRoot string
-	// nextRevision orders listings by start, including status and first reads.
-	nextRevision uint64
+	// A completed read (even a fallback) stays fresh until a different
+	// workspace is read. Order reads by start so a late completion cannot
+	// switch the active workspace back. Status can prime the very first read.
+	freshRoot        string
+	lastReadRevision uint64
+	primedRevision   uint64
+	nextRevision     uint64
+	// Reads in another workspace invalidate the old list on return, even
+	// if they are still waiting for Git. Canceled reads leave no such mark.
+	pendingReads map[uint64]pendingRead
 	// listTracked refreshes stale roots before reading them, including startup.
-	listTracked func(root string) ([]string, error)
+	listTracked func(ctx context.Context, root string) ([]string, error)
 	// trackedChanged receives the folders a listing by listTracked moved.
 	trackedChanged func(dirs []string)
-	// readWithout holds the roots read without tracked files after a failed
-	// first listing (#669); their next successful listing reports its folders.
-	readWithout map[string]bool
+}
+
+type pendingRead struct {
+	root string
+	done <-chan struct{}
 }
 
 // SetTrackedLister installs the function that lists, for a root other than
 // the fresh one, the files git tracks that .gitignore rules match, in
 // SetTrackedIgnored's form: a root's first read, and reopening it after
-// another root was read or stored. When such a listing moves a stored set, changed
+// another root was read. When such a listing moves a stored set, changed
 // receives the folders whose listings may change, as
 // SetTrackedIgnored returns them.
-func (d *DirectoryReader) SetTrackedLister(list func(root string) ([]string, error), changed func(dirs []string)) {
+func (d *DirectoryReader) SetTrackedLister(list func(ctx context.Context, root string) ([]string, error), changed func(dirs []string)) {
 	d.trackedMu.Lock()
 	defer d.trackedMu.Unlock()
 	d.listTracked = list
 	d.trackedChanged = changed
 }
 
-// store records root's set and makes root the fresh one. trackedMu must be
-// held for writing.
+// store records a listing under trackedMu. A zero set records a read
+// without tracked files (#669), so recovery invalidates that tree too.
 func (d *DirectoryReader) store(root string, set trackedIgnored) {
 	if d.tracked == nil {
 		d.tracked = make(map[string]trackedIgnored)
 	}
 	d.tracked[root] = set
-	d.freshRoot = root
 }
 
 // newTrackedIgnored builds a root's exception set from root-relative,
 // "/"-separated paths.
-func newTrackedIgnored(paths []string) trackedIgnored {
+func newTrackedIgnored(ctx context.Context, paths []string) trackedIgnored {
 	set := trackedIgnored{files: map[string]bool{}, dirs: map[string]bool{}}
 	for _, rel := range paths {
+		if ctx.Err() != nil {
+			return trackedIgnored{}
+		}
 		if rel == "" {
 			continue
 		}
@@ -157,12 +165,8 @@ func NewDirectoryReader(fs FileSystem) *DirectoryReader {
 // ReadDirectory reads a directory and returns its contents as a tree structure.
 // It respects .gitignore patterns and includes file metadata.
 // Returns an error if the path is invalid or inaccessible.
-func (d *DirectoryReader) ReadDirectory(path string) ([]FileEntry, error) {
-	scope, err := d.scopeFor(path)
-	if err != nil {
-		return nil, err
-	}
-	return d.readDirRecursive(path, nil, scope)
+func (d *DirectoryReader) ReadDirectory(ctx context.Context, path string) ([]FileEntry, error) {
+	return d.readDirRecursive(path, nil, d.scopeFor(ctx, path))
 }
 
 // SetTrackedIgnored replaces root's exception set with paths: the files git
@@ -171,48 +175,72 @@ func (d *DirectoryReader) ReadDirectory(path string) ([]FileEntry, error) {
 // folders whose listings may change as a result: every folder from root down
 // to the parent of each file that joined or left the set.
 func (d *DirectoryReader) SetTrackedIgnored(root string, paths []string) []string {
-	root = filepath.Clean(root)
-	next := newTrackedIgnored(paths)
-
-	d.trackedMu.Lock()
-	d.nextRevision++
-	next.rev = d.nextRevision
-	prev := d.tracked[root]
-	d.store(root, next)
-	d.trackedMu.Unlock()
-	return changedDirs(root, prev, next)
+	dirs, _, _ := d.RefreshTrackedIgnored(context.Background(), root, func() ([]string, error) {
+		return paths, nil
+	})
+	return dirs
 }
 
 // RefreshTrackedIgnored lists and publishes root's exceptions unless a newer
 // listing already published. replaced reports whether a prior set existed at
 // publication, or a read of root went ahead without one (#669); a first tree
 // read need not invalidate an uninitialized tree.
-// Errors preserve the previous set and do not make root fresh.
-func (d *DirectoryReader) RefreshTrackedIgnored(root string, list func() ([]string, error)) (dirs []string, replaced bool, err error) {
+// A failed listing preserves the previous set. Status always retries.
+func (d *DirectoryReader) RefreshTrackedIgnored(ctx context.Context, root string, list func() ([]string, error)) (dirs []string, replaced bool, err error) {
 	root = filepath.Clean(root)
 	d.trackedMu.Lock()
 	d.nextRevision++
 	revision := d.nextRevision
 	d.trackedMu.Unlock()
 
-	paths, err := list()
-	if err != nil {
+	return d.refreshTrackedIgnored(ctx, root, revision, list)
+}
+
+func (d *DirectoryReader) refreshTrackedIgnored(ctx context.Context, root string, revision uint64, list func() ([]string, error)) ([]string, bool, error) {
+	var paths []string
+	err := ctx.Err()
+	if err == nil {
+		paths, err = list()
+	}
+	var next trackedIgnored
+	if err == nil {
+		next = newTrackedIgnored(ctx, paths)
+		next.rev = revision
+	}
+
+	d.trackedMu.Lock()
+	_, reading := d.pendingReads[revision]
+	delete(d.pendingReads, revision)
+	if canceled := ctx.Err(); canceled != nil {
+		d.trackedMu.Unlock()
+		return nil, false, canceled
+	}
+	if errors.Is(err, context.Canceled) {
+		d.trackedMu.Unlock()
 		return nil, false, err
 	}
-	next := newTrackedIgnored(paths)
-	next.rev = revision
-	d.trackedMu.Lock()
-	prev := d.tracked[root]
+	// Publish the outcome and its freshness together. A canceled attempt
+	// must not prevent an overlapping status from priming the first read.
+	if reading {
+		d.recordRead(root, revision)
+	} else if d.lastReadRevision == 0 && revision > d.primedRevision {
+		d.primedRevision = revision
+		d.freshRoot = root
+	}
+	if err != nil {
+		d.trackedMu.Unlock()
+		return nil, false, err
+	}
+	prev, replaced := d.tracked[root]
 	if prev.rev > revision {
 		d.trackedMu.Unlock()
 		return nil, true, nil
 	}
 	d.store(root, next)
-	// A read that went ahead without tracked files left the tree without
-	// them (#669): the listing that stores the first set reports its folders.
-	replaced = prev.rev != 0 || d.readWithout[root]
-	delete(d.readWithout, root)
 	d.trackedMu.Unlock()
+	if reading && !replaced {
+		return nil, false, nil // No earlier tree needs a diff on its first read.
+	}
 	return changedDirs(root, prev, next), replaced, nil
 }
 
@@ -254,25 +282,33 @@ func changedDirs(root string, prev, next trackedIgnored) []string {
 // leaves out (inHiddenFolder). Other metadata errors are returned. Search
 // names these paths to ripgrep, which otherwise skips them as ignored and
 // applies no --glob to a named path.
-func (d *DirectoryReader) TrackedIgnoredFiles(root string, includeHidden bool) ([]string, error) {
+func (d *DirectoryReader) TrackedIgnoredFiles(ctx context.Context, root string, includeHidden bool) ([]string, error) {
 	root = filepath.Clean(root)
-	scope, err := d.scopeFor(root)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	tracked := scope.tracked
+	tracked := d.scopeFor(ctx, root).tracked
 	var files []string
 
 filesLoop:
 	for rel := range tracked.files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if inHiddenFolder(rel, includeHidden) {
 			continue
 		}
 		path := root
 		parts := strings.Split(rel, "/")
 		for i, part := range parts {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			path = filepath.Join(path, part)
 			info, err := Lstat(d.fs, path)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if errors.Is(err, fs.ErrNotExist) {
 				continue filesLoop // Deleted files stay indexed until commit.
 			}
@@ -287,6 +323,9 @@ filesLoop:
 		files = append(files, path)
 	}
 	sort.Strings(files)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return files, nil
 }
 
@@ -308,45 +347,75 @@ func inHiddenFolder(rel string, includeHidden bool) bool {
 	return false
 }
 
-// scopeFor returns the listing scope for a read rooted at root. A failed
-// listing never fails the read: the tracked files are an addition to an
-// ordinary directory read, and git can refuse a folder it does not own, a
-// bare or broken repository, or time out (#669). Without a previous set the
-// read goes ahead without tracked files, and the next read lists again.
-func (d *DirectoryReader) scopeFor(root string) (listScope, error) {
+// freshFor reports whether a read can use the current list. The caller
+// holds trackedMu. An older pending read cannot undo a later switch.
+func (d *DirectoryReader) freshFor(root string) bool {
+	if root != d.freshRoot {
+		return false
+	}
+	for revision, pending := range d.pendingReads {
+		if revision <= d.lastReadRevision || pending.root == root {
+			continue
+		}
+		select {
+		case <-pending.done:
+			// A replacement can start before the canceled Git command exits.
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// recordRead updates the active workspace under trackedMu.
+func (d *DirectoryReader) recordRead(root string, revision uint64) {
+	if revision > d.lastReadRevision {
+		d.lastReadRevision = revision
+		d.freshRoot = root
+	}
+}
+
+// scopeFor uses the last good list (or no exceptions) when Git fails
+// or times out. Ordinary reads then wait for status to retry (#683).
+// A canceled search says nothing about Git and must not consume that retry.
+func (d *DirectoryReader) scopeFor(ctx context.Context, root string) listScope {
 	root = filepath.Clean(root)
 	d.trackedMu.Lock()
-	tracked := d.tracked[root]
-	fresh := root == d.freshRoot && (d.lastReadRoot == "" || root == d.lastReadRoot)
-	if !fresh {
-		d.freshRoot = ""
-	}
-	d.lastReadRoot = root
+	d.nextRevision++
+	revision := d.nextRevision
 	list, report := d.listTracked, d.trackedChanged
-	d.trackedMu.Unlock()
-	if !fresh && list != nil {
-		dirs, replaced, err := d.RefreshTrackedIgnored(root, func() ([]string, error) { return list(root) })
-		d.trackedMu.Lock()
-		tracked = d.tracked[root]
-		if err != nil && tracked.rev == 0 {
-			if d.readWithout == nil {
-				d.readWithout = make(map[string]bool)
-			}
-			d.readWithout[root] = true
+	var dirs []string
+	var replaced bool
+	var err error
+	if list != nil && ctx.Err() == nil && !d.freshFor(root) {
+		if d.pendingReads == nil {
+			d.pendingReads = make(map[uint64]pendingRead)
 		}
+		d.pendingReads[revision] = pendingRead{root: root, done: ctx.Done()}
 		d.trackedMu.Unlock()
-		if err != nil {
-			if tracked.rev == 0 {
-				log.Printf("firn: reading %s without tracked files; listing failed: %v", root, err)
-			} else {
-				log.Printf("firn: keeping tracked files after listing %s failed: %v", root, err)
-			}
-		}
-		if replaced && len(dirs) > 0 && report != nil {
-			report(dirs)
+		dirs, replaced, err = d.refreshTrackedIgnored(ctx, root, revision, func() ([]string, error) {
+			return list(ctx, root)
+		})
+		d.trackedMu.Lock()
+	} else if ctx.Err() == nil {
+		d.recordRead(root, revision)
+	}
+	tracked, known := d.tracked[root]
+	if !known && list != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+		d.store(root, trackedIgnored{})
+	}
+	d.trackedMu.Unlock()
+	if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+		if tracked.rev == 0 {
+			log.Printf("firn: reading %s without tracked files; listing failed: %v", root, err)
+		} else {
+			log.Printf("firn: keeping tracked files after listing %s failed: %v", root, err)
 		}
 	}
-	return listScope{root: root, tracked: tracked}, nil
+	if replaced && len(dirs) > 0 && report != nil {
+		report(dirs)
+	}
+	return listScope{root: root, tracked: tracked}
 }
 
 // loadGitignore reads the rules scoped to one directory of the tree at root. A
@@ -576,11 +645,8 @@ func (d *DirectoryReader) buildEntries(path string, ignoreRules []ignoreRule, sc
 
 // ReadDirectoryShallow reads a single directory level (immediate children only).
 // Child directories are returned without their own children populated.
-func (d *DirectoryReader) ReadDirectoryShallow(path string, rootPath string) ([]FileEntry, error) {
-	scope, err := d.scopeFor(rootPath)
-	if err != nil {
-		return nil, err
-	}
+func (d *DirectoryReader) ReadDirectoryShallow(ctx context.Context, path string, rootPath string) ([]FileEntry, error) {
+	scope := d.scopeFor(ctx, rootPath)
 	ignoreRules, hidden := d.loadGitignoreRules(rootPath, path, &scope)
 	if hidden {
 		return []FileEntry{}, nil

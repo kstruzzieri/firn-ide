@@ -49,7 +49,7 @@ func TestReadDirectoryShallowDoesNotBlockOnAPipedGitignore(t *testing.T) {
 	}
 	done := make(chan []FileEntry, 1)
 	go func() {
-		entries, _ := NewDirectoryReader(NewOS()).ReadDirectoryShallow(root, root)
+		entries, _ := NewDirectoryReader(NewOS()).ReadDirectoryShallow(t.Context(), root, root)
 		done <- entries
 	}()
 	select {
