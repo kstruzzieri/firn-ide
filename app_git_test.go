@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"firn/internal/filesystem"
@@ -763,7 +764,10 @@ func TestReadDirectoryShallow_RelistEmitsWhatItChanged(t *testing.T) {
 	if _, err := app.ReadDirectoryShallow(root, root); err != nil {
 		t.Fatal(err)
 	}
-	app.refreshTrackedIgnored(context.Background(), other)
+	// Only a read switches workspaces. A status for another root may be late.
+	if _, err := app.ReadDirectoryShallow(other, other); err != nil {
+		t.Fatal(err)
+	}
 	stale = nil
 	listed = []string{"b.md"}
 	if _, err := app.ReadDirectoryShallow(root, root); err != nil {
@@ -885,7 +889,26 @@ func TestSearchWorkspace_CancelTrackedListing(t *testing.T) {
 	}
 }
 
-func TestReadDirectoryShallow_FailedRelistKeepsKnownSetAndRetries(t *testing.T) {
+func TestRefreshTrackedIgnored_InitialGitTimeoutWaitsForNextStatus(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp()
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		app.listTrackedIgnored = func(ctx context.Context, _ string) ([]string, error) {
+			calls++
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		ctx, cancel := app.gitCtx(gitLocalTimeout)
+		defer cancel()
+		app.refreshTrackedIgnored(ctx, root)
+		if _, err := app.dirReader.TrackedIgnoredFiles(t.Context(), root, true); err != nil || calls != 1 {
+			t.Fatalf("search error = %v, listings = %d, want no retry after Git timed out", err, calls)
+		}
+	})
+}
+
+func TestReadDirectoryShallow_FailedRelistKeepsKnownSetUntilStatus(t *testing.T) {
 	root, other := t.TempDir(), t.TempDir()
 	for name, content := range map[string]string{"a.md": "tracked\n", ".gitignore": "a.md\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
@@ -917,6 +940,11 @@ func TestReadDirectoryShallow_FailedRelistKeepsKnownSetAndRetries(t *testing.T) 
 		t.Fatalf("failed relist = %+v, events = %v; want known a.md and no event", entries, stale)
 	}
 	entries, err = app.ReadDirectoryShallow(root, root)
+	if err != nil || calls != 1 || len(entries) != 2 || entries[1].Name != "a.md" || len(stale) != 0 {
+		t.Fatalf("cached fallback = %+v, %v, calls = %d, events = %v; want known a.md without retry", entries, err, calls, stale)
+	}
+	app.refreshTrackedIgnored(t.Context(), root)
+	entries, err = app.ReadDirectoryShallow(root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -931,7 +959,7 @@ func TestReadDirectoryShallow_FailedRelistKeepsKnownSetAndRetries(t *testing.T) 
 // TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles (#669):
 // the tracked-ignored files are an addition to an ordinary directory read, so
 // a failed first listing leaves the tree and search as v0.15.0 had them, and
-// each later read lists again until one succeeds.
+// ordinary reads reuse that fallback until Git status refreshes the list.
 func TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles(t *testing.T) {
 	root := t.TempDir()
 	for name, content := range map[string]string{".gitignore": "kept.md\n", "a.txt": "needle\n", "kept.md": "x\n"} {
@@ -970,10 +998,11 @@ func TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles(t *tes
 	} else if response.Status != search.StatusSuccess || response.TotalFiles != 1 || response.Files[0].RelativePath != "a.txt" {
 		t.Fatalf("search after listing failure = %+v, want one match in a.txt", response)
 	}
-	if calls != 3 {
-		t.Fatalf("failed initial listing calls = %d, want each of the three reads to retry", calls)
+	if calls != 1 {
+		t.Fatalf("failed initial listing calls = %d, want one across tree reads and search", calls)
 	}
 	app.listTrackedIgnored = func(context.Context, string) ([]string, error) { return []string{"kept.md"}, nil }
+	app.refreshTrackedIgnored(t.Context(), root)
 	entries, err = app.ReadDirectoryShallow(root, root)
 	if err != nil || !slices.Equal(names(entries), []string{".gitignore", "a.txt", "kept.md"}) {
 		t.Fatalf("read after the listing recovers = %v, %v; want kept.md back", names(entries), err)
@@ -982,7 +1011,7 @@ func TestReadDirectoryShallow_FirstListingFailureReadsWithoutTrackedFiles(t *tes
 
 // TestReadDirectoryShallow_RecoveryAfterFailedFirstReadMarksTreeStale (#669):
 // a read that went ahead without tracked files left the tree without them,
-// so the first listing that succeeds, here search's, names the folders to
+// so the first status refresh that succeeds names the folders to
 // re-read even though no earlier set was stored.
 func TestReadDirectoryShallow_RecoveryAfterFailedFirstReadMarksTreeStale(t *testing.T) {
 	root := t.TempDir()
@@ -998,21 +1027,34 @@ func TestReadDirectoryShallow_RecoveryAfterFailedFirstReadMarksTreeStale(t *test
 			stale = append(stale, data.([]string))
 		}
 	}
+	calls := 0
 	app.listTrackedIgnored = func(context.Context, string) ([]string, error) {
-		return nil, errors.New("temporary listing failure")
+		calls++
+		if calls <= 2 {
+			return nil, errors.New("temporary listing failure")
+		}
+		return []string{"kept.md"}, nil
 	}
 	if _, err := app.ReadDirectoryShallow(root, root); err != nil {
 		t.Fatal(err)
 	}
-	app.listTrackedIgnored = func(context.Context, string) ([]string, error) { return []string{"kept.md"}, nil }
-	app.SearchWorkspace(search.SearchRequest{RequestID: "recovers", Root: root, Query: "x"})
+	if _, err := app.GitStatus(root); err != nil {
+		t.Fatal(err)
+	}
+	app.SearchWorkspace(search.SearchRequest{RequestID: "fallback", Root: root, Query: "x"})
+	if calls != 2 || len(stale) != 0 {
+		t.Fatalf("failed refresh: calls = %d, stale = %v; want two attempts and no event", calls, stale)
+	}
+	if _, err := app.GitStatus(root); err != nil {
+		t.Fatal(err)
+	}
 	if len(stale) != 1 || !slices.Equal(stale[0], []string{root}) {
 		t.Fatalf("filetree:stale after recovery = %v, want one event naming %s", stale, root)
 	}
 	if _, err := app.GitStatus(root); err != nil {
 		t.Fatalf("GitStatus: %v", err)
 	}
-	if len(stale) != 1 {
+	if len(stale) != 1 || calls != 4 {
 		t.Fatalf("filetree:stale after a matching status = %v, want no second event", stale)
 	}
 }

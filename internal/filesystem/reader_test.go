@@ -1240,7 +1240,9 @@ func TestSetTrackedLister_RelistReportsFoldersWhoseListingsChange(t *testing.T) 
 		t.Fatalf("a first listing reported %v, want nothing", reported)
 	}
 	reader.SetTrackedIgnored(root, []string{"CLAUDE.md"})
-	reader.SetTrackedIgnored(other, nil)
+	if _, err := reader.ReadDirectory(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1355,7 +1357,7 @@ func TestRefreshTrackedIgnored_FirstSetAfterReadWithoutReportsReplaced(t *testin
 	}
 }
 
-func TestSetTrackedLister_FailedReopenRemainsRetryable(t *testing.T) {
+func TestSetTrackedLister_FailedReopenWaitsForStatus(t *testing.T) {
 	root, other := filepath.FromSlash("/ws/a"), filepath.FromSlash("/ws/b")
 	reader := NewDirectoryReader(&Mock{})
 	calls := 0
@@ -1378,8 +1380,209 @@ func TestSetTrackedLister_FailedReopenRemainsRetryable(t *testing.T) {
 			t.Fatalf("TrackedIgnoredFiles(%s) = %v; an uncached root whose listing failed has no tracked files", path, files)
 		}
 	}
-	if calls != 3 {
-		t.Fatalf("root listing calls = %d, want initial, failed reopen, successful retry", calls)
+	if calls != 2 {
+		t.Fatalf("root listing calls = %d, want only the initial listing and failed reopen", calls)
+	}
+}
+
+func TestSetTrackedLister_TimeoutAndCancellation(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		cancelRequest bool
+		wantCalls     int
+	}{
+		{"Git timeout", false, 1},
+		{"request canceled", true, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader := NewDirectoryReader(&Mock{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
+				calls++
+				if test.cancelRequest {
+					cancel()
+				}
+				return nil, context.DeadlineExceeded
+			}, nil)
+			root := t.TempDir()
+			if _, err := reader.TrackedIgnoredFiles(ctx, root, true); !errors.Is(err, ctx.Err()) {
+				t.Fatalf("first search error = %v, want %v", err, ctx.Err())
+			}
+			if _, err := reader.ReadDirectory(t.Context(), root); err != nil || calls != test.wantCalls {
+				t.Fatalf("next read error = %v, calls = %d, want nil and %d", err, calls, test.wantCalls)
+			}
+		})
+	}
+}
+
+func TestSetTrackedLister_ReopenWhileOtherReadIsPending(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "new.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewDirectoryReader(&OS{})
+	started, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	reader.SetTrackedLister(func(_ context.Context, path string) ([]string, error) {
+		if path == other {
+			close(started)
+			<-release
+			return nil, nil
+		}
+		calls++
+		if calls == 1 {
+			return nil, nil
+		}
+		return []string{"new.md"}, nil
+	}, nil)
+	if _, err := reader.ReadDirectory(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := reader.ReadDirectory(t.Context(), other)
+		done <- err
+	}()
+	<-started
+	files, err := reader.TrackedIgnoredFiles(t.Context(), root, true)
+	close(release)
+	if otherErr := <-done; otherErr != nil {
+		t.Fatal(otherErr)
+	}
+	if err != nil || len(files) != 1 || files[0] != filepath.Join(root, "new.md") {
+		t.Fatalf("reopened while another read was pending: got %v, %v, want new.md", files, err)
+	}
+	if _, err := reader.ReadDirectory(t.Context(), root); err != nil || calls != 2 {
+		t.Fatalf("after late completion: err = %v, listings = %d, want two", err, calls)
+	}
+}
+
+func TestSetTrackedLister_CanceledSwitchKeepsActiveFallback(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	reader := NewDirectoryReader(&Mock{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	reader.SetTrackedLister(func(_ context.Context, path string) ([]string, error) {
+		if path == root {
+			calls++
+			return nil, errors.New("listing failed")
+		}
+		cancel()
+		// The replacement starts before the canceled command has exited.
+		if _, err := reader.TrackedIgnoredFiles(t.Context(), root, true); err != nil {
+			t.Fatal(err)
+		}
+		return nil, ctx.Err()
+	}, nil)
+	if _, err := reader.ReadDirectory(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.TrackedIgnoredFiles(ctx, other, true); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("error = %v, active listings = %d, want canceled and no retry", err, calls)
+	}
+}
+
+func TestRefreshTrackedIgnored_CanceledSearchCannotInvalidateFirstStatus(t *testing.T) {
+	root := t.TempDir()
+	reader := NewDirectoryReader(&Mock{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
+		calls++
+		cancel()
+		return nil, ctx.Err()
+	}, nil)
+	failure := errors.New("Git listing failed")
+	_, _, err := reader.RefreshTrackedIgnored(t.Context(), root, func() ([]string, error) {
+		if _, err := reader.TrackedIgnoredFiles(ctx, root, true); !errors.Is(err, context.Canceled) {
+			t.Fatalf("search error = %v, want canceled", err)
+		}
+		return nil, failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("refresh error = %v, want %v", err, failure)
+	}
+	if _, err := reader.ReadDirectory(t.Context(), root); err != nil || calls != 1 {
+		t.Fatalf("read error = %v, listings = %d, want no retry after the failed status", err, calls)
+	}
+}
+
+func TestSetTrackedLister_LateCompletionKeepsActiveRoot(t *testing.T) {
+	for _, mode := range []string{"failed read", "successful read", "status"} {
+		t.Run(mode, func(t *testing.T) {
+			root, other := t.TempDir(), t.TempDir()
+			reader := NewDirectoryReader(&Mock{})
+			started, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			list := func(_ context.Context, path string) ([]string, error) {
+				if path == other {
+					close(started)
+					<-release
+					if mode != "failed read" {
+						return []string{"old.md"}, nil
+					}
+				} else {
+					calls.Add(1)
+				}
+				return nil, errors.New("listing failed")
+			}
+			reader.SetTrackedLister(list, nil)
+			done := make(chan error, 1)
+			go func() {
+				if mode == "status" {
+					_, _, err := reader.RefreshTrackedIgnored(t.Context(), other, func() ([]string, error) {
+						return list(t.Context(), other)
+					})
+					done <- err
+					return
+				}
+				_, err := reader.ReadDirectory(t.Context(), other)
+				done <- err
+			}()
+			<-started
+			_, firstErr := reader.ReadDirectoryShallow(t.Context(), root, root)
+			close(release)
+			otherErr := <-done
+			_, nextErr := reader.TrackedIgnoredFiles(t.Context(), root, true)
+			if firstErr != nil || otherErr != nil || nextErr != nil || calls.Load() != 1 {
+				t.Fatalf("read errors = %v, %v, %v, active listings = %d, want one", firstErr, otherErr, nextErr, calls.Load())
+			}
+		})
+	}
+}
+
+func TestSetTrackedLister_LateFailureKeepsNewerSuccess(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "kept.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reader := NewDirectoryReader(&OS{})
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	reader.SetTrackedLister(func(context.Context, string) ([]string, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			return nil, errors.New("late failure")
+		}
+		return []string{"kept.md"}, nil
+	}, func(dirs []string) { t.Errorf("unexpected stale folders: %v", dirs) })
+	done := make(chan error, 1)
+	go func() {
+		_, err := reader.ReadDirectory(t.Context(), root)
+		done <- err
+	}()
+	<-started
+	_, readErr := reader.ReadDirectoryShallow(t.Context(), root, root)
+	close(release)
+	firstErr := <-done
+	files, err := reader.TrackedIgnoredFiles(t.Context(), root, true)
+	if firstErr != nil || readErr != nil || err != nil || calls.Load() != 2 || strings.Join(files, "|") != filepath.Join(root, "kept.md") {
+		t.Fatalf("read errors = %v, %v, %v, listings = %d, files = %v, want kept.md after two listings", firstErr, readErr, err, calls.Load(), files)
 	}
 }
 
