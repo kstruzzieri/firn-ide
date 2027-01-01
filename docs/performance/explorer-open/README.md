@@ -43,15 +43,15 @@ The [Go reader](../../../internal/filesystem/reader.go) consults tracked-ignore 
 
 ## Reproduce
 
-Start at the root of a checkout containing this study on macOS with the normal Firn build tools, Python 3.9 or later, RTK and a desktop session. The runner lives in this checkout. Run it from a scratch clone at the measured revision so the study files themselves stay out of the fixture. Keep competing builds and test suites idle. The last command opens and closes 27 temporary native windows sequentially.
+Start at the root of a checkout containing this study on macOS with the normal Firn build tools, Python 3.9 or later and a desktop session. The runner lives in this checkout. Run it from a scratch clone at the measured revision so the study files themselves stay out of the fixture. Keep competing builds and test suites idle. The last command opens and closes 27 temporary native windows sequentially.
 
 ```sh
 runner="$PWD/docs/performance/explorer-open/measure.py"
-scratch=$(rtk proxy mktemp -d)
-rtk proxy git clone --no-hardlinks . "$scratch/Firn"
-rtk proxy git -C "$scratch/Firn" switch -c reproduce-417 8855bd03fa4fab837663bbd69f735e229ba07a7a
-rtk proxy npm --prefix "$scratch/Firn/frontend" ci
-(cd "$scratch/Firn" && rtk proxy python3 "$runner" "$scratch/results" 9)
+scratch=$(mktemp -d)
+git clone --no-hardlinks . "$scratch/Firn"
+git -C "$scratch/Firn" switch -c reproduce-417 8855bd03fa4fab837663bbd69f735e229ba07a7a
+npm --prefix "$scratch/Firn/frontend" ci
+(cd "$scratch/Firn" && python3 "$runner" "$scratch/results" 9)
 ```
 
 [measure.py](measure.py) exports HEAD for the build and makes a separate depth-one local Git clone for the project. It injects [observe.js](observe.js) into the temporary export only, runs Vite and builds an ad hoc signed Wails app with the production Go tag and an isolated bundle ID. Each process uses its own disposable home, shell environment, working directory and version-1 saved workspace. The runner cleans up the app, sources, project and homes after the run. Nothing in the regular app imports the observer.

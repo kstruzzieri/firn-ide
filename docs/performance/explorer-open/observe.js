@@ -72,10 +72,13 @@ globalThis.study = {
     settled();
   },
   mounted(view) {
-    requestAnimationFrame(() => {
+    const check = () => {
+      if (sample.editor != null) return;
       editor = view.contentDOM;
-      if (view.state.doc.length && ready() && sample.editor == null) this.mark('editor');
-    });
+      if (view.state.doc.length && ready()) this.mark('editor');
+      else if (view.contentDOM.isConnected) requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
   },
 };
 

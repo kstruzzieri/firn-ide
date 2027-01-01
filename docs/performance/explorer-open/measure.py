@@ -114,7 +114,7 @@ def instrument(src):
 
 
 def run(*args, **kwargs):
-    return subprocess.run(["rtk", "proxy", *args], check=True, **kwargs)
+    return subprocess.run(args, check=True, **kwargs)
 
 
 def build(tmp, fixtures):
@@ -222,12 +222,15 @@ def record(out, trial, name, mode, data, expanded):
 def main(tmp, rounds, output):
     fixtures = tmp / "fixtures"
     repo = fixtures / "Firn"
+    rev = run("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
     branch = run("git", "branch", "--show-current", capture_output=True, text=True).stdout.strip()
-    run("git", "clone", "--no-local", "--depth=1", "--single-branch", "--branch", branch, ".", repo)
-    if (
-        run("git", "rev-parse", "HEAD", capture_output=True).stdout
-        != run("git", "rev-parse", "HEAD", cwd=repo, capture_output=True).stdout
-    ):
+    if branch:
+        run("git", "clone", "--no-local", "--depth=1", "--single-branch", "--branch", branch, ".", repo)
+    else:
+        run("git", "init", "-q", repo)
+        run("git", "-C", repo, "fetch", "--depth=1", Path.cwd(), "HEAD")
+        run("git", "-C", repo, "checkout", "-q", "FETCH_HEAD")
+    if rev != run("git", "rev-parse", "HEAD", cwd=repo, capture_output=True, text=True).stdout.strip():
         raise ValueError("Fixture and source revisions differ")
     tiny = fixtures / "Tiny"
     (tiny / "frontend/src").mkdir(parents=True)
