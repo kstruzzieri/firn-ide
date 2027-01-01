@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RunProfiles } from '../../components/RunProfiles/RunProfiles';
 import { useIDEStore } from '../../stores/ideStore';
@@ -1353,7 +1353,9 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
       target: { value: 'no-match' },
     });
     expect(screen.getByRole('button', { name: 'Stop all in Frontend' })).toBeEnabled();
+    expect(screen.getByText('No matching profiles')).toBeInTheDocument();
     act(() => store.setRunProfilesSnapshot([], {}, undefined, undefined, []));
+    expect(screen.getByText('No profiles detected.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Stop all in Frontend' }));
     expect(mockStopRunInstance.mock.calls).toEqual([['gone']]);
     expect(mockStopProfile).not.toHaveBeenCalled();
@@ -1462,6 +1464,98 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     render(<RunProfiles />);
     fireEvent.click(screen.getByText('src/file.ts:15'));
     expect(navigateToEditorLocation).toHaveBeenCalledWith('/repo/src/file.ts', 15, 2);
+  });
+
+  it('announces only detail moves, keeps focus and runs the inspected profile', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({
+      runOutputs: { r1: makeRunOutput(goUserProfile.id, 'failed') },
+      runInstanceIdsByProfile: { [goUserProfile.id]: ['r1'] },
+    });
+    render(<RunProfiles />);
+    screen.getByRole('option', { name: 'Dev' }).focus();
+    await user.keyboard('{ArrowRight}');
+    const detail = screen.getByRole('group', { name: 'Dev, idle' });
+    expect(detail).toHaveFocus();
+    const status = within(detail).getByRole('status');
+    expect(status).toBeEmptyDOMElement();
+    const messages: string[] = [];
+    // Count clears too: WebKit can report both the clear and the refill
+    // with the new text, producing two announcements for a single move.
+    const observer = new MutationObserver((records) => {
+      for (const record of records) messages.push(record.target.textContent ?? '');
+    });
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+
+    await user.keyboard('{ArrowDown}');
+    expect(detail).toHaveAccessibleName('Go Test, failed');
+    expect(detail).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(detail).toHaveFocus();
+    expect(detail).toHaveAccessibleName('Dev, idle');
+    observer.disconnect();
+    expect(messages).toEqual(['Go Test, failed', 'Dev, idle']);
+
+    await user.keyboard('{ArrowDown}{Enter}{ArrowLeft}');
+    expect(mockRestartProfile).toHaveBeenCalledWith(goUserProfile.id);
+    expect(useIDEStore.getState().selectedProfileId).toBe(pinnedProfile.id);
+    expect(screen.getByRole('option', { name: 'Restart failed profile: Go Test' })).toHaveFocus();
+  });
+
+  it('keeps single-profile navigation and state-only refreshes quiet', async () => {
+    useIDEStore.setState({ runProfiles: [pinnedProfile] });
+    const user = userEvent.setup();
+    render(<RunProfiles />);
+    screen.getByRole('option', { name: 'Dev' }).focus();
+    await user.keyboard('{ArrowRight}{ArrowDown}{ArrowUp}');
+    const detail = screen.getByRole('group', { name: 'Dev, idle' });
+    act(() =>
+      useIDEStore.setState({
+        runOutputs: { r1: makeRunOutput(pinnedProfile.id, 'success') },
+        runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+      })
+    );
+    expect(detail).toHaveAccessibleName('Dev, passed');
+    expect(detail).toHaveFocus();
+    expect(within(detail).getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('stops the running profile reached by Up and returns to its row on Escape', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({
+      runOutputs: { r1: makeRunOutput(goUserProfile.id, 'running') },
+      runInstanceIdsByProfile: { [goUserProfile.id]: ['r1'] },
+    });
+    render(<RunProfiles />);
+    screen.getByRole('option', { name: 'Dev' }).focus();
+    await user.keyboard('{ArrowRight}{ArrowUp}');
+    const detail = screen.getByRole('group', { name: 'Go Test, running' });
+    expect(detail).toHaveFocus();
+    await user.keyboard('{Enter}{Escape}');
+    expect(mockStopProfile).toHaveBeenCalledWith(goUserProfile.id);
+    expect(screen.getByRole('option', { name: 'Stop Go Test' })).toHaveFocus();
+    expect(useIDEStore.getState().selectedProfileId).toBe(pinnedProfile.id);
+  });
+
+  it('counts only navigable namesakes when announcing identical names and outcomes', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({
+      runProfiles: [
+        { ...pinnedProfile, id: 'hidden' },
+        pinnedProfile,
+        { ...goUserProfile, name: 'Dev' },
+      ],
+      hiddenProfileIds: ['hidden'],
+    });
+    render(<RunProfiles />);
+    screen.getAllByRole('option', { name: 'Dev' })[0].focus();
+    await user.keyboard('{ArrowRight}{ArrowDown}');
+    const detail = screen.getByRole('group', { name: 'Dev, idle, Go, 2 of 2' });
+    const status = within(detail).getByRole('status');
+    expect(status).toHaveTextContent('Dev, idle, Go, 2 of 2');
+    await user.keyboard('{ArrowUp}');
+    expect(detail).toHaveFocus();
+    expect(status).toHaveTextContent('Dev, idle, Frontend, 1 of 2');
   });
 
   it('keeps the run target while inspecting and browsing until explicitly changed', () => {
@@ -1594,6 +1688,94 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     expect(mockStartProfile).not.toHaveBeenCalled();
     expect(messages).toHaveFocus();
     expect(useIDEStore.getState().selectedProfileId).toBe(pinnedProfile.id);
+  });
+
+  it('keeps a filter on refresh but clears it for a different folder with the same name', () => {
+    const workspace = { name: 'repo', path: '/one/repo' };
+    useIDEStore.setState({ workspace, runProfiles: [pinnedProfile] });
+    render(<RunProfiles />);
+    const filter = screen.getByRole('searchbox');
+    filter.focus();
+    fireEvent.change(filter, { target: { value: 'Dev' } });
+    act(() =>
+      useIDEStore.setState({
+        workspace: { ...workspace },
+        workspaceEpoch: 2,
+        runProfiles: [pinnedProfile, goUserProfile],
+      })
+    );
+    expect(filter).toHaveValue('Dev');
+    expect(screen.getByText('2 total')).toBeInTheDocument();
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+
+    act(() =>
+      useIDEStore.setState({
+        workspace: { name: 'repo', path: '/two/repo' },
+        runProfiles: [goUserProfile],
+      })
+    );
+    expect(filter).toHaveFocus();
+    expect(filter).toHaveValue('');
+    expect(screen.getByText('1 total')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Go Test' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Dev' })).not.toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: 'missing' } });
+    expect(screen.getByText('No matching profiles')).toBeInTheDocument();
+    act(() =>
+      useIDEStore.setState({ workspace: { name: 'empty', path: '/empty' }, runProfiles: [] })
+    );
+    expect(filter).toHaveValue('');
+    expect(screen.getByText('0 total')).toBeInTheDocument();
+    expect(screen.getByText('No profiles detected.')).toBeInTheDocument();
+  });
+
+  it('reports an empty workspace even with a nonempty filter', () => {
+    useIDEStore.setState({ activeWorkspaceId: WS, runProfiles: [goUserProfile] });
+    render(<RunProfiles />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+    expect(screen.getByText('No profiles detected.')).toBeInTheDocument();
+    expect(screen.queryByText('No matching profiles')).not.toBeInTheDocument();
+  });
+
+  it('returns focus to the filter when a folder change removes focused details', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({ workspace: { name: 'repo', path: '/repo' } });
+    render(<RunProfiles />);
+    screen.getByRole('option', { name: 'Dev' }).focus();
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toHaveAttribute('data-profile-detail', pinnedProfile.id);
+    act(() => {
+      useIDEStore.getState().resetWorkspaceRunState();
+      useIDEStore.getState().setWorkspace({ name: 'other', path: '/other' });
+    });
+    expect(screen.getByRole('searchbox')).toHaveFocus();
+    expect(screen.getByText('No profiles detected.')).toBeInTheDocument();
+  });
+
+  it('leaves filtered details on folder change even when a profile ID is reused', async () => {
+    const user = userEvent.setup();
+    useIDEStore.setState({ workspace: { name: 'repo', path: '/repo' } });
+    render(<RunProfiles />);
+    await user.type(screen.getByRole('searchbox'), 'test');
+    screen.getByRole('option', { name: 'Go Test' }).focus();
+    await user.keyboard('{ArrowRight}{ArrowLeft}');
+    expect(screen.getByRole('searchbox')).toHaveValue('test');
+    expect(screen.getByRole('option', { name: 'Go Test' })).toHaveFocus();
+    await user.keyboard('{ArrowRight}');
+    expect(screen.getByLabelText('More options for Go Test')).toBeInTheDocument();
+    const outside = screen.getByRole('button', { name: 'New profile' });
+    outside.focus();
+    act(() => {
+      useIDEStore.getState().resetWorkspaceRunState();
+      useIDEStore.getState().setWorkspace({ name: 'repo-next', path: '/repo-next' });
+    });
+    act(() => useIDEStore.setState({ runProfiles: [{ ...goUserProfile, name: 'Ship' }] }));
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+    expect(screen.getByRole('option', { name: 'Ship' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('Back to all profiles')).not.toBeInTheDocument();
+    expect(outside).toHaveFocus();
+    expect(useIDEStore.getState().selectedProfileId).toBeNull();
+    expect(mockStartProfile).not.toHaveBeenCalled();
   });
 
   it('filters profiles live and supports ArrowDown, ArrowRight, ArrowLeft, and Enter', () => {

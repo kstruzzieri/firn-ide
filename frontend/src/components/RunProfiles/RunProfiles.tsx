@@ -87,6 +87,18 @@ export function RunProfiles() {
   const [expandedDetected, setExpandedDetected] = useState<Record<string, boolean>>({});
   const [hiddenOpen, setHiddenOpen] = useState(false);
 
+  // Folder-local IDs can recur in another project. Reset before rendering
+  // its rows, but keep the filter (and its focus) across same-folder reloads.
+  const [folderPath, setFolderPath] = useState(rootWorkspace?.path);
+  if (folderPath !== rootWorkspace?.path) {
+    setFolderPath(rootWorkspace?.path);
+    setFilterText('');
+    setDetailProfileId(null);
+    setCollapsedWorkspaces({});
+    setExpandedDetected({});
+    setHiddenOpen(false);
+  }
+
   const panelBodyRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const newProfileButton = useRef<HTMLButtonElement>(null);
@@ -286,6 +298,15 @@ export function RunProfiles() {
   // node. Capture focus before removal and restore it after the new row mounts.
   const rows = useRef(new Map<string, HTMLDivElement>());
   const pendingRowFocus = useRef<string | null>(null);
+  const pendingFilterFocus = useRef(false);
+  const registerDetail = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    return () => {
+      // A folder switch can remove the focused detail without a Back action.
+      pendingFilterFocus.current = node.contains(document.activeElement);
+    };
+  }, []);
+
   const registerRow = useCallback((node: HTMLDivElement | null) => {
     const id = node?.dataset.profileRow;
     if (!node || !id) return;
@@ -304,11 +325,12 @@ export function RunProfiles() {
 
   useLayoutEffect(() => {
     const id = pendingRowFocus.current;
+    const lostDetailFocus = pendingFilterFocus.current;
     pendingRowFocus.current = null;
-    if (id && !detailProfile && !runProfileForm && document.activeElement === document.body) {
-      if (rows.current.has(id)) focusRow(id);
-      else filterInputRef.current?.focus();
-    }
+    pendingFilterFocus.current = false;
+    if (detailProfile || runProfileForm || document.activeElement !== document.body) return;
+    if (id && rows.current.has(id)) focusRow(id);
+    else if (id || lostDetailFocus) filterInputRef.current?.focus();
   }, [navOrder, detailProfile, runProfileForm, focusRow]);
 
   useLayoutEffect(() => {
@@ -617,8 +639,8 @@ export function RunProfiles() {
     );
   };
 
-  const isViewEmpty =
-    viewMode === 'project' ? workspaceGroups.length === 0 : grouped.sections.length === 0;
+  // A workspace kept for Stop all can have no matching profile rows.
+  const isViewEmpty = grouped.sections.length === 0;
   const showListChrome = !runProfileForm && !detailProfile;
 
   const detailData = detailProfile ? profileDataFor(detailProfile) : null;
@@ -715,6 +737,7 @@ export function RunProfiles() {
           />
         ) : detailProfile && detailData ? (
           <ProfileDetail
+            ref={registerDetail}
             profile={detailProfile}
             workspaceName={detailWorkspace?.name ?? detailProfile.workspaceName ?? 'Workspace'}
             workspaceAccent={detailWorkspace?.accent}
@@ -726,6 +749,7 @@ export function RunProfiles() {
             canRunAnother={detailData.canRunAnother}
             liveRunCount={detailData.liveRunCount}
             allProfiles={profiles}
+            navigationProfiles={navOrder}
             onBack={handleBackFromDetail}
             onFocusOutput={focusProfileOutput}
           />
@@ -764,8 +788,6 @@ export function RunProfiles() {
                     Retry
                   </button>
                 </div>
-              ) : isViewEmpty ? (
-                <RunProfilesEmpty hasFilter={normalizedFilter.length > 0} />
               ) : viewMode === 'project' ? (
                 workspaceGroups.map((wg) => {
                   const allItems = wg.sections.flatMap((s) => s.profiles);
@@ -909,6 +931,9 @@ export function RunProfiles() {
                 ))
               )}
 
+              {!isLoading && !error && isViewEmpty && (
+                <RunProfilesEmpty hasFilter={totalCountScoped > 0 && normalizedFilter.length > 0} />
+              )}
               <HiddenSection
                 profiles={hideableProfiles}
                 hiddenProfileIds={hiddenProfileIds}
