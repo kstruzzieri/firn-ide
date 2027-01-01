@@ -129,6 +129,17 @@ describe('parseSettingsProjection', () => {
     expect(parseSettingsProjection(value).models[0].fallbacks).toEqual(['pro-m', 'mimo-m']);
   });
 
+  it('accepts only sorted, unique, safe fallback parents when present', () => {
+    const value = validProjection();
+    const role = (value.models as Record<string, unknown>[])[0];
+    role.fallbackFor = ['agent', 'judge'];
+    expect(parseSettingsProjection(value).models[0].fallbackFor).toEqual(['agent', 'judge']);
+    for (const invalid of [null, [], ['judge', 'agent'], ['agent', 'agent'], ['a\u202Eb']]) {
+      role.fallbackFor = invalid;
+      expect(() => parseSettingsProjection(value)).toThrow(GolemContractError);
+    }
+  });
+
   it('reads the price and quality ceiling facts back, each on its own', () => {
     // #480: go-llm clears both when a model change moves the role, so the
     // route editor reads them; a swapped pair must not pass.

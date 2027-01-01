@@ -966,6 +966,8 @@ export interface ModelProjection {
    * (#311: how a use case reaches a model it never routes to directly).
    */
   fallbacks?: string[];
+  /** Sorted direct parents, including roles with no routes. */
+  fallbackFor?: string[];
   /** Existence facts only — a retarget drops these, the values never cross. */
   hasThinkTags: boolean;
   hasSlots: boolean;
@@ -1582,6 +1584,7 @@ function readModel(value: unknown): ModelProjection | null {
       'thinkMode',
       'routedUseCases',
       'fallbacks',
+      'fallbackFor',
       'hasThinkTags',
       'hasSlots',
       'hasPrice',
@@ -1703,6 +1706,16 @@ function readModel(value: unknown): ModelProjection | null {
     fallbacks = chain;
   }
 
+  let fallbackFor: string[] | undefined;
+  if (hasPresentKey(value, 'fallbackFor')) {
+    const parents = readCappedArray(value.fallbackFor, MAX_PROJECTION_ENTRIES, (role) =>
+      isIdentifier(role) ? role : null
+    );
+    if (parents === null || !parents.length || !isStrictlyOrdered(parents, compareString))
+      return null;
+    fallbackFor = parents;
+  }
+
   return {
     role,
     modelName,
@@ -1721,6 +1734,7 @@ function readModel(value: unknown): ModelProjection | null {
     thinkMode,
     routedUseCases,
     ...(fallbacks === undefined ? {} : { fallbacks }),
+    ...(fallbackFor === undefined ? {} : { fallbackFor }),
     hasThinkTags,
     hasSlots,
     hasPrice,

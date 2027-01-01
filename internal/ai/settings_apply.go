@@ -1816,8 +1816,7 @@ func forkSampling(base *config.Config, selector modelSelector) (*config.Sampling
 // second: it is what derives the set the second checks.
 func planRouteChanges(base *config.Config, changes []Change, consumed map[string]bool, gates *applyGates) ([]routePlan, *SettingsApplyResult) {
 	routes := stagedChanges(changes, consumed, changeKindRoute)
-	routed, _ := roleUsage(base)
-	fallbacks := fallbackReferencedRoles(base)
+	routed, parents := roleUsage(base)
 	taken := make(map[string]bool, len(base.Models))
 	for role := range base.Models {
 		taken[role] = true
@@ -1864,7 +1863,7 @@ func planRouteChanges(base *config.Config, changes []Change, consumed map[string
 			plan.action = routeCreate
 		case sameModelFacts(current, facts):
 			plan.action, plan.role = routeOverride, role
-		case len(routed[role]) > 1 || fallbacks[role]:
+		case len(routed[role]) > 1 || len(parents[role]) > 0:
 			plan.action, plan.role = routeFork, role
 		default:
 			plan.action, plan.role = routeRetarget, role
@@ -2766,16 +2765,6 @@ func roleDropSet(m config.ModelConfig) []string {
 		out = append(out, dropFieldThinkTags)
 	}
 	return out
-}
-
-func fallbackReferencedRoles(cfg *config.Config) map[string]bool {
-	refs := map[string]bool{}
-	for _, m := range cfg.Models {
-		for _, fallback := range m.Fallbacks {
-			refs[fallback] = true
-		}
-	}
-	return refs
 }
 
 // generateRoleName derives a new role name backend-side: "<useCase>-m", then

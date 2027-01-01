@@ -392,7 +392,7 @@ describe('RoutingCard defined models', () => {
       providers: [providerRow(), providerRow({ name: 'zeta-local' })],
     });
 
-    const defined = screen.getByRole('table', { name: 'Unused roles' });
+    const defined = screen.getByRole('table', { name: 'Defined models' });
     expect(
       within(defined)
         .getAllByRole('row')
@@ -6972,6 +6972,7 @@ describe('role selection in Shared configuration', () => {
     role: 'fast',
     routedUseCases: ['analysis', 'chat', 'agent'],
     description: 'Old model',
+    fallbackFor: ['deep'],
     fallbacks: ['first', 'last'],
   });
   const setup = (...changes: Change[]) => setupDraft(draftWith(...changes));
@@ -6985,9 +6986,15 @@ describe('role selection in Shared configuration', () => {
           role: 'first',
           modelName: 'first-m',
           fallbacks: ['last'],
+          fallbackFor: ['fast'],
           routedUseCases: fast.routedUseCases,
         }),
-        model({ role: 'last', modelName: 'last-m', routedUseCases: fast.routedUseCases }),
+        model({
+          role: 'last',
+          modelName: 'last-m',
+          fallbackFor: ['fast', 'first'],
+          routedUseCases: fast.routedUseCases,
+        }),
         model({
           role: 'deep',
           modelName: 'deep-m',
@@ -7530,7 +7537,11 @@ describe('role selection in Shared configuration', () => {
   it('moves a displaced role to Fallback only when its new route still reaches it', async () => {
     const parent = model({ role: 'parent', fallbacks: ['chat-role'], routedUseCases: [] });
     renderRouting({
-      models: [model(), parent, model({ ...other, routedUseCases: ['analysis'] })],
+      models: [
+        model({ fallbackFor: ['parent'] }),
+        parent,
+        model({ ...other, routedUseCases: ['analysis'] }),
+      ],
       routes: [
         { useCase: 'chat', role: 'chat-role' },
         { useCase: 'analysis', role: other.role },

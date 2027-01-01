@@ -339,6 +339,73 @@ describe('Apply bar', () => {
     expect(within(bar).getByRole('button', { name: 'other-role · model removed' })).toBeEnabled();
   });
 
+  it('explains hybrid fallback roles until Apply removes the last parent', async () => {
+    const parents = ['agent', 'coding', 'general', 'judge'];
+    const fast = { ...other, role: 'fast', fallbacks: ['lightweight'] };
+    const light = { ...other, role: 'lightweight', removable: false };
+    reload({
+      ...readyProjection,
+      models: [
+        { ...other, role: 'agent', fallbacks: ['fast', 'lightweight'] },
+        model(),
+        { ...other, role: 'coding', fallbacks: ['fast', 'lightweight'] },
+        { ...fast, removable: false, fallbackFor: parents },
+        { ...other, role: 'general', fallbacks: ['fast', 'lightweight'] },
+        { ...other, role: 'judge', fallbacks: ['fast', 'lightweight'] },
+        { ...light, fallbackFor: ['agent', 'coding', 'fast', 'general', 'judge'] },
+      ],
+    });
+    applyReturns({
+      status: 'applied',
+      projection: {
+        ...readyProjection,
+        revision: movedRevision,
+        models: [model(), fast, { ...light, fallbackFor: ['fast'] }],
+      },
+    });
+    await mountWorkspace();
+    const row = (role: string) => screen.getByTestId('defined-model-row-' + role);
+    const remove = (role: string) =>
+      within(row(role)).getByRole('button', { name: 'Remove model role ' + role });
+    const expectReason = (role: string, reason: string) => {
+      const cells = within(row(role));
+      expect(cells.getByText(reason)).toBeVisible();
+      expect(row(role)).toHaveAccessibleName(expect.stringContaining(reason));
+      expect(
+        cells.getByRole('button', { name: 'Assign… model gpt-5, role ' + role })
+      ).toHaveAccessibleDescription(reason);
+      expect(cells.queryByRole('button', { name: /^Remove/ })).toBeNull();
+    };
+    const all = 'Fallback for agent, coding, general, judge';
+    expectReason('fast', all);
+    expectReason('lightweight', 'Fallback for agent, coding, fast, general, judge');
+    for (const role of parents) {
+      expect(remove(role)).toBeEnabled();
+      expect(row(role)).not.toHaveTextContent('Fallback for');
+    }
+
+    remove('agent').focus();
+    await userEvent.keyboard('{Enter}');
+    expectReason('fast', 'Fallback for coding, general, judge');
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Unstage removal of model role agent' })
+    );
+    expectReason('fast', all);
+    for (const role of parents) await userEvent.click(remove(role));
+    expectReason('fast', 'Remove becomes available after Apply');
+    expectReason('lightweight', 'Fallback for fast');
+
+    await clickApply();
+    await screen.findByText('Configuration applied.', { selector: 'p' });
+    expect(lastApply().changes).toEqual(parents.map((role) => ({ kind: 'role-remove', role })));
+    await openSharedConfiguration();
+    expectReason('lightweight', 'Fallback for fast');
+    await userEvent.click(remove('fast'));
+    expectReason('lightweight', 'Remove becomes available after Apply');
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expectReason('lightweight', 'Fallback for fast');
+  });
+
   it('opens and focuses the editor its chip names', async () => {
     await mountWorkspace();
     await stageKey();

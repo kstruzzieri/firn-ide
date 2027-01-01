@@ -310,6 +310,25 @@ export const SHARED_BODY_ID = 'golem-config-shared-body';
 /** The DOM id of a defined-model row: a `role-remove` chip's only target. */
 const definedRowId = (role: string): string => `golem-defined-row-${role}`;
 
+// Only called for roles the draft no longer reaches. Apply checks each removal
+// in role-name order, so keep Remove gated on the returned projection even
+// when the last parent is staged for removal.
+function removalReason(
+  model: ModelProjection,
+  routes: readonly RouteProjection[],
+  roleRows: ReadonlyMap<string, RowMarkers>
+): string {
+  if (model.removable) return '';
+  const parents = model.fallbackFor?.filter((role) => !roleRows.get(role)?.modified);
+  const direct = routes.filter((route) => route.role === model.role).map((route) => route.useCase);
+  const reasons = [];
+  if (parents?.length) reasons.push(`Fallback for ${parents.join(', ')}`);
+  if (direct.length) reasons.push(`Routed from ${direct.join(', ')} until Apply`);
+  if (!parents?.length && (model.fallbackFor?.length || direct.length))
+    reasons.push('Remove becomes available after Apply');
+  return reasons.join(' · ');
+}
+
 export function RoutingCard({
   routes,
   models,
@@ -475,11 +494,7 @@ export function RoutingCard({
   );
   const projectedModels = projectedRoleModels(models, sharedChanges);
   const unrouted = orderModelsForDisplay(
-    models.filter(
-      (model) =>
-        users.get(model.role)?.length === 0 &&
-        !models.some((other) => other.fallbacks?.includes(model.role))
-    ),
+    models.filter((model) => users.get(model.role)?.length === 0),
     providers
   );
   const sourceReplaced = draft.source.kind !== 'applied';
@@ -734,7 +749,7 @@ export function RoutingCard({
     /**
      * #344: the role this row runs through, beneath its use case, so a
      * role that shares a use case's name no longer reads as a
-     * contradiction with Unused roles. Explicit plans know the destination
+     * contradiction with Defined models. Explicit plans know the destination
      * role before Apply. A legacy automatic fork can still mint a name.
      */
     const action = staged?.kind === 'route' ? staged : undefined;
@@ -1095,11 +1110,11 @@ export function RoutingCard({
         {unrouted.length > 0 && (
           <>
             <h4 id="golem-config-defined-models" className={styles.subgroup}>
-              Unused roles
+              Defined models
             </h4>
             <p className={styles.empty}>
-              A role names a model, its capabilities and fallbacks. These roles have no routes or
-              fallback references.
+              A role names a model, its capabilities and fallbacks. No route reaches these roles in
+              the current draft.
             </p>
             <div
               ref={definedTableRef}
@@ -1111,6 +1126,8 @@ export function RoutingCard({
               {unrouted.map((model, index) => {
                 const markers = roleRows.get(model.role);
                 const listId = assignId(index);
+                const reason = removalReason(model, routes, roleRows);
+                const reasonId = reason ? `${listId}-reason` : undefined;
                 // [C3] A row staged for removal offers nothing to route to.
                 const canAssign = editable && markers?.modified !== true;
                 const listOpen = canAssign && assigning === model.role;
@@ -1148,6 +1165,11 @@ export function RoutingCard({
                       {model.description && (
                         <small className={styles.roleLine}>{model.description}</small>
                       )}
+                      {reason && (
+                        <small id={reasonId} className={styles.roleLine}>
+                          {reason}
+                        </small>
+                      )}
                     </Cell>
                     <Cell className={styles.providerCell}>{model.provider}</Cell>
                     <Cell className={styles.modelCell}>{model.modelName}</Cell>
@@ -1178,6 +1200,7 @@ export function RoutingCard({
                           type="button"
                           id={`${listId}-trigger`}
                           className={`${styles.button} ${styles.small}`}
+                          aria-describedby={reasonId}
                           aria-expanded={listOpen}
                           aria-controls={listOpen ? listId : undefined}
                           onClick={() => (listOpen ? closeAssign(index) : setAssigning(model.role))}

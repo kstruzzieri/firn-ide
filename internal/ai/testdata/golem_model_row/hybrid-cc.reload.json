@@ -278,6 +278,12 @@
           "stream",
           "tool_call"
         ],
+        "fallbackFor": [
+          "agent",
+          "cc-agent",
+          "coding",
+          "fast"
+        ],
         "fallbacks": [
           "cc-pro"
         ],
@@ -373,6 +379,9 @@
           "generate",
           "stream"
         ],
+        "fallbackFor": [
+          "cc-pro"
+        ],
         "fallbacks": [
           "cc-mimo"
         ],
@@ -458,6 +467,9 @@
           "generate",
           "stream"
         ],
+        "fallbackFor": [
+          "cc-review"
+        ],
         "fallbacks": [
           "cc-luna"
         ],
@@ -539,6 +551,9 @@
           "generate",
           "stream"
         ],
+        "fallbackFor": [
+          "cc-grok"
+        ],
         "hasPrice": false,
         "hasQualityCtxCeiling": false,
         "hasSlots": false,
@@ -616,6 +631,9 @@
           "chat",
           "generate",
           "stream"
+        ],
+        "fallbackFor": [
+          "cc-flash"
         ],
         "hasPrice": false,
         "hasQualityCtxCeiling": false,
@@ -698,6 +716,10 @@
           "chat",
           "generate",
           "stream"
+        ],
+        "fallbackFor": [
+          "cc-coder",
+          "general"
         ],
         "fallbacks": [
           "cc-flash"
@@ -1025,6 +1047,13 @@
           "stream",
           "tool_call"
         ],
+        "fallbackFor": [
+          "agent",
+          "cc-agent",
+          "coding",
+          "general",
+          "judge"
+        ],
         "fallbacks": [
           "lightweight",
           "cc-coder"
@@ -1318,6 +1347,13 @@
           "chat",
           "generate",
           "stream"
+        ],
+        "fallbackFor": [
+          "agent",
+          "coding",
+          "fast",
+          "general",
+          "judge"
         ],
         "hasPrice": false,
         "hasQualityCtxCeiling": false,
