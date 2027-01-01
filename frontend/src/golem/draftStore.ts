@@ -4,7 +4,7 @@ import type { GolemDraftMap } from '../types/golemWindow';
 interface DraftStore {
   drafts: GolemDraftMap;
   setDraft(conversationId: string, text: string): void;
-  clear(conversationId: string): void;
+  clear(conversationId: string, sentText?: string): void;
   takeAll(): GolemDraftMap;
   installAll(map: GolemDraftMap): void;
 }
@@ -27,7 +27,12 @@ export const useDraftStore = create<DraftStore>()((set, get) => ({
     set((s) =>
       s.drafts[conversationId] === text ? s : { drafts: { ...s.drafts, [conversationId]: text } }
     ),
-  clear: (conversationId) => set((s) => ({ drafts: { ...s.drafts, [conversationId]: '' } })),
+  clear: (conversationId, sentText) => {
+    // An acknowledgement belongs to the submitted text, even if the host
+    // has already received a later edit for the same conversation.
+    if (sentText === undefined || get().drafts[conversationId] === sentText)
+      get().setDraft(conversationId, '');
+  },
   takeAll: () => ({ ...get().drafts }),
   installAll: (map) => set({ drafts: { ...map } }),
 }));

@@ -1515,6 +1515,10 @@ export const useGolemStore = create<GolemStoreState>()((set, get) => {
     submitTurn(conversationId: string, text: string): GolemActionResult {
       const refusal = sendRefusal(conversationId);
       if (refusal) return refuse(refusal);
+      // A relayed Send may outlive the selection even within the bound
+      // workspace. Refuse it before starting a run or appending to its queue.
+      if (get().selectedConversationId !== conversationId)
+        return refuse('The chat changed before the message could be sent.');
       // An expired challenge must not keep the conversation busy: the new
       // message starts a fresh run, which collects a fresh challenge.
       dropExpiredConsent(conversationId);

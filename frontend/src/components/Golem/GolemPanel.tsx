@@ -117,8 +117,15 @@ export function GolemPanel({ visible, frozen = false }: GolemPanelProps) {
   const actions = useMemo<GolemSurfaceActions>(
     () => ({
       send(id, text) {
+        if (useDraftStore.getState().drafts[id] !== text) {
+          reportRefusal({
+            ok: false,
+            reason: 'The draft changed before the message could be sent.',
+          });
+          return;
+        }
         const result = useGolemStore.getState().submitTurn(id, text);
-        if (result.ok) useDraftStore.getState().clear(id);
+        if (result.ok) useDraftStore.getState().clear(id, text);
         else reportRefusal(result);
       },
       newChat: (id) => reportRefusal(useGolemStore.getState().newChat(id)),
