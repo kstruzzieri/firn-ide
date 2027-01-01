@@ -244,8 +244,8 @@ func (u *storeUnit) reconcileRecency(valid map[string]bool, savedOwners map[stri
 				id, filepath.Join(owner.relDir, recencyFileName), err))
 		}
 	}
-	// An unsafe path is latched in the store and reported from PathRefusals.
-	if err := u.store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) {
+	// Unsafe paths and latched recency refusals are reported from the store.
+	if err := u.store.PruneState(valid); err != nil && !errors.Is(err, filesystem.ErrUnsafePath) && !errors.Is(err, ErrRecencyRefused) {
 		warnings = append(warnings, fmt.Sprintf("workspace %q: could not prune stale profile state: %v", u.ownerName, err))
 	}
 	return warnings
@@ -314,6 +314,9 @@ func (m *ProjectRunProfileManager) storeWarningsLocked() []string {
 			continue
 		}
 		if err := u.store.ChangedOnDisk(); err != nil {
+			out = append(out, fmt.Sprintf("workspace %q: %v", u.ownerName, err))
+		}
+		if err := u.store.RecencyRefusal(); err != nil {
 			out = append(out, fmt.Sprintf("workspace %q: %v", u.ownerName, err))
 		}
 		for _, err := range u.store.PathRefusals() {

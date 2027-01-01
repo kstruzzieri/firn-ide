@@ -1706,9 +1706,9 @@ func (a *App) recordRunProfile(profileID string, launchedAt int64) {
 		return
 	}
 	err := a.profileManager.RecordRun(profileID, launchedAt)
-	// An unsafe store path latches a notice the panel must show (#691); the run
-	// itself is unaffected.
-	shouldEmit := err == nil || errors.Is(err, filesystem.ErrUnsafePath)
+	// An unsafe store path (#691) or refused recency sidecar (#681) latches a
+	// notice the panel must show; the run itself is unaffected.
+	shouldEmit := err == nil || errors.Is(err, filesystem.ErrUnsafePath) || errors.Is(err, runprofile.ErrRecencyRefused)
 	var snap runprofile.RunProfilesSnapshot
 	if shouldEmit {
 		snap = a.runProfilesSnapshot(a.profileManager)

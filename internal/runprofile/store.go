@@ -60,11 +60,12 @@ type Store struct {
 	// diskProfiles. In-memory profiles are stale from then on, so every durable
 	// write is refused until the next Load reads the file again and clears it.
 	changedErr error
-	// recencyErr latches a run-recency sidecar that exists but could not be read
-	// or parsed (#442). Its recency never reached memory, so writing the sidecar
-	// from memory would drop it; writeRecencyLocked refuses while this is set.
-	// The next Load that reads the sidecar clears it.
-	recencyErr error
+	// recencyErr latches a failed read or unsupported schema, including one
+	// found just before a write. Only Load may clear the refusal.
+	// recencyErrAfterLoad marks a refusal latched after Load, which Load's
+	// Warnings snapshot could not have carried.
+	recencyErr          error
+	recencyErrAfterLoad bool
 	// pathErrs latches, per store file (profilesFileName, recencyFileName), a
 	// write refused because a folder on the way to the file, or the file itself,
 	// is a link or not what it should be (#691). Load-time refusals stay in
@@ -80,9 +81,18 @@ type Store struct {
 // ProjectRunProfileManager.Snapshot).
 var ErrProfilesFileChanged = errors.New("changed on disk")
 
+// ErrRecencyRefused marks a recency sidecar write refused because the sidecar
+// could not be read or uses an unsupported schema. The refusal latches, so the
+// caller's snapshot gains a notice it must show (see
+// ProjectRunProfileManager.Snapshot).
+var ErrRecencyRefused = errors.New("recency sidecar refused")
+
 // errNewerProfilesVersion marks a profiles file written by a newer Firn, whose
 // remedy differs from a corrupt file's: it is live data, not damage.
 var errNewerProfilesVersion = errors.New("unsupported profiles file version")
+
+var errNewerRecencyVersion = errors.New("unsupported recency sidecar version")
+var errRecencyLock = errors.New("could not lock the folder for last-run times")
 
 // SetScope assigns the owning-workspace identity used when migrating a legacy
 // v1 file loaded by this store. Its WorkspaceRelDir also names the folders the
@@ -206,10 +216,14 @@ func loadRemedy(err error) string {
 	switch {
 	case errors.Is(err, filesystem.ErrUnsafePath):
 		return "Make the path named above a regular folder or file inside the workspace, not a link, then choose Reload in the Run Profiles panel"
+	case errors.Is(err, errNewerRecencyVersion):
+		return "Open the workspace with the newer Firn that wrote the sidecar, or restore a supported copy and choose Reload in the Run Profiles panel"
 	case errors.Is(err, errNewerProfilesVersion):
 		return "Remove the file and choose Reload in the Run Profiles panel, or open the workspace with the newer Firn that wrote it"
 	case errors.Is(err, fs.ErrPermission):
 		return "Restore read access to the file and its .firn directory, then choose Reload in the Run Profiles panel"
+	case errors.Is(err, errRecencyLock):
+		return "Check that the folder supports locking and choose Reload in the Run Profiles panel to retry"
 	}
 	return "Fix or remove the file, then choose Reload in the Run Profiles panel"
 }
@@ -235,8 +249,8 @@ func (s *Store) containmentDirs() []string {
 	return append(dirs, filepath.Join(s.workspaceRoot, ".firn"))
 }
 
-// checkDirsLocked refuses any folder from containmentDirs that is not a real
-// directory: a link (symlink or Windows junction) or a file. Lstat reports a
+// checkDirsLocked returns .firn's metadata and refuses links (symlinks or
+// Windows junctions) and files anywhere in containmentDirs. Lstat reports a
 // missing folder as not existing, which readers treat as an absent store file.
 // With create, a missing .firn is made, then checked again like the rest; the
 // opened folder and the workspace folders in it are never recreated. Caller
@@ -244,29 +258,31 @@ func (s *Store) containmentDirs() []string {
 //
 // ponytail: each folder is checked by path and then used by path, so a process
 // that swaps one for a link in between still wins; repository content cannot.
-func (s *Store) checkDirsLocked(create bool) error {
+func (s *Store) checkDirsLocked(create bool) (fs.FileInfo, error) {
 	dirs := s.containmentDirs()
+	var info fs.FileInfo
+	var err error
 	for i, dir := range dirs {
-		info, err := filesystem.Lstat(s.fs, dir)
+		info, err = filesystem.Lstat(s.fs, dir)
 		if create && i == len(dirs)-1 && errors.Is(err, fs.ErrNotExist) {
 			// MkdirAll would recreate a deleted opened folder along with .firn.
 			// Stat, because the opened folder may be a link.
 			if _, err := s.fs.Stat(s.workspaceRoot); err != nil {
-				return err
+				return nil, err
 			}
 			if err := s.fs.MkdirAll(dir, 0o755); err != nil {
-				return err
+				return nil, err
 			}
 			info, err = filesystem.Lstat(s.fs, dir)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("%w: %s is not a directory", filesystem.ErrPathTypeMismatch, dir)
+			return nil, fmt.Errorf("%w: %s is not a directory", filesystem.ErrPathTypeMismatch, dir)
 		}
 	}
-	return nil
+	return info, nil
 }
 
 // readStoreFileLocked reads one store file without following a link at it or
@@ -274,7 +290,7 @@ func (s *Store) checkDirsLocked(create bool) error {
 // placeholder file (OneDrive) reports as irregular and is refused, as it is for
 // every other ReadFileBounded caller. Caller holds s.mu.
 func (s *Store) readStoreFileLocked(relName string) ([]byte, error) {
-	if err := s.checkDirsLocked(false); err != nil {
+	if _, err := s.checkDirsLocked(false); err != nil {
 		return nil, err
 	}
 	data, _, err := filesystem.ReadFileBounded(s.fs, filepath.Join(s.workspaceRoot, relName), storeFileLimit)
@@ -290,11 +306,23 @@ func loadRefusal(err error) error {
 	return fmt.Errorf("run profile changes are not saved, to preserve a profiles file that could not be loaded (%w); %s", err, loadRemedy(err))
 }
 
+type recencyRefusalError struct {
+	err error
+}
+
+func (e recencyRefusalError) Error() string {
+	return fmt.Sprintf("last-run times are not being recorded, to preserve a run-recency sidecar that could not be loaded (%v); %s", e.err, loadRemedy(e.err))
+}
+
+func (e recencyRefusalError) Unwrap() error { return e.err }
+
+func (e recencyRefusalError) Is(target error) bool { return target == ErrRecencyRefused }
+
 // recencyRefusal is the single source of the wording shared by the sidecar
 // write refusal and the load warning the panel shows: what is not happening,
 // why (the wrapped error names the file), and the remedy.
 func recencyRefusal(err error) error {
-	return fmt.Errorf("last-run times are not being recorded, to preserve a run-recency sidecar that could not be loaded (%w); %s", err, loadRemedy(err))
+	return recencyRefusalError{err: err}
 }
 
 // latchRecencyErr records a sidecar read or parse failure so no write replaces
@@ -305,57 +333,101 @@ func (s *Store) latchRecencyErr(err error) {
 	s.Warnings = append(s.Warnings, recencyRefusal(err).Error())
 }
 
-// loadRecencyLocked merges run recency from the sidecar into s.state. If the
-// sidecar is absent but the profiles file carried legacy recency (pre-split
-// v3), it migrates that recency into the sidecar once so it survives the
-// profiles file dropping recency on its next write. A read/parse failure
-// degrades to a warning, never a failed load, and latches sidecar writes off
-// (#442). Caller holds s.mu.
-func (s *Store) loadRecencyLocked() {
-	s.recencyErr = nil
+// readRecencyLocked returns nil for a missing or empty sidecar (#332). Keep
+// the original bytes for a final check immediately before the atomic rename.
+func (s *Store) readRecencyLocked() (*RecencyFile, []byte, error) {
 	path := filepath.Join(s.workspaceRoot, recencyFileName)
 	data, err := s.readStoreFileLocked(recencyFileName)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.latchRecencyErr(fmt.Errorf("reading recency sidecar %s: %w", path, err))
-		return
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
 	}
-	// A missing sidecar, or one with zero bytes, holds no recency to preserve:
-	// treat both as absent, as Load does for the profiles file (#332).
-	if err != nil || len(bytes.TrimSpace(data)) == 0 {
-		if hasRecency(s.state) {
-			// An unsafe path is latched and reported from PathRefusals.
-			if werr := s.writeRecencyLocked(s.state); werr != nil && !errors.Is(werr, filesystem.ErrUnsafePath) {
-				s.Warnings = append(s.Warnings, fmt.Sprintf("could not migrate recency to %s: %v", path, werr))
-			}
-		}
-		return
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading recency sidecar %s: %w", path, err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, data, nil
 	}
 
+	// A future schema may have a completely different type for recency.
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, nil, fmt.Errorf("parsing recency sidecar %s: %w", path, err)
+	}
+	if header.Version > recencyFileVersion {
+		return nil, nil, fmt.Errorf("%w in %s: %d (expected %d)", errNewerRecencyVersion, path, header.Version, recencyFileVersion)
+	}
+	if header.Version != recencyFileVersion {
+		return nil, nil, fmt.Errorf("unsupported recency sidecar version in %s: %d (expected %d)", path, header.Version, recencyFileVersion)
+	}
 	var rf RecencyFile
 	if err := json.Unmarshal(data, &rf); err != nil {
-		s.latchRecencyErr(fmt.Errorf("parsing recency sidecar %s: %w", path, err))
+		return nil, nil, fmt.Errorf("parsing recency sidecar %s: %w", path, err)
+	}
+	return &rf, data, nil
+}
+
+// Lock the containing directory: the sidecar may not exist yet, and each
+// atomic rename replaces its identity. Never create .firn just to load it.
+func (s *Store) lockRecencyLocked(create bool) (func(), error) {
+	info, err := s.checkDirsLocked(create)
+	if err != nil {
+		return nil, fmt.Errorf("preparing the folder for %s: %w", recencyFileName, err)
+	}
+	if info.Sys() == nil {
+		// A virtual filesystem has no directory handle on the host.
+		virtualRecencyMu.Lock()
+		return virtualRecencyMu.Unlock, nil
+	}
+	dir := filepath.Join(s.workspaceRoot, ".firn")
+	unlock, err := lockRecencyDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%s): %w", errRecencyLock, dir, err)
+	}
+	return unlock, nil
+}
+
+var virtualRecencyMu sync.Mutex
+
+// Load and migration share the writer lock. Two concurrent opens must not
+// both decide to migrate legacy v3 recency over a newly recorded run.
+func (s *Store) loadRecencyLocked() {
+	s.recencyErr = nil
+	s.recencyErrAfterLoad = false
+	unlock, err := s.lockRecencyLocked(false)
+	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
+	if err != nil {
+		s.latchRecencyErr(err)
+		return
+	}
+	defer unlock()
+	rf, before, err := s.readRecencyLocked()
+	if err != nil {
+		s.latchRecencyErr(err)
+		return
+	}
+	if rf != nil {
+		s.state = stateWithRecency(s.state, rf)
+	} else if hasRecency(s.state) {
+		if err := s.writeRecencyLocked(s.state, before, true); err != nil && s.recencyErr == nil && !errors.Is(err, filesystem.ErrUnsafePath) {
+			s.Warnings = append(s.Warnings, fmt.Sprintf("could not migrate recency to %s: %v", filepath.Join(s.workspaceRoot, recencyFileName), err))
+		}
+	}
+}
 
-	// The sidecar is the sole authority for recency. Drop any legacy recency a
-	// pre-split profiles file embedded before applying it, so a timestamp the
-	// sidecar no longer lists (e.g. pruned) does not linger.
-	for id, st := range s.state {
-		if st.LastRunAt == 0 {
-			continue
-		}
-		st.LastRunAt = 0
-		if st.Adopted {
-			s.state[id] = st
-		} else {
-			delete(s.state, id) // was recency-only; nothing left to keep
-		}
-	}
+// The sidecar is authoritative, including removals. Carrying forward every
+// cached timestamp would undo another store's prune or completed move.
+func stateWithRecency(state map[string]ProfileUIState, rf *RecencyFile) map[string]ProfileUIState {
+	next := adoptionState(state)
 	for id, ts := range rf.Recency {
-		st := s.state[id]
+		st := next[id]
 		st.LastRunAt = ts
-		s.state[id] = st
+		next[id] = st
 	}
+	return next
 }
 
 // Save upserts a profile by ID and persists to disk.
@@ -500,18 +572,12 @@ func (s *Store) lastRunAt(id string) int64 {
 func (s *Store) clearRecency(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, ok := s.state[id]
-	if !ok || st.LastRunAt == 0 {
+	ts := s.state[id].LastRunAt
+	if ts == 0 {
 		return nil
 	}
-	next := copyProfileState(s.state)
-	st.LastRunAt = 0
-	if !st.Adopted {
-		delete(next, id)
-	} else {
-		next[id] = st
-	}
-	return s.persistRecency(next)
+	// A newer run has not yet been transferred. Leave it for reconciliation.
+	return s.removeRecencyLocked(map[string]int64{id: ts})
 }
 
 // RecordRun stamps the last-run timestamp (epoch millis) for a profile ID and
@@ -522,11 +588,12 @@ func (s *Store) clearRecency(id string) error {
 func (s *Store) RecordRun(id string, ts int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := copyProfileState(s.state)
-	st := next[id]
-	st.LastRunAt = max(st.LastRunAt, ts)
-	next[id] = st
-	return s.persistRecency(next)
+	return s.updateRecencyLocked(func(next map[string]ProfileUIState) bool {
+		st := next[id]
+		st.LastRunAt = max(st.LastRunAt, ts)
+		next[id] = st
+		return true
+	})
 }
 
 // PruneState drops profileState entries whose ID is not in validIDs, except
@@ -545,19 +612,37 @@ func (s *Store) PruneState(validIDs map[string]bool) error {
 		// While the sidecar is latched there is nothing safe to rewrite.
 		return nil
 	}
-	next := copyProfileState(s.state)
-	changed := false
-	for id, st := range next {
-		if validIDs[id] || st.Adopted {
-			continue
+	stale := make(map[string]int64)
+	for id, st := range s.state {
+		if !validIDs[id] && !st.Adopted {
+			stale[id] = st.LastRunAt
 		}
-		delete(next, id)
-		changed = true
 	}
-	if !changed {
+	if len(stale) == 0 {
 		return nil
 	}
-	return s.persistRecency(next)
+	return s.removeRecencyLocked(stale)
+}
+
+// Only remove timestamps actually reviewed by this store. A concurrent run
+// may belong to a newly saved profile or still need transfer to another store.
+func (s *Store) removeRecencyLocked(stale map[string]int64) error {
+	return s.updateRecencyLocked(func(next map[string]ProfileUIState) bool {
+		changed := false
+		for id, ts := range stale {
+			st, ok := next[id]
+			if !ok || st.LastRunAt != ts {
+				continue
+			}
+			if st.Adopted {
+				next[id] = ProfileUIState{Adopted: true}
+			} else {
+				delete(next, id)
+			}
+			changed = true
+		}
+		return changed
+	})
 }
 
 // GetState returns a copy of the per-profile UI state map.
@@ -585,15 +670,67 @@ func (s *Store) persistProfiles(state map[string]ProfileUIState, durable bool, b
 	return nil
 }
 
-// persistRecency writes the run-recency sidecar for the given state and, on
-// success, commits the state to memory. Used by the hot path (RecordRun) and by
-// prune, neither of which touch profile definitions or adoption.
-func (s *Store) persistRecency(state map[string]ProfileUIState) error {
-	if err := s.writeRecencyLocked(state); err != nil {
+// updateRecencyLocked serializes the entire read, edit and rename, including
+// the first write. s.mu alone protects only one Store in one Firn process.
+func (s *Store) updateRecencyLocked(edit func(map[string]ProfileUIState) bool) error {
+	if s.recencyErr != nil {
+		return recencyRefusal(s.recencyErr)
+	}
+	if err := s.pathErrs[recencyFileName]; err != nil {
 		return err
 	}
-	s.state = state
+	unlock, err := s.lockRecencyLocked(true)
+	if err != nil {
+		if errors.Is(err, filesystem.ErrUnsafePath) {
+			return s.refusePathLocked(recencyFileName, err)
+		}
+		return err
+	}
+	defer unlock()
+	if err := s.checkWriteTargetLocked(recencyFileName); err != nil {
+		return err
+	}
+	rf, before, err := s.readRecencyLocked()
+	if err != nil {
+		return s.refuseRecencyLocked(err, false)
+	}
+	var next map[string]ProfileUIState
+	if rf == nil {
+		// Includes legacy recency whose best-effort migration failed.
+		next = copyProfileState(s.state)
+	} else {
+		next = stateWithRecency(s.state, rf)
+	}
+	changed := edit(next)
+	// An older writer can also regress existing entries. Merge maxima only for
+	// timestamps still present after the edit, never deletions — even when the
+	// edit was a no-op, so memory does not regress to an older disk copy.
+	for id, st := range next {
+		if st.LastRunAt != 0 && s.state[id].LastRunAt > st.LastRunAt {
+			st.LastRunAt = s.state[id].LastRunAt
+			next[id] = st
+		}
+	}
+	if changed {
+		if err := s.writeRecencyLocked(next, before, false); err != nil {
+			return err
+		}
+	}
+	s.state = next
 	return nil
+}
+
+func (s *Store) refuseRecencyLocked(err error, fromLoad bool) error {
+	if errors.Is(err, filesystem.ErrUnsafePath) {
+		return s.refusePathLocked(recencyFileName, err)
+	}
+	if fromLoad {
+		s.latchRecencyErr(err)
+	} else {
+		s.recencyErr = err
+		s.recencyErrAfterLoad = true
+	}
+	return recencyRefusal(err)
 }
 
 // writeProfilesLocked atomically writes profile definitions plus adoption flags
@@ -689,6 +826,18 @@ func (s *Store) ChangedOnDisk() error {
 	return s.changedErr
 }
 
+// RecencyRefusal returns the latched refusal when a write after Load found the
+// run-recency sidecar unreadable or unsupported, or nil. Load-time refusals are
+// reported through Warnings.
+func (s *Store) RecencyRefusal() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.recencyErr == nil || !s.recencyErrAfterLoad {
+		return nil
+	}
+	return recencyRefusal(s.recencyErr)
+}
+
 // PathRefusals returns the latched write refusals for an unsafe path, profiles
 // file first, or nil.
 func (s *Store) PathRefusals() []error {
@@ -723,13 +872,9 @@ func (s *Store) refusePathLocked(relName string, err error) error {
 	return s.pathErrs[relName]
 }
 
-// writeRecencyLocked atomically writes the run-recency sidecar. This is the hot
-// path (one write per run); it is deliberately tiny and never rewrites profile
-// definitions. Caller holds s.mu.
-func (s *Store) writeRecencyLocked(state map[string]ProfileUIState) error {
-	if s.recencyErr != nil {
-		return recencyRefusal(s.recencyErr)
-	}
+// Caller holds both s.mu and the workspace recency lock. An editor or older
+// Firn may ignore that lock, so also check the bytes just before publication.
+func (s *Store) writeRecencyLocked(state map[string]ProfileUIState, before []byte, fromLoad bool) error {
 	rf := RecencyFile{
 		Version: recencyFileVersion,
 		Recency: recencyMap(state),
@@ -738,7 +883,16 @@ func (s *Store) writeRecencyLocked(state map[string]ProfileUIState) error {
 	if err != nil {
 		return fmt.Errorf("marshaling recency: %w", err)
 	}
-	return s.atomicWriteLocked(recencyFileName, data, false, nil)
+	return s.atomicWriteLocked(recencyFileName, data, false, func() error {
+		_, now, err := s.readRecencyLocked()
+		if err != nil {
+			return s.refuseRecencyLocked(err, fromLoad)
+		}
+		if !bytes.Equal(before, now) {
+			return fmt.Errorf("%s changed while saving last-run times; try again", filepath.Join(s.workspaceRoot, recencyFileName))
+		}
+		return nil
+	})
 }
 
 // durableStoreFS mirrors filesystem.durableFileSystem so moves can flush the
@@ -812,7 +966,7 @@ func (s *Store) atomicWriteLocked(relName string, data []byte, durable bool, bef
 	if int64(len(data)) > storeFileLimit {
 		return fmt.Errorf("%s would be larger than %d MiB, the most Firn reads or writes", relName, storeFileLimit>>20)
 	}
-	if err := s.checkDirsLocked(true); err != nil {
+	if _, err := s.checkDirsLocked(true); err != nil {
 		if errors.Is(err, filesystem.ErrUnsafePath) {
 			return s.refusePathLocked(relName, err)
 		}
@@ -820,16 +974,10 @@ func (s *Store) atomicWriteLocked(relName string, data []byte, durable bool, bef
 		// be made; the wrapped error names the path.
 		return fmt.Errorf("preparing the folder for %s: %w", relName, err)
 	}
-	dest := filepath.Join(s.workspaceRoot, relName)
-	info, err := filesystem.Lstat(s.fs, dest)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		// Fail closed: a write must know what it would replace.
-		return fmt.Errorf("checking %s before writing: %w", relName, err)
-	case !info.Mode().IsRegular():
-		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
+	if err := s.checkWriteTargetLocked(relName); err != nil {
+		return err
 	}
+	dest := filepath.Join(s.workspaceRoot, relName)
 	var target filesystem.FileSystem = unsyncedFS{s.fs, beforeRename}
 	if durable {
 		if d, ok := s.fs.(durableStoreFS); ok {
@@ -843,6 +991,20 @@ func (s *Store) atomicWriteLocked(relName string, data []byte, durable bool, bef
 	}
 	if err := filesystem.WriteFileAtomic(target, dest, data, fs.FileMode(0o644)); err != nil {
 		return fmt.Errorf("writing %s: %w", relName, err)
+	}
+	return nil
+}
+
+func (s *Store) checkWriteTargetLocked(relName string) error {
+	dest := filepath.Join(s.workspaceRoot, relName)
+	info, err := filesystem.Lstat(s.fs, dest)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		// Fail closed: a write must know what it would replace.
+		return fmt.Errorf("checking %s before writing: %w", relName, err)
+	case !info.Mode().IsRegular():
+		return s.refusePathLocked(relName, fmt.Errorf("%w: %s is not a regular file", filesystem.ErrPathTypeMismatch, dest))
 	}
 	return nil
 }
