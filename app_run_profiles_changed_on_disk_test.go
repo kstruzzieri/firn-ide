@@ -172,3 +172,70 @@ func TestUnpinRechecksManifestBeforeWatcherRefresh(t *testing.T) {
 		t.Fatalf("expected detected profile after unpin, got %+v", snapshot)
 	}
 }
+
+// Issue #681: if the run-recency sidecar becomes unreadable or is upgraded by
+// a newer Firn after Load, RecordRun latches a refusal whose remedy names
+// Reload. recordRunProfile must emit that snapshot so the panel shows Reload.
+func TestIssue681RefusedRecencyAfterLoadEmitsSnapshotWithReloadNotice(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"scripts":{"dev":"vite"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".firn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".firn", "run-profiles.json"), []byte(reloadSavedProfiles), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp()
+	app.osFS = filesystem.NewOS()
+	var snaps []runprofile.RunProfilesSnapshot
+	app.emitFn = func(event string, data any) {
+		if snap, ok := data.(runprofile.RunProfilesSnapshot); ok && event == "runprofiles:changed" {
+			snaps = append(snaps, snap)
+		}
+	}
+	if err := app.LoadRunProfiles(root); err != nil {
+		t.Fatalf("LoadRunProfiles: %v", err)
+	}
+
+	rpath := filepath.Join(root, ".firn", "run-recency.json")
+	future := []byte(`{"version":2,"recency":{"keep-a":5},"future":true}`)
+	if err := os.WriteFile(rpath, future, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snaps = nil
+
+	app.recordRunProfile("keep-a", 99)
+
+	if got, _ := os.ReadFile(rpath); !bytes.Equal(got, future) {
+		t.Fatalf("recordRunProfile rewrote the v2 sidecar:\n%s", got)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("want one runprofiles:changed snapshot from the recency refusal, got %d", len(snaps))
+	}
+	w := snaps[0].LoadWarnings
+	if len(w) != 1 || !strings.Contains(w[0], "newer Firn") || !strings.Contains(w[0], "Reload in the Run Profiles panel") {
+		t.Fatalf("emitted snapshot must carry the newer-sidecar Reload notice, got %q", w)
+	}
+
+	if err := os.WriteFile(rpath, []byte(`{"version":1,"recency":{"keep-a":5}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snaps = nil
+	reloaded, err := app.ReloadRunProfiles()
+	if err != nil {
+		t.Fatalf("ReloadRunProfiles: %v", err)
+	}
+	if len(reloaded.LoadWarnings) != 0 {
+		t.Fatalf("ReloadRunProfiles after repair left warnings: %q", reloaded.LoadWarnings)
+	}
+	app.recordRunProfile("keep-a", 100)
+	if len(snaps) < 2 {
+		t.Fatalf("want reload + record snapshots, got %d", len(snaps))
+	}
+	if got := snaps[len(snaps)-1].ProfileState["keep-a"].LastRunAt; got != 100 {
+		t.Fatalf("LastRunAt after repair and reload = %d, want 100", got)
+	}
+}

@@ -62,7 +62,10 @@ type Store struct {
 	changedErr error
 	// recencyErr latches a failed read or unsupported schema, including one
 	// found just before a write. Only Load may clear the refusal.
-	recencyErr error
+	// recencyErrAfterLoad marks a refusal latched after Load, which Load's
+	// Warnings snapshot could not have carried.
+	recencyErr          error
+	recencyErrAfterLoad bool
 	// pathErrs latches, per store file (profilesFileName, recencyFileName), a
 	// write refused because a folder on the way to the file, or the file itself,
 	// is a link or not what it should be (#691). Load-time refusals stay in
@@ -77,6 +80,12 @@ type Store struct {
 // latches, so the caller's snapshot gains a notice it must show (see
 // ProjectRunProfileManager.Snapshot).
 var ErrProfilesFileChanged = errors.New("changed on disk")
+
+// ErrRecencyRefused marks a recency sidecar write refused because the sidecar
+// could not be read or uses an unsupported schema. The refusal latches, so the
+// caller's snapshot gains a notice it must show (see
+// ProjectRunProfileManager.Snapshot).
+var ErrRecencyRefused = errors.New("recency sidecar refused")
 
 // errNewerProfilesVersion marks a profiles file written by a newer Firn, whose
 // remedy differs from a corrupt file's: it is live data, not damage.
@@ -297,11 +306,23 @@ func loadRefusal(err error) error {
 	return fmt.Errorf("run profile changes are not saved, to preserve a profiles file that could not be loaded (%w); %s", err, loadRemedy(err))
 }
 
+type recencyRefusalError struct {
+	err error
+}
+
+func (e recencyRefusalError) Error() string {
+	return fmt.Sprintf("last-run times are not being recorded, to preserve a run-recency sidecar that could not be loaded (%v); %s", e.err, loadRemedy(e.err))
+}
+
+func (e recencyRefusalError) Unwrap() error { return e.err }
+
+func (e recencyRefusalError) Is(target error) bool { return target == ErrRecencyRefused }
+
 // recencyRefusal is the single source of the wording shared by the sidecar
 // write refusal and the load warning the panel shows: what is not happening,
 // why (the wrapped error names the file), and the remedy.
 func recencyRefusal(err error) error {
-	return fmt.Errorf("last-run times are not being recorded, to preserve a run-recency sidecar that could not be loaded (%w); %s", err, loadRemedy(err))
+	return recencyRefusalError{err: err}
 }
 
 // latchRecencyErr records a sidecar read or parse failure so no write replaces
@@ -373,6 +394,7 @@ var virtualRecencyMu sync.Mutex
 // both decide to migrate legacy v3 recency over a newly recorded run.
 func (s *Store) loadRecencyLocked() {
 	s.recencyErr = nil
+	s.recencyErrAfterLoad = false
 	unlock, err := s.lockRecencyLocked(false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
@@ -390,7 +412,7 @@ func (s *Store) loadRecencyLocked() {
 	if rf != nil {
 		s.state = stateWithRecency(s.state, rf)
 	} else if hasRecency(s.state) {
-		if err := s.writeRecencyLocked(s.state, before); err != nil && s.recencyErr == nil && !errors.Is(err, filesystem.ErrUnsafePath) {
+		if err := s.writeRecencyLocked(s.state, before, true); err != nil && s.recencyErr == nil && !errors.Is(err, filesystem.ErrUnsafePath) {
 			s.Warnings = append(s.Warnings, fmt.Sprintf("could not migrate recency to %s: %v", filepath.Join(s.workspaceRoot, recencyFileName), err))
 		}
 	}
@@ -670,7 +692,7 @@ func (s *Store) updateRecencyLocked(edit func(map[string]ProfileUIState) bool) e
 	}
 	rf, before, err := s.readRecencyLocked()
 	if err != nil {
-		return s.refuseRecencyLocked(err)
+		return s.refuseRecencyLocked(err, false)
 	}
 	var next map[string]ProfileUIState
 	if rf == nil {
@@ -679,16 +701,18 @@ func (s *Store) updateRecencyLocked(edit func(map[string]ProfileUIState) bool) e
 	} else {
 		next = stateWithRecency(s.state, rf)
 	}
-	if edit(next) {
-		// An older writer can also regress existing entries. Merge maxima
-		// only for timestamps still present after the edit, never deletions.
-		for id, st := range next {
-			if st.LastRunAt != 0 && s.state[id].LastRunAt > st.LastRunAt {
-				st.LastRunAt = s.state[id].LastRunAt
-				next[id] = st
-			}
+	changed := edit(next)
+	// An older writer can also regress existing entries. Merge maxima only for
+	// timestamps still present after the edit, never deletions — even when the
+	// edit was a no-op, so memory does not regress to an older disk copy.
+	for id, st := range next {
+		if st.LastRunAt != 0 && s.state[id].LastRunAt > st.LastRunAt {
+			st.LastRunAt = s.state[id].LastRunAt
+			next[id] = st
 		}
-		if err := s.writeRecencyLocked(next, before); err != nil {
+	}
+	if changed {
+		if err := s.writeRecencyLocked(next, before, false); err != nil {
 			return err
 		}
 	}
@@ -696,11 +720,16 @@ func (s *Store) updateRecencyLocked(edit func(map[string]ProfileUIState) bool) e
 	return nil
 }
 
-func (s *Store) refuseRecencyLocked(err error) error {
+func (s *Store) refuseRecencyLocked(err error, fromLoad bool) error {
 	if errors.Is(err, filesystem.ErrUnsafePath) {
 		return s.refusePathLocked(recencyFileName, err)
 	}
-	s.latchRecencyErr(err)
+	if fromLoad {
+		s.latchRecencyErr(err)
+	} else {
+		s.recencyErr = err
+		s.recencyErrAfterLoad = true
+	}
 	return recencyRefusal(err)
 }
 
@@ -797,6 +826,18 @@ func (s *Store) ChangedOnDisk() error {
 	return s.changedErr
 }
 
+// RecencyRefusal returns the latched refusal when a write after Load found the
+// run-recency sidecar unreadable or unsupported, or nil. Load-time refusals are
+// reported through Warnings.
+func (s *Store) RecencyRefusal() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.recencyErr == nil || !s.recencyErrAfterLoad {
+		return nil
+	}
+	return recencyRefusal(s.recencyErr)
+}
+
 // PathRefusals returns the latched write refusals for an unsafe path, profiles
 // file first, or nil.
 func (s *Store) PathRefusals() []error {
@@ -833,7 +874,7 @@ func (s *Store) refusePathLocked(relName string, err error) error {
 
 // Caller holds both s.mu and the workspace recency lock. An editor or older
 // Firn may ignore that lock, so also check the bytes just before publication.
-func (s *Store) writeRecencyLocked(state map[string]ProfileUIState, before []byte) error {
+func (s *Store) writeRecencyLocked(state map[string]ProfileUIState, before []byte, fromLoad bool) error {
 	rf := RecencyFile{
 		Version: recencyFileVersion,
 		Recency: recencyMap(state),
@@ -845,7 +886,7 @@ func (s *Store) writeRecencyLocked(state map[string]ProfileUIState, before []byt
 	return s.atomicWriteLocked(recencyFileName, data, false, func() error {
 		_, now, err := s.readRecencyLocked()
 		if err != nil {
-			return s.refuseRecencyLocked(err)
+			return s.refuseRecencyLocked(err, fromLoad)
 		}
 		if !bytes.Equal(before, now) {
 			return fmt.Errorf("%s changed while saving last-run times; try again", filepath.Join(s.workspaceRoot, recencyFileName))

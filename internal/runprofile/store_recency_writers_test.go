@@ -338,3 +338,67 @@ func TestStoreRecencyReplacedBeforeRename(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreRecencyNoopEditPreservesMemoryMaxima(t *testing.T) {
+	t.Parallel()
+	root := latchRepo(t)
+	latchSeedRecency(t, root, map[string]int64{"gone": 1, "keep": 100})
+	s := openRecencyStore(t, root)
+	// An older copy updates "gone" (making PruneState a no-op) while regressing "keep".
+	older := []byte(`{"version":1,"recency":{"gone":5,"keep":50}}`)
+	staleSet(t, latchRecencyPath(root), older)
+	if err := s.PruneState(map[string]bool{"keep": true}); err != nil {
+		t.Fatal(err)
+	}
+	staleAssertFile(t, latchRecencyPath(root), older, "no-op PruneState")
+	if got := s.lastRunAt("keep"); got != 100 {
+		t.Errorf("no-op PruneState regressed in-memory keep to %d, want 100", got)
+	}
+}
+
+func TestStoreRecencyRefusalAfterLoadSurfacesInSnapshotUntilReload(t *testing.T) {
+	t.Parallel()
+	root := latchRepo(t)
+	staleSet(t, latchProfilesPath(root), staleValidProfiles())
+	m := latchLoad(t, root)
+	if w := m.Snapshot().LoadWarnings; len(w) != 0 {
+		t.Fatalf("clean load produced warnings: %q", w)
+	}
+
+	rpath := latchRecencyPath(root)
+	future := []byte(`{"version":2,"recency":{"keep-a":5},"future":true}`)
+	staleSet(t, rpath, future)
+	id := latchDetectedID(t, m)
+
+	err := m.RecordRun(id, 99)
+	if !errors.Is(err, ErrRecencyRefused) {
+		t.Fatalf("RecordRun after v2 replacement = %v, want ErrRecencyRefused", err)
+	}
+	// A second refused run must not stack a second notice.
+	if err := m.RecordRun(id, 100); !errors.Is(err, ErrRecencyRefused) {
+		t.Fatalf("second RecordRun = %v, want latched ErrRecencyRefused", err)
+	}
+	staleAssertFile(t, rpath, future, "RecordRun")
+
+	warnings := m.Snapshot().LoadWarnings
+	if len(warnings) != 1 {
+		t.Fatalf("want exactly one notice in Snapshot().LoadWarnings, got %q", warnings)
+	}
+	for _, want := range []string{rpath, "newer Firn", "Reload in the Run Profiles panel"} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("notice %q does not name %q", warnings[0], want)
+		}
+	}
+
+	latchSeedRecency(t, root, map[string]int64{"keep-a": 5})
+	if err := m.Load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if w := m.Snapshot().LoadWarnings; len(w) != 0 {
+		t.Fatalf("reload after repair left warnings: %q", w)
+	}
+	if err := m.RecordRun(id, 101); err != nil {
+		t.Fatalf("RecordRun after repair and reload: %v", err)
+	}
+	checkRecency(t, root, map[string]int64{"keep-a": 5, id: 101})
+}
