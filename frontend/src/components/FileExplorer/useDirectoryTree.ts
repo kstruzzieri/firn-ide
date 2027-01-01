@@ -45,9 +45,8 @@ export function useDirectoryTree() {
     // ensurePathLoaded reads the root too (a same-path reopen, the restore's
     // disk reconcile). Root reads are ticketed by start: a listing older than
     // one already merged is dropped, and a failure that lands after another
-    // reader merged a listing is about a superseded read, so it must not raise
-    // the error panel over the fresh tree. A snapshot or cache paint is not a
-    // listing and does not count (#256).
+    // reader merged a listing must not mark that root dirty and stop the
+    // restore's reconcile. A snapshot or cache paint is not a listing (#256).
     const rootRead = beginRootRead();
     try {
       const entries = await ReadDirectoryShallow(workspace.path, workspace.path);
@@ -56,10 +55,14 @@ export function useDirectoryTree() {
       if (!commitRootRead(rootRead)) return;
       state.mergeChildren(workspace.path, entries);
       state.clearDirty(workspace.path);
-    } catch {
+    } catch (err) {
       const state = useIDEStore.getState();
       if (requestIdRef.current !== requestId || state.workspace !== workspace) return;
-      if (hasCachedTree || rootMergedSince(rootRead)) {
+      if (rootMergedSince(rootRead)) {
+        console.warn('Ignoring failed Explorer root read after a fresh listing merged', err);
+        return;
+      }
+      if (hasCachedTree) {
         state.markDirty(workspace.path);
         state.showToast('Failed to refresh file tree', 'error');
         return;
