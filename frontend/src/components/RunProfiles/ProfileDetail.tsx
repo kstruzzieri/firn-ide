@@ -36,6 +36,7 @@ import styles from './ProfileDetail.module.css';
 const PREVIEW_TAIL_LINES = 20;
 
 export interface ProfileDetailProps {
+  ref?: React.Ref<HTMLDivElement>;
   profile: RunProfile;
   workspaceName: string;
   workspaceAccent?: string;
@@ -63,6 +64,7 @@ function formatHistoryTimestamp(tsMs: number): string {
 }
 
 export function ProfileDetail({
+  ref,
   profile,
   workspaceName,
   workspaceAccent,
@@ -332,6 +334,7 @@ export function ProfileDetail({
 
   return (
     <div
+      ref={ref}
       className={styles.subview}
       data-profile-detail={profile.id}
       role="group"
