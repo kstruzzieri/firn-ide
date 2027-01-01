@@ -251,8 +251,9 @@ type RouteProjection struct {
 // RoutedUseCases lists every use case reaching this role (directly or through
 // a fallback chain); Fallbacks is the role's own authored chain, in order,
 // absent when it has none (#311: the editor names HOW a use case reaches a
-// model it never routes to directly); Removable is true when nothing
-// references it.
+// model it never routes to directly). FallbackFor lists the roles that name
+// this role as a fallback, even if no use case reaches them. Removable is
+// true when neither a route nor a fallback references the role.
 //
 // HasThinkTags/HasSlots are EXISTENCE facts only: a real model retarget drops
 // these authored, model-specific members, so the editor has to disclose the
@@ -294,6 +295,7 @@ type ModelProjection struct {
 	ThinkMode            string   `json:"thinkMode"`
 	RoutedUseCases       []string `json:"routedUseCases"`
 	Fallbacks            []string `json:"fallbacks,omitempty"`
+	FallbackFor          []string `json:"fallbackFor,omitempty"`
 	HasThinkTags         bool     `json:"hasThinkTags"`
 	HasSlots             bool     `json:"hasSlots"`
 	HasPrice             bool     `json:"hasPrice"`
@@ -322,6 +324,7 @@ func (p SettingsProjection) clone() SettingsProjection {
 		m.CapabilityOverride = slices.Clone(m.CapabilityOverride)
 		m.RoutedUseCases = slices.Clone(m.RoutedUseCases)
 		m.Fallbacks = slices.Clone(m.Fallbacks)
+		m.FallbackFor = slices.Clone(m.FallbackFor)
 		m.CapabilityFacts = m.CapabilityFacts.clone()
 		m.Access = m.Access.clone()
 		if m.UnlistedFacts != nil {
@@ -552,6 +555,9 @@ func sanitizeProjectionIdentifiers(p SettingsProjection) SettingsProjection {
 		for j := range m.Fallbacks {
 			m.Fallbacks[j] = sanitizeIdentifier(m.Fallbacks[j])
 		}
+		for j := range m.FallbackFor {
+			m.FallbackFor[j] = sanitizeIdentifier(m.FallbackFor[j])
+		}
 		m.Description = sanitizeNote(m.Description)
 		for j := range m.RoutedUseCases {
 			m.RoutedUseCases[j] = sanitizeIdentifier(m.RoutedUseCases[j])
@@ -707,7 +713,7 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capa
 	}
 
 	overrides := selectorCapabilityOverrides(cfg)
-	routed, referenced := roleUsage(cfg)
+	routed, parents := roleUsage(cfg)
 	for role, m := range cfg.Models {
 		effective := canonicalizeCapabilities(m.ResolvedCapabilities())
 		var exposed, owned []string
@@ -744,11 +750,12 @@ func assembleSettingsProjection(loaded loadedAgentConfig, loadErr error, ev capa
 			ThinkMode:            m.ThinkMode,
 			RoutedUseCases:       append([]string{}, routed[role]...),
 			Fallbacks:            fallbacks,
+			FallbackFor:          parents[role],
 			HasThinkTags:         m.ThinkTags != nil,
 			HasSlots:             m.Slots != 0,
 			HasPrice:             m.Price != nil,
 			HasQualityCtxCeiling: m.QualityCtxCeiling != 0,
-			Removable:            !referenced[role],
+			Removable:            len(routed[role]) == 0 && len(parents[role]) == 0,
 		})
 	}
 
@@ -953,16 +960,14 @@ func selectorCapabilityOverrides(cfg *config.Config) map[modelSelector][]string 
 
 // roleUsage walks each sorted explicit default through role fallbacks,
 // first-seen per use case. routed[role] is the sorted, unique set of use
-// cases reaching role (directly or through a fallback chain). referenced
-// includes every default target and every fallback target, even inside an
-// orphan chain (a fallback target that is not itself a configured model) —
-// removable is !referenced[role].
-func roleUsage(cfg *config.Config) (map[string][]string, map[string]bool) {
-	routed := make(map[string][]string, len(cfg.Models))
-	referenced := make(map[string]bool, len(cfg.Models))
-	for _, m := range cfg.Models {
+// cases reaching role (directly or through a fallback chain). Collect direct
+// parents separately: even an unrouted role can prevent fallback removal.
+func roleUsage(cfg *config.Config) (routed, parents map[string][]string) {
+	routed = make(map[string][]string, len(cfg.Models))
+	parents = make(map[string][]string, len(cfg.Models))
+	for role, m := range cfg.Models {
 		for _, fallback := range m.Fallbacks {
-			referenced[fallback] = true
+			parents[fallback] = append(parents[fallback], role)
 		}
 	}
 	useCases := make([]string, 0, len(cfg.Defaults))
@@ -977,7 +982,7 @@ func roleUsage(cfg *config.Config) (map[string][]string, map[string]bool) {
 			if seen[role] {
 				return
 			}
-			seen[role], referenced[role] = true, true
+			seen[role] = true
 			m, ok := cfg.Models[role]
 			if !ok {
 				return
@@ -989,7 +994,7 @@ func roleUsage(cfg *config.Config) (map[string][]string, map[string]bool) {
 		}
 		walk(cfg.Defaults[useCase])
 	}
-	return routed, referenced
+	return routed, parents
 }
 
 // finalizeSettingsProjection is the single pass every build path funnels
@@ -1006,6 +1011,8 @@ func finalizeSettingsProjection(p SettingsProjection) SettingsProjection {
 	sort.Slice(p.Models, func(i, j int) bool { return p.Models[i].Role < p.Models[j].Role })
 	for i := range p.Models {
 		sort.Strings(p.Models[i].RoutedUseCases)
+		sort.Strings(p.Models[i].FallbackFor)
+		p.Models[i].FallbackFor = slices.Compact(p.Models[i].FallbackFor)
 	}
 	sort.Slice(p.Providers, func(i, j int) bool { return p.Providers[i].Name < p.Providers[j].Name })
 	sortDiagnostics(p.Diagnostics)

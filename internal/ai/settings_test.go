@@ -319,13 +319,79 @@ func TestProjectionFallbacks(t *testing.T) {
 	}
 	cloned := p.clone()
 	for i := range cloned.Models {
-		if cloned.Models[i].Role == "agent-m" {
+		switch cloned.Models[i].Role {
+		case "agent-m":
 			cloned.Models[i].Fallbacks[0] = "x"
+		case "pro-m":
+			if !slices.Equal(cloned.Models[i].FallbackFor, []string{"agent-m"}) {
+				t.Fatalf("clone(pro-m).FallbackFor = %v, want [agent-m]", cloned.Models[i].FallbackFor)
+			}
+			cloned.Models[i].FallbackFor[0] = "x"
 		}
 	}
 	if got := projectedModel(t, p, "agent-m").Fallbacks; !reflect.DeepEqual(got, []string{"pro-m", "mimo-m"}) {
 		t.Fatalf("clone aliased fallbacks: %v", got)
 	}
+	if !slices.Equal(pro.FallbackFor, []string{"agent-m"}) {
+		t.Errorf("projection(pro-m).FallbackFor after editing clone = %v, want [agent-m]", pro.FallbackFor)
+	}
+}
+
+func TestProjectionFallbackParentsAfterRemoval(t *testing.T) {
+	// All four parents share a selector but each independently blocks removal.
+	const hybrid = `{
+	  "providers":{"local":{"base_url":"http://localhost:11434","api_format":"ollama"}},
+	  "models":{
+	    "main":{"name":"main","provider":"local","type":"dense","capabilities":["chat","stream","tool_call"]},
+	    "judge":{"name":"shared","provider":"local","type":"dense","fallbacks":["fast","lightweight"]},
+	    "general":{"name":"shared","provider":"local","type":"dense","fallbacks":["fast","lightweight"]},
+	    "coding":{"name":"shared","provider":"local","type":"dense","fallbacks":["fast","lightweight"]},
+	    "agent":{"name":"shared","provider":"local","type":"dense","fallbacks":["fast","lightweight"]},
+	    "fast":{"name":"quick","provider":"local","type":"dense","fallbacks":["lightweight"]},
+	    "lightweight":{"name":"small","provider":"local","type":"dense"}
+	  },
+	  "defaults":{"agent":"main"}
+	}`
+	h := newApplyHarness(t, hybrid)
+	initial, err := h.svc.ReloadSettings()
+	if err != nil || initial.Projection.State != "ready" {
+		t.Fatalf("ReloadSettings(hybrid) = %+v, %v, want ready", initial, err)
+	}
+	check := func(p SettingsProjection, role string, want ...string) {
+		t.Helper()
+		m := projectedModel(t, p, role)
+		if !slices.Equal(m.FallbackFor, want) || m.Removable != (len(want) == 0) || len(m.RoutedUseCases) != 0 {
+			t.Errorf("projection(%s) = parents %v, removable %t, routes %v, want %v, %t, no routes",
+				role, m.FallbackFor, m.Removable, m.RoutedUseCases, want, len(want) == 0)
+		}
+	}
+	parents := []string{"agent", "coding", "general", "judge"}
+	check(initial.Projection, "fast", parents...)
+	check(initial.Projection, "lightweight", "agent", "coding", "fast", "general", "judge")
+	var removals []Change
+	for _, role := range parents {
+		check(initial.Projection, role)
+		removals = append(removals, Change{Kind: changeKindRoleRemove, Role: role})
+	}
+	// Apply sorts removals by identity: fast is still referenced by general and judge.
+	fast := Change{Kind: changeKindRoleRemove, Role: "fast"}
+	blocked, err := h.svc.ApplySettings(h.request(t, append(removals, fast)...))
+	if err != nil || blocked.Status != "diagnostics" || len(blocked.Diagnostics) != 1 ||
+		blocked.Diagnostics[0].Code != codeInvalidArgument || string(h.targetBytes(t)) != hybrid {
+		t.Fatalf("ApplySettings(parents and fast) = %+v, %v, want refusal without writes", blocked, err)
+	}
+	apply := func(changes ...Change) SettingsProjection {
+		t.Helper()
+		result, err := h.svc.ApplySettings(h.request(t, changes...))
+		if err != nil || result.Status != "applied" || result.Projection == nil {
+			t.Fatalf("ApplySettings(%v) = %+v, %v, want applied projection", changes, result, err)
+		}
+		return *result.Projection
+	}
+	after := apply(removals...)
+	check(after, "fast")
+	check(after, "lightweight", "fast")
+	check(apply(fast), "lightweight")
 }
 
 func TestProjectionFallbacksSanitized(t *testing.T) {
@@ -337,10 +403,14 @@ func TestProjectionFallbacksSanitized(t *testing.T) {
 	m := cfg.Models["agent-m"]
 	m.Fallbacks = []string{"weird\u202e"}
 	cfg.Models["agent-m"] = m
-	cfg.Models["weird\u202e"] = config.ModelConfig{Name: "weird-model", Provider: "hosted", Type: "dense"}
+	cfg.Models["chat-m"] = config.ModelConfig{Name: "chat-model", Provider: "hosted", Type: "dense"}
+	cfg.Models["weird\u202e"] = config.ModelConfig{Name: "weird-model", Provider: "hosted", Type: "dense", Fallbacks: []string{"chat-m"}}
 	p := projectConfigOnly(projectionLoaded(cfg), nil)
 	if p.State != "limited" {
 		t.Fatalf("projection state = %q, want limited", p.State)
+	}
+	if got := projectedModel(t, p, "chat-m").FallbackFor; !slices.Equal(got, []string{"weird\ufffd"}) {
+		t.Errorf("projectConfigOnly(chat-m).FallbackFor = %q, want the scrubbed parent", got)
 	}
 	if got := projectedModel(t, p, "agent-m").Fallbacks; !reflect.DeepEqual(got, []string{"weird\ufffd"}) {
 		t.Fatalf("projected fallbacks = %q, want the scrubbed role name", got)
@@ -1233,7 +1303,9 @@ func validateSettingsProjection(p SettingsProjection) error {
 			!canonicalCapabilityList(model.CapabilityFacts.KnownCaps) ||
 			!canonicalCapabilityList(model.ExposedCapabilities) ||
 			len(model.RoutedUseCases) > maxProjectionEntries ||
-			!strictStringList(model.RoutedUseCases) {
+			!strictStringList(model.RoutedUseCases) ||
+			len(model.FallbackFor) > maxProjectionEntries ||
+			(model.FallbackFor != nil && !strictStringList(model.FallbackFor)) {
 			return fmt.Errorf("model[%d] non-canonical array", i)
 		}
 		if err := checkContractEvidence(model.CapabilityFacts); err != nil {
@@ -1242,6 +1314,11 @@ func validateSettingsProjection(p SettingsProjection) error {
 		for _, useCase := range model.RoutedUseCases {
 			if !contractIdentifier(useCase) {
 				return fmt.Errorf("model[%d] routed use case %q", i, useCase)
+			}
+		}
+		for _, parent := range model.FallbackFor {
+			if !contractIdentifier(parent) {
+				return fmt.Errorf("model[%d] fallback parent %q", i, parent)
 			}
 		}
 		if i > 0 && p.Models[i-1].Role >= model.Role {

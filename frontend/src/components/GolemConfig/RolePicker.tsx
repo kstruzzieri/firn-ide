@@ -30,7 +30,7 @@ export function RolePicker({ id, useCase, value, base, changes, onChoose }: Prop
   }
   const options = base.models.map((model) => {
     const direct = [...defaults].flatMap(([use, role]) => (role === model.role ? [use] : []));
-    const parents = base.models.filter((m) => m.fallbacks?.includes(model.role)).map((m) => m.role);
+    const parents = model.fallbackFor ?? [];
     return {
       model,
       reason: roleReason(base, changes, model, useCase),

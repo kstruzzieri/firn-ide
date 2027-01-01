@@ -1433,8 +1433,9 @@ export class ModelFacts {
  * RoutedUseCases lists every use case reaching this role (directly or through
  * a fallback chain); Fallbacks is the role's own authored chain, in order,
  * absent when it has none (#311: the editor names HOW a use case reaches a
- * model it never routes to directly); Removable is true when nothing
- * references it.
+ * model it never routes to directly). FallbackFor lists the roles that name
+ * this role as a fallback, even if no use case reaches them. Removable is
+ * true when neither a route nor a fallback references the role.
  * 
  * HasThinkTags/HasSlots are EXISTENCE facts only: a real model retarget drops
  * these authored, model-specific members, so the editor has to disclose the
@@ -1486,6 +1487,7 @@ export class ModelProjection {
     "thinkMode": string;
     "routedUseCases": string[];
     "fallbacks"?: string[];
+    "fallbackFor"?: string[];
     "hasThinkTags": boolean;
     "hasSlots": boolean;
     "hasPrice": boolean;
@@ -1552,6 +1554,7 @@ export class ModelProjection {
         const $$createField13_0 = $$createType3;
         const $$createField15_0 = $$createType3;
         const $$createField16_0 = $$createType3;
+        const $$createField17_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("effectiveCapabilities" in $$parsedSource) {
             $$parsedSource["effectiveCapabilities"] = $$createField8_0($$parsedSource["effectiveCapabilities"]);
@@ -1576,6 +1579,9 @@ export class ModelProjection {
         }
         if ("fallbacks" in $$parsedSource) {
             $$parsedSource["fallbacks"] = $$createField16_0($$parsedSource["fallbacks"]);
+        }
+        if ("fallbackFor" in $$parsedSource) {
+            $$parsedSource["fallbackFor"] = $$createField17_0($$parsedSource["fallbackFor"]);
         }
         return new ModelProjection($$parsedSource as Partial<ModelProjection>);
     }

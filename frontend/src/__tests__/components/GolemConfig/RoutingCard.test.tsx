@@ -1566,7 +1566,7 @@ describe('Defined models — Assign (wave 4d)', () => {
   // would leave the description outside the band, silently.
   it('renders the Defined models description as the heading’s next sibling', () => {
     render(<RoutingCard {...props()} />);
-    const heading = screen.getByRole('heading', { name: 'Unused roles' });
+    const heading = screen.getByRole('heading', { name: 'Defined models' });
     expect(heading).toHaveClass('subgroup');
     expect(heading.nextElementSibling).toHaveClass('empty');
     expect(heading.nextElementSibling?.textContent).toMatch(/^A role names a model/);
@@ -1674,7 +1674,9 @@ describe('Defined models — Assign (wave 4d)', () => {
     const row = within(screen.getByTestId('route-row-chat'));
     expect(row.getByTestId('route-role')).toHaveTextContent(/role spare.*was chat-role/);
     expect(row.getByTestId('route-chain')).toHaveTextContent('Falls back to secondary');
-    expect(screen.getByTestId('defined-model-row-chat-role')).toBeInTheDocument();
+    expect(screen.getByTestId('defined-model-row-chat-role')).toHaveAccessibleName(
+      /Routed from chat until Apply · Remove becomes available after Apply/
+    );
     expect(screen.queryByTestId('defined-model-row-spare')).toBeNull();
     expect(screen.queryByTestId('defined-model-row-secondary')).toBeNull();
   });

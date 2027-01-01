@@ -783,7 +783,7 @@ describe('GolemConfigWorkspace', () => {
 
     const row = await screen.findByTestId('defined-model-row-spare');
     expect(within(row).getByText('nomic-embed')).toBeInTheDocument();
-    expect(screen.getByText('Unused roles')).toBeInTheDocument();
+    expect(screen.getByText('Defined models')).toBeInTheDocument();
     expect(screen.queryByTestId('defined-model-row-agent-m')).not.toBeInTheDocument();
   });
 
