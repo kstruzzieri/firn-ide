@@ -726,6 +726,7 @@ export function RunProfiles() {
             canRunAnother={detailData.canRunAnother}
             liveRunCount={detailData.liveRunCount}
             allProfiles={profiles}
+            navigationProfiles={navOrder}
             onBack={handleBackFromDetail}
             onFocusOutput={focusProfileOutput}
           />

@@ -47,6 +47,7 @@ export interface ProfileDetailProps {
   canRunAnother: boolean;
   liveRunCount: number;
   allProfiles: RunProfile[];
+  navigationProfiles?: RunProfile[];
   onBack: () => void;
   onFocusOutput: (profileId: string) => void;
 }
@@ -73,6 +74,7 @@ export function ProfileDetail({
   canRunAnother,
   liveRunCount,
   allProfiles,
+  navigationProfiles = allProfiles,
   onBack,
   onFocusOutput,
 }: ProfileDetailProps) {
@@ -307,13 +309,39 @@ export function ProfileDetail({
 
   const historyCount = archivedSummaries.length > 0 ? archivedSummaries.length : runHistory.length;
 
+  // Identically named profiles can also have the same outcome. Give each
+  // a distinct label so navigating between them still changes the live text.
+  const namesakes = useMemo(
+    () => navigationProfiles.filter((p) => p.name === profile.name),
+    [navigationProfiles, profile.name]
+  );
+  const position = namesakes.findIndex((p) => p.id === profile.id);
+  const qualifier =
+    namesakes.length > 1 && position >= 0
+      ? `, ${workspaceName}, ${position + 1} of ${namesakes.length}`
+      : '';
+  const label = `${profile.name}, ${visualState === 'success' ? 'passed' : visualState}${qualifier}`;
+  // Focus reads the group on entry. Replace the live text in one update on
+  // navigation: clearing and refilling it gives WebKit two notifications.
+  const [announcement, setAnnouncement] = useState({ id: profile.id, text: '' });
+  if (announcement.id !== profile.id) {
+    setAnnouncement({ id: profile.id, text: label });
+  } else if (announcement.text && announcement.text !== label) {
+    setAnnouncement({ id: profile.id, text: '' });
+  }
+
   return (
     <div
       className={styles.subview}
       data-profile-detail={profile.id}
+      role="group"
+      aria-label={label}
       tabIndex={-1}
       style={{ ['--region-accent' as string]: accentVar(workspaceAccent) } as React.CSSProperties}
     >
+      <span className={styles.srOnly} role="status" aria-live="polite" aria-atomic="true">
+        {announcement.text}
+      </span>
       <div className={styles.crumb}>
         <button
           type="button"
