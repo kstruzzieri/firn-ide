@@ -3,7 +3,11 @@ import { useDirectoryTree } from '../../../components/FileExplorer/useDirectoryT
 import { useIDEStore, type FileEntry } from '../../../stores/ideStore';
 import { ReadDirectoryShallow } from '../../../wails/bindings';
 import { getCachedWorkspaceTree } from '../../../utils/workspaceTreeCache';
-import { ensurePathLoaded, __resetEnsurePathLoaded } from '../../../hooks/useEnsurePathLoaded';
+import {
+  ensurePathLoaded,
+  reconcileTreeWithDisk,
+  __resetEnsurePathLoaded,
+} from '../../../hooks/useEnsurePathLoaded';
 import { act } from 'react';
 
 jest.mock('../../../wails/bindings', () => ({
@@ -43,6 +47,10 @@ const file = (path: string): FileEntry =>
   }) as FileEntry;
 
 describe('useDirectoryTree', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     __resetEnsurePathLoaded();
@@ -51,6 +59,7 @@ describe('useDirectoryTree', () => {
       useIDEStore.setState({
         workspace: { name: 'test-project', path: '/workspace' },
         directoryTree: [],
+        expandedPaths: new Set(),
         isLoadingTree: false,
         treeError: null,
         toast: null,
@@ -232,6 +241,7 @@ describe('useDirectoryTree', () => {
   });
 
   it('keeps a root filled by another reader when a stale uncached read fails (#256)', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     // Same-path reopen: ensurePathLoaded refreshed the root while this hook's
     // initial uncached read was still pending, and that older read then fails.
     // Its failure is about a listing that was superseded, so it must not raise
@@ -253,8 +263,9 @@ describe('useDirectoryTree', () => {
     await act(async () => {
       await ensurePathLoaded('/workspace', { force: true });
     });
+    const failure = new Error('read timed out');
     await act(async () => {
-      reject(new Error('read timed out'));
+      reject(failure);
       await Promise.resolve();
     });
 
@@ -262,7 +273,50 @@ describe('useDirectoryTree', () => {
     expect(state.treeError).toBeNull();
     expect(state.directoryTree).toEqual(fresh);
     expect(state.isLoadingTree).toBe(false);
-    expect(state.toast).toEqual({ message: 'Failed to refresh file tree', type: 'error' });
+    expect(state.toast).toBeNull();
+    expect(state.dirtyPaths.has('/workspace')).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('root'), failure);
+  });
+
+  it('refreshes every expanded level when the older cached root read fails mid-restore (#443)', async () => {
+    const root = '/workspace';
+    const src = '/workspace/src';
+    const nested = '/workspace/src/nested';
+    const cached = [dir(src, [dir(nested, [file(`${nested}/old.ts`)])])];
+    const expandedPaths = new Set([src, nested]);
+    mockGetCachedTree.mockReturnValue(cached);
+    useIDEStore.setState({ directoryTree: cached, expandedPaths });
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const failure = new Error('read timed out');
+    let rejectExplorer!: (error: Error) => void;
+    const read = ReadDirectoryShallow as jest.Mock;
+    read
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectExplorer = reject;
+        })
+      )
+      .mockResolvedValueOnce([dir(src)])
+      .mockImplementationOnce(async () => {
+        // Reconcile has merged the root but hasn't checked it after reading src yet.
+        rejectExplorer(failure);
+        return [dir(nested)];
+      })
+      .mockResolvedValue([file(`${nested}/fresh.ts`)]);
+
+    renderHook(() => useDirectoryTree());
+    await act(async () => {
+      await reconcileTreeWithDisk(root, expandedPaths);
+    });
+
+    const state = useIDEStore.getState();
+    expect(read.mock.calls.map(([path]) => path)).toEqual([root, root, src, nested]);
+    expect(state.directoryTree[0].children?.[0].children).toEqual([file(`${nested}/fresh.ts`)]);
+    expect(state.dirtyPaths.has(root)).toBe(false);
+    expect(state.treeError).toBeNull();
+    expect(state.toast).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('root'), failure);
   });
 
   it('drops an older root listing that resolves after a newer reader merged (#256)', async () => {
