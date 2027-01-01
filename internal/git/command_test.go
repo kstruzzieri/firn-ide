@@ -285,7 +285,7 @@ func TestService_Status_LinkedWorktreeAndSubmoduleStillRepositories(t *testing.T
 			if err != nil {
 				t.Fatalf("Status() error = %v, want nil", err)
 			}
-			if want, _ := filepath.EvalSymlinks(dir); !got.IsRepo || got.RepoRoot != want {
+			if want := wantRepoRoot(t, dir); !got.IsRepo || got.RepoRoot != want {
 				t.Errorf("Status() = IsRepo %v, RepoRoot %q; want true, %q", got.IsRepo, got.RepoRoot, want)
 			}
 		})

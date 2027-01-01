@@ -1508,9 +1508,6 @@ func TestServiceConsentRetryValidation(t *testing.T) {
 }
 
 func TestServiceConsentGrantFailureDegradesOnce(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("directory permissions do not bind root")
-	}
 	endpoint, requests := startCountingServer(t)
 	h := newServiceHarness(t, endpoint)
 	repoID, _ := h.bind(t)
@@ -1522,16 +1519,10 @@ func TestServiceConsentGrantFailureDegradesOnce(t *testing.T) {
 		t.Fatalf("first turn = %+v, %v", adm, err)
 	}
 	chID := adm.ConsentChallenge.ID
-	dir := filepath.Dir(h.consentPath)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
+	// A directory at the file path blocks atomic replacement on every OS.
+	if err := os.Mkdir(h.consentPath, 0o700); err != nil {
+		t.Fatalf("block consent file: %v", err)
 	}
-	restore := func() {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Fatalf("chmod restore: %v", err)
-		}
-	}
-	t.Cleanup(restore)
 
 	retry := turnFor(id)
 	retry.ConsentChallengeID = chID
@@ -1578,7 +1569,9 @@ func TestServiceConsentGrantFailureDegradesOnce(t *testing.T) {
 	}
 
 	// Recovery: persist first, consume once, then accept.
-	restore()
+	if err := os.Remove(h.consentPath); err != nil {
+		t.Fatalf("unblock consent file: %v", err)
+	}
 	h.factory.mu.Lock()
 	h.factory.onCall = func(factoryCall) {
 		if consentGrantCount(t, h.consentPath) != 1 {

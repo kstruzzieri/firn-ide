@@ -15,3 +15,8 @@
 # 33703781657) -- this job does not run on develop.
 go.mod text eol=lf
 go.sum text eol=lf
+
+# AI projections are compared byte for byte and include revisions derived
+# from the input documents. Keep both sides stable on CRLF checkouts.
+internal/ai/testdata/apply_gates/*.json text eol=lf
+internal/ai/testdata/golem_model_row/*.json text eol=lf

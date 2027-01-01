@@ -11,9 +11,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -2575,6 +2577,17 @@ func truncateForLog(value string) string {
 	return value[:24] + "..."
 }
 
+func symlinkSettingsFixture(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		const privilegeNotHeld = syscall.Errno(1314) // Windows ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS == "windows" && errors.Is(err, privilegeNotHeld) {
+			t.Skipf("fixture assumes unprivileged POSIX symlink creation; Windows denied the privilege: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
+
 // TestPrepareTargetsTheCanonicalActiveSource: discovery data is lexical and
 // classification-only. The prepared target is the canonical file the document
 // was actually read from, and a revision captured before a symlink swap can
@@ -2592,9 +2605,7 @@ func TestPrepareTargetsTheCanonicalActiveSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(dir, "link.json")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
+	symlinkSettingsFixture(t, real, link)
 	t.Setenv("GO_LLM_CONFIG", link)
 	revision := stagedTargetRevision(t)
 
@@ -4447,11 +4458,16 @@ func TestConfirmSettingsApplyGrantOutcomes(t *testing.T) {
 		token := h.challenge(t, req)
 		before := h.targetBytes(t)
 
-		dir := filepath.Dir(h.path)
-		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatalf("chmod target dir: %v", err)
+		// Block the atomic save while keeping the original document readable.
+		path, mode, restore := filepath.Dir(h.path), os.FileMode(0o500), os.FileMode(0o700)
+		if runtime.GOOS == "windows" {
+			// Windows honors the read-only attribute on the file, not the directory.
+			path, mode, restore = h.path, 0o400, 0o600
 		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatalf("block settings save: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, restore) })
 
 		res := h.confirm(t, token, req)
 		if res.Status != "diagnostics" || res.ConsentOutcome != consentRecorded {
@@ -4592,14 +4608,15 @@ func TestCreateSettingsPublishesTheBootstrapTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("created target: %v", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+	// Windows only models the read-only attribute, not POSIX access bits.
+	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("created target mode = %v", info.Mode())
 	}
 	parent, err := os.Lstat(filepath.Dir(path))
 	if err != nil {
 		t.Fatalf("created parent: %v", err)
 	}
-	if parent.Mode().Perm()&0o077 != 0 {
+	if !parent.IsDir() || (runtime.GOOS != "windows" && parent.Mode().Perm()&0o077 != 0) {
 		t.Fatalf("created parent mode = %v", parent.Mode())
 	}
 	if res.Projection.State != "ready" || res.Projection.SourceOrigin != "user_config" {
@@ -4617,9 +4634,7 @@ func TestCreateSettingsRefusesUnsafeTargets(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatalf("parent: %v", err)
 		}
-		if err := os.Symlink(filepath.Join(t.TempDir(), "absent.json"), path); err != nil {
-			t.Fatalf("symlink: %v", err)
-		}
+		symlinkSettingsFixture(t, filepath.Join(t.TempDir(), "absent.json"), path)
 		res, err := h.svc.CreateSettings(bootstrapRequest())
 		if err != nil {
 			t.Fatalf("CreateSettings: %v", err)
@@ -4643,9 +4658,7 @@ func TestCreateSettingsRefusesUnsafeTargets(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o700); err != nil {
 			t.Fatalf("grandparent: %v", err)
 		}
-		if err := os.Symlink(elsewhere, filepath.Dir(path)); err != nil {
-			t.Fatalf("symlink: %v", err)
-		}
+		symlinkSettingsFixture(t, elsewhere, filepath.Dir(path))
 		res, err := h.svc.CreateSettings(bootstrapRequest())
 		if err != nil {
 			t.Fatalf("CreateSettings: %v", err)

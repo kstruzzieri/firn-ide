@@ -215,11 +215,20 @@ func TestGitCmd_ScrubsRepositoryEnvironment(t *testing.T) {
 func TestScrubGitEnv_FoldsCaseOnlyWhenNamesAreCaseInsensitive(t *testing.T) {
 	env := []string{"git_dir=/x", "Git_Config=/y", "GIT_INDEX_FILE=/z", "PATH=/bin", "GIT_EDITOR=vi"}
 
-	if got, want := scrubGitEnv(env, false), []string{"git_dir=/x", "Git_Config=/y", "PATH=/bin", "GIT_EDITOR=vi"}; !slices.Equal(got, want) {
-		t.Errorf("scrubGitEnv(foldCase=false) = %q, want %q", got, want)
+	unix := []string{"git_dir=/x", "Git_Config=/y", "PATH=/bin", "GIT_EDITOR=vi"}
+	windows := []string{"PATH=/bin", "GIT_EDITOR=vi"}
+	if got := scrubGitEnv(env, false); !slices.Equal(got, unix) {
+		t.Errorf("scrubGitEnv(foldCase=false) = %q, want %q", got, unix)
 	}
-	if got, want := scrubGitEnv(env, true), []string{"PATH=/bin", "GIT_EDITOR=vi"}; !slices.Equal(got, want) {
-		t.Errorf("scrubGitEnv(foldCase=true) = %q, want %q", got, want)
+	if got := scrubGitEnv(env, true); !slices.Equal(got, windows) {
+		t.Errorf("scrubGitEnv(foldCase=true) = %q, want %q", got, windows)
+	}
+	want := unix
+	if runtime.GOOS == "windows" {
+		want = windows
+	}
+	if got := ScrubGitEnv(env); !slices.Equal(got, want) {
+		t.Errorf("ScrubGitEnv(%q) on %s = %q, want %q", env, runtime.GOOS, got, want)
 	}
 }
 
@@ -260,6 +269,16 @@ func TestService_Status_BareMisconfigured(t *testing.T) {
 	}
 }
 
+// Git prints the physical working tree with forward slashes on Windows too.
+func wantRepoRoot(t *testing.T, dir string) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.ToSlash(root)
+}
+
 func TestService_Status_CleanRepo(t *testing.T) {
 	requireGit(t)
 	dir := initRepo(t)
@@ -281,7 +300,7 @@ func TestService_Status_CleanRepo(t *testing.T) {
 	}
 	// RepoRoot must resolve symlinks consistently (macOS /tmp → /private/tmp)
 	// so frontend path joins match watcher/tree paths.
-	if want, _ := filepath.EvalSymlinks(dir); got.RepoRoot != want {
+	if want := wantRepoRoot(t, dir); got.RepoRoot != want {
 		t.Errorf("RepoRoot = %q, want %q", got.RepoRoot, want)
 	}
 }
@@ -301,7 +320,7 @@ func TestService_RepoFolderNameEndingInSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status() error = %v", err)
 	}
-	if want, _ := filepath.EvalSymlinks(dir); got.RepoRoot != want {
+	if want := wantRepoRoot(t, dir); got.RepoRoot != want {
 		t.Errorf("RepoRoot = %q, want %q", got.RepoRoot, want)
 	}
 	if err := svc.Stage(ctx(), sub, []string{"sub/a.txt"}); err != nil {
@@ -330,7 +349,7 @@ func TestService_Status_FromSubdirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status() error = %v", err)
 	}
-	if want, _ := filepath.EvalSymlinks(dir); got.RepoRoot != want {
+	if want := wantRepoRoot(t, dir); got.RepoRoot != want {
 		t.Errorf("RepoRoot = %q, want repo top-level %q", got.RepoRoot, want)
 	}
 	if len(got.Files) != 1 || got.Files[0].Path != "sub/inner.txt" {

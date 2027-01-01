@@ -190,7 +190,9 @@ func TestServiceRunnerGuardFailsClosedOnceItsRootIsReplaced(t *testing.T) {
 // descriptor of the old directory.
 func TestPinnedRootGuardChecksTheRootAfterTheRules(t *testing.T) {
 	root := canonical(t, t.TempDir())
-	pinned, err := os.Lstat(root)
+	// Capture the identity before the swap, including Windows' lazy file ID.
+	svc := &Service{fs: filesystem.NewOS()}
+	pinned, err := svc.runnerRootInfo(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +207,7 @@ func TestPinnedRootGuardChecksTheRootAfterTheRules(t *testing.T) {
 		}
 		return nil
 	}
-	guard := pinnedRootGuard(filesystem.NewOS(), root, pinned, replacedWhileEvaluating, func() bool { return true })
+	guard := pinnedRootGuard(svc.fs, root, pinned, replacedWhileEvaluating, func() bool { return true })
 	if err := guard("private.txt", false); err == nil {
 		t.Fatal("a read decided while the root was replaced was allowed")
 	}
@@ -301,21 +303,18 @@ func TestPinnedRootGuardChecksTheRepositoryAfterTheRules(t *testing.T) {
 	bound := filepath.Join(base, "bound")
 	workspace := filepath.Join(bound, "frontend")
 	writeFile(t, filepath.Join(workspace, "private.txt"), "secret")
-	loaded, err := os.Lstat(bound)
-	if err != nil {
-		t.Fatal(err)
+	svc := &Service{fs: filesystem.NewOS()}
+	policy := LoadScopePolicy(svc.fs, bound)
+	if !policy.RulesCurrent() {
+		t.Fatal("policy did not bind the original repository")
 	}
-	pinned, err := os.Lstat(workspace)
+	pinned, err := svc.runnerRootInfo(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	prepared := filepath.Join(base, "prepared")
 	if err := os.Mkdir(prepared, 0o755); err != nil {
 		t.Fatal(err)
-	}
-	rulesCurrent := func() bool {
-		now, err := os.Lstat(bound)
-		return err == nil && os.SameFile(now, loaded)
 	}
 	// The old repository's rules allow the read; while they are evaluated the
 	// workspace moves into the prepared repository, which replaces the bound
@@ -332,7 +331,7 @@ func TestPinnedRootGuardChecksTheRepositoryAfterTheRules(t *testing.T) {
 		}
 		return nil
 	}
-	guard := pinnedRootGuard(filesystem.NewOS(), workspace, pinned, swappedWhileEvaluating, rulesCurrent)
+	guard := pinnedRootGuard(svc.fs, workspace, pinned, swappedWhileEvaluating, policy.RulesCurrent)
 	if err := guard("private.txt", false); err == nil {
 		t.Fatal("a read decided under the replaced repository's rules was allowed")
 	}

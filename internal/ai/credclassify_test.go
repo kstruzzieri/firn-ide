@@ -340,24 +340,34 @@ func TestClassifyBusDialErr(t *testing.T) {
 
 	missing := "unix:path=" + filepath.Join(dir, "missing")
 	stale := filepath.Join(dir, "stale")
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
+	if runtime.GOOS != "windows" {
+		ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.SetUnlinkOnClose(false) // the socket file stays, with nothing listening
+		_ = ln.Close()
 	}
-	ln.SetUnlinkOnClose(false) // the socket file stays, with nothing listening
-	_ = ln.Close()
 
 	dialErr := func(network string, cause error) error {
 		return &net.OpError{Op: "dial", Net: network, Err: cause}
+	}
+	dialUnix := func(name, address string, cause error, want string) dialCase {
+		if runtime.GOOS == "windows" {
+			// godbus has no Unix transport here. Supply the same connect error
+			// that the real socket fixtures exercise on Unix.
+			return dialCase{name, address, dialErr("unix", os.NewSyscallError("connect", cause)), want}
+		}
+		return dial(name, address, want)
 	}
 	cases := []dialCase{
 		{"no session bus address", "", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
 		// godbus reads "autolaunch:" as no address set.
 		{"autolaunch with no bus found", "autolaunch:", errors.New("dbus: couldn't determine address of session bus"), storeUnavailable},
 		dial("address names no transport", "", storeUnavailable),
-		dial("socket path does not exist", missing, storeUnavailable),
-		dial("connection refused", "unix:path="+stale, storeProbeFailed),
-		dial("several addresses, all missing", missing+";"+missing, storeProbeFailed),
+		dialUnix("socket path does not exist", missing, syscall.ENOENT, storeUnavailable),
+		dialUnix("connection refused", "unix:path="+stale, syscall.ECONNREFUSED, storeProbeFailed),
+		dialUnix("several addresses, all missing", missing+";"+missing, syscall.ENOENT, storeProbeFailed),
 		// A bare socket path, missing its "unix:path=" prefix, is a session
 		// that has a bus Firn cannot parse, not a confirmed absence.
 		dial("malformed configured address", filepath.Join(dir, "bus"), storeProbeFailed),
