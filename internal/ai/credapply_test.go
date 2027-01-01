@@ -1493,8 +1493,9 @@ func TestCreateRefusalBeforeStoreWindowIsUnchanged(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(filepath.Dir(path)), 0o700); err != nil {
 		t.Fatalf("grandparent: %v", err)
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Dir(path)); err != nil {
-		t.Fatalf("symlink: %v", err)
+	// A regular file in place of the parent prevents creation on every OS.
+	if err := os.WriteFile(filepath.Dir(path), []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("block settings directory: %v", err)
 	}
 	req := bootstrapRequest()
 	req.Changes = append(req.Changes, Change{Kind: changeKindProviderKeySet, Name: "ollama"})
@@ -2142,9 +2143,7 @@ func TestApplySaveAfterStoreWriteChecksTheTargetIsStillActive(t *testing.T) {
 			h := newApplyHarness(t, keyed)
 			link := filepath.Join(t.TempDir(), "models.json")
 			if tc.viaLink {
-				if err := os.Symlink(h.path, link); err != nil {
-					t.Fatal(err)
-				}
+				symlinkSettingsFixture(t, h.path, link)
 				t.Setenv("GO_LLM_CONFIG", link)
 			}
 			before := h.targetBytes(t)

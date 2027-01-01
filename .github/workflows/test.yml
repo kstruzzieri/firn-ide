@@ -134,6 +134,9 @@ jobs:
       - name: Run filesystem, run history and workspace tests
         run: go test -v ./internal/filesystem ./internal/runhistory ./internal/workspace
 
+      - name: Run AI and Git tests
+        run: go test -v ./internal/ai/... ./internal/git/...
+
       # Only the run-profile store's link tests (#691): the rest of the package
       # assumes POSIX processes. -v keeps symlink skips visible, as above; the
       # junction test needs no privilege and always runs.

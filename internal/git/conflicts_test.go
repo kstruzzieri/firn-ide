@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -1323,6 +1324,8 @@ func TestService_ConflictGuard_PreservesFinalNewlineStateThroughWriteAndStage(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := makeConflict(t, "base"+tc.stageEOL, "ours", "theirs"+tc.stageEOL, false)
+			// Keep staging byte-exact even when Git for Windows defaults to autocrlf.
+			gitCmd(t, dir, "config", "core.autocrlf", "false")
 			svc := NewService()
 			state, err := svc.ConflictState(ctx(), dir, "f.txt")
 			if err != nil {
@@ -1481,7 +1484,11 @@ func TestService_ConflictVersion_ChangesWithWorktreeMode(t *testing.T) {
 	dir := makeConflict(t, "base\n", "ours\n", "theirs\n", false)
 	before := versionOf(t, dir, "f.txt")
 
-	if err := os.Chmod(filepath.Join(dir, "f.txt"), 0o755); err != nil {
+	mode := os.FileMode(0o755)
+	if runtime.GOOS == "windows" {
+		mode = 0o444 // Windows chmod changes only the read-only attribute.
+	}
+	if err := os.Chmod(filepath.Join(dir, "f.txt"), mode); err != nil {
 		t.Fatal(err)
 	}
 
