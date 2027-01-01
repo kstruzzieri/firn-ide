@@ -3,8 +3,7 @@
 export type TerminalInput = { text: string } | { bytes: string };
 
 // How long a terminal that is moving waits for a call the backend has yet to
-// answer (#606). One that takes longer is waiting inside the PTY, which takes
-// one write at a time, so what comes next stays behind it.
+// answer (#606). A write can be waiting inside the PTY. Its outcome is unknown.
 const LAST_CALL_WAIT = 1000;
 
 /**
@@ -16,6 +15,7 @@ const LAST_CALL_WAIT = 1000;
 export class InputQueue {
   private waiting: TerminalInput[] = [];
   private sending: Promise<void> | null = null;
+  private releasing = false;
 
   /** A queue that is not open keeps its input until release. */
   constructor(
@@ -32,21 +32,30 @@ export class InputQueue {
     return this.open;
   }
 
-  /** Opens the queue, behind what another window still had to send. */
-  release(before: TerminalInput[]) {
-    this.waiting.unshift(...before);
+  /** Without a confirmed prefix, even a queued Enter could run a partial command. */
+  release(before: TerminalInput[] | null) {
+    this.waiting = before === null ? [] : before.concat(this.waiting);
+    this.releasing = this.waiting.length > 0;
     this.open = true;
     this.pump();
   }
 
-  /** Stops sending, and hands back what was not sent. */
-  async stop(): Promise<TerminalInput[]> {
+  /** A write failed while draining the two windows' combined queues. */
+  discardHandover(): boolean {
+    if (!this.releasing) return false;
+    this.waiting = [];
+    return true;
+  }
+
+  /** Stops sending. A timed-out write must not be followed by a queued suffix. */
+  async stop(): Promise<TerminalInput[] | null> {
     this.open = false;
     await Promise.race([
       this.sending,
       new Promise((resolve) => setTimeout(resolve, LAST_CALL_WAIT)),
     ]);
-    return this.waiting.splice(0);
+    const rest = this.waiting.splice(0);
+    return this.sending ? null : rest;
   }
 
   private pump() {
@@ -60,5 +69,6 @@ export class InputQueue {
 
   private async sendWaiting() {
     while (this.open && this.waiting.length > 0) await this.send(this.waiting.shift()!);
+    this.releasing = false;
   }
 }

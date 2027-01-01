@@ -13,9 +13,9 @@ import {
   releaseInput,
   resumeOutput,
   type MovedSession,
+  type RemainingInput,
   type SessionList,
 } from '../components/Terminal/terminalRegistry';
-import type { TerminalInput } from '../components/Terminal/inputQueue';
 import { useTerminalStore, type TerminalWindowState } from '../stores/terminalStore';
 import {
   FetchTerminalWindowPayload,
@@ -44,8 +44,11 @@ const MESSAGE_EVENT = 'terminal:window-message';
 const ALIVE_INTERVAL = 2000;
 const ALIVE_LIMIT = 30;
 // A call can fail on its way to Go or back.
-const FETCH_TRIES = 3;
+const TRANSFER_TRIES = 3;
 const RETRY_WAIT = 1000;
+// Go allows three seconds each for sending and fetching the remaining input.
+// The message itself, or the reply to a fetch, may never arrive.
+const HANDOVER_WAIT = 6000;
 // A terminal can be asked for just before a move, and its shell waits for the
 // user's login environment.
 const NEW_SESSION_WAIT = 8000;
@@ -78,15 +81,13 @@ interface Move {
   drawing: Promise<void>;
   // The move happened.
   done: boolean;
-  // The input the other window had not sent, if it came before Go's word that
-  // the move happened.
-  rest: Rest | null;
+  // undefined while waiting, null when delivery could not be confirmed.
+  rest: RemainingInput | null | undefined;
+  handover?: ReturnType<typeof setTimeout>;
   // What to say about copies that do not have all of their history.
   shortened: string[];
   alive: ReturnType<typeof setInterval> | undefined;
 }
-
-type Rest = Record<string, TerminalInput[]>;
 
 let page: MovePage;
 let move: Move | null = null;
@@ -131,6 +132,9 @@ export function applyState(
   const last = stateNow();
   // Go counts every change, so this one was overtaken.
   if (state.revision <= last.revision) return;
+  // Go can stop waiting for the acknowledgement before our timer fires. Never
+  // carry the tail of an uncertain line into the next move.
+  if (move?.done && !move.sending && move.number < state.move) releaseRest(move);
   useTerminalStore.setState({ windowState: state });
 
   const { phase } = state;
@@ -164,7 +168,7 @@ function beginMove(number: number, sending: boolean) {
     missing: new Set(),
     drawing: Promise.resolve(),
     done: false,
-    rest: null,
+    rest: undefined,
     shortened: [],
     alive: page.satellite ? keepAlive() : undefined,
   };
@@ -184,6 +188,7 @@ function keepAlive() {
 
 function endMove() {
   clearInterval(move?.alive);
+  clearTimeout(move?.handover);
   move = null;
 }
 
@@ -227,7 +232,7 @@ async function fetchPayload<T>(number: unknown): Promise<T> {
     try {
       return (await FetchTerminalWindowPayload(number as number)) as T;
     } catch (err) {
-      if (tries === FETCH_TRIES) throw err;
+      if (tries === TRANSFER_TRIES) throw err;
     }
   }
 }
@@ -274,16 +279,11 @@ async function receivePart(current: Move, kind: string, number: unknown) {
   }
 }
 
-// The terminals take input either way: what was waiting may be lost, and what
-// comes next must not be.
 async function receiveRest(current: Move, number: unknown) {
-  try {
-    current.rest = await fetchPayload<Rest>(number);
-  } catch (err) {
-    current.rest = {};
-    page.say(`Input typed during the move may be lost: ${errorText(err)}`);
-  }
+  if (move !== current || current.rest !== undefined) return;
+  const rest = await fetchPayload<RemainingInput | null>(number).catch(() => null);
   if (move !== current) return;
+  current.rest = rest;
   if (current.done) releaseRest(current);
 }
 
@@ -297,11 +297,9 @@ async function confirmArrival(current: Move) {
     await abort(current, `some output of ${hole} did not arrive.`);
     return;
   }
-  try {
-    await post('installed');
-  } catch {
-    await refreshState();
-  }
+  // The commit event can arrive even if the reply to this call never does.
+  // Leave the message queue free to take the remaining input.
+  void post('installed').catch(refreshState);
 }
 
 async function finishMove(current: Move, state: TerminalWindowState) {
@@ -314,21 +312,30 @@ async function finishMove(current: Move, state: TerminalWindowState) {
     if (move !== current) return;
     move = null;
     useTerminalStore.setState({ locked: false });
-    // Go tells the other window itself if this does not reach it.
-    await post('rest', rest).catch(() => {});
-    return;
+    // Go accepts only the first handover for this move, even if the reply
+    // was lost. Retry the transfer, never a write to the shell.
+    for (let tries = 1; ; tries += 1) {
+      try {
+        await PostTerminalWindowMessage({ kind: 'rest', move: current.number, payload: rest });
+        return;
+      } catch {
+        // On failure Go sends null when its deadline expires.
+        if (tries === TRANSFER_TRIES || stateNow().move !== current.number) return;
+      }
+    }
   }
   installSessions(current.list ?? { sessions: [], activeId: null, closing: [] });
   // The last move away locked the tabs, and may not have ended here yet.
   useTerminalStore.setState({ locked: false });
   page.arrived(state);
   if (current.shortened.length > 0) page.say(current.shortened.join(' '));
-  if (current.rest) releaseRest(current);
+  if (current.rest !== undefined) releaseRest(current);
+  else current.handover = setTimeout(() => releaseRest(current), HANDOVER_WAIT);
 }
 
 function releaseRest(current: Move) {
-  releaseInput(current.rest ?? {});
-  if (move === current) move = null;
+  endMove();
+  releaseInput(current.rest ?? null);
   // Go starts no other move before this, or gives up waiting for it.
   void post('released').catch(() => {});
 }

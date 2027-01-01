@@ -250,6 +250,154 @@ it('fetches a copy again that did not come through, and gives up when it never d
   expect(main.typed(id)).toBe('still here');
 });
 
+describe.each(['undock', 'dock'])('%s input handover', (direction) => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  // Hold one write open so the marker is still in the source queue at commit.
+  async function moving(marker = '-marker', loseInstalledReply = false) {
+    const { id } = await newTerminal();
+    const source = direction === 'undock' ? main : await undock();
+    const original = source.show(id, source.panel());
+    jest.useFakeTimers();
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const record = source.calls.WriteTerminal.getMockImplementation()!;
+    source.calls.WriteTerminal.mockImplementationOnce(async (...args) => {
+      await record(...args);
+      await held;
+    });
+    original.input('prefix');
+    if (marker) original.input(marker);
+    go.posted = [];
+    mainPage.toggleTerminalWindow();
+    const target = source === main ? go.satellite! : main;
+    if (loseInstalledReply) {
+      const post = target.calls.PostTerminalWindowMessage.getMockImplementation()!;
+      target.calls.PostTerminalWindowMessage.mockImplementation(async (message) => {
+        await post(message);
+        if (message.kind === 'installed') await new Promise(() => {});
+      });
+    }
+    await jest.advanceTimersByTimeAsync(100);
+    expect(stateOf(target).activeTerminalSessionId).toBe(id);
+    const moved = target.show(id, target.panel());
+    moved.input('\r');
+    const notice = () => (target === main ? ide.getState().toast?.message : stateOf(target).notice);
+    const typed = () => source.typed(id) + target.typed(id);
+    expect(typed()).toBe('prefix');
+    return { id, source, target, moved, finish, notice, typed };
+  }
+
+  it('takes confirmed input even if the reply to installed never comes', async () => {
+    const { finish, notice, typed } = await moving('-marker', true);
+    finish();
+    await jest.advanceTimersByTimeAsync(7000);
+    expect(typed()).toBe('prefix-marker\r');
+    expect(notice()).toBeFalsy();
+  });
+
+  it.each(['', '-marker'])(
+    'retries a failed post and transfers %j exactly once',
+    async (marker) => {
+      const { source, target, finish, notice, typed } = await moving(marker);
+      const send = source.calls.PostTerminalWindowMessage;
+      const deliver = send.getMockImplementation()!;
+      send.mockRejectedValueOnce(new Error('post failed'));
+      // The response to the retry is lost after Go accepted the input.
+      send.mockImplementationOnce(async (message) => {
+        await deliver(message);
+        throw new Error('reply lost');
+      });
+      let failures = 2;
+      go.failFetch = (kind) => kind === 'rest' && failures-- > 0;
+      finish();
+      await jest.advanceTimersByTimeAsync(7000);
+      expect(typed()).toBe(`prefix${marker}\r`);
+      expect(notice()).toBeFalsy();
+      expect(go.posted.filter((message) => message.endsWith(': released'))).toHaveLength(1);
+      expect(target.calls.ResizeTerminal).toHaveBeenCalled();
+    }
+  );
+
+  it('distinguishes a timed out sender from a confirmed empty queue', async () => {
+    const { source, finish, notice, typed, moved } = await moving();
+    source.calls.PostTerminalWindowMessage.mockRejectedValue(new Error('post failed'));
+    finish();
+    await jest.advanceTimersByTimeAsync(3000);
+    go.giveUpOnRest();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(notice()).toContain('Check or clear the line');
+    expect(typed()).toBe('prefix');
+    moved.input('fresh');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(typed()).toBe('prefixfresh');
+  });
+
+  it('does not carry a queued Enter or a late reply into a return move', async () => {
+    const { id, source, target, finish, notice } = await moving();
+    const receive = target.receive;
+    let late!: () => void;
+    target.receive = (event, message) => {
+      if (event === 'terminal:window-message' && 'kind' in message && message.kind === 'rest') {
+        late = () => receive(event, message);
+      } else receive(event, message);
+    };
+    finish();
+    await jest.advanceTimersByTimeAsync(3100);
+    // Go has stopped waiting for the acknowledgement. Its next move can
+    // overtake the page's own handover timeout.
+    go.giveUpOnRelease();
+    mainPage.toggleTerminalWindow();
+    await jest.advanceTimersByTimeAsync(100);
+    late();
+    await jest.advanceTimersByTimeAsync(7000);
+    const owner = target === main ? go.satellite! : main;
+    expect(source.typed(id)).toBe('prefix');
+    expect(target.typed(id)).toBe('');
+    expect(stateOf(owner).activeTerminalSessionId).toBe(id);
+    expect(notice()).toContain('Check or clear the line');
+    owner.show(id, owner.panel()).input('fresh');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(owner.typed(id)).toBe(owner === source ? 'prefixfresh' : 'fresh');
+  });
+
+  it.each(['failed fetch', 'lost message', 'late fetch'])(
+    'never sends a queued Enter after a %s',
+    async (failure) => {
+      const { target, moved, finish, notice, typed } = await moving();
+      let deliver: (() => void) | undefined;
+      if (failure === 'failed fetch') go.failFetch = (kind) => kind === 'rest';
+      if (failure === 'lost message') {
+        const receive = target.receive;
+        target.receive = (event, message) => {
+          if (event === 'terminal:window-message') deliver = () => receive(event, message);
+          else receive(event, message);
+        };
+      }
+      if (failure === 'late fetch') {
+        const fetch = target.calls.FetchTerminalWindowPayload.getMockImplementation()!;
+        target.calls.FetchTerminalWindowPayload.mockImplementationOnce(async (number) => {
+          const payload = await fetch(number);
+          await new Promise<void>((resolve) => (deliver = resolve));
+          return payload;
+        });
+      }
+      finish();
+      await jest.advanceTimersByTimeAsync(7000);
+      expect(typed()).toBe('prefix');
+      expect(notice()).toContain('Input typed during the move');
+      moved.input('fresh');
+      deliver?.();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(typed()).toBe('prefixfresh');
+      expect(target.calls.ResizeTerminal).toHaveBeenCalled();
+      expect(go.posted.filter((message) => message.endsWith(': released'))).toHaveLength(1);
+    }
+  );
+});
+
 it('takes input again when what was still waiting to be sent does not come through', async () => {
   const { id } = await newTerminal();
   go.failFetch = (kind) => kind === 'rest';

@@ -241,18 +241,58 @@ describe('input around a move', () => {
     expect(to.typed('term-1')).toBe('then this and thistyped in the new window');
   });
 
-  it('does not wait forever on a program that is not reading', async () => {
-    const term = start(from, 'term-1');
-    from.calls.WriteTerminal.mockReturnValueOnce(blocked().call);
-    term.input('a long paste');
-    term.input('then this');
-    const list = await copyAll();
-    to.registry.installSessions(list);
-    to.registry.releaseInput(await from.registry.giveUpSessions());
+  it('does not submit the line when a handed-over write fails in the new window', async () => {
+    start(from, 'term-1');
+    to.registry.installSessions(await copyAll());
+    const moved = to.show('term-1', to.panel());
+    moved.input('\r');
+    to.calls.WriteTerminal.mockRejectedValueOnce(new Error('write failed'));
+    to.registry.releaseInput({ 'term-1': [{ text: 'marker' }] });
     await settle();
-    // The PTY takes one write at a time, so this still comes after the paste.
-    expect(to.typed('term-1')).toBe('then this');
+    expect(to.typed('term-1')).toBe('');
+    expect(to.host.say).toHaveBeenCalled();
+    moved.input('fresh');
+    await settle();
+    expect(to.typed('term-1')).toBe('fresh');
   });
+
+  it.each(['fails', 'times out'])(
+    'keeps an uncertain line out of the shell when its last write %s',
+    async (failure) => {
+      const term = start(from, 'term-1');
+      const other = start(from, 'term-2');
+      const list = await copyAll();
+      const held = blocked();
+      from.calls.WriteTerminal.mockImplementationOnce(async () => {
+        await held.call;
+        throw new Error('write failed');
+      });
+      term.input('prefix');
+      term.input('suffix\r');
+      other.input('another session');
+      to.registry.installSessions(list);
+      const moved = to.show('term-1', to.panel());
+      moved.input('\r');
+      to.show('term-2', to.panel()).input(' still works');
+      jest.useFakeTimers();
+      try {
+        const rest = from.registry.giveUpSessions();
+        if (failure === 'fails') held.finish();
+        await jest.advanceTimersByTimeAsync(1100);
+        to.registry.releaseInput(await rest);
+        held.finish();
+      } finally {
+        jest.useRealTimers();
+      }
+      await settle();
+      expect(to.typed('term-1')).toBe('');
+      expect(to.host.say).toHaveBeenCalled();
+      expect(from.typed('term-2') + to.typed('term-2')).toBe('another session still works');
+      moved.input('fresh');
+      await settle();
+      expect(to.typed('term-1')).toBe('fresh');
+    }
+  );
 
   it('answers a program from one window only, and never because of the copy', async () => {
     const sh = shell('term-1', pages);
