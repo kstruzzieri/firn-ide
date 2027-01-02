@@ -438,6 +438,45 @@ func TestClosingTheTerminalWindowDocksIt(t *testing.T) {
 	}
 }
 
+func TestTerminalHandoverFirstResultWins(t *testing.T) {
+	const marker = `{"term-1":[{"text":"marker"}]}`
+	for _, tc := range []struct {
+		name, rest string
+	}{
+		{"on time", marker},
+		{"confirmed empty", `{}`},
+		{"timeout", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTerminalHarness(t)
+			h.moving()
+			h.must(h.post(h.satCtx(), "installed", `null`))
+			deadline := h.timer(terminalHandoverWait)
+			if tc.rest == "null" {
+				deadline.fire()
+			} else {
+				h.must(h.post(h.mainCtx(), "rest", tc.rest))
+				deadline.fireRegardless() // raced the sender
+			}
+			// A retry or a late sender cannot replace a result or enqueue it twice.
+			h.must(h.post(h.mainCtx(), "rest", marker))
+			if got := h.got(h.satellite()); !slices.Equal(got, []string{"rest " + tc.rest}) {
+				t.Fatalf("got %q, want only the first handover (%s)", got, tc.rest)
+			}
+			ack := h.timer(terminalHandoverWait)
+			h.must(h.post(h.satCtx(), "released", `null`))
+			h.must(h.app.DockTerminalWindow(h.satCtx(), false))
+			h.must(h.post(h.mainCtx(), "installed", `null`))
+			h.must(h.post(h.satCtx(), "rest", marker))
+			ack.fireRegardless()
+			if got := h.got(h.mainWin); !slices.Equal(got, []string{"rest " + marker}) {
+				t.Fatalf("a late timer affected the next handover: %q", got)
+			}
+			h.must(h.post(h.mainCtx(), "released", `null`))
+		})
+	}
+}
+
 func TestTerminalHandoverDoesNotWaitForever(t *testing.T) {
 	h := newTerminalHarness(t)
 	h.docking()
@@ -447,8 +486,8 @@ func TestTerminalHandoverDoesNotWaitForever(t *testing.T) {
 		t.Fatal("a second terminal window could open before the first had closed")
 	}
 	h.timer(terminalHandoverWait).fire()
-	if got := h.got(h.mainWin); got[len(got)-1] != "rest {}" {
-		t.Fatalf("the main window got %q, want it told that nothing is left", got)
+	if got := h.got(h.mainWin); got[len(got)-1] != "rest null" {
+		t.Fatalf("the main window got %q, want missing input distinguished from an empty handover", got)
 	}
 	if satellite.countOf("close") != 1 {
 		t.Fatalf("native calls = %v, want the window closed", satellite.recorded())

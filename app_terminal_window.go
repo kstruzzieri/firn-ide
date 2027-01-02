@@ -347,8 +347,8 @@ func (a *App) commitTerminalMove(move uint64) error {
 }
 
 // handOverTerminalInput gives the window that got the terminals the input the
-// old one had not sent, or none if that took too long. An old terminal window
-// then closes.
+// old one had not sent. Only the old window can confirm an empty handover.
+// A timeout sends null so the receiver won't submit a line with a gap in it.
 func (a *App) handOverTerminalInput(move uint64, rest json.RawMessage) {
 	a.termWinMu.Lock()
 	r := &a.termWin
@@ -365,7 +365,7 @@ func (a *App) handOverTerminalInput(move uint64, rest json.RawMessage) {
 	}
 	r.leaving = nil
 	if rest == nil {
-		rest = json.RawMessage(`{}`)
+		rest = json.RawMessage(`null`)
 	}
 	number := r.keep(role, rest)
 	a.termWinMu.Unlock()

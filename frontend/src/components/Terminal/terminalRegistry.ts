@@ -47,7 +47,7 @@ const SHELL_INTEGRATION_COLORS = {
 // passes the rest on to the main window (#606).
 export interface TerminalHost {
   // Shows a failure to the user.
-  say(message: string): void;
+  say(message: string, sticky?: boolean): void;
   // A command finished in a terminal.
   commandFinished(): void;
   // Focus left the terminals.
@@ -497,6 +497,10 @@ async function call(opened: OpenedTerminal, kind: CallKind, send: () => Promise<
     const session = liveSession() ?? (opened.input.isOpen ? undefined : before);
     if (!session || opened.failing.has(kind)) return;
     opened.failing.add(kind);
+    if (kind === 'input' && opened.input.discardHandover()) {
+      warnAboutInput();
+      return;
+    }
     host?.say(`${session.title} ${FAILURE_TEXT[kind]}: ${errorText(err)}`);
   }
 }
@@ -676,25 +680,43 @@ export function installSessions({ sessions, activeId, closing }: SessionList) {
   drawHeld();
 }
 
+// A missing transfer affects every session. A write with an unknown outcome
+// affects only the session that made it.
+export type RemainingInput = Record<string, TerminalInput[] | null>;
+
+function warnAboutInput() {
+  host?.say(
+    'Input typed during the move may be incomplete. Firn discarded queued input. Check or clear the line before continuing.',
+    true
+  );
+}
+
 /** Lets the installed sessions' input go, behind what the other window had left. */
-export function releaseInput(rest: Record<string, TerminalInput[]>) {
+export function releaseInput(rest: RemainingInput | null) {
+  let uncertain = false;
   for (const [id, opened] of retainedTerminals) {
     if (opened.input.isOpen) continue;
-    opened.input.release(rest[id] ?? []);
+    const before = rest && (id in rest ? rest[id] : []);
+    if (before === null) uncertain = true;
+    opened.input.release(before);
     fitWhenDrawn(opened);
   }
+  if (uncertain) warnAboutInput();
 }
 
 /**
  * Gives up every session to the window that installed them, and hands back the
  * input that has not been sent.
  */
-export async function giveUpSessions(): Promise<Record<string, TerminalInput[]>> {
+export async function giveUpSessions(): Promise<RemainingInput> {
   output = 'ignore';
   held = [];
   const opened = [...retainedTerminals];
   const rest = Promise.all(
-    opened.map(async ([id, { input }]) => [id, await input.stop()] as const)
+    opened.map(async ([id, { input, failing }]) => {
+      const pending = await input.stop();
+      return [id, failing.has('input') ? null : pending] as const;
+    })
   );
   // Retire these views before waiting for writes. If the other window crashes
   // meanwhile, recovery can already have installed new views for the same IDs.
