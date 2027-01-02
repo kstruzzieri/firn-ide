@@ -1083,6 +1083,97 @@ describe('RunProfiles 1A — Workspace Wells, Filter & Keyboard Navigation', () 
     expect(useIDEStore.getState().runProfileForm).toEqual({ mode: 'create', workspaceId: 'go' });
   });
 
+  describe('Stop all focus', () => {
+    const running = makeRunOutput(pinnedProfile.id, 'running');
+    const stopped = makeRunOutput(pinnedProfile.id, 'stopped');
+    const stopAll = () => screen.getByRole('button', { name: 'Stop all in Frontend' });
+
+    beforeEach(() => {
+      useIDEStore.setState({
+        runOutputs: { r1: running },
+        runInstanceIdsByProfile: { [pinnedProfile.id]: ['r1'] },
+        latestRunInstanceIdByProfile: { [pinnedProfile.id]: 'r1' },
+      });
+    });
+
+    it.each(['[Space]', '{Enter}'])(
+      'returns to the workspace after %s stops the last run',
+      async (key) => {
+        const user = userEvent.setup();
+        render(<RunProfiles />);
+        stopAll().focus();
+        await user.keyboard(key);
+        expect(mockStopRunInstance.mock.calls).toEqual([['r1']]);
+        act(() => useIDEStore.setState({ runOutputs: { r1: stopped } }));
+
+        expect(screen.getByRole('button', { name: 'Frontend' })).toHaveFocus();
+        expect(screen.getByRole('option', { name: 'Dev, stopped' })).toHaveAttribute(
+          'aria-selected',
+          'true'
+        );
+        await user.tab();
+        expect(screen.getByRole('button', { name: 'New profile in Frontend' })).toHaveFocus();
+      }
+    );
+
+    it('returns to the filter when no rows match and the entire group disappears', async () => {
+      render(<RunProfiles />);
+      const filter = screen.getByLabelText('Filter run profiles');
+      fireEvent.change(filter, { target: { value: 'zzz' } });
+      stopAll().focus();
+      await userEvent.keyboard('{Enter}');
+      act(() => useIDEStore.setState({ runOutputs: { r1: stopped } }));
+      expect(screen.queryByRole('region', { name: 'Frontend' })).not.toBeInTheDocument();
+      expect(filter).toHaveFocus();
+      expect(filter).toHaveValue('zzz');
+    });
+
+    it('keeps focus through other stops and returns to the collapsed workspace on the last exit', () => {
+      const second = makeRunOutput(detectedProfile.id, 'running', 'second');
+      const other = makeRunOutput(goUserProfile.id, 'running', 'other');
+      useIDEStore.setState({ runOutputs: { r1: running, second, other } });
+      render(<RunProfiles />);
+      const toggle = screen.getByRole('button', { name: 'Frontend' });
+      fireEvent.click(toggle);
+      stopAll().focus();
+      act(() => useIDEStore.setState({ runOutputs: { r1: running, second } }));
+      expect(stopAll()).toHaveFocus();
+      act(() => useIDEStore.setState({ runOutputs: { r1: running } }));
+      expect(stopAll()).toHaveFocus();
+      act(() => useIDEStore.setState({ runOutputs: { r1: stopped } }));
+      expect(toggle).toHaveFocus();
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('leaves focus alone if the user tabs away before the stop completes', async () => {
+      const request = deferred<void>();
+      mockStopRunInstance.mockReturnValueOnce(request.promise);
+      const user = userEvent.setup();
+      render(<RunProfiles />);
+      stopAll().focus();
+      await user.keyboard('[Space]');
+      await user.tab();
+      const next = screen.getByRole('button', { name: 'New profile in Frontend' });
+      expect(next).toHaveFocus();
+      await act(async () => {
+        request.resolve();
+        await request.promise;
+      });
+      act(() => useIDEStore.setState({ runOutputs: { r1: stopped } }));
+      expect(next).toHaveFocus();
+    });
+
+    it('does not reclaim focus when a filtered run ends after the user leaves Stop all', () => {
+      render(<RunProfiles />);
+      fireEvent.change(screen.getByLabelText('Filter run profiles'), { target: { value: 'Go' } });
+      stopAll().focus();
+      const other = screen.getByRole('button', { name: 'New profile in Go' });
+      other.focus();
+      act(() => useIDEStore.setState({ runOutputs: { r1: stopped } }));
+      expect(other).toHaveFocus();
+    });
+  });
+
   it('keeps Stop all reachable when no row matches and the last profile disappears', async () => {
     useIDEStore.setState({
       ...useIDEStore.getInitialState(),

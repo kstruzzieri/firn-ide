@@ -512,6 +512,25 @@ export function RunProfiles() {
     return groups;
   }, [grouped.workspaceGroups, runningByWorkspace]);
 
+  // Stop all can disappear before the stop request resolves. Only recover
+  // focus if it still owned it at removal, and the user hasn't moved on.
+  const pendingStopGroup = useRef<HTMLElement | null>(null);
+  const registerStopAll = useCallback((node: HTMLButtonElement | null) => {
+    if (!node) return;
+    return () => {
+      if (node === document.activeElement) pendingStopGroup.current = node.closest('section');
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const group = pendingStopGroup.current;
+    pendingStopGroup.current = null;
+    if (!group || document.activeElement !== document.body) return;
+    const toggle = group.querySelector<HTMLButtonElement>('[data-workspace-toggle]');
+    if (toggle?.isConnected && !toggle.disabled) toggle.focus();
+    else filterInputRef.current?.focus();
+  });
+
   const countRunning = (list: RunProfile[]): number =>
     list.filter((p) => currentVisualState(p.id) === 'running').length;
   const countFailed = (list: RunProfile[]): number =>
@@ -791,6 +810,7 @@ export function RunProfiles() {
                         className={`${styles.wellHead} ${collapsed ? styles.wellHeadCollapsed : ''}`}
                       >
                         <button
+                          data-workspace-toggle=""
                           type="button"
                           className={styles.wellCollapse}
                           disabled={!allItems.length}
@@ -837,6 +857,7 @@ export function RunProfiles() {
                             )}
                             {live > 0 && (
                               <button
+                                ref={registerStopAll}
                                 type="button"
                                 className={`${styles.wellAct} ${styles.wellActStop}`}
                                 title={`Stop all in ${wg.workspaceName}`}
