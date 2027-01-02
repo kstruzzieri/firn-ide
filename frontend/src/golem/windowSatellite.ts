@@ -297,7 +297,8 @@ function onAdmission(own: Owner, action: GolemViewAction, ack: GolemAck): void {
     // Only a Send's acceptance clears, and only that conversation: a refusal
     // keeps what the user typed, a conversation selected since then is
     // untouched, and New chat keeps the draft of the chat it leaves (#684).
-    if (ack.ok && action.type === 'send') useDraftStore.getState().clear(action.conversationId);
+    if (ack.ok && action.type === 'send')
+      useDraftStore.getState().clear(action.conversationId, action.text);
     setPending(own, action.conversationId, null);
   }
   if (action.type === 'updateQueued') {
@@ -594,8 +595,17 @@ function dispatch(action: GolemViewAction, lockId?: string): Promise<GolemAck> {
   const own = active;
   if (own === null || own.cancelled || own.core === null)
     return Promise.reject(new Error(NO_CONNECTION));
-  if (useViewStore.getState().frozen) return Promise.reject(new Error(NOT_INTERACTIVE));
+  const { frozen, view, pendingComposers } = useViewStore.getState();
+  if (frozen) return Promise.reject(new Error(NOT_INTERACTIVE));
   if (lockId === undefined) return own.core.send(action);
+  // A new projection or a send lock can precede the composer's render.
+  if (action.type === 'send') {
+    if (view?.selectedConversationId !== lockId)
+      return Promise.reject(new Error('The chat changed before the message could be sent.'));
+    if (pendingComposers.has(lockId)) return Promise.reject(new Error(NOT_INTERACTIVE));
+    if (useDraftStore.getState().drafts[lockId] !== action.text)
+      return Promise.reject(new Error('The draft changed before the message could be sent.'));
+  }
   // The lock goes on before the action is enqueued, so a second Send cannot
   // slip in behind an unacknowledged one.
   setPending(own, lockId, 'send');

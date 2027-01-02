@@ -12,6 +12,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { useMemo, useState, type ReactElement } from 'react';
+import { flushSync } from 'react-dom';
 import { CommandPalette } from '../../../components/CommandPalette';
 import { GolemPanel } from '../../../components/Golem';
 import { GolemConfigWorkspace } from '../../../components/GolemConfig/GolemConfigWorkspace';
@@ -998,6 +999,50 @@ describe('GolemPanel composer focus', () => {
 // ── draft durability ──────────────────────────────────────────────────────────
 
 describe('GolemPanel draft', () => {
+  it('does not send the destination draft when a workspace switch commits during Enter', () => {
+    const backend = {
+      identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+      workspaceLabel: 'Backend',
+    };
+    mockRunGolemTurn.mockReturnValue(new Promise(() => {}));
+    hydrate(backend);
+    render(<GolemPanel visible />);
+    type('saved in backend');
+    hydrate();
+    composer().focus();
+    type('typed in frontend');
+
+    // The key targets Frontend. Commit Backend before React handles the
+    // bubbling keydown, without relying on a timer or a provider response.
+    composer().addEventListener('keydown', () => flushSync(() => hydrate(backend)), { once: true });
+    pressEnter();
+
+    expect(store().selectedConversationId).toBe(OTHER_CONV);
+    expect(mockRunGolemTurn).not.toHaveBeenCalled();
+    expect(store().conversations[OTHER_CONV].queuedTurns).toEqual([]);
+    expect(useDraftStore.getState().drafts).toEqual({
+      [CONV]: 'typed in frontend',
+      [OTHER_CONV]: 'saved in backend',
+    });
+    expect(composer()).toHaveFocus();
+    expect(composer()).toHaveValue('saved in backend');
+    expect(screen.getByText('Golem: Backend. New chat.')).toBeInTheDocument();
+
+    pressEnter({ repeat: true });
+    pressEnter({ shiftKey: true });
+    pressEnter({ isComposing: true });
+    expect(mockRunGolemTurn).not.toHaveBeenCalled();
+    pressEnter();
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
+    expect(mockRunGolemTurn.mock.calls[0][0]).toMatchObject({
+      identity: backend.identity,
+      message: 'saved in backend',
+    });
+    expect(composer()).toHaveValue('');
+    hydrate();
+    expect(composer()).toHaveValue('typed in frontend');
+  });
+
   it('survives an unmount, so the draft outlives any remount of the panel', () => {
     hydrate();
     selectFocused();
@@ -1008,6 +1053,34 @@ describe('GolemPanel draft', () => {
     render(<GolemPanel visible />);
 
     expect(composer()).toHaveValue('half-written thought');
+  });
+
+  it('does not queue Enter targeted at the previous composer after switching back', () => {
+    mockRunGolemTurn.mockReturnValue(new Promise(() => {}));
+    hydrate();
+    render(<GolemPanel visible />);
+    type('working');
+    pressEnter();
+    type('saved follow-up');
+    hydrate({
+      identity: { repoEpoch: EPOCH, workspaceId: OTHER_WS, conversationId: OTHER_CONV },
+      workspaceLabel: 'Backend',
+    });
+    type('backend draft');
+    const backendBox = composer();
+    backendBox.focus();
+
+    hydrate();
+    fireEvent.keyDown(backendBox, { key: 'Enter' });
+    expect(store().conversations[CONV].queuedTurns).toEqual([]);
+    expect(composer()).toHaveFocus();
+    expect(composer()).toHaveValue('saved follow-up');
+    expect(useDraftStore.getState().drafts[OTHER_CONV]).toBe('backend draft');
+
+    fireEvent.click(sendButton());
+    expect(store().conversations[CONV].queuedTurns).toMatchObject([{ message: 'saved follow-up' }]);
+    expect(composer()).toHaveValue('');
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
   });
 
   it('survives a workspace change and stays attached to its own conversation', () => {
@@ -1058,6 +1131,19 @@ describe('GolemPanel admission', () => {
     expect(mockRunGolemTurn).toHaveBeenCalledTimes(1);
     expect(composer()).toHaveValue('');
     expect(toast()).toBeNull();
+  });
+
+  it('refuses Enter if the draft changed before the composer could render it', () => {
+    render(<GolemPanel visible />);
+    type('old text');
+    act(() => {
+      useDraftStore.getState().setDraft(CONV, 'new text');
+      expect(composer()).toHaveValue('old text');
+      pressEnter();
+    });
+    expect(mockRunGolemTurn).not.toHaveBeenCalled();
+    expect(composer()).toHaveValue('new text');
+    expect(toast()).toMatchObject({ type: 'error' });
   });
 
   it('keeps a refused draft and explains the refusal', () => {

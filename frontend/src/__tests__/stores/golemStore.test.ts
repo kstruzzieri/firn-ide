@@ -2547,6 +2547,20 @@ describe('chats per workspace (#684)', () => {
     expect(mockResetGolemConversation).not.toHaveBeenCalled();
   });
 
+  it('refuses a delayed send to a chat left behind, even if it can still queue', async () => {
+    await answered();
+    uuidQueue = [CHAT, RUN_B];
+    store().newChat(CONV);
+    mockRunGolemTurn.mockReturnValueOnce(deferred<Record<string, unknown>>().promise);
+    expect(store().submitTurn(LATER, 'working')).toEqual({ ok: true });
+    store().selectConversation(CONV);
+
+    expect(store().submitTurn(LATER, 'stale')).toMatchObject({ ok: false });
+    expect(conv(LATER).queuedTurns).toEqual([]);
+    expect(conv().queuedTurns).toEqual([]);
+    expect(mockRunGolemTurn).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses New chat on a chat that is already new, a busy one, or a read-only one', async () => {
     hydrateReady();
     expect(store().newChat(CONV)).toEqual({ ok: false, reason: 'This chat is already new.' });

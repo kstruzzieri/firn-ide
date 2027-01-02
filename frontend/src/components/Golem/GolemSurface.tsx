@@ -1167,23 +1167,25 @@ export function GolemSurface({
   // where an Enter still held down from the press does nothing. React reports
   // no blur for a button its own commit removes, so one still recorded here
   // held focus until it went away.
-  const leavingRef = useRef<HTMLButtonElement | null>(null);
+  // The composer and Send also hand focus on when a switch replaces them.
+  type ComposerControl = HTMLButtonElement | HTMLTextAreaElement;
+  const leavingRef = useRef<ComposerControl | null>(null);
   const handsFocusOn = {
-    onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
+    onFocus: (event: ReactFocusEvent<ComposerControl>) => {
       leavingRef.current = event.currentTarget;
     },
-    onBlur: (event: ReactFocusEvent<HTMLButtonElement>) => {
+    onBlur: (event: ReactFocusEvent<ComposerControl>) => {
       // Still the active element: the window lost focus, not the button.
       if (document.activeElement !== event.currentTarget) leavingRef.current = null;
     },
   };
   useLayoutEffect(() => {
-    const button = leavingRef.current;
+    const control = leavingRef.current;
     // Frozen disables every button for a moment, and the message box with them.
-    if (!button || frozen || (button.isConnected && !button.disabled)) return;
+    if (!control || frozen || (control.isConnected && !control.disabled)) return;
     leavingRef.current = null;
     const active = document.activeElement;
-    const unclaimed = !active || active === document.body || active === button;
+    const unclaimed = !active || active === document.body || active === control;
     if (!visible || !unclaimed) return;
     (composerRef.current?.disabled ? transcriptRef.current : composerRef.current)?.focus();
   });
@@ -1235,7 +1237,7 @@ export function GolemSurface({
     if (!element) return;
     element.style.height = 'auto';
     element.style.height = `${Math.min(element.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
-  }, [draft]);
+  }, [conversationId, draft]);
 
   const composerPlaceholder =
     conversation === null || cause === null
@@ -1577,8 +1579,11 @@ export function GolemSurface({
         </div>
       ))}
 
-      <div className={styles.composerRow}>
+      {/* A keydown or click aimed at the old chat must never reach a
+          handler for the new chat's saved draft on a reused node (#841). */}
+      <div className={styles.composerRow} key={`composer-${conversationId}`}>
         <textarea
+          {...handsFocusOn}
           ref={composerRef}
           className={styles.composer}
           aria-label="Message Golem"
@@ -1596,7 +1601,13 @@ export function GolemSurface({
           onKeyDown={handleComposerKeyDown}
         />
         <div className={styles.composerActions}>
-          <button type="button" className={styles.primaryButton} disabled={!canSend} onClick={send}>
+          <button
+            {...handsFocusOn}
+            type="button"
+            className={styles.primaryButton}
+            disabled={!canSend}
+            onClick={send}
+          >
             Send
           </button>
           {activeRun && isCancelablePhase(activeRun.phase) && (
@@ -1628,7 +1639,6 @@ export function GolemSurface({
           )}
           {conversation?.destination && (
             <ModelButton
-              key={conversationId ?? ''}
               destination={conversation.destination}
               disabled={frozen}
               visible={visible}

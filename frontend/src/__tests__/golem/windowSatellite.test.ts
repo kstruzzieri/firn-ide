@@ -463,6 +463,7 @@ describe('StrictMode double start', () => {
     const stop = await startReady();
     // An unacknowledged action, so the retired owner really does leave a retry
     // timer behind for the teardown to cancel.
+    useDraftStore.getState().setDraft('conv-a', 'hello');
     actions.send('conv-a', 'hello');
     await flush();
     expect(posted('action')).toHaveLength(1);
@@ -508,6 +509,55 @@ describe('StrictMode double start', () => {
 });
 
 describe('acknowledged actions', () => {
+  it('does not relay a stale send while the detached workspace view catches up', async () => {
+    const frontend = viewOf();
+    const backend = { ...identity('conv-b'), workspaceId: 'backend' };
+    frontend.conversations['conv-b'].identity = backend;
+    const switched = { ...frontend, hydratedIdentity: backend, selectedConversationId: 'conv-b' };
+    const drafts = { 'conv-a': 'from frontend', 'conv-b': 'saved in backend' };
+    bootstrapMock.mockResolvedValue(bootstrapOf({ view: frontend, revision: 4 }));
+    render(createElement(GolemWindowRoot));
+    await act(flush);
+    await act(async () => {
+      emitMessage(draftsMessage(9, 1, drafts));
+      emitMode(stateOf({ phase: 'ready', stateRevision: 3 }));
+      await flush();
+    });
+
+    const box = () => screen.getByRole('textbox', { name: 'Message Golem' });
+    box().focus();
+    act(() => {
+      // The relay has accepted the new view, but React still shows Frontend.
+      emitMessage(viewMessage(5, switched));
+      expect(useViewStore.getState().view?.selectedConversationId).toBe('conv-b');
+      expect(box()).toHaveValue('from frontend');
+      fireEvent.keyDown(box(), { key: 'Enter' });
+    });
+    await act(flush);
+    expect(posted('action')).toEqual([]);
+    expect(screen.getByRole('alert')).toHaveTextContent('The chat changed');
+    expect(box()).toHaveValue('saved in backend');
+    expect(box()).toHaveFocus();
+
+    // Switch back between pressing and releasing Send.
+    const send = screen.getByRole('button', { name: 'Send' });
+    send.focus();
+    fireEvent.pointerDown(send);
+    act(() => emitMessage(viewMessage(6, frontend)));
+    fireEvent.click(send);
+    await act(flush);
+    expect(posted('action')).toEqual([]);
+    expect(useDraftStore.getState().drafts).toEqual(drafts);
+    expect(box()).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await act(flush);
+    expect(posted('action').map((m) => m.payload)).toEqual([
+      { type: 'send', conversationId: 'conv-a', text: 'from frontend' },
+    ]);
+    expect(box()).toHaveFocus();
+  });
+
   it('leaves queued messages editable while a Send is pending', async () => {
     const view = viewOf();
     view.conversations['conv-a'].queuedTurns = [
@@ -556,6 +606,19 @@ describe('acknowledged actions', () => {
 
     expect(useDraftStore.getState().drafts['conv-a']).toBe('');
     expect(useDraftStore.getState().drafts['conv-b']).toBe('keep me');
+    expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
+    stop();
+  });
+
+  it('keeps a newer edit when the earlier send is acknowledged', async () => {
+    const stop = await startReady();
+    useDraftStore.getState().setDraft('conv-a', 'first');
+    actions.send('conv-a', 'first');
+    await flush();
+    useDraftStore.getState().setDraft('conv-a', 'next');
+    emitMessage(ackMessage(posted('action')[0].id, true));
+    await flush();
+    expect(useDraftStore.getState().drafts['conv-a']).toBe('next');
     expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
     stop();
   });
@@ -731,6 +794,7 @@ it('keeps oversized input editable and permits a corrected send', async () => {
   expect(posted('action')).toHaveLength(0);
   expect(useDraftStore.getState().drafts['conv-a']).toBe(text);
   expect(useViewStore.getState().pendingComposers.has('conv-a')).toBe(false);
+  useDraftStore.getState().setDraft('conv-a', 'shorter input');
   actions.send('conv-a', 'shorter input');
   await flush();
   expect(posted('action')).toHaveLength(1);
